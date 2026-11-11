@@ -82,13 +82,10 @@ def final_epot(energies, sizes):
 def run_turbomace(structures, tm, ensemble, budget, args):
     import numpy as np
 
-    from turbomace.md import md
+    from turbomace.md import MD
 
     t = time.perf_counter()
-    res, st = md(structures, tm, ensemble=turbomace_ensemble(ensemble, args.friction, args.tau),
-                 temperature=args.temperature, timestep=args.timestep, steps=args.steps, seed=args.seed,
-                 max_atoms=budget,
-                 log_interval=args.log_interval, return_stats=True)
+    res, st = MD(tm, ensemble=turbomace_ensemble(ensemble, args.friction, args.tau), timestep=args.timestep, seed=args.seed, max_atoms=budget, log_interval=args.log_interval).run(structures, temperature=args.temperature, steps=args.steps, return_stats=True)
     _sync(tm)
     wall = time.perf_counter() - t
     sizes = [len(a) for a in structures]
@@ -163,7 +160,7 @@ def ase_agreement(structures, tm, args, n_steps=100):
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
     from ase.md.verlet import VelocityVerlet
     from turbomace.ase import TurboMACECalculator
-    from turbomace.md import md
+    from turbomace.md import MD
 
     starts = []
     for i, a in enumerate(structures):
@@ -171,8 +168,7 @@ def ase_agreement(structures, tm, args, n_steps=100):
         MaxwellBoltzmannDistribution(b, temperature_K=args.temperature, rng=np.random.default_rng([args.seed, i]))
         Stationary(b, preserve_temperature=False)  # a 1-atom cell has no thermal motion left to rescale
         starts.append(b)
-    ours = md(starts, tm, ensemble=turbomace_ensemble("nve"), timestep=args.timestep, steps=n_steps,
-              log_interval=n_steps)
+    ours = MD(tm, ensemble=turbomace_ensemble("nve"), timestep=args.timestep, log_interval=n_steps).run(starts, steps=n_steps)
     dpos = de = 0.0
     for b, r in zip(starts, ours):
         ref = b.copy()
@@ -237,9 +233,9 @@ def main(argv=None):
             torch.cuda.empty_cache()
         record(row)
 
-    from turbomace.md import md
+    from turbomace.md import MD
 
-    md(structures, tm, ensemble=turbomace_ensemble("nve"), steps=3)  # warm-up: spline tables for every element, kernels
+    MD(tm, ensemble=turbomace_ensemble("nve")).run(structures, steps=3)  # warm-up: spline tables for every element, kernels
     for ensemble in args.ensembles.split(","):
         base = {"ensemble": ensemble}
         if "turbomace" in tools:

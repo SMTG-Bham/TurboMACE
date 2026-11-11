@@ -21,7 +21,7 @@ from ase import units
 
 from support.relax_helpers import LJCalculator, LJModel, thermal_argon
 from turbomace.md import (NPT, NVE, NVT, Andersen, Berendsen, BerendsenBarostat, Bussi, Ensemble, Thermostat,
-                          ensemble_from_dict, md)
+                          ensemble_from_dict, MD)
 
 torch.set_default_dtype(torch.float64)
 
@@ -88,9 +88,8 @@ def test_andersen_collision_probability(fix_com):
     nu, dt = 0.125, 4.0
     p = -math.expm1(-nu * dt)
     structures = [argon((4, 4, 4), seed=s) for s in range(8)]  # 8 x 256 atoms
-    ref = md(structures, LJModel(), ensemble=NVE(), timestep=dt, steps=1, fix_com=fix_com)
-    out = md(structures, LJModel(), ensemble=NVT(Andersen(nu)), temperature=60.0, timestep=dt, steps=1,
-             fix_com=fix_com, seed=4)
+    ref = MD(LJModel(), ensemble=NVE(), timestep=dt, fix_com=fix_com).run(structures, steps=1)
+    out = MD(LJModel(), ensemble=NVT(Andersen(nu)), timestep=dt, fix_com=fix_com, seed=4).run(structures, temperature=60.0, steps=1)
     changed = 0
     for r, o in zip(ref, out):
         assert np.array_equal(r.atoms.positions, o.atoms.positions)  # the collision follows the step
@@ -110,8 +109,7 @@ def test_andersen_canonical_kinetic_energy(fix_com, noise):
     under fix_com (the heat-bath collision keeps the zero-momentum distribution exact; plain collisions followed by
     removing the centre-of-mass velocity would be about 13% cold here) and 3n without."""
     temp, n_rep = 60.0, 48
-    res = md([argon((1, 1, 1), seed=s) for s in range(n_rep)], LJModel(), ensemble=NVT(Andersen(0.15)),
-             temperature=temp, timestep=4.0, steps=400, log_interval=2, fix_com=fix_com, noise=noise, seed=7)
+    res = MD(LJModel(), ensemble=NVT(Andersen(0.15)), timestep=4.0, log_interval=2, fix_com=fix_com, noise=noise, seed=7).run([argon((1, 1, 1), seed=s) for s in range(n_rep)], temperature=temp, steps=400)
     kin = np.concatenate([r.log["kinetic"][r.log["step"] >= 50] for r in res])
     dof = 9 if fix_com else 12
     _gamma_check(kin, dof, temp, mean_tol=0.03, var_tol=0.08)
@@ -121,8 +119,7 @@ def test_andersen_canonical_kinetic_energy(fix_com, noise):
 
 def test_andersen_canonical_kinetic_energy_larger_cell():
     temp = 60.0
-    res = md([argon(seed=s) for s in range(8)], LJModel(), ensemble=NVT(Andersen(0.02)), temperature=temp,
-             timestep=4.0, steps=800, log_interval=4, seed=2)
+    res = MD(LJModel(), ensemble=NVT(Andersen(0.02)), timestep=4.0, log_interval=4, seed=2).run([argon(seed=s) for s in range(8)], temperature=temp, steps=800)
     kin = np.concatenate([r.log["kinetic"][r.log["step"] >= 200] for r in res])
     _gamma_check(kin, 3 * 32 - 3, temp, mean_tol=0.02, var_tol=0.15)
 
@@ -132,8 +129,8 @@ def test_andersen_hash_noise_is_independent_of_batching():
     structure follows the same trajectory alone and in a batch (the property the domains= path relies on)."""
     a, b = argon(seed=1), argon((3, 2, 2), seed=2)
     kw = dict(ensemble=NVT(Andersen(0.05)), temperature=80.0, steps=25, timestep=4.0, seed=5, noise="hash")
-    alone = md([a], LJModel(), **kw)[0]
-    both = md([a, b], LJModel(), **kw)[0]  # same index, so the same structure id and noise keys
+    alone = MD._run_with_options([a], LJModel(), **kw)[0]
+    both = MD._run_with_options([a, b], LJModel(), **kw)[0]  # same index, so the same structure id and noise keys
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-12
     assert np.abs(alone.atoms.get_velocities() - both.atoms.get_velocities()).max() < 1e-12
 
@@ -151,8 +148,7 @@ def test_andersen_heating_rate_matches_ase():
     t0, t1, nu, dt, steps, li = 5.0, 40.0, 0.008, 4.0, 60, 6
     cells, n_at = (3, 3, 3), 108
     scale = 1.5 * n_at * units.kB * (2 * t1 - t0)  # harmonic E(inf) - E(0)
-    res = md([argon(cells, temperature=t0, seed=s) for s in range(8)], LJModel(), ensemble=NVT(Andersen(nu)),
-             temperature=t1, timestep=dt, steps=steps, log_interval=li, fix_com=False, seed=1)
+    res = MD(LJModel(), ensemble=NVT(Andersen(nu)), timestep=dt, log_interval=li, fix_com=False, seed=1).run([argon(cells, temperature=t0, seed=s) for s in range(8)], temperature=t1, steps=steps)
     e = np.array([r.log["energy"] + r.log["kinetic"] for r in res])
     ours = ((e - e[:, :1]) / scale).mean(0)
     t = res[0].log["step"] * dt
@@ -198,9 +194,8 @@ def test_berendsen_barostat_one_step(mode):
     at.set_cell(at.cell.array @ np.array([[1.0, 0.02, 0.0], [0.0, 0.97, 0.01], [0.0, 0.0, 1.03]]),
                 scale_atoms=True)
     p0, beta, tau, dt = 0.1, 0.3, 40.0, 4.0
-    nve = md([at], LJModel(), ensemble=NVE(), timestep=dt, steps=1)[0]
-    out = md([at], LJModel(), ensemble=NPT(FROZEN, BerendsenBarostat(p0, beta, tau, mode)), timestep=dt,
-             steps=1)[0]
+    nve = MD(LJModel(), ensemble=NVE(), timestep=dt).run([at], steps=1)[0]
+    out = MD(LJModel(), ensemble=NPT(FROZEN, BerendsenBarostat(p0, beta, tau, mode)), timestep=dt).run([at], steps=1)[0]
     pt = _pressure_tensor(nve)
     c = (beta / units.GPa) * (dt * units.fs) / (tau * units.fs)
     if mode == "isotropic":
@@ -225,7 +220,7 @@ def test_berendsen_barostat_converges_to_the_target_pressure(mode):
     p0, temp = 0.05, 40.0
     starts = [argon(seed=s, a=a) for s, a in ((1, 5.15), (2, 5.40), (3, 5.20), (4, 5.35))]
     ens = NPT(Bussi(tau=100.0), BerendsenBarostat(pressure=p0, compressibility=0.3, tau=200.0, mode=mode))
-    res = md(starts, LJModel(), ensemble=ens, temperature=temp, timestep=4.0, steps=1200, log_interval=4, seed=1)
+    res = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=4, seed=1).run(starts, temperature=temp, steps=1200)
     p = np.concatenate([r.log["pressure"][r.log["step"] >= 600] for r in res])
     vols = [r.log["volume"][r.log["step"] >= 600].mean() for r in res]
     assert abs(p.mean() - p0) < 0.015, p.mean()
@@ -247,8 +242,7 @@ def test_berendsen_barostat_relaxation_matches_ase():
     p0, temp, beta, taup, taut, dt, steps, li = 0.05, 40.0, 0.3, 300.0, 100.0, 4.0, 300, 5
 
     def ours(tau_p):
-        r = md([argon(seed=5, a=5.15)], LJModel(), timestep=dt, steps=steps, log_interval=li, temperature=temp,
-               ensemble=NPT(Berendsen(tau=taut), BerendsenBarostat(p0, beta, tau_p)))[0]
+        r = MD(LJModel(), timestep=dt, log_interval=li, ensemble=NPT(Berendsen(tau=taut), BerendsenBarostat(p0, beta, tau_p))).run([argon(seed=5, a=5.15)], steps=steps, temperature=temp)[0]
         return r.log["volume"]
 
     v = ours(taup)

@@ -1,4 +1,4 @@
-"""Constraints and restraints for :func:`turbomace.md.md` and :func:`turbomace.relax.relax` (#45).
+"""Constraints and restraints for :class:`turbomace.md.MD` and :class:`turbomace.relax.Relaxation` (#45).
 
 A constraint is configuration (its constructor arguments, validated, with a ``repr`` that is the constructor call and
 ``to_dict`` / :meth:`Constraint.from_dict`); the data it needs from a structure (atom indices checked against its

@@ -6,6 +6,8 @@ several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the perfor
 notebook up to early November 2026.
 
 ## Blocking any release
+- [ ] Qualify the reusable `MD` / `Relaxation` API on macOS/Metal when a host is available; Linux qualification
+      reports live in `bench/baselines/simulation-objects-2026-11/`.
 - [ ] Fix GitHub Actions billing so CI can start (jobs currently fail in 2-4 s: "recent account payments have
       failed or your spending limit needs to be increased"), then get `ci.yml` green: CPU tests on Linux and
       macOS, the `nvidia/cuda` compile job.

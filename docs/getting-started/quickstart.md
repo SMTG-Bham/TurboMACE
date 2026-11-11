@@ -58,11 +58,11 @@ print("relaxed energy:", atoms.get_potential_energy())
 
 ## 4. Relax structures in a batch
 
-`turbomace.relax.relax` relaxes many structures at once on the model's device, here with the cell
+`turbomace.relax.Relaxation` relaxes many structures at once on the model's device, here with the cell
 free to change:
 
 ```python
-from turbomace.relax import relax, LBFGS, ExpCell
+from turbomace.relax import Relaxation, LBFGS, ExpCell
 
 starts = []
 for seed in range(4):
@@ -70,7 +70,7 @@ for seed in range(4):
     a.rattle(0.05, seed=seed)
     starts.append(a)
 
-results = relax(starts, model, optimizer=LBFGS(), cell=ExpCell(), fmax=0.01)
+results = Relaxation(model, optimizer=LBFGS(), cell=ExpCell()).run(starts, fmax=0.01)
 for r in results:
     print(r.converged, r.steps, r.energy, r.atoms.cell.lengths())
 ```
@@ -79,14 +79,13 @@ Each result holds the relaxed `ase.Atoms`. See {doc}`../guide/relax`.
 
 ## 5. A short MD run
 
-`turbomace.md.md` runs molecular dynamics for one structure or many, here 200 steps of 1 fs with a
+`turbomace.md.MD` runs molecular dynamics for one structure or many, here 200 steps of 1 fs with a
 Langevin thermostat at 300 K:
 
 ```python
-from turbomace.md import md, NVT, Langevin
+from turbomace.md import MD, NVT, Langevin
 
-result = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)),
-            temperature=300, timestep=1.0, steps=200, log_interval=50)
+result = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, log_interval=50).run(atoms, temperature=300, steps=200)
 print(result.log["step"], result.log["temperature"])
 final = result.atoms          # positions and velocities after 200 steps
 ```

@@ -1,0 +1,260 @@
+"""Configuration reuse, recovery and distributed orchestration without CUDA."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms, units
+
+from support.relax_helpers import LJModel, argon_cluster
+from turbomace.md import MD, NVE, NVT, Langevin
+from turbomace.relax import FIRE, NoCell, Relaxation
+
+
+@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.02))])
+def test_md_configuration_starts_independent_runs(ensemble):
+    atoms = argon_cluster()
+    original = atoms.positions.copy()
+    simulation = MD(LJModel(), ensemble=ensemble, seed=37, log_interval=2, trajectory_interval=2)
+    first, stats = simulation.run(atoms, steps=4, return_stats=True)
+    first.log[0]["energy"] = 123.0
+    second, next_stats = simulation.run(atoms, steps=4, return_stats=True)
+    assert stats is not next_stats and stats.steps == next_stats.steps == 4
+    assert second.log[0]["energy"] != 123.0
+    np.testing.assert_array_equal(first.atoms.positions, second.atoms.positions)
+    np.testing.assert_array_equal(first.atoms.get_velocities(), second.atoms.get_velocities())
+    np.testing.assert_array_equal(first.trajectory, second.trajectory)
+    np.testing.assert_array_equal(atoms.positions, original)
+    assert not atoms.has("momenta")
+
+
+def test_relaxation_configuration_does_not_retain_history():
+    atoms = argon_cluster()
+    relaxation = Relaxation(LJModel(), optimizer=FIRE(), cell=NoCell())
+    first, stats = relaxation.run(atoms, steps=5, return_stats=True)
+    relaxation.run(argon_cluster(), steps=2)
+    second, next_stats = relaxation.run(atoms, steps=5, return_stats=True)
+    np.testing.assert_array_equal(first.atoms.positions, second.atoms.positions)
+    assert first.energy == second.energy and first.steps == second.steps
+    assert stats is not next_stats and stats.batch_atoms == next_stats.batch_atoms
+
+
+@pytest.mark.parametrize("kind", [MD, Relaxation])
+def test_reused_configuration_clears_engine_reservation_after_success_and_error(monkeypatch, kind):
+    from turbomace import _driver_graph, model as model_module
+
+    # Exercise the real reservation bookkeeping with a CPU potential and deterministic pool size.
+    original_init = _driver_graph.EngineReserve.__init__
+
+    def enable_reserve(self, tm, device):
+        original_init(self, tm, device)
+        self.on = True
+
+    monkeypatch.setattr(_driver_graph.EngineReserve, "__init__", enable_reserve)
+    monkeypatch.setattr(model_module, "_CUDA_RELEASE_CACHE_ATOMS", 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
+    monkeypatch.setenv("TM_MD_SYNC", "4")
+    monkeypatch.setenv("TM_MD_RESERVE_STEPS", "4")
+    model = LJModel()
+    model.engine.reserve_external = 0
+    compute = model.compute_torch
+    fail = False
+    reservations = []
+
+    def evaluate(*args, **kwargs):
+        reservations.append(model.engine.reserve_external)
+        if fail:
+            raise RuntimeError("injected evaluation failure")
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(model, "compute_torch", evaluate)
+    config = (MD(model, ensemble=NVE()) if kind is MD
+              else Relaxation(model, optimizer=FIRE(), cell=NoCell()))
+    atoms = argon_cluster()
+    first = config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0
+    fail = True
+    with pytest.raises(RuntimeError, match="injected evaluation failure"):
+        config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0
+    fail = False
+    repeated = config.run(atoms, steps=3)
+    assert model.engine.reserve_external == 0 and all(n > 0 for n in reservations)
+    np.testing.assert_array_equal(first.atoms.positions, repeated.atoms.positions)
+
+
+@pytest.mark.parametrize("kind", [MD, Relaxation])
+def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
+    calls = []
+
+    def resolve(path):
+        calls.append(path)
+        return LJModel()
+
+    monkeypatch.setattr("turbomace.model.as_model", resolve)
+    config = kind("potential.tmace", **({"cell": NoCell()} if kind is Relaxation else {"ensemble": NVE()}))
+    assert calls == [] and config.model == "potential.tmace"
+    with pytest.raises(AttributeError, match="read-only"):
+        config.skin = 1.0
+    for _ in range(2):
+        config.run(argon_cluster(), steps=1)
+    assert calls == ["potential.tmace"]
+
+
+def test_distributed_controls_fail_before_loading_a_model(monkeypatch):
+    from turbomace.relax import PreconLBFGS
+
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("invalid controls must fail before loading the potential")
+
+    monkeypatch.setattr("turbomace.domain_decomposition.execution._model", unexpected_load)
+    atoms = argon_cluster()
+    with pytest.raises(ValueError, match="temperature"):
+        MD("missing.tmace", domains="auto").run(atoms, temperature=-1)
+    with pytest.raises(NotImplementedError, match="domains"):
+        Relaxation("missing.tmace", optimizer=PreconLBFGS(), domains="auto").run(atoms)
+
+
+def test_distributed_grid_metadata_is_independent_of_each_run():
+    from turbomace.domain_decomposition.execution import _grid
+    from turbomace.domain_decomposition.grid import Grid
+
+    cell = np.eye(3) * 100
+    supplied = Grid(cell, 2, 1.0, dims=(2, 1, 1))
+    config = MD(LJModel(), domains=supplied)
+    first = _grid(config.domains, cell, 2, 1.0)
+    first.set_cell(cell * 1.01)
+    first.cuts[0][1] = 0.6
+    second = _grid(config.domains, cell, 2, 1.0)
+    assert first is not second and config.domains is not supplied
+    np.testing.assert_array_equal(second.cell, cell)
+    np.testing.assert_array_equal(config.domains.cell, cell)
+    np.testing.assert_array_equal(supplied.cell, cell)
+    np.testing.assert_array_equal(second.cuts[0], config.domains.cuts[0])
+
+
+def test_relaxation_recovers_from_rebuild_oom(monkeypatch):
+    from turbomace import _evaluation
+
+    build = _evaluation.build_graph
+    sizes = []
+
+    def limited(model, positions, *args, **kwargs):
+        sizes.append(len(positions))
+        if len(positions) > 13:
+            raise torch.cuda.OutOfMemoryError("test graph allocation")
+        return build(model, positions, *args, **kwargs)
+
+    monkeypatch.setattr(_evaluation, "build_graph", limited)
+    monkeypatch.setattr(
+        "turbomace.relax.driver._is_cuda_oom", lambda kind, exc: isinstance(exc, torch.cuda.OutOfMemoryError)
+    )
+    results, stats = Relaxation(LJModel(), cell=NoCell()).run(
+        [argon_cluster(), argon_cluster()], steps=2, return_stats=True
+    )
+    assert stats.oom_retries == 1 and sizes == [26, 13, 13]
+    assert all(not result.failed for result in results)
+
+
+def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
+    from turbomace import MultiGPU
+    from turbomace.multi_gpu import split_by_work
+
+    models = [LJModel(), LJModel()]
+    for index, model in enumerate(models):
+        model.device = f"cpu:{index}"
+    multi = MultiGPU(models)
+
+    def sequential(self, fn, items, work):
+        groups = split_by_work(work, len(self.models))
+        return groups, {
+            d: fn(self.models[d], [items[i] for i in indices], indices)
+            for d, indices in enumerate(groups)
+            if indices
+        }
+
+    monkeypatch.setattr(MultiGPU, "_run", sequential)
+    atoms = [argon_cluster() for _ in range(3)]
+    temperatures, ids = [100.0, 200.0, 300.0], [7, 3, 19]
+    expected = MD(LJModel(), ensemble=NVE(), seed=3).run(
+        atoms, temperature=temperatures, structure_ids=ids, steps=3
+    )
+    config = MD(multi, ensemble=NVE(), seed=3)
+    actual, stats = config.run(atoms, temperature=temperatures, structure_ids=ids, steps=3, return_stats=True)
+    convenience = multi.md(
+        atoms, ensemble=NVE(), seed=3, temperature=temperatures, structure_ids=ids, steps=3
+    )
+    assert set(stats) == {"cpu:0", "cpu:1"}
+    for reference, result, other in zip(expected, actual, convenience):
+        np.testing.assert_array_equal(reference.atoms.positions, result.atoms.positions)
+        np.testing.assert_array_equal(result.atoms.positions, other.atoms.positions)
+    relaxed = Relaxation(multi, cell=NoCell()).run(atoms, steps=2)
+    convenience = multi.relax(atoms, cell=NoCell(), steps=2)
+    for result, other in zip(relaxed, convenience):
+        np.testing.assert_array_equal(result.atoms.positions, other.atoms.positions)
+
+
+class _HarmonicDomain:
+    """Two owned atoms and identity reductions: exercise distributed run orchestration."""
+
+    def __init__(self, atoms):
+        from turbomace.domain_decomposition.grid import Grid
+        from turbomace.domain_decomposition.system import DistributedAtoms
+
+        self.grid = Grid(atoms.cell.array, 1, 1.0)
+        self.comm = SimpleNamespace(rank=0, allreduce=lambda values, op=None: None)
+        self.atoms = DistributedAtoms.from_replicated(atoms, self.grid, 0, torch.device("cpu"))
+        self.atoms.velocities = torch.as_tensor(atoms.get_velocities(), dtype=torch.float64).clone()
+        self.skin, self.stats = 10.0, {}
+
+    def build(self):
+        pass
+
+    def update_ghosts(self):
+        pass
+
+    def compute(self, forces, stress):
+        displacement = self.atoms.positions - 1.0
+        result = {"energy": float(0.5 * (displacement**2).sum()), "forces": -displacement}
+        if stress:
+            result["stress"] = torch.zeros((3, 3), dtype=torch.float64)
+        return result
+
+
+@pytest.mark.parametrize("kind", [MD, Relaxation])
+def test_public_distributed_objects_run_with_fresh_domain_state(monkeypatch, kind):
+    import turbomace.domain_decomposition.execution as execution
+    import turbomace.domain_decomposition.md as domain_md
+
+    atoms = Atoms("HHe", positions=[[1.2, 1.0, 1.1], [0.9, 1.3, 1.0]], cell=[100] * 3, pbc=True)
+    atoms.set_velocities([[0.2, -0.1, 0.3], [0.1, 0.4, -0.2]])
+    domains = []
+
+    def setup(structures, model, *args, **kwargs):
+        domain = _HarmonicDomain(structures)
+        model = model._resolve_model(torch.device("cpu"))
+        domains.append(domain)
+        return model, torch.device("cpu"), domain.comm, domain, structures, 2, True, 0
+
+    monkeypatch.setattr(execution, "setup", setup)
+    monkeypatch.setattr(domain_md, "setup", setup)
+    frames = []
+    if kind is MD:
+        config = MD(LJModel(), ensemble=NVE(), timestep=0.3, domains="auto", skin=10.0, fix_com=False)
+        first = config.run(atoms, steps=3, callback=frames.append)
+        assert frames[-1].step == 3
+        x, v = atoms.positions.copy(), atoms.get_velocities().copy()
+        dt = 0.3 * units.fs
+        mass = atoms.get_masses()[:, None]
+        for _ in range(3):
+            v += 0.5 * dt * (1 - x) / mass
+            x += dt * v
+            v += 0.5 * dt * (1 - x) / mass
+        np.testing.assert_allclose(first.atoms.positions, x, rtol=0, atol=1e-14)
+    else:
+        config = Relaxation(LJModel(), optimizer=FIRE(), cell=NoCell(), domains="auto", skin=10.0)
+        first = config.run(atoms, steps=3)
+    second = config.run(atoms, steps=3)
+    assert domains[0] is not domains[1] and not first.failed and not second.failed
+    np.testing.assert_array_equal(first.atoms.positions, second.atoms.positions)

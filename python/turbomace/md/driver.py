@@ -30,10 +30,12 @@ from typing import Callable, List, Optional, Sequence
 import numpy as np
 import torch
 
-from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
+from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import EngineReserve, build_graph, graph_inputs
+from .._driver_graph import EngineReserve
+from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints
 from ..neighbors import skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -140,8 +142,8 @@ class _Item:
     cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
-    rng_state: Optional[torch.Tensor] = None  # generator state before an interrupted single-structure step
-    eval_state: Optional[tuple] = None  # host energy/forces/virial/volume retained across an NpT retry
+    rng_state: Optional[torch.Tensor] = None  # generator before an interrupted single-structure step
+    eval_state: Optional[tuple] = None  # retained host energy/forces/virial/volume for NpT retry
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
@@ -158,29 +160,26 @@ class _Batch(MDState):
 
     def __init__(self, items, dev, species_of, cfg):
         fix_com = cfg["fix_com"]
-        self.items = list(items)
-        self.counts = [it.n for it in items]
-        self.S = S = len(items)
+        geometry = BatchGeometry(items, dev, species_of)
+        self.items, self.counts = geometry.items, geometry.counts
+        self.S = S = geometry.S
+        self.n_atoms = geometry.n_atoms
+        self.species, self.pos = geometry.species, geometry.pos
         cat = np.concatenate
         t = lambda a, dt=torch.float64: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
         counts = np.asarray(self.counts, dtype=np.int64)
-        self.n_atoms = int(counts.sum())
         self.offsets = np.concatenate([[0], np.cumsum(counts)])
-        self.system = t(np.repeat(np.arange(S), counts), torch.int64)
-        self.system32 = self.system.to(torch.int32)
-        numbers = cat([it.numbers for it in items])
-        self.species = t(np.asarray(species_of(numbers), dtype=np.int32), torch.int32)
-        self.pos = t(cat([it.positions for it in items]))
+        self.system, self.system32 = geometry.system_indices(counts, dev)
         self.vel = t(cat([it.velocities for it in items]))
         self.mass = t(cat([it.masses for it in items]))
         self.inv_mass = 1.0 / self.mass
         # atoms are sorted by system: the segments come from the host offsets (no sort)
         self._segments = Segments(self.system, S, offsets=t(self.offsets, torch.int64))
         self.total_mass = integ.system_sum(self.mass, self.segments, S)
-        self.cell = t(np.stack([it.cell for it in items]))
+        self.cell = geometry.cell
         self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
-        self.pbc = t(pbc, torch.bool)
+        self.pbc = geometry.pbc
         periodic = pbc.all(1)
         self.any_periodic = bool(periodic.any())
         vol = np.array([abs(np.linalg.det(it.cell)) if p else np.nan for it, p in zip(items, periodic)])
@@ -252,21 +251,14 @@ class _Batch(MDState):
 DEFAULT_ENSEMBLE = NVT(Langevin(friction=0.01))
 
 
-def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0,
-       timestep: float = 1.0, steps: int = 1000, seed: int = 0, fix_com: bool = True, skin: float = 0.5,
-       max_atoms: Optional[int] = None, max_systems: Optional[int] = None, log_interval: int = 10,
-       trajectory_interval: int = 0, callback: Optional[Callable[[MDFrame], None]] = None,
-       return_stats: bool = False, structure_ids: Optional[Sequence[int]] = None, noise: str = "auto",
-       domains=None, gather="auto", halo_buffer_mb: float = 256.0, checkpoint_dir=None,
-       checkpoint_interval: int = 0, trajectory_dir=None, balance=None, constraints="auto"):
-    """Run molecular dynamics for a list of structures in batches on the model's device.
+class MD(_SimulationConfig):
+    """Reusable molecular dynamics configuration for batched or distributed execution.
+
+    Construct once and call ``run`` for independent inputs. Options are read-only;
+    model paths load lazily once. Calls sharing a native model run sequentially.
 
     Parameters
     ----------
-    structures : ase.Atoms or sequence of ase.Atoms
-        Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
-        Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
-        copies of one structure for independent replicas.
     model : TurboMACE or str or path-like
         A loaded model or a ``.tmace`` path (loaded on the CPU).
     ensemble : turbomace.md.Ensemble, optional
@@ -276,19 +268,10 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         and ``NPT(thermostat, CRescale(pressure, compressibility, tau, anisotropic))`` (stochastic cell rescaling)
         or ``NPT(thermostat, BerendsenBarostat(pressure, compressibility, tau, mode))`` (weak coupling, for
         equilibration; fully periodic structures). Each class documents its parameters and units.
-    temperature : float or sequence of float, optional
-        Target temperature in K (default 300), one value or one per structure. It also sets the
-        Maxwell-Boltzmann velocities of structures that carry none.
     timestep : float, optional
         Time step in fs (default 1).
-    steps : int, optional
-        Number of steps (default 1000).
     seed : int, optional
         Seed of the initial velocities (per structure) and of the thermostat noise (per batch).
-    structure_ids : sequence of int, optional
-        The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
-        ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
-        another batch split (``turbomace.MultiGPU.md`` does).
     fix_com : bool, optional
         Remove each system's centre-of-mass momentum from the initial velocities and after every
         Langevin noise step, and keep it zero through Andersen collisions (default ``True``); the
@@ -313,10 +296,6 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
         Log every this many steps (default 10); see :class:`MDResult`.
     trajectory_interval : int, optional
         Keep the positions every this many steps (default 0: none).
-    callback : callable, optional
-        Called with an :class:`MDFrame` at every log step (one extra host sync per call).
-    return_stats : bool, optional
-        Also return an :class:`MDStats`.
     noise : str, optional
         Thermostat random numbers: ``"torch"`` (one ``torch.Generator`` per batch: depends on the batching),
         ``"hash"`` (counter-based, from the seed, the atom and the step: the same on one GPU and over many with
@@ -336,128 +315,306 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     halo_buffer_mb : float, optional
         With ``domains``: size of each per-layer exchange buffer (see
         :class:`turbomace.domain_decomposition.DomainSystem`).
-    checkpoint_dir, checkpoint_interval : optional
-        With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
-        (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
-        the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
-        the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
-        repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
-    trajectory_dir : str, optional
-        With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
-        (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
     balance : float, optional
         With ``domains``: balance the domains by work
         (:meth:`turbomace.domain_decomposition.DomainSystem.rebalance`) at the start and whenever the measured
         imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
-
-    Returns
-    -------
-    list of MDResult or MDResult
-        One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
-        ``return_stats``). The final structure of each is ``result.atoms``.
-
-    Raises
-    ------
-    ValueError
-        For an ensemble that is not an :class:`turbomace.md.Ensemble` (the old strings included), an NpT ensemble
-        with a structure that is not fully periodic, a non-positive or non-finite ``timestep``, negative
-        ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length, a negative or
-        non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a structure with non-finite
-        positions, velocities or cell (invalid thermostat or barostat parameters fail in their constructors).
-        Batch limits must be positive integers or ``None``.
     """
-    from ase import units
 
-    from ..model import as_model
+    def __init__(
+        self,
+        model,
+        *,
+        ensemble=DEFAULT_ENSEMBLE,
+        timestep=1.0,
+        seed=0,
+        fix_com=True,
+        skin=0.5,
+        max_atoms=None,
+        max_systems=None,
+        log_interval=10,
+        trajectory_interval=0,
+        noise="auto",
+        domains=None,
+        gather="auto",
+        halo_buffer_mb=256.0,
+        balance=None,
+        constraints="auto",
+    ):
+        ensemble = as_ensemble(ensemble)
+        if noise not in ("auto", "torch", "hash"):
+            raise ValueError("noise must be 'auto', 'torch' or 'hash'")
+        if not (math.isfinite(timestep) and timestep > 0):
+            raise ValueError("timestep must be positive and finite")
+        if not math.isfinite(skin) or skin < 0:
+            raise ValueError("skin must be finite and non-negative")
+        if not math.isfinite(log_interval) or int(log_interval) != log_interval or log_interval < 1:
+            raise ValueError("log_interval must be a positive integer")
+        if (
+            not math.isfinite(trajectory_interval)
+            or int(trajectory_interval) != trajectory_interval
+            or trajectory_interval < 0
+        ):
+            raise ValueError("trajectory_interval must be a nonnegative integer")
+        _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems)
+        options = dict(
+            ensemble=ensemble,
+            timestep=timestep,
+            seed=seed,
+            fix_com=fix_com,
+            skin=skin,
+            max_atoms=max_atoms,
+            max_systems=max_systems,
+            log_interval=log_interval,
+            trajectory_interval=trajectory_interval,
+            noise=noise,
+            domains=domains,
+            gather=gather,
+            halo_buffer_mb=halo_buffer_mb,
+            balance=balance,
+            constraints=constraints,
+        )
+        self._configure(model, options)
 
-    from .. import constraints as cons_mod
+    _run_options = frozenset(
+        (
+            "steps",
+            "temperature",
+            "structure_ids",
+            "callback",
+            "return_stats",
+            "checkpoint_dir",
+            "checkpoint_interval",
+            "trajectory_dir",
+        )
+    )
 
-    ensemble = as_ensemble(ensemble)
-    if noise not in ("auto", "torch", "hash"):
-        raise ValueError("noise must be 'auto', 'torch' or 'hash'")
-    if domains is not None:
-        if _has_constraints(constraints, structures):
-            raise NotImplementedError("constraints with domains= are not implemented (one structure over many GPUs); "
-                                      "pass constraints=[] to ignore the structure's ASE constraints")
-        from ..domain_decomposition.md import md_domains
+    def run(
+        self,
+        structures,
+        *,
+        steps=1000,
+        temperature=300.0,
+        structure_ids=None,
+        callback=None,
+        return_stats=False,
+        checkpoint_dir=None,
+        checkpoint_interval=0,
+        trajectory_dir=None,
+    ):
+        """Run dynamics on fresh inputs using this configuration.
 
-        return md_domains(structures, model, ensemble=ensemble, temperature=temperature, timestep=timestep,
-                          steps=steps, seed=seed, fix_com=fix_com, skin=skin,
-                          log_interval=log_interval, trajectory_interval=trajectory_interval, callback=callback,
-                          return_stats=return_stats, structure_ids=structure_ids,
-                          noise="hash" if noise == "auto" else noise, domains=domains, gather=gather,
-                          halo_buffer_mb=halo_buffer_mb, max_atoms=max_atoms, max_systems=max_systems,
-                          checkpoint_dir=checkpoint_dir, checkpoint_interval=checkpoint_interval,
-                          trajectory_dir=trajectory_dir, balance=balance)
-    if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
-        raise ValueError("checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)")
-    if not (math.isfinite(timestep) and timestep > 0):
-        raise ValueError("timestep must be positive and finite")
-    if not math.isfinite(steps) or int(steps) != steps or steps < 0:
-        raise ValueError("steps must be a nonnegative integer")
-    if not math.isfinite(skin) or skin < 0:
-        raise ValueError("skin must be finite and non-negative")
-    if not math.isfinite(log_interval) or int(log_interval) != log_interval or log_interval < 1:
-        raise ValueError("log_interval must be a positive integer")
-    if (not math.isfinite(trajectory_interval) or int(trajectory_interval) != trajectory_interval
-            or trajectory_interval < 0):
-        raise ValueError("trajectory_interval must be a nonnegative integer")
-    _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems)
-    structures, single = _structure_list(structures)
-    temps = np.broadcast_to(np.asarray(temperature, dtype=np.float64), (len(structures),)) \
-        if np.ndim(temperature) == 0 else np.asarray(temperature, dtype=np.float64)
-    if temps.shape != (len(structures),):
-        raise ValueError("temperature must be one value or one per structure")
-    if not np.all(np.isfinite(temps)) or np.any(temps < 0):
-        raise ValueError("temperature must be finite and non-negative")
-    ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
-    if len(ids) != len(structures):
-        raise ValueError("structure_ids needs one id per structure")
-    bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
-    if ensemble.varies_cell and any(bound):
-        raise NotImplementedError("constraints with a barostat (NPT) are not implemented")
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
-    items = []
-    for i, at in enumerate(structures):
-        masses = np.asarray(at.get_masses(), dtype=np.float64)
-        kt = float(units.kB * temps[i])
-        n = len(at)
-        com = fix_com and not cons_mod.anchors(bound[i])
-        dof = 3 * n - cons_mod.removed_dof(bound[i])
-        if com and not cons_mod.fixes_com(bound[i]):
-            dof -= 3
-        if at.has("momenta"):
-            vel = np.array(at.get_velocities(), dtype=np.float64)
-            if com and n:
-                vel -= (masses[:, None] * vel).sum(0) / masses.sum()
-        else:
-            vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
-        if not (np.isfinite(at.positions).all() and np.isfinite(vel).all() and np.isfinite(at.cell.array).all()):
-            raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
-        ensemble.check_structure(i, at.pbc)
-        items.append(_Item(i, np.asarray(at.numbers, dtype=np.int64),
-                           np.array(at.positions, dtype=np.float64), vel, masses,
-                           np.array(at.cell.array, dtype=np.float64),
-                           np.asarray(at.pbc, dtype=bool).reshape(3), kt, max(dof, 0), ids[i],
-                           np.array(at.cell.array, dtype=np.float64), cons=bound[i], com=com))
-    dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
-    kind = "cuda" if dev.type == "cuda" else "cpu"
-    cfg = dict(ensemble=ensemble, dt=float(timestep) * units.fs, timestep=float(timestep), steps=int(steps),
-               seed=int(seed), fix_com=fix_com, skin=float(skin), log_interval=int(log_interval),
-               traj_interval=int(trajectory_interval), callback=callback, kB=units.kB, GPa=units.GPa,
-               hash_noise=noise == "hash")
-    stats = MDStats()
-    results: list = [None] * len(items)
-    t0 = time.perf_counter()
-    try:
-        for elements, part in _element_groups(tm, dev, items):
-            tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
-            _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
-    finally:
-        EngineReserve(tm, dev).close()  # later calls of the model plan without the snapshots' reservation
-    stats.wall = time.perf_counter() - t0
-    out = results[0] if single else results
-    return (out, stats) if return_stats else out
+        Every call creates independent velocities, component state, random streams,
+        graphs and statistics. ASE inputs are never modified; distributed owned
+        buffers retain their existing in-place execution semantics.
+        An explicit existing checkpoint directory resumes saved state. Reusing the object
+        never resumes the preceding call implicitly.
+
+        Parameters
+        ----------
+        structures : ase.Atoms or sequence of ase.Atoms
+            Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
+            Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
+            copies of one structure for independent replicas.
+        temperature : float or sequence of float, optional
+            Target temperature in K (default 300), one value or one per structure. It also sets the
+            Maxwell-Boltzmann velocities of structures that carry none.
+        steps : int, optional
+            Number of steps (default 1000).
+        structure_ids : sequence of int, optional
+            The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
+            ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
+            another batch split (``turbomace.MultiGPU.md`` does).
+        callback : callable, optional
+            Called with an :class:`MDFrame` at every log step (one extra host sync per call).
+        return_stats : bool, optional
+            Also return an :class:`MDStats`.
+        checkpoint_dir, checkpoint_interval : optional
+            With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
+            (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
+            the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
+            the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
+            repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
+        trajectory_dir : str, optional
+            With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
+            (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
+
+        Returns
+        -------
+        list of MDResult or MDResult
+            One per input structure, in input order, or one for a single ``ase.Atoms`` (and the stats if
+            ``return_stats``). The final structure of each is ``result.atoms``.
+
+        Raises
+        ------
+        ValueError
+            For an ensemble that is not an :class:`turbomace.md.Ensemble` (the old strings included), an NpT ensemble
+            with a structure that is not fully periodic, a non-positive or non-finite ``timestep``, negative
+            ``steps``, a negative temperature, a ``temperature`` sequence of the wrong length, a negative or
+            non-finite ``skin``, a ``log_interval`` below 1, invalid batch limits, or a structure with non-finite
+            positions, velocities or cell (invalid thermostat or barostat parameters fail in their constructors).
+            Batch limits must be positive integers or ``None``.
+        """
+        if not math.isfinite(steps) or int(steps) != steps or steps < 0:
+            raise ValueError("steps must be a nonnegative integer")
+        dispatched, result = self._multi_gpu(
+            structures,
+            dict(
+                steps=steps,
+                temperature=temperature,
+                structure_ids=structure_ids,
+                callback=callback,
+                return_stats=return_stats,
+                checkpoint_dir=checkpoint_dir,
+                checkpoint_interval=checkpoint_interval,
+                trajectory_dir=trajectory_dir,
+            ),
+        )
+        if dispatched:
+            return result
+        ensemble = self.ensemble
+        timestep = self.timestep
+        seed = self.seed
+        fix_com = self.fix_com
+        skin = self.skin
+        max_atoms = self.max_atoms
+        max_systems = self.max_systems
+        log_interval = self.log_interval
+        trajectory_interval = self.trajectory_interval
+        noise = self.noise
+        domains = self.domains
+        gather = self.gather
+        halo_buffer_mb = self.halo_buffer_mb
+        balance = self.balance
+        constraints = self.constraints
+
+        from ase import units
+
+        from .. import constraints as cons_mod
+
+        if domains is not None:
+            if has_constraints(constraints, structures):
+                raise NotImplementedError(
+                    "constraints with domains= are not implemented (one structure over many GPUs); "
+                    "pass constraints=[] to ignore the structure's ASE constraints"
+                )
+            from ..domain_decomposition.md import _DomainMDRun
+
+            return _DomainMDRun(
+                structures,
+                self,
+                ensemble=ensemble,
+                temperature=temperature,
+                timestep=timestep,
+                steps=steps,
+                seed=seed,
+                fix_com=fix_com,
+                skin=skin,
+                log_interval=log_interval,
+                trajectory_interval=trajectory_interval,
+                callback=callback,
+                return_stats=return_stats,
+                structure_ids=structure_ids,
+                noise="hash" if noise == "auto" else noise,
+                domains=domains,
+                gather=gather,
+                halo_buffer_mb=halo_buffer_mb,
+                max_atoms=max_atoms,
+                max_systems=max_systems,
+                checkpoint_dir=checkpoint_dir,
+                checkpoint_interval=checkpoint_interval,
+                trajectory_dir=trajectory_dir,
+                balance=balance,
+            ).run()
+        if checkpoint_dir is not None or trajectory_dir is not None or balance is not None:
+            raise ValueError(
+                "checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)"
+            )
+        structures, single = _structure_list(structures)
+        temps = (
+            np.broadcast_to(np.asarray(temperature, dtype=np.float64), (len(structures),))
+            if np.ndim(temperature) == 0
+            else np.asarray(temperature, dtype=np.float64)
+        )
+        if temps.shape != (len(structures),):
+            raise ValueError("temperature must be one value or one per structure")
+        if not np.all(np.isfinite(temps)) or np.any(temps < 0):
+            raise ValueError("temperature must be finite and non-negative")
+        ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
+        if len(ids) != len(structures):
+            raise ValueError("structure_ids needs one id per structure")
+        bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
+        if ensemble.varies_cell and any(bound):
+            raise NotImplementedError("constraints with a barostat (NPT) are not implemented")
+        tm = self._resolve_model()
+        items = []
+        for i, at in enumerate(structures):
+            masses = np.asarray(at.get_masses(), dtype=np.float64)
+            kt = float(units.kB * temps[i])
+            n = len(at)
+            com = fix_com and not cons_mod.anchors(bound[i])
+            dof = 3 * n - cons_mod.removed_dof(bound[i])
+            if com and not cons_mod.fixes_com(bound[i]):
+                dof -= 3
+            if at.has("momenta"):
+                vel = np.array(at.get_velocities(), dtype=np.float64)
+                if com and n:
+                    vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+            else:
+                vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
+            if not (
+                np.isfinite(at.positions).all()
+                and np.isfinite(vel).all()
+                and np.isfinite(at.cell.array).all()
+            ):
+                raise ValueError(f"structure {i}: non-finite positions, velocities or cell")
+            ensemble.check_structure(i, at.pbc)
+            items.append(
+                _Item(
+                    i,
+                    np.asarray(at.numbers, dtype=np.int64),
+                    np.array(at.positions, dtype=np.float64),
+                    vel,
+                    masses,
+                    np.array(at.cell.array, dtype=np.float64),
+                    np.asarray(at.pbc, dtype=bool).reshape(3),
+                    kt,
+                    max(dof, 0),
+                    ids[i],
+                    np.array(at.cell.array, dtype=np.float64),
+                    cons=bound[i],
+                    com=com,
+                )
+            )
+        dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+        kind = "cuda" if dev.type == "cuda" else "cpu"
+        cfg = dict(
+            ensemble=ensemble,
+            dt=float(timestep) * units.fs,
+            timestep=float(timestep),
+            steps=int(steps),
+            seed=int(seed),
+            fix_com=fix_com,
+            skin=float(skin),
+            log_interval=int(log_interval),
+            traj_interval=int(trajectory_interval),
+            callback=callback,
+            kB=units.kB,
+            GPa=units.GPa,
+            hash_noise=noise == "hash",
+        )
+        stats = MDStats()
+        results: list = [None] * len(items)
+        t0 = time.perf_counter()
+        try:
+            for elements, part in _element_groups(tm, dev, items):
+                tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+                _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
+        finally:
+            EngineReserve(tm, dev).close()
+        stats.wall = time.perf_counter() - t0
+        out = results[0] if single else results
+        return (out, stats) if return_stats else out
 
 
 def _admit(queue, budget, max_systems):
@@ -474,235 +631,100 @@ def _admit(queue, budget, max_systems):
     return taken
 
 
-def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats):
-    queue = deque(items)
-    budget = _atom_budget(max_atoms, dev, kind, tm)
-    stats.max_atoms = budget
-    charges = _dispersion_charges(tm, structures)
-    r_list = tm.r_max + cfg["skin"]
-    stepper = MDStepper(cfg["ensemble"])
-    varies_cell, needs_virial = stepper.varies_cell, stepper.needs_virial
-    stateful = any(tag != "step" for c in cfg["ensemble"].components for tag in c.state_tags.values())
-    steps = cfg["steps"]
-    log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
-    f64 = torch.float64
-    sync_max = _sync_interval(kind)
-    # #114: large batches may keep room for the snapshots of speculative chunks of this many steps (TM_MD_RESERVE_STEPS,
-    # default 0: at 15.9M atoms it cost 10% and starved the skin rebuild, see _reserve_steps)
-    reserve, res_steps = EngineReserve(tm, dev), _reserve_steps(sync_max)
-    oom_at = {}  # structure index -> completed step of its last out-of-memory retry
+@dataclass(eq=False, repr=False)
+class _BatchedMDRun:
+    """State of one execution; never retained by its configuration object."""
 
-    def retry_alone(it, rng_state, eval_state=None):
+    items: list
+    tm: object
+    dev: torch.device
+    kind: str
+    cfg: dict
+    max_atoms: int | None
+    max_systems: int | None
+    structures: object
+    results: list
+    stats: MDStats
+
+    def run(self):
+        self.queue = deque(self.items)
+        self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
+        self.stats.max_atoms = self.budget
+        self.r_list = self.tm.r_max + self.cfg["skin"]
+        self.stepper = MDStepper(self.cfg["ensemble"])
+        self.varies_cell = self.stepper.varies_cell
+        self.stateful = any(
+            tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
+        )
+        self.traj_every = self.cfg["traj_interval"]
+        sync_max = _sync_interval(self.kind)
+        # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
+        # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
+        self.virial_always = self.kind == "cuda"
+        self.rb_cache = not self.varies_cell and _rebuild_cache_on()
+        self.evaluator = BatchedEvaluator(
+            self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
+        )
+
+        self.reserve = EngineReserve(self.tm, self.dev)
+        self.res_steps = _reserve_steps(sync_max)
+        self.oom_at = {}
+        while self.queue:
+            if self.run_batch(_admit(self.queue, self.budget, self.max_systems)):
+                # Release cached blocks after the failed batch and its graphs leave the stack.
+                torch.cuda.empty_cache()
+
+    def retry_alone(self, it, rng_state, eval_state=None):
         """A batch of one structure ran out of memory: free the engine's workspace and torch's cache and take the
         structure again from its last completed step, once per step (#114: 15.9M atoms fp32 ran out of memory at the
         first skin rebuild, with 3 GiB free beside the workspace, and the structure was reported failed). The retry
         replays from the stored state, so the trajectory is the one without the interruption."""
-        if oom_at.get(it.index) == it.steps_done:
+        if self.oom_at.get(it.index) == it.steps_done:
             return False
-        oom_at[it.index] = it.steps_done
+        self.oom_at[it.index] = it.steps_done
         it.rng_state = rng_state
         if eval_state is not None:
             it.eval_state = tuple(None if t is None else t.cpu().numpy().copy() for t in eval_state)
-        if hasattr(tm, "engine") and hasattr(tm.engine, "release_workspace"):
-            tm.engine.release_workspace()
-        queue.appendleft(it)
+        if hasattr(self.tm, "engine") and hasattr(self.tm.engine, "release_workspace"):
+            self.tm.engine.release_workspace()
+        self.queue.appendleft(it)
         return True
-    # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
-    # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
-    virial_always = kind == "cuda"
-    rb_cache = not varies_cell and _rebuild_cache_on()
 
-    def evaluate(b, rebuild, virial, exact=True, probe=True, out=None):
-        """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
-        :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
-        or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
-        graphs' static output buffers (energy, forces, virial), which the engine then writes directly."""
-        if rebuild or b.nl is None:
-            b.nl = None  # the old list is not needed while the new one is built (about 20 bytes per edge)
-            b.nl = build_graph(tm, b.pos, b.cell, b.pbc, b.system, b.S, r_list, fixed_cell=not varies_cell,
-                               cache=b.rb_cache if rb_cache else None)
-            stats.rebuilds += 1
-        nl = b.nl
-        kw = _dispersion_inputs(tm, charges, b.cell, b.pbc, b.items)
-        edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, b.cell, b.S)
-        kw.update(graph_kw)
-        virial = virial or (virial_always and b.any_periodic)
-        if out is not None:
-            kw["out"] = (out[0], out[1], out[2] if virial else None)
-        reserve.update(b, b.n_atoms, _SNAP_BYTES * b.n_atoms * res_steps)
-        res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
-                               **kw)
-        b.energy, b.forces = res["energy"], res["forces"]
-        b.W = res.get("dE_dstrain") if virial else None
-        if b.constraints is not None:
-            b.energy, b.forces = b.energy.clone(), b.forces.clone()
-            stepper.constrain_forces(b)
-        if not exact:
-            b.bad = None
-            return b.energy.sum() + b.forces.sum() if probe else None
-        b.bad = _bad_of(b)
-        return None
-
-    def bound_of(b):
-        """The skin rule's bound at the current positions (0-d tensor, no sync)."""
-        return skin_bound(b.pos, b.cell, b.nl["ref"], r_list, fixed_cell=not varies_cell)
-
-    def record(b):
-        """Queue a log row (and run the callback) for the current step."""
-        k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
-        temp = torch.where(b.dof > 0, 2 * k / (b.dof.clamp_min(1) * cfg["kB"]), torch.zeros_like(k))
-        if b.W is not None:
-            tr = b.W.diagonal(dim1=1, dim2=2).sum(1)
-            pressure = (2 * k - tr) / (3 * b.volume) / cfg["GPa"]
-        else:
-            pressure = torch.full_like(k, float("nan"))
-        ext = stepper.extended_energy(b)
-        row = torch.stack([b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext)], 1)
-        if cfg["callback"] is not None:
-            host = row.cpu().numpy()
-            stats.host_syncs += 1
-            b.logs.append((b.step, torch.from_numpy(host)))
-            cfg["callback"](MDFrame(b.step, [it.index for it in b.items], host[:, 0].copy(),
-                                    host[:, 1].copy(), host[:, 2].copy(), host[:, 3].copy(), host[:, 4].copy(),
-                                    host[:, 5].copy()))
-        else:
-            b.logs.append((b.step, row.to("cpu", non_blocking=True)))
-
-    def flush(b):
-        """Move the queued log rows and frames to the items (after a sync)."""
-        for step, row in b.logs:
-            row = row.numpy()
-            for j, it in enumerate(b.items):
-                it.log.append((step, *row[j]))
-        for step, pos in b.frames:
-            pos = pos.numpy()
-            for j, it in enumerate(b.items):
-                it.frames.append(pos[b.offsets[j]:b.offsets[j + 1]].copy())
-                it.frame_steps.append(step)
-        b.logs, b.frames = [], []
-
-    def to_items(b, pos, vel, cell=None, comp_state=None):
-        """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
-        flush(b)
-        pos, vel = pos.cpu().numpy(), vel.cpu().numpy()
-        cells = (b.cell if cell is None else cell).cpu().numpy()
-        if comp_state is not None:
-            b.comp_state = comp_state
-        out = []
-        for j, it in enumerate(b.items):
-            sl = slice(b.offsets[j], b.offsets[j + 1])
-            it.positions, it.velocities, it.steps_done = pos[sl].copy(), vel[sl].copy(), b.step
-            it.cell = cells[j].copy()
-            if stateful:
-                it.comp_state = b.save_comp_state(j)
-            out.append(it)
-        return out
-
-    def finish(it, failed, energy=None, forces=None, stress=None):
-        from ase.calculators.singlepoint import SinglePointCalculator
-
-        at = structures[it.index].copy()
-        if not failed:
-            at.set_cell(it.cell)  # NpT: the final cell (positions are set as they are, not scaled)
-            at.positions = it.positions
-            at.set_velocities(it.velocities)
-            props = {"energy": energy, "forces": forces}
-            if stress is not None:
-                props["stress"] = stress
-            at.calc = SinglePointCalculator(at, **props)
-        log = np.array([tuple(r) for r in it.log], dtype=LOG_DTYPE)
-        traj = np.stack(it.frames) if it.frames else None
-        results[it.index] = MDResult(at, float("nan") if failed else float(energy), bool(failed),
-                                     int(it.steps_done), log, traj,
-                                     np.asarray(it.frame_steps, dtype=np.int64) if it.frames else None)
-
-    def harvest(b):
-        if b.bad is None:
-            b.bad = _bad_of(b)
-        bad = b.bad.cpu().numpy()  # also completes the queued host copies
-        stats.host_syncs += 1
-        items_now = to_items(b, b.pos, b.vel)
-        e, f = b.energy.cpu().numpy(), b.forces.cpu().numpy()
-        W = b.W.cpu().numpy() if b.W is not None else None
-        vol = b.volume.cpu().numpy()
-        for j, it in enumerate(items_now):
-            stress = None
-            if W is not None and np.isfinite(vol[j]):
-                s = W[j] / vol[j]
-                stress = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
-            finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j]:b.offsets[j + 1]], stress)
-
-    def requeue(b, budget_now):
-        """Return the batch's structures to the front of the queue at their last completed step."""
-        nonlocal budget
-        for it in reversed(to_items(b, b.x0, b.v0, b.c0, b.cs0)):
-            queue.appendleft(it)
-        budget = budget_now
-
-    def finish_step(b, nxt, log_now):
-        """Second half kick and post-step components, counters, log row and trajectory frame of step ``nxt``."""
-        stepper.after_forces(b)
-        b.step = nxt
-        stats.steps += 1
-        stats.atom_steps += b.n_atoms
-        if log_now:
-            record(b)
-        if traj_every and nxt % traj_every == 0:
-            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True) if b.pos.is_cuda else b.pos.clone()))
-
-    def snap_of(b):
-        """What a step of a speculative chunk may change (device copies, no sync)."""
-        return (b.step, b.pos.clone(), b.vel.clone(), b.cell.clone(), _clone_state(b.comp_state) if stateful else None,
-                b.energy, b.forces.clone(), None if b.W is None else b.W.clone(), b.bad, b.volume.clone(),
-                b.gen.get_state() if b.gen is not None else None, len(b.logs), len(b.frames))
-
-    def undo(b, snap):
-        """Back to ``snap`` (:func:`snap_of`), with ``b.x0``... set to it, as at the start of a single step."""
-        step, pos, vel, cell, cs, energy, forces, W, bad, volume, gen_state, n_logs, n_frames = snap
-        stats.steps -= b.step - step
-        stats.atom_steps -= (b.step - step) * b.n_atoms
-        for dst, src in ((b.pos, pos), (b.vel, vel), (b.cell, cell), (b.x0, pos), (b.v0, vel), (b.c0, cell)):
-            dst.copy_(src)
-        b.volume = volume
-        if stateful:
-            b.comp_state, b.cs0 = cs, _clone_state(cs)
-        b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
-        if gen_state is not None:
-            b.gen.set_state(gen_state)
-        b.step = step
-        del b.logs[n_logs:]
-        del b.frames[n_frames:]
-
-    def run_batch(items):
+    def run_batch(self, items):
+        steps = self.cfg["steps"]
+        log_every = self.cfg["log_interval"]
+        f64 = torch.float64
+        sync_max = _sync_interval(self.kind)
+        needs_virial = self.stepper.needs_virial
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
-        b = _Batch(items, dev, tm.species_of, cfg)
-        stats.batches += 1
-        stats.batch_atoms.append(b.n_atoms)
-        gen = torch.Generator(device=dev)
-        gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
+        b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
+        self.stats.batches += 1
+        self.stats.batch_atoms.append(b.n_atoms)
+        gen = torch.Generator(device=self.dev)
+        gen.manual_seed(self.cfg["seed"] * 1_000_003 + self.stats.batches)
         if b.S == 1 and b.items[0].rng_state is not None:
             gen.set_state(b.items[0].rng_state)
             b.items[0].rng_state = None
         b.gen = gen
         rng_before_step, eval_before_step = gen.get_state(), None
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
-        cfg["plan_safety"] = _plan_safety(b.n_atoms)
+        self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
         b.v0.copy_(b.vel)
         b.c0 = b.cell.clone()
-        b.cs0 = _clone_state(b.comp_state) if stateful else None
+        b.cs0 = _clone_state(b.comp_state) if self.stateful else None
         try:
-            evaluate(b, True, b.any_periodic)
+            self.evaluate(b, True, b.any_periodic)
         except RuntimeError as exc:
-            if not _is_cuda_oom(kind, exc):
+            if not _is_cuda_oom(self.kind, exc):
                 raise
-            stats.oom_retries += 1
+            self.stats.oom_retries += 1
             if b.S == 1:
-                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
-                if not retry_alone(it0, rng_before_step):
-                    finish(it0, True)
+                it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not self.retry_alone(it0, rng_before_step):
+                    self.finish(it0, True)
                 return True
-            requeue(b, _halved_budget(b.n_atoms))
+            self.requeue(b, _halved_budget(b.n_atoms))
             return True
         if b.S == 1 and b.items[0].eval_state is not None:
             # Post-step barostats rescale the cell without recomputing forces. Rebuilding the graph must not replace
@@ -713,7 +735,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             b.bad = _bad_of(b)
             b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
-            record(b)
+            self.record(b)
         outcome = "done"
         # Host syncs (TM_MD_SYNC, _sync_interval): a step needs the host only for the skin rule's rebuild decision and
         # the non-finite check. A *speculative chunk* of k steps runs without a sync: it keeps each step's skin bound
@@ -722,22 +744,22 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and cfg["skin"] > 0 and b.constraints is None
+        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
-        kcap = _snapshot_cap(b, sync_max, res_steps if reserve.active(b.n_atoms) else 0) if speculate else 1
+        kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
-        sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
-                           and all(c.graph_safe for c in cfg["ensemble"].components))
+        sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
+                           and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
         while b.step < steps:
             k = 1
             if speculate and not single:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
-                if cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
+                if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
             single = False
             if k == 1 and sg_on and graph_single:
@@ -746,7 +768,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
                 try:
                     if sg is None:
-                        sg = StepGraph(b, stepper, kcap, r_list)
+                        sg = StepGraph(b, self.stepper, kcap, self.r_list)
                     sg.begin(b)
                 except Exception as exc:  # the capture failed: this run takes the eager steps
                     import warnings
@@ -762,14 +784,14 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 log_now = nxt % log_every == 0 or nxt == steps
                 vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
                 status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
-                stats.host_syncs += 1
+                self.stats.host_syncs += 1
                 if math.isfinite(status[1]):
-                    rebuild = not status[0] < cfg["skin"]
+                    rebuild = not status[0] < self.cfg["skin"]
                     try:
-                        evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
+                        self.evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
                                  out=sg.outputs)
                     except RuntimeError as exc:
-                        if not _is_cuda_oom(kind, exc):
+                        if not _is_cuda_oom(self.kind, exc):
                             raise
                         outcome = "oom"
                     if outcome == "oom":
@@ -783,14 +805,14 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                         break
                     sg.post()
                     b.step = nxt
-                    stats.steps += 1
-                    stats.atom_steps += b.n_atoms
+                    self.stats.steps += 1
+                    self.stats.atom_steps += b.n_atoms
                     if log_now:
-                        record(b)
-                    if traj_every and nxt % traj_every == 0:
+                        self.record(b)
+                    if self.traj_every and nxt % self.traj_every == 0:
                         b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
-                                                    float(status[2]), cfg)
+                                                    float(status[2]), self.cfg)
                     continue
                 # the evaluation before this step was not finite: back to before it, the eager step below drops
                 # the structures that went bad
@@ -800,48 +822,48 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 b.bad = None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
-                eval_before_step = (b.energy, b.forces, b.W, b.volume) if varies_cell else None
+                eval_before_step = (b.energy, b.forces, b.W, b.volume) if self.varies_cell else None
                 b.x0.copy_(b.pos)
                 b.v0.copy_(b.vel)
                 b.c0.copy_(b.cell)
-                if stateful:
+                if self.stateful:
                     b.cs0 = _clone_state(b.comp_state)
                 b.nstep = b.step + 1
-                stepper.before_forces(b)
-                if cfg["skin"] > 0:
-                    bound = bound_of(b)
-                    flag = ~(bound < cfg["skin"])
+                self.stepper.before_forces(b)
+                if self.cfg["skin"] > 0:
+                    bound = self.bound_of(b)
+                    flag = ~(bound < self.cfg["skin"])
                 else:
-                    flag = torch.ones((), dtype=torch.bool, device=dev)
+                    flag = torch.ones((), dtype=torch.bool, device=self.dev)
                 if b.bad is None:
                     b.bad = _bad_of(b)
                 parts = [flag.to(f64), b.bad.sum().to(f64)]
                 if speculate:
                     parts += [bound, torch.linalg.vector_norm(b.vel, dim=1).amax()]
                 status = torch.stack(parts).cpu()  # the one sync per step
-                stats.host_syncs += 1
+                self.stats.host_syncs += 1
                 if status[1] > 0:  # the last evaluation was not finite: drop those structures, go on
                     outcome = "bad"
                     break
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
                 try:
-                    evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
+                    self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
                 except RuntimeError as exc:
-                    if not _is_cuda_oom(kind, exc):
+                    if not _is_cuda_oom(self.kind, exc):
                         raise
                     outcome = "oom"
                     break
                 eval_before_step = None
-                finish_step(b, nxt, log_now)
+                self.finish_step(b, nxt, log_now)
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
-                                                    float(status[3]), cfg)
+                                                    float(status[3]), self.cfg)
                 continue
             if sg_on and k > 1:  # a speculative chunk on the captured step graphs (_stepgraph.StepGraph)
                 try:
                     if sg is None:
-                        sg = StepGraph(b, stepper, sync_max, r_list)
+                        sg = StepGraph(b, self.stepper, sync_max, self.r_list)
                     sg.begin(b)
                 except Exception as exc:  # the capture failed: this run takes the eager chunks
                     import warnings
@@ -851,7 +873,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     sg = None
                     continue
                 step0 = b.step
-                stats.graph_chunks += 1
+                self.stats.graph_chunks += 1
                 gst, n_logs, n_frames = [], [], []
                 fail = None
                 try:
@@ -865,30 +887,30 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                         if i == k - 1:
                             vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
                             status = torch.cat([sg.checks(k), vmax[None]]).cpu().numpy()  # the chunk's one sync
-                            stats.host_syncs += 1
-                            fail = next((j for j in range(k) if not (status[2 * j] < cfg["skin"]
+                            self.stats.host_syncs += 1
+                            fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                       and math.isfinite(status[2 * j + 1]))), None)
                             if fail is not None:
                                 break
-                        evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
+                        self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
                                  out=sg.outputs)
                         sg.post()
                         b.step = nxt
-                        stats.steps += 1
-                        stats.atom_steps += b.n_atoms
+                        self.stats.steps += 1
+                        self.stats.atom_steps += b.n_atoms
                         if log_now:
-                            record(b)
-                        if traj_every and nxt % traj_every == 0:
+                            self.record(b)
+                        if self.traj_every and nxt % self.traj_every == 0:
                             b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
                 except RuntimeError as exc:
-                    if not _is_cuda_oom(kind, exc):
+                    if not _is_cuda_oom(self.kind, exc):
                         raise
                     j = b.step - step0  # steps completed: back to the chunk's start
                     fail = 0
                     outcome = "oom"
                 if fail is not None:
-                    stats.steps -= b.step - (step0 + fail)
-                    stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
+                    self.stats.steps -= b.step - (step0 + fail)
+                    self.stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
                     sg.restore(b, fail)
                     b.x0.copy_(b.pos)
                     b.v0.copy_(b.vel)
@@ -902,10 +924,10 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     if outcome == "oom":
                         rng_before_step = b.gen.get_state()
                         break
-                    stats.replays += 1
+                    self.stats.replays += 1
                     single = True
                     continue
-                last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), cfg)
+                last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
                 continue
             # a speculative chunk of k steps
             snaps, checks = [], []
@@ -913,26 +935,26 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
             fail = None
             try:
                 for i in range(k):
-                    snaps.append(snap_of(b))
+                    snaps.append(self.snap_of(b))
                     b.nstep = b.step + 1
-                    stepper.before_forces(b)
-                    checks += [bound_of(b), probe]
+                    self.stepper.before_forces(b)
+                    checks += [self.bound_of(b), probe]
                     nxt = b.step + 1
                     log_now = nxt % log_every == 0 or nxt == steps
                     if i == k - 1:
                         checks.append(torch.linalg.vector_norm(b.vel, dim=1).amax())
                         status = torch.stack(checks).cpu().numpy()  # the chunk's one sync
-                        stats.host_syncs += 1
-                        fail = next((j for j in range(k) if not (status[2 * j] < cfg["skin"]
+                        self.stats.host_syncs += 1
+                        fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                   and math.isfinite(status[2 * j + 1]))), None)
                         if fail is not None:
                             break
-                    probe = evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
-                    finish_step(b, nxt, log_now)
+                    probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
+                    self.finish_step(b, nxt, log_now)
             except RuntimeError as exc:
-                if not _is_cuda_oom(kind, exc):
+                if not _is_cuda_oom(self.kind, exc):
                     raise
-                undo(b, snaps[0])  # requeue from the chunk's start
+                self.undo(b, snaps[0])  # requeue from the chunk's start
                 if len(snaps) > 1 or k > 1:  # the snapshots did not fit: shorter chunks from here, the same trajectory
                     kcap = max(1, len(snaps) // 2)
                     sg_on = sg_on and kcap > 1
@@ -942,56 +964,220 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 outcome = "oom"
                 break
             if fail is not None:  # step `fail` needs a rebuild or met a non-finite value: back to before it
-                undo(b, snaps[fail])
-                stats.replays += 1
+                self.undo(b, snaps[fail])
+                self.stats.replays += 1
                 single = True
                 continue
-            last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), cfg)
+            last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
         if outcome == "done":
-            harvest(b)
+            self.harvest(b)
         elif outcome == "bad":
             bad = b.bad.cpu().numpy()
-            stats.host_syncs += 1
-            items_now = to_items(b, b.x0, b.v0, b.c0, b.cs0)
+            self.stats.host_syncs += 1
+            items_now = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
             keep = []
             for j, it in enumerate(items_now):
                 if bad[j]:
-                    finish(it, True)
+                    self.finish(it, True)
                 else:
                     keep.append(it)
             for it in reversed(keep):
-                queue.appendleft(it)
+                self.queue.appendleft(it)
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
-            stats.oom_retries += 1
+            self.stats.oom_retries += 1
             if b.S == 1:
-                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
-                if not retry_alone(it0, rng_before_step, eval_before_step):
-                    finish(it0, True)
+                it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not self.retry_alone(it0, rng_before_step, eval_before_step):
+                    self.finish(it0, True)
             else:
-                requeue(b, _halved_budget(b.n_atoms))
+                self.requeue(b, _halved_budget(b.n_atoms))
         return outcome == "oom"
 
-    while queue:
-        if run_batch(_admit(queue, budget, max_systems)):
-            # The failed batch's live allocations are gone; return cached blocks before rebuilding.
-            torch.cuda.empty_cache()
+    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None):
+        """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
+        :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
+        or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
+        graphs' static output buffers (energy, forces, virial), which the engine then writes directly."""
+        virial = virial or (self.virial_always and b.any_periodic)
+        res = self.evaluator.evaluate(
+            b,
+            b.pos,
+            b.cell,
+            rebuild=rebuild,
+            virial=virial,
+            cache=b.rb_cache if self.rb_cache else None,
+            out=out,
+            reserve=self.reserve,
+            reserve_bytes=_SNAP_BYTES * b.n_atoms * self.res_steps,
+        )
+        b.energy, b.forces = res["energy"], res["forces"]
+        b.W = res.get("dE_dstrain") if virial else None
+        if b.constraints is not None:
+            b.energy, b.forces = b.energy.clone(), b.forces.clone()
+            self.stepper.constrain_forces(b)
+        if not exact:
+            b.bad = None
+            return b.energy.sum() + b.forces.sum() if probe else None
+        b.bad = _bad_of(b)
+        return None
 
+    def bound_of(self, b):
+        """The skin rule's bound at the current positions (0-d tensor, no sync)."""
+        return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
 
-def _has_constraints(constraints, structures):
-    """Whether ``constraints`` (``md``'s or ``relax``'s argument) gives any structure a constraint."""
-    from ase import Atoms
+    def record(self, b):
+        """Queue a log row (and run the callback) for the current step."""
+        k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
+        temp = torch.where(b.dof > 0, 2 * k / (b.dof.clamp_min(1) * self.cfg["kB"]), torch.zeros_like(k))
+        if b.W is not None:
+            tr = b.W.diagonal(dim1=1, dim2=2).sum(1)
+            pressure = (2 * k - tr) / (3 * b.volume) / self.cfg["GPa"]
+        else:
+            pressure = torch.full_like(k, float("nan"))
+        ext = self.stepper.extended_energy(b)
+        row = torch.stack(
+            [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext)], 1
+        )
+        if self.cfg["callback"] is not None:
+            host = row.cpu().numpy()
+            self.stats.host_syncs += 1
+            b.logs.append((b.step, torch.from_numpy(host)))
+            self.cfg["callback"](
+                MDFrame(
+                    b.step,
+                    [it.index for it in b.items],
+                    host[:, 0].copy(),
+                    host[:, 1].copy(),
+                    host[:, 2].copy(),
+                    host[:, 3].copy(),
+                    host[:, 4].copy(),
+                    host[:, 5].copy(),
+                )
+            )
+        else:
+            b.logs.append((b.step, row.to("cpu", non_blocking=True)))
 
-    if constraints is None:
-        return False
-    if isinstance(constraints, str):
-        items = [structures] if isinstance(structures, Atoms) else (
-            list(structures) if isinstance(structures, (list, tuple)) else [])
-        return any(len(getattr(at, "constraints", ()) or ()) for at in items)
-    try:
-        return any(x is not None and (not isinstance(x, (list, tuple)) or len(x)) for x in
-                   ([constraints] if not isinstance(constraints, (list, tuple)) else constraints))
-    except TypeError:
-        return True
+    def flush(self, b):
+        """Move the queued log rows and frames to the items (after a sync)."""
+        for step, row in b.logs:
+            row = row.numpy()
+            for j, it in enumerate(b.items):
+                it.log.append((step, *row[j]))
+        for step, pos in b.frames:
+            pos = pos.numpy()
+            for j, it in enumerate(b.items):
+                it.frames.append(pos[b.offsets[j] : b.offsets[j + 1]].copy())
+                it.frame_steps.append(step)
+        b.logs, b.frames = [], []
+
+    def to_items(self, b, pos, vel, cell=None, comp_state=None):
+        """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
+        self.flush(b)
+        pos, vel = pos.cpu().numpy(), vel.cpu().numpy()
+        cells = (b.cell if cell is None else cell).cpu().numpy()
+        if comp_state is not None:
+            b.comp_state = comp_state
+        out = []
+        for j, it in enumerate(b.items):
+            sl = slice(b.offsets[j], b.offsets[j + 1])
+            it.positions, it.velocities, it.steps_done = pos[sl].copy(), vel[sl].copy(), b.step
+            it.cell = cells[j].copy()
+            if self.stateful:
+                it.comp_state = b.save_comp_state(j)
+            out.append(it)
+        return out
+
+    def finish(self, it, failed, energy=None, forces=None, stress=None):
+        from ase.calculators.singlepoint import SinglePointCalculator
+
+        at = self.structures[it.index].copy()
+        if not failed:
+            at.set_cell(it.cell)  # NpT: the final cell (positions are set as they are, not scaled)
+            at.positions = it.positions
+            at.set_velocities(it.velocities)
+            props = {"energy": energy, "forces": forces}
+            if stress is not None:
+                props["stress"] = stress
+            at.calc = SinglePointCalculator(at, **props)
+        log = np.array([tuple(r) for r in it.log], dtype=LOG_DTYPE)
+        traj = np.stack(it.frames) if it.frames else None
+        self.results[it.index] = MDResult(
+            at,
+            float("nan") if failed else float(energy),
+            bool(failed),
+            int(it.steps_done),
+            log,
+            traj,
+            np.asarray(it.frame_steps, dtype=np.int64) if it.frames else None,
+        )
+
+    def harvest(self, b):
+        if b.bad is None:
+            b.bad = _bad_of(b)
+        bad = b.bad.cpu().numpy()  # also completes the queued host copies
+        self.stats.host_syncs += 1
+        items_now = self.to_items(b, b.pos, b.vel)
+        e, f = b.energy.cpu().numpy(), b.forces.cpu().numpy()
+        W = b.W.cpu().numpy() if b.W is not None else None
+        vol = b.volume.cpu().numpy()
+        for j, it in enumerate(items_now):
+            stress = None
+            if W is not None and np.isfinite(vol[j]):
+                s = W[j] / vol[j]
+                stress = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress)
+
+    def requeue(self, b, budget_now):
+        """Return the batch's structures to the front of the queue at their last completed step."""
+        for it in reversed(self.to_items(b, b.x0, b.v0, b.c0, b.cs0)):
+            self.queue.appendleft(it)
+        self.budget = budget_now
+
+    def finish_step(self, b, nxt, log_now):
+        """Second half kick and post-step components, counters, log row and trajectory frame of step ``nxt``."""
+        self.stepper.after_forces(b)
+        b.step = nxt
+        self.stats.steps += 1
+        self.stats.atom_steps += b.n_atoms
+        if log_now:
+            self.record(b)
+        if self.traj_every and nxt % self.traj_every == 0:
+            b.frames.append((nxt, b.pos.to("cpu", non_blocking=True) if b.pos.is_cuda else b.pos.clone()))
+
+    def snap_of(self, b):
+        """What a step of a speculative chunk may change (device copies, no sync)."""
+        return (
+            b.step,
+            b.pos.clone(),
+            b.vel.clone(),
+            b.cell.clone(),
+            _clone_state(b.comp_state) if self.stateful else None,
+            b.energy,
+            b.forces.clone(),
+            None if b.W is None else b.W.clone(),
+            b.bad,
+            b.volume.clone(),
+            b.gen.get_state() if b.gen is not None else None,
+            len(b.logs),
+            len(b.frames),
+        )
+
+    def undo(self, b, snap):
+        """Back to ``snap`` (:func:`snap_of`), with ``b.x0``... set to it, as at the start of a single step."""
+        step, pos, vel, cell, cs, energy, forces, W, bad, volume, gen_state, n_logs, n_frames = snap
+        self.stats.steps -= b.step - step
+        self.stats.atom_steps -= (b.step - step) * b.n_atoms
+        for dst, src in ((b.pos, pos), (b.vel, vel), (b.cell, cell), (b.x0, pos), (b.v0, vel), (b.c0, cell)):
+            dst.copy_(src)
+        b.volume = volume
+        if self.stateful:
+            b.comp_state, b.cs0 = cs, _clone_state(cs)
+        b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
+        if gen_state is not None:
+            b.gen.set_state(gen_state)
+        b.step = step
+        del b.logs[n_logs:]
+        del b.frames[n_frames:]
 
 
 def _clone_state(comp_state):

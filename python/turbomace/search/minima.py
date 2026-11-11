@@ -23,7 +23,7 @@ latter; since the flowchart requires ``alpha1 < 1 < alpha2``, the defaults are `
 
 ``E_kinetic`` is expressed as a temperature ``T``: the velocities are drawn from the Maxwell-Boltzmann distribution
 at ``T``, the centre-of-mass motion is removed and they are scaled so that the kinetic energy is exactly
-``(3n - 3) k_B T / 2``. The escape MD is NVE velocity Verlet (:func:`turbomace.md.md` with ``NVE()``) at the
+``(3n - 3) k_B T / 2``. The escape MD is NVE velocity Verlet (:class:`turbomace.md.MD` with ``NVE()``) at the
 current minimum's cell, run for all walkers in one batched call per ``md_chunk`` steps; a walker that has not
 reached its ``mdmin``-th minimum after ``md_max_steps`` steps is relaxed from its last MD frame.
 """
@@ -57,7 +57,7 @@ class MinimaHopping(GlobalSearch):
     timestep : float
         MD time step in fs (default 1).
     md_chunk : int
-        MD steps per batched :func:`turbomace.md.md` call (default 100); walkers that have not reached ``mdmin``
+        MD steps per batched :class:`turbomace.md.MD` call (default 100); walkers that have not reached ``mdmin``
         minima continue in the next call.
     md_max_steps : int
         Longest escape MD in steps (default 2000).

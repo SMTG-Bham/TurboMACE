@@ -84,6 +84,8 @@ class MultiGPU:
                 return fn(model, [items[i] for i in groups[d]], groups[d])
 
         busy = [d for d in range(len(self.models)) if groups[d]]
+        if not busy:
+            return groups, {}
         if len(busy) == 1:
             return groups, {busy[0]: task(busy[0])}
         with ThreadPoolExecutor(max_workers=len(busy)) as pool:
@@ -171,15 +173,15 @@ class MultiGPU:
         """:func:`turbomace.relax` with the structures split across the devices; results in input order.
 
         With ``return_stats=True`` the statistics come back per device (a dict keyed by device)."""
-        from .relax import relax
+        from .relax import Relaxation
 
-        return self._per_structure(relax, structures, (), kwargs)
+        return Relaxation._run_with_options(structures, self, **kwargs)
 
     def md(self, structures, **kwargs):
         """:func:`turbomace.md` with the structures split across the devices; results in input order.
 
         A per-structure ``temperature`` sequence is split with them. ``callback`` runs in the devices'
         threads. With ``return_stats=True`` the statistics come back per device."""
-        from .md import md
+        from .md import MD
 
-        return self._per_structure(md, structures, ("temperature",), kwargs, global_ids=True)
+        return MD._run_with_options(structures, self, **kwargs)

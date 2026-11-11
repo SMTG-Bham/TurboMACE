@@ -129,15 +129,15 @@ def _worker(rank, size, port, model_path, out_dir):
 
     from turbomace import load
     from turbomace.domain_decomposition import init_from_slurm
-    from turbomace.md import md
-    from turbomace.relax import relax
+    from turbomace.md import MD
+    from turbomace.relax import Relaxation
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
     save = {}
     for case in MD_CASES:
         at, kw = _md_args(case)
-        r = md(at, tm, domains="auto", **kw, **MD_KW)
+        r = MD._run_with_options(at, tm, domains="auto", **kw, **MD_KW)
         assert r.domain.grid.dims == (2, 2, 2) and not r.failed
         save[f"md_{case}_x"] = r.atoms.positions
         save[f"md_{case}_v"] = r.atoms.get_velocities()
@@ -151,9 +151,9 @@ def _worker(rank, size, port, model_path, out_dir):
     ck = os.path.join(out_dir, "ck")
     traj = os.path.join(out_dir, "traj")
     kw2 = dict(MD_KW, steps=15, checkpoint_dir=ck, checkpoint_interval=10, trajectory_dir=traj, gather=False)
-    md(at, tm, domains="auto", **kw, **kw2)
+    MD._run_with_options(at, tm, domains="auto", **kw, **kw2)
     kw2["steps"] = 30
-    r = md(at, tm, domains="auto", **kw, **dict(kw2, gather=True))
+    r = MD._run_with_options(at, tm, domains="auto", **kw, **dict(kw2, gather=True))
     from turbomace.md import checkpoint_ensemble
     save["resumed_ensemble_ok"] = checkpoint_ensemble(ck) == kw["ensemble"]
     save["resumed_x"] = r.atoms.positions
@@ -163,14 +163,14 @@ def _worker(rank, size, port, model_path, out_dir):
     at, kw = _md_args("nhc")
     ck = os.path.join(out_dir, "ck_nhc")
     kw3 = dict(MD_KW, steps=15, checkpoint_dir=ck, checkpoint_interval=10, trajectory_interval=0)
-    md(at, tm, domains="auto", **kw, **kw3)
-    r = md(at, tm, domains="auto", **kw, **dict(kw3, steps=30))
+    MD._run_with_options(at, tm, domains="auto", **kw, **kw3)
+    r = MD._run_with_options(at, tm, domains="auto", **kw, **dict(kw3, steps=30))
     save["resumed_nhc_x"] = r.atoms.positions
     save["resumed_nhc_conserved"] = r.log["conserved"]
     save["resumed_nhc_steps"] = r.log["step"]
     for case, n in RELAX_CASES.items():
         a, kw = _relax_args(case, n)
-        r = relax(a, tm, domains="auto", **kw)
+        r = Relaxation._run_with_options(a, tm, domains="auto", **kw)
         assert not r.failed, case
         save[f"relax_{case}_x"] = r.atoms.positions
         save[f"relax_{case}_cell"] = r.atoms.cell.array
@@ -190,8 +190,8 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
-    from turbomace.relax import relax
+    from turbomace.md import MD
+    from turbomace.relax import Relaxation
 
     path = str(tmp_path / "model.tmace")
     export_model(make_model()).save(path)
@@ -202,7 +202,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     for case in MD_CASES:
         at, kw = _md_args(case)
         kw.pop("balance", None)
-        ref = md(at, tm, noise="hash", **kw, **MD_KW)
+        ref = MD._run_with_options(at, tm, noise="hash", **kw, **MD_KW)
         assert not ref.failed
         log = np.stack([ref.log[k] for k in LOG_FIELDS])
         assert np.array_equal(got[f"md_{case}_log"][0], log[0]), case  # same log steps
@@ -216,13 +216,13 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     assert bool(got["balanced_cuts_moved"])
     # resumed from the final (step 15) checkpoint of a 15-step run: the 30-step bussi trajectory
     at, kw = _md_args("bussi")
-    ref = md(at, tm, noise="hash", **kw, **MD_KW)
+    ref = MD._run_with_options(at, tm, noise="hash", **kw, **MD_KW)
     assert int(got["resumed_first_log"]) == 20  # logs of the resumed part only
     assert bool(got["resumed_ensemble_ok"])  # the checkpoint holds ensemble.to_dict()
     assert np.abs(got["resumed_x"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["resumed_v"] - ref.atoms.get_velocities()).max() < 1e-8
     at, kw = _md_args("nhc")
-    ref_nhc = md(at, tm, noise="hash", **kw, **MD_KW)
+    ref_nhc = MD._run_with_options(at, tm, noise="hash", **kw, **MD_KW)
     assert np.abs(got["resumed_nhc_x"] - ref_nhc.atoms.positions).max() < 1e-8
     assert list(got["resumed_nhc_steps"]) == [20, 30]  # resumed from the step-15 checkpoint, logs every 10
     np.testing.assert_allclose(got["resumed_nhc_conserved"], ref_nhc.log["conserved"][ref_nhc.log["step"] >= 20],
@@ -234,7 +234,7 @@ def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     assert np.abs(frames[2][1] - ref.trajectory[1]).max() < 1e-4
     for case, n in RELAX_CASES.items():
         a, kw = _relax_args(case, n)
-        ref = relax(a, tm, **kw)
+        ref = Relaxation._run_with_options(a, tm, **kw)
         assert not ref.failed
         assert bool(got[f"relax_{case}_conv"]) == ref.converged, case
         assert int(got[f"relax_{case}_steps"]) == ref.steps, (case, int(got[f"relax_{case}_steps"]), ref.steps)
@@ -251,7 +251,7 @@ def test_hash_noise_is_independent_of_batching():
         pytest.skip("needs CUDA")
     from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
     from turbomace.model import TurboMACE
 
     tm = TurboMACE(export_model(make_model()), device="cuda", precision="fp64")
@@ -259,11 +259,11 @@ def test_hash_noise_is_independent_of_batching():
     from turbomace.md import NVT, Langevin
 
     kw = dict(ensemble=NVT(Langevin()), temperature=500.0, steps=20, timestep=1.0, seed=5, noise="hash")
-    alone = md([a], tm, **kw)[0]
-    both = md([a, b], tm, **kw)[0]
+    alone = MD._run_with_options([a], tm, **kw)[0]
+    both = MD._run_with_options([a, b], tm, **kw)[0]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10
     with pytest.raises(ValueError):
-        md(a, tm, noise="random")
+        MD(tm, noise="random").run(a)
 
 
 def test_domains_needs_a_distributed_job():
@@ -275,13 +275,13 @@ def test_domains_needs_a_distributed_job():
         pytest.skip("a process group exists")
     from support.helpers import make_model, sample_structures
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
     from turbomace.model import TurboMACE
-    from turbomace.relax import relax
+    from turbomace.relax import Relaxation
 
     tm = TurboMACE(export_model(make_model()), device="cuda", precision="fp64")
     at = sample_structures()[0] * (2, 2, 2)
     with pytest.raises(ValueError, match="torch.distributed"):
-        md(at, tm, domains="auto", steps=1)
+        MD(tm, domains="auto").run(at, steps=1)
     with pytest.raises(ValueError, match="domains="):
-        md(at, tm, checkpoint_dir="ck", steps=1)
+        MD(tm).run(at, checkpoint_dir="ck", steps=1)

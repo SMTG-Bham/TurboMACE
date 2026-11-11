@@ -17,7 +17,7 @@ from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import RC, LJCalculator, LJModel
 from turbomace.neighbors import batched_neighbor_list
-from turbomace.relax import BFGS, LBFGS, CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell, relax
+from turbomace.relax import BFGS, LBFGS, CellFilter, ExpCell, FrechetCell, NoCell, StrainCell, UnitCell, Relaxation
 from turbomace.relax.cell import det33
 
 torch.set_default_dtype(torch.float64)
@@ -145,7 +145,7 @@ def ase_minimum(atoms, ase_filter, fmax, **kw):
 def test_same_minimum_as_ase(cls, kw, ase_kw):
     a = strained()
     ref, n_ase = ase_minimum(a, ASE_FILTERS[cls], 1e-5, **ase_kw)
-    r = relax(a.copy(), LJModel(), optimizer=BFGS(), cell=cls(**kw), fmax=1e-5, steps=5000)
+    r = Relaxation(LJModel(), optimizer=BFGS(), cell=cls(**kw)).run(a.copy(), fmax=1e-5, steps=5000)
     print(f"\n{cls.__name__}({kw}): BFGS steps TurboMACE {r.steps}, ASE {n_ase}")
     assert r.converged and not r.failed
     assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-8
@@ -160,11 +160,11 @@ def test_same_minimum_as_ase(cls, kw, ase_kw):
 def test_frechet_cell_is_exp_cell():
     """FrechetCell() is ExpCell() bit for bit; another cell_factor changes the path, not the minimum."""
     a = strained()
-    e = relax(a.copy(), LJModel(), optimizer=LBFGS(), cell=ExpCell(pressure=0.001), fmax=1e-5)
-    f = relax(a.copy(), LJModel(), optimizer=LBFGS(), cell=FrechetCell(pressure=0.001), fmax=1e-5)
+    e = Relaxation(LJModel(), optimizer=LBFGS(), cell=ExpCell(pressure=0.001)).run(a.copy(), fmax=1e-5)
+    f = Relaxation(LJModel(), optimizer=LBFGS(), cell=FrechetCell(pressure=0.001)).run(a.copy(), fmax=1e-5)
     assert e.steps == f.steps and np.array_equal(e.atoms.cell.array, f.atoms.cell.array)
     assert np.array_equal(e.atoms.positions, f.atoms.positions)
-    g = relax(a.copy(), LJModel(), optimizer=LBFGS(), cell=FrechetCell(pressure=0.001, cell_factor=1.0), fmax=1e-5)
+    g = Relaxation(LJModel(), optimizer=LBFGS(), cell=FrechetCell(pressure=0.001, cell_factor=1.0)).run(a.copy(), fmax=1e-5)
     assert g.converged and g.steps != e.steps
     h = [r.energy + 0.001 * r.atoms.get_volume() for r in (e, g)]  # the minimised enthalpy
     assert abs(h[0] - h[1]) / len(a) < 1e-9
@@ -176,20 +176,20 @@ def test_frechet_cell_is_exp_cell():
 def test_constraints_hold(cls):
     a = strained()
     c0 = a.cell.array
-    free = relax(a.copy(), LJModel(), cell=cls(), fmax=1e-4, steps=3000)
-    r = relax(a.copy(), LJModel(), cell=cls(hydrostatic_strain=True), fmax=1e-4, steps=3000)
+    free = Relaxation(LJModel(), cell=cls()).run(a.copy(), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=cls(hydrostatic_strain=True)).run(a.copy(), fmax=1e-4, steps=3000)
     f = np.linalg.solve(c0, r.atoms.cell.array)  # F^T in row convention
     assert r.converged and abs(np.linalg.det(f) - 1) > 1e-3
     assert np.allclose(f, np.eye(3) * f[0, 0], atol=1e-12)
-    r = relax(a.copy(), LJModel(), cell=cls(constant_volume=True), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=cls(constant_volume=True)).run(a.copy(), fmax=1e-4, steps=3000)
     assert r.converged and abs(r.atoms.get_volume() / a.get_volume() - 1) < 1e-12
     assert np.abs(r.atoms.cell.array - c0).max() > 1e-3
-    r = relax(a.copy(), LJModel(), cell=cls(mask=[1, 1, 0, 0, 0, 0]), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=cls(mask=[1, 1, 0, 0, 0, 0])).run(a.copy(), fmax=1e-4, steps=3000)
     f = np.linalg.solve(c0, r.atoms.cell.array)
     assert r.converged and np.allclose(f[2], [0, 0, 1], atol=1e-12) and np.allclose(f[:, 2], [0, 0, 1], atol=1e-12)
     assert abs(f[0, 1]) < 1e-12 and abs(f[1, 0]) < 1e-12 and abs(f[0, 0] - 1) > 1e-4
     assert free.energy < r.energy - 1e-6
-    r = relax(a.copy(), LJModel(), cell=cls(mask=[1, 1, 1, 0, 0, 0], constant_volume=True), fmax=1e-4, steps=3000)
+    r = Relaxation(LJModel(), cell=cls(mask=[1, 1, 1, 0, 0, 0], constant_volume=True)).run(a.copy(), fmax=1e-4, steps=3000)
     f = np.linalg.solve(c0, r.atoms.cell.array)
     assert r.converged and abs(r.atoms.get_volume() / a.get_volume() - 1) < 1e-12
     assert np.allclose(f - np.diag(np.diag(f)), 0, atol=1e-12)
@@ -202,10 +202,9 @@ def test_constraints_hold(cls):
 @pytest.mark.parametrize("cls", [UnitCell, StrainCell, FrechetCell])
 def test_batched_equals_single(cls):
     structures = [strained(seed=s, reps=(1, 1, 1 + s % 2), a0=5.4 + 0.05 * s) for s in range(3)]
-    batch = relax([a.copy() for a in structures], LJModel(), optimizer=LBFGS(), cell=cls(pressure=0.001),
-                  fmax=1e-4)
+    batch = Relaxation(LJModel(), optimizer=LBFGS(), cell=cls(pressure=0.001)).run([a.copy() for a in structures], fmax=1e-4)
     for a, rb in zip(structures, batch):
-        r1 = relax(a.copy(), LJModel(), optimizer=LBFGS(), cell=cls(pressure=0.001), fmax=1e-4)
+        r1 = Relaxation(LJModel(), optimizer=LBFGS(), cell=cls(pressure=0.001)).run(a.copy(), fmax=1e-4)
         assert rb.converged and rb.steps == r1.steps
         assert np.allclose(rb.atoms.positions, r1.atoms.positions, atol=1e-10)
         assert np.allclose(rb.atoms.cell.array, r1.atoms.cell.array, atol=1e-10)
@@ -214,7 +213,7 @@ def test_batched_equals_single(cls):
 @pytest.mark.parametrize("cell", [UnitCell(), StrainCell()])
 def test_domains_not_implemented(cell):
     with pytest.raises(NotImplementedError, match="single-device"):
-        relax(strained(), LJModel(), cell=cell, domains="auto")
+        Relaxation(LJModel(), cell=cell, domains="auto").run(strained())
 
 
 @pytest.mark.parametrize("cell", [UnitCell(), StrainCell(), FrechetCell()])
@@ -222,7 +221,7 @@ def test_needs_full_periodicity(cell):
     a = strained()
     a.pbc = (True, True, False)
     with pytest.raises(ValueError, match="periodic"):
-        relax(a, LJModel(), cell=cell)
+        Relaxation(LJModel(), cell=cell).run(a)
 
 
 # ---------------------------------------------------------------- the objects

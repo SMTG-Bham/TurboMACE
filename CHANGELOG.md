@@ -4,6 +4,16 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Reusable MD and relaxation configurations
+
+`MD(model, ...).run(structures, ...)` and `Relaxation(model, ...).run(structures, ...)` replace the module-level
+`md()` and `relax()` functions (breaking alpha API change). Each call has independent dynamics/optimiser state;
+only explicit MD checkpoint paths resume saved state. Batched and distributed runs share evaluation and setup
+infrastructure while retaining their existing stepping, capture, refill and migration algorithms. MultiGPU
+convenience methods remain available. See the MD and relaxation guides for constructor versus run options.
+Packed CUDA uploads record their completion event on the model's device stream, so a single-structure
+`MultiGPU.compute` call can reuse staging after calls on another device without an event-device error.
+
 ### Engine memory reservation for the relax and MD drivers; MD retries a single structure that runs out of memory (`cuda-reserve-114`, #114)
 
 - `engine.reserve_external` (CUDA, bytes): what the caller will still allocate beside the engine. `room_held` subtracts

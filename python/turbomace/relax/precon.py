@@ -1,4 +1,4 @@
-"""Preconditioned optimisers for :func:`turbomace.relax.relax`: :class:`PreconLBFGS` and :class:`PreconFIRE` with
+"""Preconditioned optimisers for :class:`turbomace.relax.Relaxation`: :class:`PreconLBFGS` and :class:`PreconFIRE` with
 the :class:`Exp` preconditioner.
 
 Reference
