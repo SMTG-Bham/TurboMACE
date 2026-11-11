@@ -158,9 +158,14 @@ class TurboMACECalculator(Calculator):
         super().calculate(atoms, properties, system_changes)
         want_stress = bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties
-        g, cells, pbcs = self.neighbors(self.atoms)
-        res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
-                                        want_energies, True)
+        res = None
+        if self.model.is_cuda and self.neighbors.skin > 0:
+            ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
+            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies)
+        if res is None:
+            g, cells, pbcs = self.neighbors(self.atoms)
+            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
+                                            want_energies, True)
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
         if want_energies:

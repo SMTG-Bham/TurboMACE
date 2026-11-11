@@ -132,7 +132,7 @@ you. See {doc}`guide/export`.
 ### Why is the first call slow?
 
 The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model
-(a second up to a few seconds). Later calls are fast. Warm up before timing. On CUDA the compiled kernels
+(about a second and a half with an empty cache on CUDA, compiled in parallel). Later calls are fast. Warm up before timing. On CUDA the compiled kernels
 are kept on disk (`TM_KERNEL_CACHE`, default `~/.cache/turbomace/kernels`), so only the first process
 that runs a model on a GPU type pays for the compilation. The spline tables are built with OpenMP
 threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU allocation) gives the process more than

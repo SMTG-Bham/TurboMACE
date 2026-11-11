@@ -4,7 +4,9 @@ The forward pass writes disjoint output blocks per group and the sender pass (pa
 there are several) disjoint dE/dH blocks, so those keep their summation order; the receiver pass adds each
 group's dE/dY and dE/dr in turn, which changes the summation order. Results must agree with the one-kernel path
 to rounding, in both precisions, for spline and materialised weights (attention block, exact radial MLP), with
-CUDA-graph replay and with three groups. Each run is a fresh process (the switches are read once).
+CUDA-graph replay and with three groups. The automatic default (fp64: receiver with one channel per thread where
+C is a multiple of 64, sender split from TM_CONV_SPLIT_MIN rows) must agree with TM_CONV_SPLIT=0 (the previous
+kernels) to rounding too. Each run is a fresh process (the switches are read once).
 """
 
 import numpy as np
@@ -73,7 +75,13 @@ def test_conv_split_matches_one_kernel(tmp_path, precision):
     ref = _run(tmp_path, precision, {"TM_CONV_SPLIT": "0"})
     _close(_run(tmp_path, precision, {"TM_CONV_SPLIT": "1"}), ref, precision)
     _close(_run(tmp_path, precision, {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_K": "3", "TM_GRAPH": "1"}), ref, precision)
-    # auto (the default) with thresholds every kernel and size meets: the fp64 receiver and sender passes split
+    # auto (the default): fp64 receivers with one channel per thread; the test systems are under TM_CONV_SPLIT_MIN
+    auto = _run(tmp_path, precision, {})
+    _close(auto, ref, precision)
+    if precision == "fp32":  # fp32 keeps the previous kernels
+        for k in ref:
+            assert np.array_equal(auto[k], ref[k]), k
+    # auto with a row threshold every system meets: the fp64 sender pass split too
     _close(_run(tmp_path, precision, {"TM_CONV_SPLIT_REGS": "0", "TM_CONV_SPLIT_MIN": "0"}), ref, precision)
 
 

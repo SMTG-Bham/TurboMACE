@@ -22,6 +22,8 @@ notebook up to early November 2026.
 - [ ] Tag a first release (0.1.0) and turn the "Unreleased" section of `CHANGELOG.md` into its entry.
 
 ## Needed to back the accuracy and speed claims
+- [ ] **Competitor matrix follow-ups** (`bench/baselines/compete-2026-11`, 9 Nov): multi-GPU scaling (`domains=`, LAMMPS) and MP-0a on a polycrystal against
+      Symmetrix-XL; capacity sustained over 100 MD steps; ALCHEMI on the same GPU (needs an NGC NIM container); Symmetrix-XL tiled mode (aborts on our install: check flags with its authors' docs); ML-IAP + cuEquivariance row (1e3-3e3 atom-steps/s, probably misconfigured); (cold first call: done, `cold-start` round, 1.5 s at 40,000 atoms against Symmetrix 3.2 s); `compute()` floor at 135-1080 atoms (1.4-1.5x Symmetrix); 64-bit edge indices (water stops at 27.9M atoms).
 - [ ] Run real trained models, not only synthetic ones: MACE-MP-0 small, OFF23, a
       real multihead model, a real embedding-spec model (OMOL) or NonLinear block. Check accuracy against
       mace-torch and speed on CPU, CUDA and Metal. (MPA-0 medium: `tests/parity/test_mace_mpa.py` on CPU/CUDA
@@ -64,9 +66,24 @@ notebook up to early November 2026.
       mask on the last hidden layer; the exporter change already applies) (#23 att, Mac follow-up).
 
 ## Large systems on CUDA (#19, branch `cuda-tiling`)
-- [ ] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, NVRTC and `TM_JIT=0`,
-      determinism), the GPU graph build (`TM_DEVICE_GRAPH_EDGES=1` bit identity), `prepare_graph` / `None`
-      edges, int32 image shifts and auto tiling; today these checks are scripts outside the repository.
+- [x] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, determinism: `test_cuda_tiling.py`; NVRTC and
+      `TM_JIT=0`, the GPU graph build `TM_DEVICE_GRAPH_EDGES=1` bit identity, `prepare_graph` / `None` edges, int32 image
+      shifts and auto tiling: `test_cuda_owned_graph.py`, W1/W2 close-out; the >2^31-element indexing check is its slow test).
+- [ ] W1/W2 close-out follow-ups (`w1w2-close`, CHANGELOG): done there: fp64 capacity re-measured (13.0M atoms, 6.42 KB/atom peak: target
+      6.5 met), pinned buffers allocated at once (10M first call 32.9 -> 30.8 s, second 29.2 -> 27.9 s), host offload buffer by
+      register (24.1M first call 119 -> 89.9 s with the 1 GiB tile-growth reserve), counts-only MD graph (10M step 30.83 -> 28.99 s,
+      MD at 20.1M atoms), indexing audit above 2^31 elements, the tiled regression tests. Closed in `merged-verify` (CHANGELOG): (1) the 16M "third `md()` call" failure was the speculative chunk snapshots (72 B per atom per step beside 1 GiB free), now capped by the free memory; (2) relax and NpT at 2^21+ atoms tested against stored edges (relax needed the optimiser-step release; stored edges cannot relax 2.1M atoms). Open: (3) fp32 repeated-call capacity is 25.0M atoms, 25.74M runs one call
+      (the second is out of memory: only 0.5 GB free after the first, no regrow); (4) the first call at 24-25M atoms is still 17-20 s
+      above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) MD beyond about 22M atoms needs a smaller skin
+      (int32 edge count).
+- [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) a relaxation near the memory limit has no engine reserve for the
+      optimiser: the engine's choosers know nothing of the driver's working set (L-BFGS history x vectors, cell algebra), so `relax`
+      releases the workspace at the first step and again on an out-of-memory step; an engine-side reserve (`set_reserve(bytes)` in the
+      choosers' 0.85 x free) would avoid the re-plan; unmeasured above 2.1M atoms (fp64, FIRE/BFGS, larger systems); (b) the relax
+      optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
+      with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
+      regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.
+      Not done for measured reasons: exact-radial fusion (no per-edge weights in the default spline radial), bf16 at rest (see above).
 - [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
       neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
       tiles keeping the backward reads 1.08 s, replaying 1.38 s; the extra is the replay alone (conv 234 ms, linear
@@ -77,10 +94,37 @@ notebook up to early November 2026.
       workspace release 1.2 s, the kept tile lists' build 0.5 s). Done: the workspace is kept across neighbour-list
       rebuilds when the list fits beside it (`model._release_for_list`, TM_NL_RELEASE=1 for the old rule: 2.0M atoms
       6.88 -> 5.40 s, 4.0M with 8k-row tiles 13.39 -> 12.32 s), and tiles that the 15% margin held under 32k rows
-      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Still open (10.0M atoms
-      36.4 s, 2.75e5 atom-steps/s against the 3.5e5 target): the replayed conv forward (only W3's conv work or more
-      memory removes it); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
+      grow (`grow_tiles`, TM_TILE_GROW=0: 12.0M atoms 4k -> 32k rows, 45.5-48.3 -> 43.7 s). Round 5 (base 10.0M atoms
+      31.4 s, 3.18e5): host keep (`TM_TILE_HOST`, CHANGELOG): replaying layers keep the linear after the conv (8 KB
+      per atom and layer) in pinned host memory, copied per tile beside the computation, so copied tiles skip the conv
+      and the linear in their replay: 10.0M atoms 26.1 s (3.84e5, target met), 12.0M 41.6 -> 35.1 s, 4.0M (8k rows)
+      10.5 -> 9.8 s, bit-identical (job 61219498). Budgeted since (TM_TILE_HOST_MB, default a quarter of the
+      available host memory, off under a quarter of the tiles): 10.0M atoms with --mem=240G keeps 39% of the tiles,
+      29.2 s (every tile 25.9 s, none 31.3 s; job 61225881). Still open: the first
+      call at 10M+ (34.7 s: the 153 GiB of pinned memory are prepared in the background, the registration probably
+      holds the driver while the call runs); the remaining replay of node_div/elem_linear (2% at 400k atoms; keeping
+      the symcon input too would double the PCIe traffic); the arena's cudaMalloc after each release at 10-12M atoms (the idle arena could hold the
       neighbour search's output between calls); geometry recomputed per tile and layer in both passes.
+      Round 6 (10.0M atoms, host keep budget default): the MD step was 12.7% slower than compute() because the
+      rebuild kept torch's cached search blocks (fixed, CHANGELOG: 33.6 -> 30.9 s per step; the 27% more skin edges
+      cost little, the conv skips past-cutoff edges: skin 0.5/0.3/0.1 = 33.6/33.1/32.8 s before the fix). Host stages of
+      a compute() call (`compute stages`, job 61231428): setup 0.14 s, neighbour list 1.6 s (the search kernels alone
+      0.53 s, job 61235360; the rest is torch's cudaMalloc of the 15 GB list after the arena was freed), prepare_graph
+      0.17 s, arena cudaMalloc 1.1 s, engine 27.3 s. Tried and not kept: (a) keeping the arena beside the list
+      (TM_NL_BYTES_PER_EDGE 44/30): only 17.5 GiB are free beside the 47.9 GB arena and the list plus the graph build
+      need about 44 B/edge = 32 GiB, so the arena is still released (29.8-30.0 s, no change; job 61231379); (b) the
+      search reading bin-ordered positions instead of gathering xw[order[t]]: 10M atoms 529 -> 534 ms, 1M 57 -> 53 ms,
+      identical edges (job 61235360); (c) cell-list regeneration for MD graphs (+4%). Done (round 6, `counts-graph`, CHANGELOG): the counts-only graph for regen plans (the search's count pass gives each atom's
+      degree, its receiver degree for a symmetric list: row_ptr from `counts[node_perm]`, no pair arrays, no sort, the arena
+      stays beside the search, no fill pass or graph build; materialise-by-regen fallback for plans that are not fully
+      tiled): 10.0M atoms 29.36 -> 27.80 s (-5.3%), 4.0M 11.17 -> 9.58 s, 2.0M 4.72 -> 4.68 s (job 61240738). Still open
+      from it: the second call at 10M is 1.4 s slower in the engine than later ones (29.2 s against 27.8 s; not investigated: the baseline's second call is not slower); MD/relax rebuilds (`graph_inputs`) still build their list and graph; the counts-only graph was not tried there
+      (`TM_MD_REGEN` regenerated 4% slower than stored edges before it). The pinned-memory
+      registration of the first call (item 4) was not attempted: it moves 3 s once per process.
+      Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
+      read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
+      0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half
+      the tiles (TM_TILE_HOST_FRAC=0.5) 28.8 s at 10.0M atoms against 26.1 s for all (the copies keep up).
       Tried and not kept: partial keep (TM_TILE_PART): a replaying layer kept the end of its conv -> linear chain
       (16 KB per atom) for as many leading tiles as memory allowed, so those tiles skipped the conv and linear in
       their replay (bit-identical). Forced at 400k atoms with 32k-row tiles: 1.383 s replaying, 1.251 s with 6 of
@@ -110,18 +154,101 @@ notebook up to early November 2026.
       is the mantissa. Real tiled bf16 kernels matched the emulation to 4e-8 eV/A.
 - [ ] Conv backward is 61% of an untiled call (receiver pass 37%, sender pass 25%). A warp-per-edge receiver
       pass was tried and was slower (599 vs 472 ms at 400k atoms); see PERF_NOTES.
-      Split kernels per path group (W3, `TM_CONV_SPLIT`): kept for fp64 receiver/sender passes only (auto,
-      102k atoms OMAT-0 -3.3%, 1M -2.4 to -3.1%). Tried and not kept: the split in fp32 (102k atoms fp32,
-      per pass forward 58.0 -> 67.4 ms, receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms;
-      three groups 321.9 ms; 1M atoms 2636 -> 2943 ms) and the fp64 forward pass (114.4 -> 130.8 ms), although
-      registers fell (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work
-      (spline location, harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the
-      occupancy gains; the receiver does not get under ~120 registers by output-l groups (harmonics and the
-      gY accumulators stay).
-      Follow-up (measured, not adopted here): fp64 receiver with one channel per thread (`TM_RECV_CPT=1`) beats
-      the split receiver: 102k atoms fp64 receiver 180.1 -> 167.3 ms unsplit (split: 176.4); with the split
-      sender (`TM_CONV_SPLIT=1 TM_CONV_SPLIT_PASSES=s TM_RECV_CPT=1`) the call is 536.8 -> 510.8 ms (-4.8%),
-      1M atoms 5402 -> 5191 ms (-3.9%). Needs other models (MP-0, OFF23) before changing the fp64 default.
+      W3 (`TM_CONV_SPLIT`, auto in fp64): split sender pass from 4096 rows plus one receiver channel per thread
+      where the default was two; OMAT-0/MPA-0/OFF23 medium 4-7% faster from 10k atoms to 1M, OFF23 small 2-3%
+      (CHANGELOG). Tried and not kept: the split in fp32 (102k atoms fp32, per pass forward 58.0 -> 67.4 ms,
+      receiver 69.9 -> 90.0, sender 63.7 -> 66.1; call 265.6 -> 297.4 ms; three groups 321.9 ms; 1M atoms 2636
+      -> 2943 ms), the fp64 forward pass (114.4 -> 130.8 ms) and the fp64 receiver split (OMAT-0 102k layer 2
+      131.3 -> 125 ms against 118.5 with one channel per thread; OFF23 small +24%), although registers fell
+      (fp32 layer-2 receiver 168 -> 127/130, forward 106 -> 66/78): the repeated per-edge work (spline location,
+      harmonics, the receiver's 17-value reduction and gY/gr update) costs more than the occupancy gains; the
+      receiver does not get under ~120 registers by output-l groups. One receiver channel per thread on OFF23
+      small (C = 96, default three): +35%. Not measured: MP-0 medium/small, MP-0a small (not in the model
+      cache), real attention models; the fp32 receiver with one channel per thread.
+      Spline-coefficient loads (W3 round 3, OMAT-0 medium SrTiO3, A100-80, diagnostic builds): the NVRTC kernels
+      already locate the spline once per edge and load each weight column once (one float4 in fp32, two
+      double2 in fp64); no row is shared between paths (each path has its own columns). Replacing the
+      coefficient loads by constants cut the conv passes 191 -> 168 ms (fp32) and 416 -> 342 ms (fp64) at 102k
+      atoms; reading the same row for every edge (all cache hits, same instruction count) 155 / 338 ms. So the
+      remaining spline cost (12-19% of the conv) is the cache/memory side, not load issue. Kept: fp64 rows in
+      two planes (`TM_SPLINE_PLANES`, CHANGELOG; -2 to -3.5% per fp64 call, -2.1/-2.5% under PR #68's fp64
+      rule, so near the 3% gate). Tried and not kept (102k atoms, conv ms fp32 / fp64): `__ldg` (190.8 / 415.5,
+      noise); `ld.global.nc.L1::no_allocate` (212.7 / 620.3: fp64's second double2 hits the line the first
+      fetched); L2 `evict_last` policy (191.6 / 438.1), with no_allocate (192.9 / 609.8); computing the next
+      edge's spline location one iteration ahead (`TM_CONV_PIPE=1`: 193.0 / 473.2 vs 191.4 / 460.8 in that
+      job), with the index loads two ahead (`=2`: 213.0 / 468.5), and `prefetch.global.L2` of the next edge's
+      coefficient lines on top (232.2 / 505.9): the extra live registers (layer-2 fp32 forward 106, receiver
+      168, sender 138) cost more than the hidden latency. Done (round 4, `TM_CONV_LOC`, CHANGELOG): a per-edge
+      location buffer (row index, t, 1/h) written by a small kernel per pass group, 4-5% per call from 10k atoms.
+      A first version where the forward kernel wrote it (graph-sized per conv, untiled only, read by the backward
+      passes) gave 2.3-4% (102k fp32 272.4 -> 266.1 ms); reading it in the forward pass too doubled the gain.
+      Dropped (0.3% of the call, see below): one location pass per call instead of per pass group (needs a graph-sized buffer per conv layer
+      from its forward to its backward), and the `edge_sum`/`node_div` locates of density blocks (their own
+      radial). Not tried: species-pair grouping (rows are 20-40 KB, L1 holds a few, and sorting edges by row lost the gathers'
+      locality before).
+      Tried and not kept (round 6, `conv-knots`, A100-80, OMAT-0 medium SrTiO3 102k atoms, compute() with a new
+      neighbour list per call, error against fp64 `radial="exact"` on 1080 atoms rattled 0.15 A; scripts in
+      `scratch/2026-11/dev/conv-knots`, jobs 61231165/61231250/61231404/61231576). (1) Coarser tables: the
+      default `spline_tol=1e-7` builds 1413 intervals per pair table on average (6 pair tables x 1794 columns,
+      about 232 MB in fp32). fp32 ms per call / max force error eV/A /
+      max stress error eV/A^3 by `spline_tol`: 1e-7 226.1 / 8.7e-6 / 1.8e-8; 3e-7 223.1 / 8.1e-6 / 2.7e-8; 1e-6
+      221.7 / 1.0e-5 / 2.3e-8; 3e-6 218.7 / 2.2e-5 / 3.7e-8; 1e-5 217.7 / 8.3e-5 / 5.7e-8; 1e-4 216.8 / 7.7e-4 /
+      5.4e-7; 1e-3 222.8 / 9.2e-3. fp64 (ms / dF / dS): 1e-7 429.8 / 1.4e-6 /
+      1.7e-9; 1e-6 427.0 / 7.3e-6 / 4.6e-9; 1e-5 422.9 / 8.4e-5 / 3.7e-8; 1e-4 423.0 / 7.7e-4 / 5.6e-7. A table
+      1000x coarser (about Symmetrix-XL's knot count) buys 4.1% (fp32) / 1.5% (fp64) at 100x the accuracy target;
+      the in-target 1e-6 buys 1.9% (fp32; its force error already sits at the 1e-5 fp32 test limit)
+      and 0.6% (fp64, 7x over the fp64 force limit). `TM_PAIR_SEGS` 32/64/256 and `TM_PAIR_GRID=0`
+      move the call by under 0.3% (224.3 / 223.3 / 224.3 vs 223.7 at 128 segments; shared grid 224.9). So the
+      cost is the coefficient bytes read per edge (about 20 KB, independent of the interval count), not table
+      residency; the default tolerance stays. (2) E22: two channels per thread already is the default in the
+      receiver and sender passes (the fp64 receiver takes one, PR #68);
+      the forward with `TM_FWD_CPT=2`: fp32 224.2 -> 229.3 ms (+2.3%), fp64 429.4 -> 423.2 (-1.4%): below the 5%
+      bar. fp64 `TM_RECV_CPT=2` 477.2 (+11%), `TM_SEND_CPT=2` 430.0, `TM_CONV_SPLIT=0` 476.6, `=1` 527.9,
+      `TM_CONV_SPLIT_K=3` 430.7, `TM_CONV_SPLIT_PASSES=rs` 430.4. (3) Register caps (`__maxnreg__` injected in the
+      NVRTC source of one pass, layer-2 fp64 forward/receiver/sender 174/252/176 registers, fp32 108/168/139):
+      fp64 receiver 168 / 128 / 192: 438.4 / 493.8 / 444.7 ms vs 429.4; forward 128 / 96: 432.4 / 489.5; sender 96:
+      429.3. fp32 receiver 128 / 144: 248.1 / 248.5 vs 224.3; forward 80: 226.6; sender 96 / 112: 224.9 / 224.3.
+      Spilling costs more than the occupancy buys, so the register allocation stays at the compiler's choice
+      (code reverted). (4) One spline-location pass per call: `k_conv_loc` is 0.56 ms of 216.6 ms (0.3%) at
+      102k fp32 (profile-r5), so removing three of its four launches cannot reach 1%: dropped from the open list.
+      Tried and not kept (W3 round 5, factored radial, plan "Ideas taken from competitors" item 2): spline the
+      last hidden layer (64 wide) and form each edge's weights as h(r) W_last in the conv kernels. Eligible on
+      every real model checked (MACE-OMAT-0, MPA-0, OFF23 small/medium: e3nn FullyConnectedNet, last layer
+      linear, no bias), but it trades 4 coefficient loads + 3 FMAs per weight for 64 FMAs per weight, and
+      round 3 bounded the whole spline cost at 12-19% of the conv. Arithmetic: OMAT-0 102k-atom SrTiO3 has
+      7.55M edges (74/atom), layer 2 has 1280 weights per edge, so h W alone is 6.2e11 FMAs per pass: 63 ms fp32
+      / 127 ms fp64 at A100 peak, against 34.8 / 86.1 ms for today's whole layer-2 forward. Timing prototype
+      (forward NVRTC kernel only, `TM_FACT_PROTO`, lower bound: the h row from the existing table into shared
+      memory per warp, W in 64 registers shared by all paths, numbers wrong; job 61218012, A100-80) at 10k /
+      102k atoms, forward pass layer 1 + layer 2: fp32 1.32 + 3.44 -> 5.41 + 9.37 ms and 12.9 + 34.8 -> 54.2 +
+      93.8 ms (call 220.6 -> 319.5 ms); fp64 2.84 + 8.59 -> 12.97 + 22.18 ms and 28.2 + 86.1 -> 138.5 + 268.6 ms
+      (call 427.8 -> 720.7 ms); layer-1 forward registers 48 -> 168 fp32. The receiver and sender passes would
+      add the same per-edge h W work (the receiver also needs dE/dh = W gw for dE/dr). Even 3xTF32 or fp64 DMMA
+      tensor cores (floors ~24 ms fp32, ~64 ms fp64 for the layer-2 forward's h W) cannot recover more than the
+      12-19% the coefficient loads cost. Not worth pursuing on these models.
+      Tried and not kept (W3 round 7, `fp64-dmma`, fp64 DMMA `mma.sync.m8n8k4.f64` in the conv; analysis plus
+      upper-bound timing, no kernel written). Structure (OMAT-0 medium, A100-80, 102k atoms, 7.55M edges, call
+      430 ms, conv 78%): layer 2 has 10 paths, 86 CG entries, 76 (path, m1, M) pairs, 22 (path, m1) rows and 40
+      (path, M) outputs per edge and channel (layer 1: 4 paths, 16 entries); weights are channel-diagonal
+      (out[u,M] = sum w[p,u] A[M,(p,m1)] h[u,m1], A = CG.Y per edge), so a tensor-core tile needs K = (p, m1) <= 22
+      and M <= 16 with 76/352 = 22% of the dense A nonzero (block-dense per path, 8x4 tiles of path blocks 1x1..7x3),
+      i.e. 6 to 12 DMMAs per 8 channels per edge, 12-24 SMSP clocks per channel: no better than the 27-29 clocks
+      of the FMA code for the whole contraction (the 2x DMMA rate is lost to padding). The receiver's channel
+      reductions (gY, gr) as tensor products with K = channels need a second GEMM for dw and come to about the
+      time of the whole kernel with the contraction removed. Bound experiment (temporary `TM_DMMA_X` modes in the
+      NVRTC generators, wrong results, contraction taken as free but B-build w*h, spline evaluation, loads and
+      reductions kept; jobs 61258317 base, 61258666): 102k fp64 kernel ms base -> contraction free: forward (2 layers)
+      113.7 -> 86.7, receiver+gh (layer 2) 138.9 -> 90.4, receiver (layer 1) 56.3 -> 25.9, whole call 430.4 -> 324.6
+      (-24%, the ceiling for any tensor-core scheme); C=256 (synthetic, 20k atoms) 178.1 -> 134.5. But removing only
+      the per-thread c(m1,M) = sum cg*y multiplies (86 redundant FP64 multiplies per edge and channel, same for
+      all lanes; `TM_DMMA_X=1`) already gives the whole forward gain (113.7 -> 87.1; the z/acc FMAs cost nothing
+      visible, hidden under the loads), and in the receiver it gives 2 ms. So the forward's remaining cost is the
+      spline loads and evaluation, which DMMA cannot touch, and the DMMA-recoverable part is the c multiplies,
+      at most 26 ms = 6% of the call. Delivering c from shared memory or a per-edge buffer (38 LDS.128 per warp
+      and edge instead of 76 DMULs, 608 B/edge of buffer, 4.6 GB at 102k atoms) is expected to keep half of
+      that (about 2-3% of the call, under the gate), E22 (two channels per thread, which halves the c cost)
+      was measured no faster before. Nsight counters are not permitted on BlueBEAR (ERR_NVGPUCTRPERM, job
+      61258483), so pipe utilisation was not measured directly. No DMMA kernel built; code reverted.
 - [ ] Multi-system batches with tiling are covered by the variant checks only on small systems; check
       per-system virials of large tiled batches.
 
@@ -208,24 +335,155 @@ this section; the finished parts are in `CHANGELOG.md`.
 ## Performance ideas
 
 ### CUDA (each worth single-digit percent; see PERF_NOTES)
-- batch the roughly 70 small cuBLAS GEMM launches (about 0.9 ms at 1080 atoms); a grouped hand-written GEMM
-  kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080 atoms fp32
-  4.14 -> 4.38 ms), so batching needs cuBLAS grouped/batched calls or CUDA-graph-only gains;
-- a per-edge gH buffer so the conv sender pass becomes a plain sum (needs a size guard); the reverse-edge
-  fused
+- **Non-conv kernels at large N (`nonconv-large`, 9 Nov; done: sorted-key offsets, 3xTF32 linear, see CHANGELOG).**
+  Profile before (102k fp32, job 61258627, device busy 216 ms; conv 147 ms = 68%): cuBLAS sgemm 31.5 (14.5%), `k_count`
+  8.1, symcon 8.0 (bwd 5.0, fwd 3.0), `k_nl_pairs` 5.1, `k_node_div_bwd_v` 3.2 + `k_node_div_es_v` 2.3, `k_dvec` 2.6, `k_geom`
+  2.3, `k_zbl` 1.5, edge radix sorts 0.7, forces/virial 1.3, memsets/copies 0.5. 1M (job 61259317, after the changes, busy 2061 ms): conv 1499 ms
+  (73%), k_lin_tc 0.27 s total, symcon 0.08, `k_nl_pairs` 0.05, node_div 0.05, k_dvec 0.025, k_geom 0.021. Tables:
+  `scratch/2026-11/dev/nonconv-large/kernel-tables.md`. What is left outside the conv is ~56 ms at 102k, none above 12%: the
+  linears (25 ms; the tensor-core kernel runs at ~36% of the TF32 pipe, no gain from chaining, a 3-stage pipeline or a
+  128-row tile was not tried), symcon (8 ms; NVRTC kernels, one thread per (atom, channel), coefficient loads), the
+  neighbour search (5 ms), the double-precision edge geometry and harmonics (k_geom + k_dvec, 5 ms: fp64 spherical harmonics
+  and their gradient per edge, kept in double by design).
+  Tried and not kept: `TM_LIN_TC_CHAIN=2/4` (102k 213.8/212.9 vs 213.5 ms for 1, energy error 2.0e-6/4.2e-6 vs 0.9e-6 eV/atom).
+  Not tried: a fp32 harmonics path for the edge geometry (accuracy), fusing the elementwise kernels (together 2.6 ms at 102k).
+- **Non-conv kernels at large N, round 2 (`nonconv-2`, 9 Nov; done: 128 x 64 tensor-core linear, several nodes per thread in symcon, geometry kernels in registers; see CHANGELOG).**
+  Remaining profile (fp32 102k, busy 197.4 ms, conv 148.3 = 75%, call 206.8 ms = 4.9e5 atom-steps/s): linears 23.5, symcon 6.9, `k_nl_pairs`
+  5.0, `k_node_div_bwd_v` 3.2 + `k_node_div_es_v` 2.3, `k_zbl` 1.5, `k_dvec` 1.15, `k_geom` 0.87, edge sorts 0.7, forces/virial 1.2. Host: of the 207 ms call,
+  setup 1 + neighbour list 6 (5 on the GPU) + graph preparation 2 + engine 193 (`TM_PROFILE` stage line).
+  **fp64 at 102k (job 61290115): call 425.7 ms, busy 416.3, conv 331.7 (79.7%), non-conv 84.6**: GEMMs 38.8 (9.3%), symcon 15.5, node_div 10.3,
+  `k_geom` 4.5 + `k_dvec` 3.0, search 5.1. fp64 linears already run on the tensor cores (cutlass `d884gemm_128x64_16x3` and `xmma` f64 `tensor8x8x4`
+  64x64 kernels, 31 + 35 launches): the analogue of the fp32 scheme (a hand-written DMMA linear with the segments/terms of `k_lin_small`, one launch per
+  layer) can only save the launch/tail overhead and the gap to cuBLAS: the fp32 launches' FLOPs (~500 GFLOP, from the standalone 20.4 TFLOP/s at 2.63 ms for
+  53.5 GFLOP) over 38.8 ms is ~13 TFLOP/s = ~66% of the 19.5 TFLOP/s DMMA peak, so even 85% would save 8 ms = 1.9% of the fp64 call, under the 3% gate,
+  and a kernel would have to beat cutlass's own tile kernel: not built (analysis only, no measurement of a DMMA kernel for these shapes).
+  Tried and not kept (standalone harness `scratch/2026-11/dev/nonconv-2/mb/lt.cu`, 1.63M rows x 128 x 128, V0 = the `k_lin_tc` of main: 2.63 ms):
+  3-stage and 4-stage pipelines 0.97x/1.02x (4 stages: occupancy 1, 0.71x); 128 x 128 tiles 4x2 warps 1.14x but 2x2 0.97x; 64 x 128 0.69x; 256 x 64 1.05x;
+  pre-split hi/lo operands in global memory (no `cvt` of the weights; the fp32 kernel would need 4 extra weight arrays): 0.97-1.06x, no better than splitting
+  in the kernel (1.04-1.10x); `cvt.rna.tf32` vs integer rounding 1.08x for the integer one; minimum 2-4 CTAs per SM (`__launch_bounds__`) 0.86-0.98x;
+  breadth-first MMA issue on the 64 x 64 tile 0.95-1.06x (on 128 x 64 1.15x; the kept kernel). Ablations of the 128 x 64 kernel (2.27 ms): no global loads 1.88, no
+  A/B fragment loads and splits 2.14-2.26, nothing but MMAs + fragment adds + a skipped epilogue 1.53 (MMA-only floor 1.2: 9.1 clk per `m16n8k8` MMA, 137 TFLOP/s of 156).
+  So the old kernel ran at 39% of the TF32 pipe, the kept one at 52-55%, and the remaining gap is the latency between dependent MMA chains, the loads and the fragment
+  adds at two CTAs per SM, not an operand-supply limit. Next step for the linears would be a persistent kernel with the weights resident in shared memory
+  (B hi+lo for K = 128 x 64 columns = 64 KB) and the A fragments read straight from global memory with a permuted k order (a thread's float4 of A feeds four MMA
+  steps), which removes the A shared-memory traffic and the per-stage barrier; estimated floor 1.5-1.7 ms of the 2.3 (another ~6 ms at 102k, 3%). Not built.
+  `TM_SYMCON_ATOMS=8` (nodes per thread): the backward spills, 23.5 ms (227.7 ms per call); fp64 backward with 4 nodes 18.5 ms vs 8.1 (R = 2 equals the unchanged 8.1).
+  Not tried: a lane-count buffer so `k_nl_pairs<true>` skips its recount pass (~1 ms; the output order must stay: the owned-graph tests need the same
+  edges as the host build), `k_node_div_*` (5.5 ms: spline locate per edge in the edge-sum part), fp32 harmonics for the edge geometry (accuracy).
+- batch the roughly 70 small cuBLAS GEMM launches (0.9 ms of GPU time at 1080 atoms fp32, 0.8 ms fp64); a grouped
+  hand-written GEMM kernel (one launch per linear, all paths) was slower than cuBLAS (#23 residual: OMAT-0 1080
+  atoms fp32 4.14 -> 4.38 ms). **cuBLAS grouped GEMM tried and not kept (W3, November):**
+  `cublas{S,D}gemmGroupedBatched` (CUDA 12.5+, fp32 and fp64) with one call per linear and wave of paths (paths
+  writing the same block in later waves; element ranges of an elem_linear as groups; device pointer table written
+  by a kernel from a by-value parameter pack so graphs carry it), 75 -> 23 GEMM calls per step. GPU time barely
+  moves (1080 atoms fp32 0.90 -> 0.86 ms, fp64 0.81 -> 0.66 ms; 135 atoms fp32 0.56 -> 0.59 ms), and every grouped
+  call costs about 0.45 ms on the host and serialises host and GPU (it behaves like a synchronous call): `compute()`
+  1080 atoms fp32 6.9 -> 17.6 ms, 135 atoms 3.4 -> 14.6 ms, 11k atoms 32.2 -> 35.0 ms; under graph replay (fixed
+  graph version) 135 atoms fp32 1.52 -> 1.69 ms, fp64 1.80 -> 1.76 ms. The launches it removes are hidden by graph
+  replay (now automatic below 1280 atoms) and by GPU work above that; what is left is GPU efficiency of the small
+  GEMMs, which a fused JIT linear (inside its producer/consumer kernels) would have to win;
+  **(done for small graphs, W3 round 5: `TM_LIN_SMALL`, see CHANGELOG)** one kernel per linear and pass up to 1280
+  atoms (fp32) / 384 (fp64): GEMM time at 64 atoms fp32 358 -> ~150 us. Open: (i) the kernel is no faster than
+  cuBLAS from ~1000 atoms (fp32; a 64 x 64 tile, 4 x 4 per thread variant could move the threshold up), and in fp64
+  loses from ~500 atoms; (ii) the per-launch floor is now 3.5-5 us for the small layers and 10-20 us for the
+  4-block layers with several paths per block (stage latency: one global round trip per 128-wide k chunk); fusing
+  a linear into its producer or consumer (the linear after the conv, the skip `elem_linear`, the linear before
+  symcon) would remove those launches and the round trip of its input, not tried; (iii) cuBLASLt with tuned
+  algorithms was not tried, since the per-path launches it keeps are the latency floor. Tried and not kept inside
+  `k_lin_small`: a two-stage register prefetch (fp32 +1-2% at 64-135 atoms, +7-8% at 480-1080: more registers),
+  more k groups (`TM_LIN_SMALL_CTA=32`: +1-7%), fp64 with FMAs instead of DMMA (64 atoms 0.720 vs 0.590 ms);
+- (done, W3 round 4: `TM_CONV_GHBUF`, see CHANGELOG) a per-edge gH buffer so the conv sender pass becomes a plain
+  sum. Tiled calls whose tile rows do not fit run each tile in receiver blocks (done, `room-fp64`: per-block
+  sender lists inside a tile; 1M atoms fp64 5.25 -> 4.47 s); near the capacity limit (fallback or grown tiles) it
+  stays off by design. Open: the block lists are rebuilt for every layer and tile (a radix pass and one host sync, not
+  measured separately); keeping them for the second layer of a tile was not tried. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);
-- two channels per thread in the conv kernels (E22 above);
-- neighbour-list graph build on device with CUB, instead of the host sort on rebuild;
+- (done, `room-fp64`) the choosers' `held` sums are one helper, `CudaEngineImpl::room_held`; the choices of call 1 and 2
+  are identical on the 10M fp32 and 1M fp64 probes. Open: about 0.1 GiB (1M fp64) of what call 1 sees is still not
+  counted on call 2 (some buffer outside `room_held`); harmless at the margins in use. The graph arrays that exist on
+  every call (sender, receiver, edge permutation, image shifts) are counted only by the untiled gH chooser, as before:
+  counting them in the others changes no choice, and dropping them there lost the buffer at 1M fp32 (2.60 vs 2.27 s).
+- (measured, round 6: already the default in the receiver and sender passes; forward 2 channels is -1.4% fp64 / +2.3% fp32; see the conv-knots entry above) two channels per thread in the conv kernels (E22 above);
+- fusing the small elementwise kernels (add, act, bias, energy axpys) into their neighbours was not tried (W3): at
+  1080 atoms they are a few us each (fwd add 0.007, act 0.007 ms) and the 70 non-GEMM, non-conv kernels together
+  0.72 ms fp32 including geometry, symcon and the neighbour list; under graph replay (below 1280 atoms) their
+  launches cost nothing;
+- (done, W3: the device graph build with kept scratch is the default from 4096 edges; `compute()` 1080 atoms fp32
+  6.85 -> 5.74 ms) the remaining per-call host cost of `compute()` at small N: two host syncs per device build
+  (index check, element ranges and row_ptr), the Python neighbour-list path (~1 ms at 60-135 atoms);
 - a torch-allocator workspace callback;
 - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels;
 - the stored-monomial symcon kernels for L=0-only outputs (MACE-OFF23 small: walk symcon 0.17 vs 0.12 ms,
   +1.3% of the call; #23 corr follow-up);
 - CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
   materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
+- the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
+  with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
+  engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
 - `TurboMACE.compute` on many structures: the ~0.9 ms fixed cost per call of the GPU path, which sets the
   128-atom threshold (not addressed by W4, which worked on the md/relax drivers).
+
+### Small systems: kernel structure (W3 round 4, branch `small-n`)
+Profile at 64 / 135 atoms (A100-80, MACE-OMAT-0 medium, fp32, one graph-replayed call, job 61206699): 108 / 128
+kernels, 0.80 / 1.31 ms; GEMMs 355 / 526 us (51 sgemm launches at 6-9 us each, latency-bound; the gemm-group work),
+conv 277 / 546 us, symcon 52 / 70 us, everything else 127 / 193 us. Graph replay leaves almost no gaps (busy 811 of
+a 988 us span, the rest is the staging copies), so fusing small elementwise kernels saves only their own ~1.5-2.5 us
+each (as the fused readout found). Done: edge-split conv forward (`TM_FWD_J`), the small-row linear kernel
+(`TM_LIN_SMALL`, W3 round 5), forces/virial load batching (see
+CHANGELOG). Open:
+- The conv sender pass at small N: one warp per (sender, slab) over all its edges, 112 / 212 us at 64 / 135 atoms
+  (14-16% of the call) on 32 / 68 blocks. The edge split of the forward (J warps, partial sums in warp order) applies
+  as is; not done here because the per-edge gH buffer work (sender as a plain sum) replaces that kernel when the
+  buffer fits, which it always does at small N. If that does not land, split the sender like the forward.
+- symcon at small N (52-70 us, N blocks of 128 threads) and the one-block `k_sys_energy`/`k_sys_virial_fin` tails are
+  the next smallest-grid kernels; below 3% each.
+- Tried and not kept: op-level streams (`TM_STREAMS=k`, W3 round 4, code in
+  `scratch/2026-11/dev/small-n/cuda_engine.streams.cu`, test `test_cuda_streams.tried.py`): untiled calls under graph
+  replay issued each op's forward/backward on one of k streams, ordered by the device memory ranges the ops read and
+  write (last writer of each read range; last writer and readers of each written range; overlapping arena slots count
+  as one; hidden dE/dr writers listed; exact radial/edge_mlp/unknown ops as barriers), each side stream with its own
+  cuBLAS handle; captured as parallel graph branches. Bit-identical on every case checked, but MACE's op graph is
+  almost a chain: the only independent work is the second layer's skip `elem_linear`, the first readout, ZBL and
+  their backward passes (the arena's lifetime reuse adds further write-after-read edges; with `TM_PLAN=0` the
+  schedule is no wider and the call slower). Gain on top of the edge-split forward (job 61210288, ms per call,
+  1 -> 4 streams): Si 64 fp32 0.725 -> 0.715 (-1.4%), fp64 0.765 -> 0.760; SrTiO3 135 fp32 1.180 -> 1.157 (-1.9%),
+  fp64 1.497 -> 1.483 (-0.9%); 8 x 60 fp32 2.058 -> 2.048, fp64 3.433 -> 3.408. Under 3%, so reverted. Splitting the
+  conv backward into receiver and sender tasks (dE/dY, dE/dr beside the sender pass and the next layer's backward)
+  was the one larger branch (~30 us at 64 atoms), but the per-edge gH buffer makes the sender depend on the receiver.
+- Round 6 (`small-md`): forces and virial partials now share one launch below 1280 atoms (`TM_TAIL_SMALL`, -3.4% at
+  Si 64 fp32, -2.8% at 135). Not done, each below the 3% gate on its own at 64-135 atoms (fp32 Si 64 call, 442 us in 78
+  launches, job 61231446): the 8 `k_zero_multi` + 8 `k_axpy` gradient zeroing/accumulation launches (25 us, 5.6%, only
+  worth it as one fused plan step), `k_conv_loc` x4 (13 us), the five DtoD copies (10 us), k_sys_energy/k_energy_final
+  tails (4 us), `k_dvec` (6 us; mergeable with the forces launch). The 64x64-tile `k_lin_small` variant (item 3) was done in round 7 (below) as
+  a 4 x 4 register tile: `k_lin_small` was 136 us (31%) of the Si 64 call.
+- Round 7 (`lin-64`): the 64x64-tile idea of round 6 was done as a 4 x 4 register tile (`TM_LIN_SMALL_RM`) with the
+  k split re-aimed at one wave of CTAs (see CHANGELOG): `k_lin_small` is still ~100 of the ~400 us of the Si 64 fp32 call
+  because every launch has a floor of 4-6 us (4-16 CTAs: 5.4-6.6 us, one CTA's global round trip + multiply-adds +
+  reduction, plus the launch), so what is left is the number of launches (17 per call), not the tile: only fusing a
+  linear into its producer/consumer kernel removes it. Tried and not kept:
+  - fused elementwise launches (`TM_FUSE_SMALL`, patch in `scratch/2026-11/dev/lin-64/cuda_node_ops.with-fuse.cu`): the
+    energy op's memset + 3 `k_axpy` + `k_energy_final` as one kernel (sum in input order, bit-identical), its three
+    gradient axpys and the residual add's two as one multi-pointer axpy: 6 launches fewer, job 61240785 (RM 4 tile),
+    fp32 Si 64 0.4030 -> 0.3964 ms (-1.6%), SrTiO3 135 0.8155 -> 0.8082 (-0.9%), 8 x 60 -0.2%, 1080 +0.3%; fp64 Si 64
+    0.5469 -> 0.5386 (-1.5%), 135 1.1263 -> 1.1184 (-0.7%). Under the 3% gate, reverted. About 1.1 us per launch
+    removed in graph replay; reaching 3% needs ~11 launches. Not tried: the 8 `k_zero_multi` (zeroing before the
+    first writer's backward, bound to the arena's lifetime reuse, would have to move into the producing kernels),
+    `k_conv_loc` x4 (each layer has its own spline table and the buffer is shared, so one launch cannot serve both
+    layers), `k_dvec` (per-edge, the forces kernel sums per node over a different edge order).
+  - K chunk 64 alone (`KCD=2`, old 2 x 4 tile, 8 CTAs/SM): fp32 -1.4% Si 64, -1.8% SrTiO3 135, fp64 +2.8% / -0.7%;
+    only together with the CTA rule below it pays. CTA targets 1, 2, 3 (fp32 RM 4): within 1.5% of each other from 64
+    to 1080 atoms (2 best); fp64 1 and 2 equal, 3 loses 7% at 64 atoms (two waves again).
+  - Forcing the kernel above its size limits with the new tile: fp32 3840 atoms (64 x 60) 9.227 -> 9.256 ms (+0.3%),
+    fp64 1080 atoms +1.4%: the limits stay (fp64 480 -3%: moved to 512).
+  - Programmatic dependent launch (`griddepcontrol`, overlapping a kernel's launch with its predecessor's tail) would
+    hide part of the 1.1-1.5 us per launch but needs sm_90; the A100 does not have it. cp.async staging (no register
+    round trip, loads of all K chunks issued up front) was not tried: it cannot transpose the backward's W^T tile.
+- Not tried: a persistent per-layer kernel with grid-wide sync. After the edge split the conv kernels fill the GPU at
+  64-135 atoms, the GEMMs are cuBLAS calls (the gemm-group work) and the remaining small kernels are ~15% of the call,
+  so a cooperative layer kernel would mostly save the ~1.5 us per-kernel overhead of ~60 launches (~10%) at the cost
+  of reimplementing the GEMMs inside it.
 
 ### Small systems and batching (W4, branch `md-graph`)
 Profile before W4 (A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, log every 10; ms per MD step / engine
@@ -233,25 +491,173 @@ call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 /
 The rest was the per-step host sync serialising ~0.7 ms of Python host work (skin check 0.25 ms, integrator 0.2 ms,
 `compute_torch` 0.23 ms) with the GPU, the virial switched on at log steps re-capturing the engine graph (+0.09 ms
 per step), and rebuilds (every 18-50 steps, 3-5 ms each). Done: speculative chunks (`TM_MD_SYNC`), virial every step on
-CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph (see CHANGELOG). Open:
-- Relaxation is now sync-bound, not host-bound (FIRE + ExpCell at ~2150 atoms per batch: 8.9 ms per step, of which
-  2.8 ms the host waits at the status sync and ~2 ms the GPU waits for the host between that sync and the engine
-  launch). Pipeline it: launch the engine call before reading the status (rebuild flag, live count), redo it when a
-  skin rebuild was due (11% of steps there), and apply refill decisions one step later (per-structure results do not
-  depend on when a refill happens).
-- Relaxation rebuilds on every refill (148 rebuilds in 501 steps for 256 structures, ~3 ms each with the graph
-  preparation): splice the new structures' lists into the kept graph instead.
-- MD chunks still sync every 4-8 steps (0.12-0.30 syncs per step): the first sync after a rebuild and the planner's
-  caution; each sync costs ~0.5 ms of GPU idle at 64 atoms. The integrator (~40 tiny kernels per step) could be captured
-  together with the engine graph for single small systems (bounded by the engine's 0.79 ms at 64 atoms now).
-- Graph replay for batched MD above 256 atoms: `TM_GRAPH=1` gave 8x60 fp32 2.66 -> 2.52 ms per step (+5%), fp64 +0.5%,
-  64x60 +-1% (job 61198070); the engine's default (N < 256) is unchanged.
+CUDA, fixed-cell skin cache, L-BFGS step as a CUDA graph; round 3: ExpCell algebra as CUDA graphs and graphs padded
+to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
+- Relaxation rebuilds (W4 round 8, `w4-rebuild`, A100, MACE-OMAT-0 medium, 256 structures): a rebuild's host window was
+  4.7 ms at ~2000 atoms and 126 systems with the GPU idle (search 3.8, skin reference 0.6, `prepare_graph` 0.5), and
+  the search's 3.8 ms was mostly a Python loop of `np.linalg.det`/`inv` per system. Stacked LAPACK calls and one host
+  read in `skin_reference` (`TM_NL_PREP`, same edges bit for bit, same rebuild counts) bring the window to 1.9 ms and
+  the run up by 3.5-5.7% with a variable cell (see CHANGELOG). What is left of a rebuild: search 1.2 ms (numpy table
+  build, ~20 launches, one sync), skin reference 0.3, `prepare_graph` 0.5 (a sync for the shift width), the eager
+  first call of the new list; a refill step costs ~15 ms against 3.5 for a plain step (harvest, `_Batch`, `_merge`
+  1.6, rebuild, eager call), 85-95 refills per run: the next lever.
+- Tried and not kept (W4 round 8): per-system skin check with per-system rebuilds and list splicing. A shadow
+  simulation in the driver (trajectories unchanged; each system keeps its own reference and is rebuilt alone when
+  its own bound passes the skin; job 61258403) shows it would ask for rebuilds MORE often, not less: FIRE + ExpCell
+  270 of 501 steps against 146 for the batch-wide rule (a rebuild resets every system's reference, so the fastest
+  system sets the interval for all of them; per system each one runs out on its own), with 10 of 44 systems (13% of
+  the atoms) per event; L-BFGS 162 against 127, 17 of 19 systems (31% of the atoms) per event; total system
+  rebuilds fall to 42% (2693 against ~6400) in FIRE. The graph of the whole batch is still prepared at every event,
+  and an event's cost was mostly fixed (launches, syncs, `prepare_graph` 0.5 ms), so splicing could only pay if the
+  event cost scaled with the rebuilt atoms; it would need an engine-side graph splice and a device-side search
+  without host syncs. Not built. The cheap part (host preparation) was the real cost, see above.
+- Tried and not kept (W4 round 9, `skin-bound`, A100, MACE-OMAT-0 medium, 256 structures, ExpCell/NoCell, interleaved A/B in one process after a full
+  warm-up run, median of 3-4 runs; jobs 61314510, 61316597 on fast nodes): a tighter, rigorous skin bound. (a) Strain term `max(0, 1 - sigma_min(C0^-1 C))`
+  instead of the Frobenius `||C0^-1 C - I||_F` (proof: `|d| >= sigma_min |d0| - 2u` for a pair left out of the list; closed-form smallest eigenvalue of
+  `M M^T`, ~25 elementwise launches, run as a `_graphed` CUDA graph to cost +5 us per check, rounding margin 1e-7 on the eigenvalue; it also lets any
+  expansion pass without a rebuild). (b) `u1 + u2` (the two largest displacements) instead of `2 u1`. Randomised adversarial tests (strained cells, worst
+  pair pushed to the maximum, checked by brute force; strain term against LAPACK) passed; patch kept in
+  `scratch/2026-11/dev/skin-bound/skin-bound-rejected.patch`. Rebuilds per 500 steps with ExpCell: FIRE 149 -> 129 (a), 122 (a+b); L-BFGS fp32 168 -> 127 / 136, fp64
+  126 -> 120 / 113; NoCell unchanged by (a), 120 -> 112 and 145 -> 115 (fp32 L-BFGS) by (b). Throughput: (a) +1.2% FIRE fp32, +1.4% L-BFGS fp32 with ExpCell, 0
+  in fp64 and NoCell; (a+b) 0.6-0.8% with ExpCell, +0.8% and +2.8% NoCell FIRE/L-BFGS fp32, 0 in fp64; MD (SrTiO3 135/320/1080 atoms, 600 K, 2 fs, 1000 steps):
+  NVT unchanged (the fixed-cell path is untouched, ~135-156 rebuilds per 1000 steps, 150 -> 140 with (b)), NpT 1-4% SLOWER (the strain term per step) with the
+  same rebuild counts, because the displacement term, not the strain, sets the interval. Each rebuild costs ~7 ms in all (2.5 ms host with the GPU idle:
+  search 1.6, `prepare_graph` 0.4, eager first call 0.5; then ~5 ms more GPU/host overlap-less time on the next step, visible as `since1` steps of 5.5 ms against
+  3 ms), so 20-40 fewer rebuilds should give 5-10%, yet only ~1 ms per avoided rebuild showed (trajectories and refill decisions change with timing).
+  Not kept (<3%, and slower NpT). Other findings: (1) job node matters: `bear-pg0102u16a` ran this benchmark at 4000-4700 structure steps/s against 7900-8000 on
+  `u10a`/`u15a` (FIRE fp32 ExpCell), so A/B numbers from different nodes are not comparable (the sbatch template excludes it now, print `hostname`);
+  (2) Python's cyclic GC is not a cost here (disabled, frozen or high thresholds: same throughput, job 61313869), though a per-step `dict`-recording
+  profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
+  table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
+  (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
+- Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
+  (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
+  so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate
+  (2.5 ms from `dt_step - 2 (a + b n)`, with `a + b n` ~7 ms at the end of the run against a measured 3.5-4 ms plain
+  step) that is far too low. Not fixed: changing the estimate changes when `refill="auto"` refills (a deterministic rule
+  is open below), and no measurement showed which refill period pays.
+- (done, see CHANGELOG "Reproducible batched relaxation and MD on CUDA": fixed-order per-system sums,
+  `turbomace._segsum`.) Left: `refill="auto"` decides from wall-clock step times, so on CUDA (where alone and batched
+  agree only to rounding) its batches, and a never-converging structure's end point, can differ between runs. A
+  deterministic refill rule (step counts instead of times, or times quantised and fixed per run) would make the default
+  reproducible too. The engine and `ExpCell`'s padded 3x3 algebra are deterministic but batch-composition dependent at
+  rounding; `segment_reduce`'s 1-D path for groups of ~1M rows also depends on the group's alignment.
+- ``_BYTES_PER_ATOM`` (``_memory.py``) does not limit the relaxation benchmark: its budget is ~13.8k atoms on an
+  A100-80 (fp32) against ~2.1k atoms per batch from the queue; not recalibrated (round 3).
+- (round 7, `md-engine-graph`, see CHANGELOG "Small cells: single steps, rebuilds and static IO") what is left of the
+  MD-minus-engine gap, A100, fp32 (engine call -> MD step, ms, job 61248374): Si 64 0.421 -> 0.569 (+35%),
+  SrTiO3 135 0.802 -> 0.976 (+22%), 8 x 60 1.679 -> 1.879 (+12%), 1080 3.168 -> 3.466 (+9%); fp64 +25% / +17% / +11% / +8%.
+  Wall minus GPU-busy time is 0.06 / 0.05 / 0.04 / 0.02 ms per step (fp32), the rest of the gap is integrator kernels. The rest is ~49 tiny integrator/ring/skin kernels (~95 us of GPU time per step at 64 atoms,
+  ~290 us at 1080, of which `segment_reduce` of the centre-of-mass removal is 60 us: a parallel reduction would change
+  the summation order, so trajectories), and the rebuild window (1.75 ms of host time per rebuild at 135 atoms, GPU idle:
+  search 0.45, skin reference 0.13, `prepare_graph` 0.28, the eager first engine call of the new list 0.58, its graph
+  capture 0.32). A fused integrator kernel would have to reproduce `torch.randn`/`segment_reduce` bits, so only hash
+  noise is a candidate. Not graphed: stateful components (Nose-Hoover, barostats), constraints, variable cells.
+- Tried and not kept (round 7, `md-engine-graph`, A100, same-node interleaved runs):
+  the whole step in ONE graph, engine call included (`compute_torch` queued its pipeline inside the step graph's
+  capture, no staging, no engine graph; trajectories bit-identical, tests passed): GPU busy time per step -0.02 ms at
+  Si 64 and -0.04 at 135 (copies and graph gaps), but the engine's own graph is updated in place after a rebuild
+  (`cudaGraphExecUpdate`, ~0.3 ms) while the fused graph must be captured and instantiated again with the integrator
+  halves (4.2 ms at 135 atoms), so wall time per step went 1.08 -> 1.48 at 135 atoms and 0.66 -> 0.68 at Si 64 (job
+  61241088; rebuilds every 23-50 steps). It pays only for lists that live for hundreds of steps. The static IO that
+  gives the engine's own graph the caller's buffers (kept) takes the copies without the recapture.
+  `_plan_chunk` safety factor 1.5 -> 1.0 / 1.25 / 2.0 (`TM_MD_PLAN_MARGIN`, trajectories unchanged by construction): Si 64
+  0.583 -> 0.576 / 0.574 / 0.573, 135 0.998 -> 0.989 / 0.993 / 1.005, 8 x 60 1.896 -> 1.891 / 1.891 / 1.903 (job 61247656):
+  within 1.4%. Hiding the chunk-end sync (launching chunk k + 1 before reading chunk k, undoing both on a failure):
+  not built. Wall minus GPU-busy time per step is 0.04-0.06 ms at 64-135 atoms and the rebuild windows alone account
+  for it (0.02-0.043 rebuilds per step x 1.75-2 ms), so the ~6 chunk-end bubbles per rebuild interval are below 1%
+  of the step; a speculative second chunk would also need the next chunk's length from a predicted skin bound.
 - Tried and not kept (W4, job 61199857, 256 relaxations, before -> after): CUDA-graph replay of the relaxation cell
   filter's `expm` and `cell_gradient` and of the FIRE step (host time per step 3.2 -> 1.7 ms for the cell filter,
   0.76 -> 0.51 ms for FIRE, but steps/s FIRE + ExpCell fp32 110.9 -> 112.1, fp64 84.4 -> 86.2, NoCell 153.7 -> 153.2:
-  the steps are sync-bound; revisit after the pipelining above). Device graph build for relaxation-sized graphs
+  the steps are sync-bound; the cell filter's graphs were kept in round 3 together with padded batch shapes, which
+  cut the captures per run from ~115 to ~20, see CHANGELOG). Device graph build for relaxation-sized graphs
   (`TM_DEVICE_GRAPH_EDGES=16384`: preparation 1.47 -> 0.54 ms at 48k edges, relaxation steps/s +3% FIRE, +1.6%
   L-BFGS, job 61197714; within noise, default unchanged).
+- Tried and not kept (W4 round 3, job 61204013, padded graphs on, structure steps per second, two repeats each):
+  pipelined relaxation steps (``TM_RELAX_PIPE``): the step status (skin bound, live atoms) copied to pinned memory
+  behind the queued work, the engine call and optimiser step queued before it is read, undone from references to the
+  batch and optimiser state when it asks for a rebuild (optimisers whose ``step`` never writes into its state tensors),
+  refills deferred one step, and no speculation when the bound extrapolated from the last two statuses (x1.5) reaches
+  the skin. Results were identical (CPU LJ bit for bit in one batch, and to batch-invariance rounding across refills;
+  CUDA bit for bit under deterministic algorithms), but ExpCell FIRE fp32 4962/4907 -> 4479/4646, fp64 3077/3836 ->
+  3351/3357, L-BFGS fp32 1700/2414 -> 1914/2019, fp64 1931/1900 -> 1523/1522; NoCell +1-3% (FIRE fp32 6057/6161 ->
+  6172/6253, L-BFGS fp64 2562/2565 -> 2597/2613). With a variable cell 29% of the statuses ask for a rebuild; the
+  forecast catches ~70% (a factor 3 instead of 1.5 changed nothing, 0 doubles the undone steps) and the other 43
+  (FIRE) to 80 (L-BFGS) per run waste an engine step; between rebuilds the host already keeps up with the GPU
+  (status read waits ~1 ms per step at NoCell), so little was left to hide. The code and its tests are in
+  ``scratch/2026-11/dev/relax-pipe/driver.pipelined.py`` and ``test_relax_pipe.tried.py``; revisit after per-system
+  rebuilds.
+- Round 8 (`small-cells`, jobs 61310372, 61314731; A100, fp32 unless noted): the integrator halves of the step graphs are now two fused
+  kernels (`TM_MD_FUSED`, see CHANGELOG: Si 64 -7.1%, SrTiO3 135 -4.2%, 8 x 60 -31%, 1080 0%; fp64 -6.6% / -3.1%). What is left of the
+  MD-minus-engine gap (Si 64 0.118 ms, SrTiO3 135 0.145, 8 x 60 0.166, 1080 0.316): the rebuild windows are now the largest part at 64-135
+  atoms (0.02 / 0.043 rebuilds per step x 1.75-2 ms of host time with the GPU idle = 35 / 85 us, 7-9%), then chunk-end syncs (0.12-0.25 per
+  step; the host waits ~0.27 ms per step in them, so the loop is GPU-bound and host speed-ups do not show) and the three graph launches per
+  step (pre graph = `randn` + `k_md_pre`, engine graph, post graph; a few us of switch each; merging post with the next pre saves one, ~1%).
+  Next lever (not built): the host is idle during a chunk, so the search of the next list could be queued behind the chunk's last step before
+  the status is read (the positions at the chunk end are the ones the rebuild uses, so the list would be the same bits; discard it when the
+  chunk fails or no rebuild is due; the search needs one host read of the counts to size the edge arrays, which can wait inside the
+  chunk-end sync). The `randn` launch (3 us) could join `k_md_pre` only by reproducing torch's Philox/Box-Muller draw bit for bit.
+- Round 9 (`small-md-2`, jobs 61335277, 61336779, 61337753, 61337014, 61340670, 61350565; A100, fp32 unless noted): kept `TM_ZBL_BLOCK`,
+  `TM_ENERGY_FUSE` and the chunk safety factor 1.0 up to 256 atoms (`TM_MD_PLAN_SAFETY`; see CHANGELOG). Measurements that change the
+  picture of round 8's list:
+  - Where an MD step's idle GPU time goes (Si 64, CUPTI, 400 steps, 8 rebuilds, 49 syncs: wall 241 ms, kernels 186, gaps 51 = 0.127 ms per
+    step): `Memcpy DtoH -> first engine kernel` (the sync bubble: status read, host launch of the engine graph) 47 x 183 us = 8.6 ms (under the
+    profiler, ~100 us without), `k_md_pre -> engine` 3.4 ms, the rebuild windows (torch ops of the search, `prepare_graph`, the eager first call
+    and the capture of the second call of a new graph version) ~15 ms = 1.9 ms each. SrTiO3 135: 102 syncs, 11.9 ms of bubbles, 18 rebuilds.
+    The step structure itself is cheap: pre graph + engine + post graph is +7.6 us over the engine call alone at Si 64 (+9.8 us at 135), a
+    merged post/pre graph +6.1 / +7.4 us (`gaps.py`, event-timed, job 61336779), so merging post with the next pre is worth 1.5-2.4 us (0.3-0.5%): not
+    done; `randn` + `k_md_pre` + `k_md_post` are 4.5 + 10.4 + 3 us of kernels, the Philox port could save at most the 4.5 us launch (not built).
+  - The end game before a rebuild is a run of single steps (SrTiO3 135: 5.7 syncs per rebuild, 3-4 of them one-step chunks planned at bound
+    0.43-0.49 of the 0.5 skin: `seq.py`, job 61335277), each with a sync bubble. Planning with factor 1.0 instead of 1.5 removes some of them
+    (syncs per 400 steps 44 -> 33 at Si 64, 87 -> 61 at 135): Si 64 -2.7% / fp64 -2.1%, 135 -0.9% / -0.6%, 8 x 60 0 / -0.1% (job 61340670);
+    0.8 is worse (8 x 60 -1.4%, 135 -0.4%: undone steps cost more than the syncs they save). Speculating the last step's evaluation before the
+    status read (no bubble when the chunk passes) was costed, not built: a failing step then queues the garbage engine call (0.4-1.5 ms) in
+    front of the search, which costs as much as the bubbles save at 135 atoms (the steps that fail are the end-game singles, which cannot be
+    predicted); worth it only with a predictor or with the search on a second stream.
+  - Tried and not kept: (1) rebuilding directly from the pre half's positions when the failing step is the last of a chunk (no restore, no
+    second pre, no second sync; `TM_MD_DIRECT`): Si 64 fp32 +0.05%, fp64 +0.5%, 135 and 8 x 60 0 (job 61340670; the failing step is
+    almost always a single step, and the replays are 1-4 per run); (2) the count phase of the fixed-cell neighbour search replayed as a CUDA
+    graph from the third search on (`prep["graph"]`; assign, argsort, searchsorted, count, cumsum and the status stack as one graph: `batched_nl`
+    host time 0.445 -> 0.246 ms per rebuild, 1 sync as before): MD step Si 64 +0.04%, 135 +0.34%, 8 x 60 +0.28% (job 61337014) because a rebuild
+    window is 1.8-2.2 ms of which this is 0.2; (3) the engine's CAdd backward as one kernel (two `k_axpy` -> one): bit-identical, but the NVRTC
+    symcon kernels then ran 8-36% slower in the same graph at 1000 atoms fp32 (call 0.402 -> 0.425 ms; job 61350193: forward only 0.397, energy
+    backward only 0.402, add backward only 0.425), cause not found (not a rounding or aliasing difference: the bits are the same); reverted.
+  - Still open (each 1-2% of a small-cell step): the rest of the rebuild window (capturing a new graph version on its first call instead of
+    running it eagerly and capturing the second: ~0.4 ms of 1.8 per rebuild; `prepare_graph` 0.3 ms, `skin_reference` 0.13 ms, `set_ref` 0.15 ms of
+    host time on the critical path, all with the GPU idle); the width-1 readout linears going through cuBLAS (`dot_kernel` + `reduce_1Block`,
+    `gemv`, two `gemmk1`: ~12 us of 400 at 64 atoms; `k_lin_small` needs vector-width multiplicities); 8 `k_zero_multi` launches (13 us at 64
+    atoms: node gradients are zeroed just before their first writer because the arena is reused); `k_zbl_blk` still takes 7 us per call, of which
+    the two `pow` per active edge could come from a per-pair table (~1 us, needs the device `pow` bits for the table).
+- Tried and not kept (round 8): device copies of the topology arrays of a versioned graph kept across `compute_graph` calls (species, system,
+  sender, receiver: 4 of the 6 host-to-device copies per call, 404 instead of 1200 `as_tensor` calls per 200 ASE calls): ASE calculator Si 64 fp32
+  0.9363 -> 0.9327 ms per call (-0.4%), `compute_graph` 1.036 -> 1.014 (-2.1%), job 61314731. The call is GPU-bound once launched (the three
+  `.cpu()` of the outputs wait ~0.4 ms for the engine per call), so the ~55 us of host copies hides behind the host work that follows; the rest of
+  the ~0.45 ms around the engine is ASE/Python (atoms copy 0.1, skin builder 0.13, `_finish`, the `check_geometry` sync). Reverted.
+  `compute(atoms)` below 128 atoms (1.63 ms fp32, 1.73 fp64: host neighbour list 0.39, eager engine launch ~0.5 ms of host time for ~110
+  kernels, three output syncs, six pageable copies) never replays a graph because every call builds a new version; giving equal lists the same
+  version would replay (the engine's graph costs 0.4 ms against ~1.0), but a list that lives two calls would pay the capture and update
+  (~0.3 ms) for one replay: not done, no realistic loop calls `compute()` on unchanged lists.
+- Conv at 40-135 atoms (not changed, profile only; job 61310372 `raw-small-sto135-fp32.json`): SrTiO3 135 fp32 is 0.765 ms of kernels per call;
+  the conv kernels are 313 us (41%: `conv_recv_gh_jit` 117, `conv_fwd_jit` 2 x 51, `conv_recv_jit` 61, `k_conv_gh_sum` 34), `k_lin_small` 17
+  launches 165 us, symcon 96 us, ZBL 37 us (two launches of 18.6 us: `k_zbl` is one warp per node with ~100 edges per lane group, so at 135 atoms
+  it is 34 blocks of dependent loads (sender, sender species, radii) and double-precision math: 4.9% of the call, 1.7% at Si 64; an edge-parallel
+  backward and a forward that evaluates V per edge into a buffer and sums it in the same lane order, bit-identical, would give up to ~3.5% at 135
+  atoms: not built), the rest tiny kernels. The edge split, gH buffer and tile retunes of the earlier rounds leave the conv as one
+  wave over the SMs; a persistent fused conv could save at most the 4-6 us launch floor of its ~4 launches (< 3%). No variant that could clear the
+  3% gate was identified, so the conv is unchanged.
+
+- Round 9 (`e2e-small`, host-array `compute()` and the ASE path; see CHANGELOG): what is left of the gap to the engine call at fp32, OMAT-0 medium: `compute(atoms)` 3.1-3.5x
+  at 40-135 atoms (1.9x at 320, 1.4x at 1080), ASE 1.9x at 40-64 atoms (1.2x at 1080). Per call at 135 atoms (1.68 ms, engine 0.71): host setup 0.20 ms (atoms to arrays, `species_of`, the packed copy), search 0.21, `prepare_graph` 0.22 (its first
+  sync waits for the fill pass: `k_graph_check` validates species/system/edges on the device and the host reads the result before the build goes on, then a second read of the element and row pointers), eager launch of ~110 kernels 0.36 ms, the engine's GPU time 0.7 and the
+  result copy. Ideas not built: (1) skip or defer `k_graph_check` for graphs the search made itself (a trusted `prepare_graph` flag; ~0.05-0.1 ms of host stall behind the fill kernel), (2) a graph replay of the engine for `compute()` of a list the same
+  call has seen (the plain call has no state; the ASE calculator already replays), (3) the host neighbour list below 128 atoms is 0.29 ms at Si 64 and 0.8 ms at SrTiO3 135 (`_core.neighbor_list`, ~100 ns per edge) and a small
+  model's e2e call is host-bound there, so the GPU list cannot take over before ~56 atoms (OMAT-0 medium) and not at all for small models: a faster host list, or the one-block search with a CPU fallback decided from the engine's measured time, would move the
+  threshold; (4) the ASE path spends ~0.25 ms of host time before the launch (`Atoms.copy` 0.08, `reusable` 0.036, staging 0.05, views): a snapshot cheaper than `Atoms.copy` is possible only by replacing `Calculator.calculate`, which ASE's caching reads;
+  (5) non-periodic structures take the search's extra host read of the position extent and cannot reuse the host preparation, so molecules and clusters pay ~0.1 ms more than crystals.
+- Tried and not kept / not done (round 9): (a) device copies of the topology for the plain `compute_graph` path (new list every call: no reuse); (b) Verlet-skin list reuse inside `compute(atoms)` (a stateless API: the list would have to be built at r_max + skin, ~+27% edges
+  and engine time, and consecutive calls on unrelated structures never reuse it; the ASE calculator already reuses: an unchanged and a 1e-3 A rattled structure cost the same, 1.11 and 1.15 ms at 135 atoms fp32); (c) `_CUDA_NL_MIN_ATOMS` 56: at Si 64 OMAT-0 medium
+  fp32 1.33 ms against 1.39 (-4%), fp64 1.48 against 1.52, and the bench's `cuda-e2e-64` (synthetic model, 0.28 ms engine) is even, +0.5% (job 61341032): kept at 128 until non-periodic structures are measured on the GPU search; lowering it is a 3-4% gain at 64-127 atoms.
 
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of
@@ -262,8 +668,28 @@ coefficients per edge.
 - cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
 - software prefetch of the next edge's spline row and node rows in the conv loops was tried (#23 residual,
   `TM_CONV_PF`): 5-8% slower at 16 threads (spline-row-only not measured); the conv node-loop chunk is now
-  4 nodes (`TM_CONV_CHUNK`, was 16: 5-7% faster at 1080 atoms);
+  N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
+  threads; a fixed 1 was 1-3.5% slower on a 10k-atom water box, hence the clamp);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
+  CHANGELOG). ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
+- Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
+  fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
+  12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
+  ~6% less than the 1080-atom call, so the kernels are bound by instruction overhead of the short per-group
+  channel loops (C = 128: 8-16 iterations), not by memory. Kept: explicit-SIMD sender groups and one horizontal
+  sum per receiver pair (`TM_CONV_SIMD`; it clears 3% only in fp64, 3-4% per call at 320-1080 atoms; fp32 gains
+  1-2%; 8 threads fp64 -4 to -5% in the combined tree; 4 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
+  loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
+  `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
+  Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in
+  registers), skipping the dE/dweights zero fill when the instructions cover every column.
+- Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
+  Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
+  results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
+  thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
+  lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
+  After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
@@ -275,6 +701,16 @@ coefficients per edge.
   rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
   coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
   optimisation: radial").
+- Cold first call (`cold-start` round; CHANGELOG has the numbers: 12 -> 1.4 s at 40 atoms). Open: the cold call is now the longest single NVRTC
+  program (symcon backward of layer 1, 50 KB, or conv layer 2, 86 KB, 1.3-1.5 s with everything running) beside the 0.55 s table build, so
+  the next gains need smaller programs: splitting a part adds partial sums in another order (not bit-identical unless the parts are
+  independent), a cheaper NVRTC option set changes the code (needs its own accuracy and speed run). Not tried: shipping precompiled cubins for
+  the common model shapes (the cache key would have to stay exact, and a cubin is per architecture and CUDA version); the first-call graph
+  build is 0.02 s at 40,000 atoms and the neighbour list 0.13 s, so there is nothing to take there. A process that makes a second large
+  call waits at exit for the multi-node compile (9 s cold): a way to abandon an NVRTC compile safely (it cannot be cancelled; the
+  process-exit crash was the reason for the drain) would remove it. Warm first calls from 8192 nodes are about 0.02-0.03 s (3%) slower than
+  before (the multi-node sources are generated and hashed twice, once for the prefetch and once in `build_parts`): keep the sources from
+  `prefetch_jit`.
 - Neighbour list: the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list
   is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic
   order; torch-sim signature, ASE `neighbor_backend="cuda"`), the `TorchSimModel` default on CUDA models. Not
@@ -435,7 +871,7 @@ coefficients per edge.
   - AIRSS-set benchmark:
     `python -m bench.compare_relax --set airss --airss-dir <directory of AIRSS .cell starts>
     --device gpu --precision fp32` (then fp64, then `--tools turbomace --refill eager,auto,0.5`).
-  - Calibrate `_BYTES_PER_ATOM` (the CUDA per-atom memory estimate behind the automatic `max_atoms`).
+  - (done) `_BYTES_PER_ATOM` calibrated (`refill-auto`).
   - Known simplifications, to revisit if a benchmark points at them: neighbour lists are rebuilt for the whole
     batch
     on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.

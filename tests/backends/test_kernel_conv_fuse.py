@@ -67,6 +67,24 @@ def test_cpu_fused_sender_matches(tmp_path, precision):
     _close(_run(tmp_path, NAMES, "cpu", precision, {}), ref, precision)
 
 
+SIMD_NAMES = ["residual", "hidden_l2", "three_layers", "density"]
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_simd_matches_previous_kernels(tmp_path, precision, isa):
+    """TM_CONV_SIMD (default on): explicit-SIMD sender groups of 1-8 pairs and one horizontal sum per receiver
+    pair, against the previous kernels (TM_CONV_SIMD=0); the sum order differs, so results agree to rounding.
+    Each ISA module (an unsupported one falls back to base), one and four threads, the fused sender pass and an
+    asymmetric list (separate sender pass)."""
+    for threads in ("1", "4"):
+        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
+        ref = _run(tmp_path, SIMD_NAMES, "cpu", precision, dict(env, TM_CONV_SIMD="0"))
+        _close(_run(tmp_path, SIMD_NAMES, "cpu", precision, env), ref, precision)
+        ref = _run(tmp_path, ["residual"], "cpu", precision, dict(env, TM_CONV_SIMD="0"), drop=True)
+        _close(_run(tmp_path, ["residual"], "cpu", precision, env, drop=True), ref, precision)
+
+
 def test_cpu_asymmetric_graph_falls_back(tmp_path):
     ref = _run(tmp_path, ["residual"], "cpu", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
     got = _run(tmp_path, ["residual"], "cpu", "fp64", {}, drop=True)

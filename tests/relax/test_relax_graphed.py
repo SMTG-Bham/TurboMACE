@@ -1,0 +1,96 @@
+"""Padded CUDA-graph replay of the relaxation's per-step algebra (TM_PY_GRAPH_PAD, W4).
+
+The L-BFGS step and ExpCell's per-system cell algebra replay as CUDA graphs (``turbomace._graphed``) on batches padded
+to bucket sizes, so a refill that changes the batch's shape mostly reuses a captured graph. The L-BFGS step keeps its
+bits (the padding rows are one never-live system; ``test_relax.py::test_graphed_lbfgs_step_is_bit_identical`` runs shapes
+that share a bucket); the per-system cell algebra agrees to rounding, as for any other batch size.
+"""
+
+import pytest
+import torch
+
+from turbomace._graphed import bucket, pad0
+from turbomace.relax import ExpCell
+
+torch.set_default_dtype(torch.float64)
+needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+
+
+def close(a, b):
+    assert torch.allclose(a, b, rtol=1e-13, atol=1e-14), float((a - b).abs().max())
+
+
+def test_bucket_sizes():
+    assert [bucket(n) for n in (1, 16, 17, 31, 32, 33, 100, 1000, 2047, 2048)] == \
+        [16, 16, 18, 32, 32, 36, 104, 1024, 2048, 2048]
+    for n in range(1, 5000):
+        b = bucket(n)
+        assert n <= b <= max(16, 1.125 * n + 1)
+
+
+def test_pad0():
+    t = torch.arange(6.0).view(2, 3)
+    assert torch.equal(pad0(t, 2), t)
+    assert torch.equal(pad0(t, 4), torch.cat([t, torch.zeros(2, 3)]))
+    assert torch.equal(pad0(t, 3, torch.ones(())), torch.cat([t, torch.ones(1, 3)]))
+    assert torch.equal(pad0(t, 5, dim=1), torch.cat([t, torch.zeros(2, 2)], 1))
+    assert pad0(torch.ones(2, dtype=torch.bool), 4).tolist() == [True, True, False, False]
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_padded_graphed_cell_algebra():
+    """ExpCell's geometry and gradients on CUDA (padded graphs) agree with the eager operations on the unpadded batch to
+    rounding (the padded batch size can change the order of torch's per-system 3x3 reductions, as any other batch size
+    does), and bit for bit with the eager operations on the same padded batch; for batch sizes that share a bucket
+    (one graph replayed with stale padding) and with a pressure."""
+    from turbomace._graphed import SYS_STEPS
+    from turbomace.relax.cell import det33
+    from turbomace.relax.filters import _exp_forces, _exp_geometry, _VariableCell
+
+    dev = torch.device("cuda")
+    g = torch.Generator().manual_seed(5)
+    for pressure in (0.0, 0.01):
+        filt = ExpCell(pressure=pressure)
+        for S in (3, 5, 17, 3, 12):
+            counts = torch.randint(2, 9, (S,), generator=g)
+            system = torch.repeat_interleave(torch.arange(S), counts).to(dev)
+            cf = counts.to(torch.float64).to(dev)
+            x_cell = (0.05 * torch.randn((S, 3, 3), generator=g)).to(dev) * cf.view(-1, 1, 1)
+            ref = (torch.eye(3) * 5 + 0.3 * torch.randn((S, 3, 3), generator=g)).to(dev)
+            s = torch.randn((int(counts.sum()), 3), generator=g).to(dev)
+            for _ in range(2):  # the first call with a signature captures, the second replays
+                pos, cell = filt.geometry(s, x_cell, ref, cf, system)
+                pos0, cell0 = _VariableCell.geometry(filt, s, x_cell, ref, cf, system)
+                close(pos, pos0)
+                close(cell, cell0)
+                dE = torch.randn((S, 3, 3), generator=g).to(dev)
+                forces = torch.randn_like(s)
+                cf_, fa, vol = filt.gradients(x_cell, cf, cell, forces, dE, system)
+                vol0 = det33(cell).abs()
+                cf0, f_def0 = filt._cell_forces(x_cell, cf, dE, vol0)
+                close(vol, vol0)
+                close(cf_, cf0)
+                close(fa, torch.einsum("ni,nij->nj", forces, f_def0[system]))
+                # graph replay against the same function run op by op on the same padded inputs: same bits
+                Sb = bucket(S, SYS_STEPS)
+                eye = torch.eye(3, dtype=x_cell.dtype, device=dev)
+                args = (pad0(x_cell, Sb), pad0(cf, Sb, cf.new_ones(())), pad0(ref, Sb, eye))
+                for a, b in zip(_exp_geometry(*args), _exp_geometry.fn(*args)):
+                    assert torch.equal(a, b)
+                args = (float(pressure), pad0(x_cell, Sb), pad0(cf, Sb, cf.new_ones(())), pad0(dE, Sb),
+                        pad0(cell, Sb, eye))
+                for a, b in zip(_exp_forces(*args), _exp_forces.fn(*args)):
+                    assert torch.equal(a, b)
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_constrained_cell_runs_eagerly():
+    """A masked ExpCell builds its projection from host data, which a capture cannot: it runs op by op (and agrees
+    with the eager path trivially)."""
+    from turbomace._graphed import padding_on
+
+    filt = ExpCell(mask=[1, 1, 1, 0, 0, 0])
+    x = torch.zeros((2, 3, 3), device="cuda")
+    assert not filt._graph_systems(x) and ExpCell()._graph_systems(x) == padding_on(x)

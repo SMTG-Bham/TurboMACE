@@ -159,6 +159,11 @@ trajectory depends on which structures shared the batch (its statistics do not).
 `noise="hash"` the noise comes from the seed, the atom and the step, so each structure's trajectory
 is the same in any batch, on any GPU, and over any number of GPUs.
 
+The same run repeated on the same device gives the same trajectory bit for bit, on CUDA too: the
+per-structure sums (kinetic energy, centre-of-mass momentum, thermostat and barostat terms) are
+taken in a fixed order rather than with atomic additions (`TM_DET_SUM=0` restores those for
+comparisons).
+
 Structures are packed into batches under an atom budget (`max_atoms`; by default from free GPU
 memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True` also returns an
 `MDStats` with step counts, neighbour-list rebuilds, host syncs and wall time.
@@ -167,7 +172,11 @@ On CUDA the steps run ahead of the host: the neighbour-list skin and non-finite 
 the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16). When a check fails
 inside such a run of steps, the steps from the failing one on are taken again one at a time
 (`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
-(`TM_MD_SYNC=1`). A `callback` still sees every log step.
+(`TM_MD_SYNC=1`). A chunk is also kept short when its per-step state copies (72 bytes per atom) would not fit in a quarter of the free device memory (16M atoms: no chunks). A `callback` still sees every log step.
+For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator half of those steps is replayed as CUDA
+graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit, 30% shorter steps for 64 atoms in fp32. The single steps
+between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
+searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories): 4-7% shorter steps at 64-135 atoms. Chunks of batches up to 256 atoms are planned with a smaller safety factor (`TM_MD_PLAN_SAFETY`; fewer host synchronisations, same trajectories bit for bit).
 
 ## Constraints
 

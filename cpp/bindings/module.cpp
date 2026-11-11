@@ -4,6 +4,7 @@
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
@@ -114,7 +115,9 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def("system_sums_ptr", &Engine::system_sums, nb::arg("x"), nb::arg("w"), nb::arg("out"), nb::arg("stream"),
            nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
+      .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
+      .def("set_static_io", &Engine::set_static_io)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
            nb::arg("per_system") = false)
@@ -317,6 +320,51 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         nb::arg("self_interaction"), nb::arg("counts_or_offsets"), nb::arg("snd"), nb::arg("rcv"), nb::arg("shift"),
         nb::arg("err"), nb::arg("bad_pair"), nb::arg("stream"), nb::arg("receiver_limit") = -1);
 
+  m.def("nl_prep_small",
+        [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins, uintptr_t bin_id,
+           uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, uintptr_t status, uintptr_t stream) {
+          nb::gil_scoped_release release;
+          cuda_nl_prep_small(n, pos, system, tab, total_bins, bin_id, wrap, xw, order, bin_start, status, stream);
+        });
+  m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
+    nb::gil_scoped_release release;
+    cuda_nl_scan(n, counts, starts, status, stream);
+  });
+
+  // fused integrator halves of the MD step graphs (turbomace.md._stepgraph, TM_MD_FUSED)
+  nb::class_<MdPreArgs>(m, "MdPreArgs")
+      .def("__init__", [](MdPreArgs* p) { new (p) MdPreArgs{}; })
+      .def_rw("n_atoms", &MdPreArgs::n_atoms)
+      .def_rw("n_systems", &MdPreArgs::n_systems)
+      .def_rw("blob_numel", &MdPreArgs::blob_numel)
+      .def_rw("has_w", &MdPreArgs::has_w)
+      .def_rw("langevin", &MdPreArgs::langevin)
+      .def_rw("fix_com", &MdPreArgs::fix_com)
+      .def_rw("half", &MdPreArgs::half)
+      .def_rw("dt", &MdPreArgs::dt)
+      .def_rw("c1", &MdPreArgs::c1)
+      .def_rw("offsets", &MdPreArgs::offsets)
+      .def_rw("pos", &MdPreArgs::pos)
+      .def_rw("vel", &MdPreArgs::vel)
+      .def_rw("forces", &MdPreArgs::forces)
+      .def_rw("energy", &MdPreArgs::energy)
+      .def_rw("virial", &MdPreArgs::virial)
+      .def_rw("ring", &MdPreArgs::ring)
+      .def_rw("slot", &MdPreArgs::slot)
+      .def_rw("inv_mass", &MdPreArgs::inv_mass)
+      .def_rw("mass", &MdPreArgs::mass)
+      .def_rw("total_mass", &MdPreArgs::total_mass)
+      .def_rw("sigma", &MdPreArgs::sigma)
+      .def_rw("noise", &MdPreArgs::noise)
+      .def_rw("anchor", &MdPreArgs::anchor)
+      .def_rw("extra", &MdPreArgs::extra)
+      .def_rw("chk", &MdPreArgs::chk)
+      .def_rw("scratch", &MdPreArgs::scratch)
+      .def_rw("ticket", &MdPreArgs::ticket);
+  m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
+  m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
+                      uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
+
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
   // NVRTC cubin cache (TM_KERNEL_CACHE), for tests
@@ -324,5 +372,6 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_key", &cuda_kernel_cache_key, nb::arg("source"), nb::arg("name"), nb::arg("architecture"),
         nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
+  m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
 #endif
 }

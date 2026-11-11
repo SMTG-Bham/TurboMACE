@@ -1,0 +1,124 @@
+"""Packed host <-> device transfers of the host-array CUDA calls (``TurboMACE.compute``, ``compute_graph`` and the
+ASE calculator).
+
+A call used to copy every input array (positions, cell, species, system, edge arrays) with its own pageable
+``torch.as_tensor`` and read every output with its own synchronising ``.cpu()``: 6-8 transfers in and 3-4 out per call,
+each 10-40 us of host time at small N. :class:`CudaIO` packs all inputs into one page-locked staging buffer (one
+host-to-device copy), keeps the outputs in one device buffer that is read back with one copy, and holds both buffers
+between calls so their addresses are stable (the engine's static-IO graph replay needs that).
+
+The buffers belong to one model and are reused by every call, so a model is not safe to call from several threads at
+once (it never was: the engine owns one workspace). ``TM_PACKED_IO=0`` restores the per-array transfers (A/B).
+"""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+_ALIGN = 16
+
+
+def enabled() -> bool:
+    return os.environ.get("TM_PACKED_IO", "1").strip() not in ("0",)
+
+
+def _round(n: int) -> int:
+    return (n + _ALIGN - 1) // _ALIGN * _ALIGN
+
+
+class CudaIO:
+    """Page-locked staging, persistent device buffers and the packed copies for one CUDA model."""
+
+    def __init__(self, device):
+        import torch
+
+        self.torch = torch
+        self.device = torch.device(device)
+        self._in_host = self._in_dev = self._out_host = self._out_dev = None
+        self._in_np = self._out_np = None
+        self._ev = None  # recorded after each host-to-device copy: the staging buffer is rewritten only after it
+
+    # ---- inputs ----------------------------------------------------------------------------------------------------
+
+    def _grow_in(self, nbytes: int) -> None:
+        torch = self.torch
+        if self._in_dev is None or self._in_dev.numel() < nbytes:
+            cap = _round(max(nbytes + nbytes // 4, 4096))
+            self._in_host = torch.empty(cap, dtype=torch.uint8, pin_memory=True)
+            self._in_np = self._in_host.numpy()
+            self._in_dev = torch.empty(cap, dtype=torch.uint8, device=self.device)
+
+    def stage(self, arrays):
+        """Copy host arrays to the device in one transfer; return one device tensor per array (same dtype and shape).
+
+        ``arrays`` is a sequence of NumPy arrays (``None`` entries give ``None``). The tensors are views of one
+        persistent buffer that the next call overwrites: use them within the call.
+        """
+        torch = self.torch
+        offs, pos = [], 0
+        for a in arrays:
+            offs.append(pos)
+            if a is not None:
+                pos += _round(a.nbytes)
+        if self._ev is not None:
+            self._ev.synchronize()
+        self._grow_in(max(pos, 1))
+        host = self._in_np
+        for a, o in zip(arrays, offs):
+            if a is not None and a.nbytes:
+                host[o:o + a.nbytes].view(a.dtype).reshape(a.shape)[...] = a
+        self._in_dev[:pos].copy_(self._in_host[:pos], non_blocking=True)
+        if self._ev is None:
+            self._ev = torch.cuda.Event()
+        self._ev.record()
+        out = []
+        for a, o in zip(arrays, offs):
+            if a is None:
+                out.append(None)
+                continue
+            n = a.nbytes
+            out.append(self._in_dev[o:o + n].view(self._tdtype(a.dtype)).view(a.shape))
+        return out
+
+    def _tdtype(self, dt):
+        torch = self.torch
+        return {np.dtype(np.float64): torch.float64, np.dtype(np.float32): torch.float32,
+                np.dtype(np.int32): torch.int32, np.dtype(np.int64): torch.int64,
+                np.dtype(np.bool_): torch.bool, np.dtype(np.uint8): torch.uint8}[np.dtype(dt)]
+
+    # ---- outputs ---------------------------------------------------------------------------------------------------
+
+    def outputs(self, N: int, S: int, forces: bool, virial: bool, node_energy: bool = False):
+        """Device views ``(energy (S,), forces (N, 3) or None, virial (S, 3, 3) or None)`` of the persistent output
+        buffer, plus the element count that :meth:`fetch` reads back."""
+        torch = self.torch
+        parts = [("e", S, (S,))]
+        if forces:
+            parts.append(("f", 3 * N, (N, 3)))
+        if virial:
+            parts.append(("w", 9 * S, (S, 3, 3)))
+        if node_energy:
+            parts.append(("n", N, (N,)))
+        total = sum(_round(8 * n) // 8 for _, n, _ in parts)
+        if self._out_dev is None or self._out_dev.numel() < total:
+            cap = max(total + total // 4, 512)
+            self._out_host = torch.empty(cap, dtype=torch.float64, pin_memory=True)
+            self._out_np = self._out_host.numpy()
+            self._out_dev = torch.empty(cap, dtype=torch.float64, device=self.device)
+        views, off, layout = {}, 0, {}
+        for name, n, shape in parts:
+            views[name] = self._out_dev[off:off + n].view(shape)
+            layout[name] = (off, n, shape)
+            off += _round(8 * n) // 8
+        self._layout, self._total = layout, off
+        return views
+
+    def fetch(self):
+        """One device-to-host copy of the outputs of the last :meth:`outputs`; returns ``{name: ndarray}`` (copies)."""
+        torch = self.torch
+        n = self._total
+        self._out_host[:n].copy_(self._out_dev[:n], non_blocking=True)
+        torch.cuda.current_stream(self.device).synchronize()
+        return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}

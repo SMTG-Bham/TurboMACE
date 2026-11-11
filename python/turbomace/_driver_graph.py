@@ -1,5 +1,7 @@
 """Neighbour-graph ownership and shift lifetime shared by MD and relaxation drivers."""
 
+import os
+
 import torch
 
 from ._graph_version import next_graph_version
@@ -13,29 +15,108 @@ def _image_shift_engine(tm, shifts_idx):
     return isinstance(tm, TurboMACE) and not tm.is_metal and (not tm.is_cuda or shifts_idx.dtype == torch.int32)
 
 
-def _release_for_rebuild(tm, n_atoms):
+def _release_for_rebuild(tm, n_atoms, per_atom=0):
     """Free a large engine's workspace so the next neighbour list can fit alongside it."""
     from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_for_list
 
     if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
         if tm.is_cuda:
-            _release_for_list(tm.engine, n_atoms, tm.device)  # kept when the list fits beside it (W2)
+            _release_for_list(tm.engine, n_atoms, tm.device, per_atom)  # kept when the list fits beside it (W2)
         else:
             tm.engine.release_workspace()
 
 
-def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False):
+def _release_for_optimizer(tm, n_atoms):
+    """Free a large CUDA engine's workspace before the optimiser of a relaxation batch takes its first step. The engine
+    sizes its arena and tiles to what is free after the first evaluation (15% margin), while the L-BFGS step captures its
+    graph with temporaries of several vectors times the history (2.1M atoms fp32: out of memory at the capture, with
+    79.2 GiB in use and 15 GiB held by torch); the next evaluation plans around what the optimiser holds. From 2^20
+    atoms; `TM_OPT_RELEASE=0` keeps the workspace (A/B). Returns whether it released (the relax driver also calls it
+    when the optimiser step runs out of memory, then repeats the step).
+    """
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS
+            and os.environ.get("TM_OPT_RELEASE", "") != "0"):
+        tm.engine.release_workspace()
+        return True
+    return False
+
+
+def _regen_cells(tm, n_atoms):
+    """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
+    as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if os.environ.get("TM_MD_REGEN", "") == "0" or not isinstance(tm, TurboMACE) or not tm.is_cuda:
+        return False
+    mode = int(getattr(tm.engine, "regen_edges", 0))
+    return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
+
+
+# From this many atoms the plan is always tiled (the untiled limit is about 1.2M atoms fp32), so the skin graph is
+# counts-only from the first rebuild: no edge arrays, the engine regenerates every tile's edges from the cell list.
+_MD_COUNTS_ATOMS = 1 << 21
+
+
+def _counts_only(tm, n_atoms):
+    """The ``counts_only`` argument of the skin search: ``False`` (stored edges), ``True`` or a callable of the edge
+    count (decided after the count pass). ``TM_MD_REGEN=1`` always, ``0`` never, ``TM_COUNTS_GRAPH=0`` never;
+    default: from 2^21 atoms (always tiled) always, from 2^20 as :meth:`TurboMACE.compute` decides (the last call
+    was tiled, or the stored list and graph, 36 bytes per edge, would not fit). 10.0M atoms fp32 per MD step: stored
+    edges 30.83 s, counts-only 28.91 s (the stored list is no faster than regenerating it, and the arena stays
+    allocated beside the search); the stored path cannot run MD beyond about 16M atoms (W1)."""
+    if not _regen_cells(tm, n_atoms) or os.environ.get("TM_COUNTS_GRAPH", "") == "0":
+        return False
+    if os.environ.get("TM_MD_REGEN", "") == "1" or n_atoms >= _MD_COUNTS_ATOMS:
+        return True
+    return tm._counts_graph(n_atoms, True)
+
+
+def _release_cached(tm, species):
+    """Give torch's cached neighbour-search blocks back before a large engine sizes its buffers (cudaMalloc cannot
+    use them), as :meth:`TurboMACE.compute` does; ``TM_MD_EMPTY_CACHE=0`` keeps them."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if (isinstance(tm, TurboMACE) and tm.is_cuda and len(species) >= _CUDA_RELEASE_CACHE_ATOMS
+            and os.environ.get("TM_MD_EMPTY_CACHE", "") != "0"):
+        torch.cuda.empty_cache()
+
+
+def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None):
     """Build a skin graph after its caller drops the old one. Preparation stays inside the caller's OOM guard.
 
     A fixed cell can cache Cartesian shift vectors; a moving one retains integer images. The engine-owned
     graph path releases all Python edge arrays after preparation in :func:`graph_inputs`.
+
+    ``cache`` (``{"nl": {}, "ref": {}}``, only with ``fixed_cell`` and the same cells, periodicity and ``system`` at every
+    call, as in one MD batch) keeps the host-side preparation of the search and of the skin reference between rebuilds.
     """
-    _release_for_rebuild(tm, len(pos))
-    snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True)
+    from .model import _COUNTS_SEARCH_BYTES_PER_ATOM, TurboMACE
+
+    cells = {} if _regen_cells(tm, len(pos)) else None
+    counts_only = _counts_only(tm, len(pos)) if cells is not None else False
+    _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
+    engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
+    snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True, cells=cells,
+                                                   with_system=not engine_graph, counts_only=counts_only,
+                                                   prep=cache["nl"] if cache is not None else None)
+    counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
+    if cells is not None and not counts_done and os.environ.get("TM_MD_REGEN", "") != "1":
+        cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)
     dev = pos.device
-    return {"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": esys.to(dev), "shifts_idx": images.to(dev),
-            "version": next_graph_version(), "ref": skin_reference(pos, cell, pbc, system),
-            "fixed_cell": fixed_cell}
+    out = {"version": next_graph_version(),
+           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None),
+           "fixed_cell": fixed_cell}
+    if counts_done:  # no edge arrays: the engine gets the degrees and regenerates every tile's edges
+        out["cells"] = cells
+        out["counts_only"] = True
+        return out
+    out.update({"sender": snd.to(dev), "receiver": rcv.to(dev), "esys": None if esys is None else esys.to(dev),
+                "shifts_idx": images.to(dev)})
+    if cells:
+        out["cells"] = cells
+    return out
 
 
 def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
@@ -43,13 +124,28 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
 
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
+    if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
+        if not own:
+            raise NotImplementedError("a counts-only graph (about 1M atoms per force call or more) has no edges to "
+                                      "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
+        cells = graph.pop("cells", None)
+        if cells is not None:
+            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"])
+            del cells
+            _release_cached(tm, species)
+        return (None, None, None), {"cells": cell.contiguous()}
     if own and "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
         images = graph["shifts_idx"]
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
         tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"])
+        cells = graph.pop("cells", None)
+        if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
+            tm.set_cell_list(cells)
+        del cells
         for name in ("sender", "receiver", "shifts_idx", "esys"):
             del graph[name]
+        _release_cached(tm, species)
     if "sender" not in graph:
         return (None, None, None), {"cells": cell.contiguous()}
     if "shifts" not in graph:

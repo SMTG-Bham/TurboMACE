@@ -28,7 +28,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   tr = tr > 0 && tr < N ? tr : 0;
   if (!dry && plan_key[0] == N && plan_key[1] == int64_t(checkpoint) && plan_key[2] == int64_t(grads) &&
       plan_key[3] == tr && plan_key[4] == int64_t(tile_keep) && plan_key[5] == version &&
-      plan_key[6] == int64_t(h_offload))
+      plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
     return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
     const char* e = std::getenv("TM_PLAN");
@@ -114,6 +114,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   std::vector<char> local_any(static_cast<size_t>(n_val), 0);
   for (const TSeg& ts : tsegs)
     for (int v : ts.local) local_any[size_t(v)] = 1;
+  int64_t hk_total = 0;  // host keep: widths of the host-kept values summed over the layers
+
   for (TSeg& ts : tsegs) {  // per tile: replayed (or kept) values, rows copied in and out
     std::vector<char> rep(static_cast<size_t>(n_ops), 0);
     std::vector<int> stack;
@@ -128,13 +130,50 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
             if (!keep_all && values[size_t(v)].width() > narrow_keep) stack.push_back(producer[size_t(v)]);
             else if (std::find(ts.keep.begin(), ts.keep.end(), v) == ts.keep.end()) ts.keep.push_back(v);
           }
-    while (!stack.empty()) {
-      const int j = stack.back();
-      stack.pop_back();
-      if (rep[size_t(j)]) continue;
-      rep[size_t(j)] = 1;
-      for (int v : ops[size_t(j)]->in)
-        if (is_local(j, v)) stack.push_back(producer[size_t(v)]);
+    ts.hkeep.clear();
+    ts.hk_skip.clear();
+    ts.hk_off.clear();
+    const std::vector<int> stack0 = stack;
+    auto close = [&](std::vector<char>& mark, std::vector<int> st, const std::vector<int>& stop) {
+      while (!st.empty()) {
+        const int j = st.back();
+        st.pop_back();
+        if (mark[size_t(j)]) continue;
+        mark[size_t(j)] = 1;
+        for (int v : ops[size_t(j)]->in)
+          if (is_local(j, v) && std::find(stop.begin(), stop.end(), v) == stop.end()) st.push_back(producer[size_t(v)]);
+      }
+    };
+    close(rep, stack, {});
+    // host keep (W2): a replaying layer whose replay includes its conv keeps the outputs of the replayed ops that
+    // read the conv output (the linear after it) in host memory; tiles with a copy then skip the conv chain
+    if (hk_plan && grads && rep[size_t(ts.first)] && ops[size_t(ts.first)]->out >= 0) {
+      const int co = ops[size_t(ts.first)]->out;
+      for (int i = ts.first + 1; i <= ts.last; ++i) {
+        const COp& op = *ops[size_t(i)];
+        if (!rep[size_t(i)] || op.out < 0 || !is_local(i, op.out)) continue;
+        if (std::find(op.in.begin(), op.in.end(), co) == op.in.end()) continue;
+        if (values[size_t(op.out)].width() > values[size_t(co)].width()) continue;
+        ts.hkeep.push_back(op.out);
+      }
+      if (!ts.hkeep.empty()) {
+        std::vector<char> rep2(static_cast<size_t>(n_ops), 0);
+        std::vector<int> st2;
+        for (int j : stack0)  // a host-kept value read by a backward needs no producer
+          if (std::find(ts.hkeep.begin(), ts.hkeep.end(), ops[size_t(j)]->out) == ts.hkeep.end()) st2.push_back(j);
+        close(rep2, st2, ts.hkeep);
+        for (int i = ts.first; i <= ts.last; ++i)
+          if (rep[size_t(i)] && !rep2[size_t(i)]) ts.hk_skip.push_back(i);
+        if (ts.hk_skip.empty()) {
+          ts.hkeep.clear();
+        } else {
+          for (int v : ts.hkeep) {
+            ts.keep.push_back(v);
+            ts.hk_off.push_back(hk_total);
+            hk_total += values[size_t(v)].width();  // (width prefix: a copied row holds every value)
+          }
+        }
+      }
     }
     std::set<int> bg, gp;
     for (int i = ts.first; i <= ts.last; ++i) {
@@ -167,8 +206,21 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
                 ops[size_t(producer[size_t(v)])]->tag.c_str(), (long long)values[size_t(v)].width());
       fprintf(stderr, " | replay");
       for (int j : ts.replay) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
+      if (!ts.hkeep.empty()) {
+        fprintf(stderr, " | host keep");
+        for (int v : ts.hkeep) fprintf(stderr, " %d", v);
+        fprintf(stderr, " skipping");
+        for (int j : ts.hk_skip) fprintf(stderr, " %s", ops[size_t(j)]->tag.c_str());
+      }
       fprintf(stderr, "\n");
     }
+  }
+  if (dry) {
+    hk_need_dry = N * hk_total;  // every tile copied
+  } else {
+    hk_wtot = hk_total;
+    hk_rows = tr;
+    hk_select();  // the copied tiles and hk_need
   }
 
   // checkpoint replay (#24) for the middle segments that are not tiled
@@ -421,7 +473,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       const int lo = t_fwd[size_t(ts.first)];
       int hi = lo;
       for (int i = ts.first; i <= ts.last; ++i) hi = std::max({hi, f_hi[size_t(i)], b_hi[size_t(i)]});
-      bufs.push_back({&keep_glob[size_t(v)], (N * values[size_t(v)].width() + 63) / 64 * 64, 0, lo, hi});
+      // (host keep: a ring of two tiles' rows)
+      const bool ring = std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end();
+      bufs.push_back({&keep_glob[size_t(v)], ((ring ? 2 * tr : N) * values[size_t(v)].width() + 63) / 64 * 64, 0, lo,
+                      hi});
     }
   data_fwd.assign(size_t(n_val), nullptr);
   data_rep.assign(size_t(n_val), nullptr);
@@ -516,7 +571,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       // a kept value lives in its keep buffer (tile_bind): no tile buffer beyond the forward schedule, none in
       // the backward (#39)
       tb_list.push_back({v, 0, kept ? 0 : sz, 0, tf(p), fhi});
-      if (rpos[size_t(p)] >= 0) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
+      const bool ring = std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end();  // replays into its ring slot
+      if (rpos[size_t(p)] >= 0 && !ring) tb_list.push_back({v, 1, sz, 0, tr_(p), std::max(tr_(p), bhi)});
       if (grads && values[size_t(v)].needs_grad && runs[size_t(p)]) {  // the producer's backward reads it
         glo = std::min(glo, tb(p));
         ghi = std::max(ghi, tb(p));
@@ -554,6 +610,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     return plan(N, grads, tr, dry);
   }
   if (h_list.empty() && (h_host || h_slot.p)) h_free_host();  // (and the device bookkeeping)
+  if (hk_need > 0 && !hk_ensure_host(hk_need)) {  // host keep: no pinned memory after all, replay as before
+    hk_plan = false;
+    return plan(N, grads, tr, dry);
+  }
+  if (hk_need == 0 && hk_host) hk_free_host();
   if (geo_tiled) {  // graph-sized edge state a fully tiled plan never reads: free it before the arena (#33)
     DGraph& gr = this->g;  // (the local g holds gradient lifetimes)
     gr.receiver = DBuf<int32_t>();
@@ -694,6 +755,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   plan_key[4] = int64_t(tile_keep);
   plan_key[5] = version;  // a new graph plans again (it frees graph-sized edge state, #33/#35)
   plan_key[6] = int64_t(h_offload);
+  plan_key[7] = int64_t(hk_plan);
   active_tile_rows = tr;
   return total;
 }
@@ -752,6 +814,45 @@ void CudaEngineImpl::reorder_ops(bool tiled) {
   if (changed) stale_graph();
 }
 
+// Device bytes the choosers (tile size, checkpoint, offload, lazy lists, keep, geometry, host keep, gH buffer) may count
+// as room on top of cudaMemGetInfo's free memory: every buffer this engine holds between calls that a call frees,
+// reuses or finds missing again, so the estimates (which size those buffers afresh) see the same room on the second
+// call as on the first. One sum for all choosers (a chooser that left some out saw 1-2 GiB less on the second call
+// of a near-full device: the gH buffer, W3 round 4). Groups: the node arena and tile buffers, the edge geometry,
+// the host offload's own buffers, the tile sender lists and their build scratch, the graph arrays a device-built
+// graph keeps (transposes, per-system edge lists, block lists), the gH block scratch. `graph_arrays`: also the graph
+// itself (sender, receiver, edge permutation, image shifts), which the untiled estimate of the gH buffer counts as room
+// beside the plan (the graph is there on every call, so the choice is the same; without it 1M atoms fp32 lost the
+// buffer: 2.60 s instead of 2.27 s per call).
+int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arrays) const {
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  int64_t edge_vals = 0;  // the per-edge values (harmonics, radial weights, r): sized by compute, kept between calls
+  for (const DValue& v : values)
+    if (v.kind == Kind::Edge) edge_vals += bytes(v.data.own) + bytes(v.grad.own);
+  const int64_t node = bytes(arena) + bytes(tile_arena) + edge_vals + bytes(tile_y) + bytes(tile_gy);
+  const int64_t geo = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec) +
+                      rex_held(*this) + loc_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
+                      bytes(vir_acc) + bytes(tile_gr) + bytes(tile_rcv);  // (the last six: per-atom forces and virial, the tile's
+                                                                         // gradients and receivers, which tiled_need counts)
+  const int64_t off = h_held();
+  const int64_t lists = bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + bytes(ts_snodes) + bytes(ts_sedges) +
+                        bytes(ts_sptr) + bytes(ts_snodes1) + bytes(ts_sedges1) + bytes(ts_sptr1) + bytes(lz_keys) +
+                        bytes(lz_vals) + bytes(lz_flag) + bytes(lz_idx) + bytes(lz_tmp);
+  const int64_t graph = bytes(g.send_edges32) + bytes(g.send_ptr) + bytes(g.sys_edges) + bytes(g.sys_edge_ptr) +
+                        bytes(c_snodes) + bytes(c_sedges) + bytes(c_sptr);
+  const int64_t base = graph_arrays ? bytes(g.sender) + bytes(g.receiver) + bytes(g.edge_perm) + bytes(g.ishp) + bytes(g.ish8) +
+                                bytes(g.ish32)
+                          : 0;
+  const int64_t sub = gh_sub_held();
+  const int64_t sum = node + geo + off + lists + graph + base + sub;
+  if (who && env_flag("TM_DEBUG"))
+    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f)\n",
+            who, free_b / 1073741824.0, sum / 1073741824.0, (double(free_b) + double(sum)) / 1073741824.0,
+            node / 1073741824.0, geo / 1073741824.0, off / 1073741824.0, lists / 1073741824.0, graph / 1073741824.0,
+            base / 1073741824.0, sub / 1073741824.0);
+  return sum;
+}
+
 // Tile only if the untiled plan does not fit: free device memory plus what the engine holds now for the
 // buffers that differ between the two (node arena, tile arena, harmonics), with a 15% margin and room for
 // edge geometry that grows with Ne. The largest power-of-two tile whose tiled plan fits wins (fewer, larger
@@ -807,16 +908,15 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + h_held();
-  const int64_t geo_held = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                           bytes(tile_dvec) + rex_held(*this);
-  double avail = 0.85 * double(int64_t(free_b) + held + geo_held);
+  const int64_t held = room_held("tiles", free_b);
+  const int64_t geo_held = 0;  // (one sum for every chooser: room_held)
+  double avail = 0.85 * double(int64_t(free_b) + held);
   int64_t drop = 0;  // graph arrays the plan frees before it allocates, counted only with the host offload
   // graph-sized edge geometry (vec, r, dE/dvec, the r value and its gradient) unless the plan tiles it (#29)
   const int64_t geometry = Ne * (56 + 2 * fsz);
   const int64_t untiled =
-      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne);
+      plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
+      conv_loc_bytes(*this, Ne);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -846,6 +946,12 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     pick();
     if (!fit && h_mode < 0 && grads) {  // no tile size fits: with the conv inputs in host memory (cuda_offload.cu)
       h_offload = true;
+      if (g.counts_only && cells_version == version && cl_xw.p) {  // the offload counts senders per tile (h_senders): regenerate
+        materialise_edges();  // them first, so the free memory and the edge arrays dropped below are the stored path's
+        size_t f2 = 0, t2 = 0;
+        CK(cudaMemGetInfo(&f2, &t2));
+        free_b = f2;
+      }
       // and counting the graph arrays a fully tiled plan frees before it allocates (plan, #33/#35): the receivers,
       // the sender transpose and per-system edges, and the senders and image shifts when they are regenerated
       drop = bytes(g.receiver) + bytes(g.send_edges32) + bytes(g.send_ptr) + bytes(g.sys_edges) + bytes(g.sys_edge_ptr);
@@ -863,12 +969,17 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       chosen_fallback = true;
       // A system near the capacity limit. The estimate is conservative and small tiles are slow (12.3M atoms: 1k
       // rows 76 s, 16k rows 56 s per call), so grow the tiles while the extra need over the chosen size stays within
-      // half of what is left above a 2 GiB reserve (also when a size fitted the margin with the offload: 22M atoms
+      // half of what is left above a 1 GiB reserve (2 GiB before the W2 close-out: at 24.1M atoms the estimate was 0.3 GiB
+      // off the measured free memory, and the 2 GiB kept the first call at 16k rows, 105 s against 87 s; also when a size fitted the margin with the offload: 22M atoms
       // fitted 8k rows under it, and 32k rows ran with 3 GiB to spare).
       const int64_t from = chosen;
       const double raw = double(int64_t(free_b) + held + geo_held + drop);
       const double base = double(need_at(from));
-      const double slack = 0.5 * std::max(0.0, raw - base - double(int64_t(2) << 30));
+      static const double reserve_gib = [] {  // TM_TILE_RESERVE_GB=2: the earlier reserve (A/B)
+        const char* v = std::getenv("TM_TILE_RESERVE_GB");
+        return v && *v ? std::atof(v) : 1.0;
+      }();
+      const double slack = 0.5 * std::max(0.0, raw - base - reserve_gib * 1073741824.0);
       for (int64_t rows = int64_t(1) << 15; rows > from; rows >>= 1)
         if (rows < N && double(need_at(rows)) - base <= slack) {
           chosen = rows;
@@ -898,9 +1009,7 @@ bool CudaEngineImpl::choose_offload(int64_t N, int64_t Ne, bool grads, int64_t r
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this) + h_held();
+  const int64_t held = room_held("offload", free_b);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const uint32_t keep0 = tile_keep;
   const bool off0 = h_offload;
@@ -936,13 +1045,12 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this);
+  const int64_t held = room_held("checkpoint", free_b);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
-  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne);
+  const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                          conv_loc_bytes(*this, Ne);
   checkpoint = ck0;
   ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
@@ -952,6 +1060,105 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   ckpt_key[1] = Ne;
   ckpt_key[2] = int64_t(grads);
   return ckpt_chosen;
+}
+
+// Per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): calls with gradients and no checkpointing,
+// from TM_CONV_GHBUF_MIN rows, when the plan of this call plus the rows fit under the choosers' 15% margin.
+// Untiled: choose_checkpoint's estimate with all Ne rows, else with the rows of the largest receiver block of
+// gh_chunk rows (the largest power of two from 2^20 down to 4096 that fits, plus 36 B/edge for the block sender
+// lists and their build; with sender_chunk_rows set, its blocks). Tiled: tiled_need for the chosen tiles (keep,
+// lazy lists, geometry as chosen) and the largest tile's edges, only away from the capacity limit (not when the
+// tile size was a fallback or grown from the headroom: those tiles and the regrow from the measured free memory
+// take that room). Called after the tile, checkpoint and trade-off choices, which never count the buffer, so
+// capacity is unchanged: without the room the call runs the sender kernels as before. Sets gh_rows, gh_chunk.
+bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
+  const int64_t rows = active_tile_rows;
+  const bool rp = row_ptr_h.size() == size_t(N + 1);
+  auto block_edges = [&](int64_t R) {  // edges of the largest block of R receivers
+    if (!rp || R <= 0 || R >= N) return Ne;
+    int64_t m = 0;
+    for (int64_t n = 0; n < N; n += R) m = std::max(m, row_ptr_h[size_t(std::min(N, n + R))] - row_ptr_h[size_t(n)]);
+    return m;
+  };
+  auto sub_edges = [&](int64_t R) {  // edges of the largest block of R receivers counted from each tile's first row
+    int64_t m = 0;
+    for (int64_t t0 = 0; t0 < N; t0 += rows)
+      for (int64_t n = t0; n < std::min(N, t0 + rows); n += R)
+        m = std::max(m, row_ptr_h[size_t(std::min({N, t0 + rows, n + R}))] - row_ptr_h[size_t(n)]);
+    return m;
+  };
+  const int64_t user_chunk = !rows && sender_chunk > 0 && N > sender_chunk ? sender_chunk : 0;
+  gh_chunk = 0;
+  gh_rows = rows ? tile_max_edges : user_chunk ? block_edges(user_chunk) : Ne;
+  if (gh_mode == 0 || !grads || gh_cols <= 0 || checkpoint || Ne <= 0 || gh_rows <= 0) return false;
+  if (rows && chosen_fallback) return false;  // near the limit: the tiles take the headroom (grow_tiles, regrow)
+  // TM_CONV_GHBUF_SUB=R (tests, A/B): tiled calls always run in receiver blocks of R rows inside each tile
+  const int64_t sub_force = [] {  // (read per call: the tests set it)
+    const char* v = std::getenv("TM_CONV_GHBUF_SUB");
+    return v && *v ? std::atoll(v) : int64_t(0);
+  }();
+  if (rows && sub_force > 0 && sub_force < rows && rp && !user_chunk) {
+    gh_chunk = sub_force;
+    gh_rows = sub_edges(sub_force);
+    return true;
+  }
+  if (gh_mode == 1) return true;
+  static const int64_t min_rows = [] {
+    const char* v = std::getenv("TM_CONV_GHBUF_MIN");
+    return v && *v ? std::atoll(v) : int64_t(0);
+  }();
+  if (N < min_rows) return false;
+  const int64_t key[7] = {N, Ne, int64_t(grads), rows, int64_t(tile_keep), int64_t(lazy_lists) + 2 * int64_t(geo_off),
+                          user_chunk};
+  if (std::equal(key, key + 7, gh_key)) {
+    gh_chunk = gh_chunk_chosen;
+    gh_rows = gh_rows_chosen;
+    return gh_chosen;
+  }
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  const DValue& Yv = values[size_t(Y_id)];
+  const int64_t nY = Yv.cols, fsz = int64_t(sizeof(fp));
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = room_held("ghbuf", free_b, !rows);
+  const double avail = 0.85 * double(int64_t(free_b) + held);
+  gh_room = int64_t(free_b) + held;  // reported (memory_report: conv_gh_room)
+  const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
+                            : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
+                                  conv_loc_bytes(*this, Ne);
+  gh_chosen = double(need + gh_rows * gh_cols * fsz) <= avail;
+  if (!gh_chosen && !rows && !user_chunk && rp) {  // receiver blocks: one block's rows at a time
+    for (int64_t R = int64_t(1) << 20; R >= 4096 && !gh_chosen; R >>= 1) {
+      if (R >= N) continue;
+      const int64_t m = block_edges(R);
+      if (double(need + 36 * Ne + m * gh_cols * fsz) <= avail) {
+        gh_chosen = true;
+        gh_chunk = R;
+        gh_rows = m;
+      }
+    }
+  }
+  if (!gh_chosen && rows && !user_chunk && rp) {  // receiver blocks inside each tile (per-block sender lists, gh_sub_build)
+    // blocks of R rows from the tile's start (R divides the tile rows, so the blocks are the same in every tile)
+    // with the block lists' scratch (64 B per tile edge: sorted list, keys, flags, scan, CUB temporaries)
+    for (int64_t R = rows >> 1; R >= 2048 && !gh_chosen; R >>= 1) {
+      const int64_t m = sub_edges(R);
+      if (double(need + 64 * tile_max_edges + m * gh_cols * fsz) <= avail) {
+        gh_chosen = true;
+        gh_chunk = R;
+        gh_rows = m;
+      }
+    }
+  }
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "conv gh buffer: %.2f GiB (%lld edges%s) beside a%s plan of %.2f GiB, %.2f GiB available -> %s\n",
+            double(gh_rows * gh_cols * fsz) / 1073741824.0, (long long)gh_rows,
+            gh_chunk ? (", blocks of " + std::to_string(gh_chunk) + " rows").c_str() : "", rows ? " tiled" : "n untiled",
+            need / 1073741824.0, avail / 1073741824.0, gh_chosen ? "on" : "off");
+  std::copy(key, key + 7, gh_key);
+  gh_chunk_chosen = gh_chunk;
+  gh_rows_chosen = gh_rows;
+  return gh_chosen;
 }
 
 int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -966,7 +1173,8 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
          (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
-         rex_need(*this, Ne) + h_aux_need;  // (h_aux_need: 0 without the host offload)
+         rex_need(*this, Ne) + conv_loc_bytes(*this, tile_edges) +
+         h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 
 bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows) {
@@ -980,9 +1188,7 @@ bool CudaEngineImpl::choose_geo(int64_t N, int64_t Ne, bool grads, int64_t rows)
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this);
+  const int64_t held = room_held("geo", free_b);
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool off0 = geo_off;
   geo_off = true;
@@ -1011,9 +1217,7 @@ bool CudaEngineImpl::choose_lazy(int64_t N, int64_t Ne, bool grads, int64_t rows
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + bytes(t_snodes) + bytes(t_sedges) + bytes(t_sptr) + rex_held(*this);
+  const int64_t held = room_held(quiet ? nullptr : "lazy", free_b);
   const uint32_t keep0 = tile_keep;
   tile_keep = 0;
   const double need = double(tiled_need(N, Ne, grads, rows)) + 4.0 * double(Ne) + 24.0 * double(N);
@@ -1035,9 +1239,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   const DValue& Yv = values[size_t(Y_id)];
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = bytes(arena) + bytes(tile_arena) + bytes(Yv.data.own) + bytes(Yv.grad.own) + bytes(tile_y) +
-                       bytes(tile_gy) + bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) +
-                       bytes(tile_dvec) + rex_held(*this);
+  const int64_t held = room_held("keep", free_b);
   // the dry-run estimate matches the real peak to about 0.1 GiB (MACE-OFF23 small, 5.18M atoms): a fixed reserve
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
   const double total_room = double(int64_t(free_b) + held);
