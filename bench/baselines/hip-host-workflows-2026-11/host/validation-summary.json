@@ -1,0 +1,33 @@
+{
+  "failed": [],
+  "combined_unique_skipped": 62,
+  "candidate_v2_manifest_sha256": "76d76b2ea61ec2e3c9dfbee863752bb4b6f6c25d3f5076bd8dfeb55571a25a6a",
+  "budget_v3_manifest_sha256": "465fd47a36fde02dbb89961a4a154d5799f2929752a422ac041c4558b2511b03",
+  "scope": "The full CPU selection was frozen before HIP reactive species grouping, displacement benchmark tests and the final automatic-budget adjustment. The focused rerun covers final host source, including those changes and pressure helper fixes. Native AMD acceptance is recorded separately.",
+  "full_snapshot_sha256": "c1ce55f0599298c47510b07c1d18d40f09fc8388d3dd9f88815b5ec56b6d646e",
+  "combined_unique_passed": 2708,
+  "counts": [
+    {
+      "failed": 0,
+      "skipped": 62,
+      "run": "frozen_full_cpu",
+      "passed": 2675,
+      "xml_sha256": "3e3563449e844e2e5876b06c95fac12f0bfcac48712eb25db839590ff7ce5ac0"
+    },
+    {
+      "failed": 0,
+      "skipped": 3,
+      "run": "current_focused_host",
+      "passed": 227,
+      "xml_sha256": "cf71b30fc21661d6ac59bffcfd83dd15a3bd1903915b84cb9901289558853eba"
+    },
+    {
+      "failed": 0,
+      "skipped": 0,
+      "run": "final_pressure_host",
+      "passed": 22,
+      "xml_sha256": "a771e4412a98aa91dc492b9044202bda0c3cfcdad9713d4d19ed90e087b5c03a"
+    }
+  ],
+  "final_pressure_manifest_sha256": "a865952f0121100641102b2cfa33030a4ebd7cf77e863758919be01e4277e9a7"
+}

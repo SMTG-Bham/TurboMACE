@@ -7,7 +7,9 @@ structure, memory planning and portable fusions. Instinct and Radeon can share
 this engine, with capability checks and separately measured tuning choices.
 The first numerical qualification passed on ARCHER2's Instinct MI210 (`gfx90a`,
 wave64, ROCm 6.3.4) on 11 November 2026. This covers the synthetic-model host-array
-suite; Radeon/wave32 execution and performance acceptance remain pending.
+suite; Radeon/wave32 execution remains unqualified. The later
+[MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes the 3% gate for its 124 graph/e2e/ASE and batch cases.
 
 The initial audit, dated 11 November 2026, used commit
 `980578b4800b752ef34a59fdb49df23fe32f2802`. Development now uses
@@ -15,7 +17,7 @@ The initial audit, dated 11 November 2026, used commit
 worktree to current main. The refresh below supersedes the initial audit where
 CUDA has changed. Generic host-array HIP inference is now implemented, with
 compiler, numerical and performance qualification recorded as separate gates.
-The working branch is `codex/amd-engine-plan` in
+The current qualification branch is `codex/amd-qualification` in
 `D:\TurboMACE\wt\amd-engine-plan`; its Git metadata is in
 `D:\TurboMACE\.git`. The main checkout and the original network checkout retain
 their existing source changes. Continue development in this worktree.
@@ -353,12 +355,13 @@ CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks
   3.11.7, PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. All 30 HIP tests passed
   (66 unrelated tests deselected): 24 synthetic variants/all heads in fp64/fp32,
   exact/spline modes, optional outputs/ASE, force/stress derivatives, deterministic
-  repeats/workspace release and empty/invalid graphs. Radeon/wave32 execution
-  and controlled performance acceptance remain pending.
+  repeats/workspace release and empty/invalid graphs. Radeon/wave32 execution remains unqualified.
 - Initial graph-scope timings on the shared MI210 allocation passed accuracy and
   bitwise-repeat checks for all four precision/radial cases of a 512-atom synthetic
   residual model. [The performance page](../docs/performance.md#initial-mi210-measurements)
-  records wall time, throughput and memory scope; the controlled 3% gate remains open.
+  records wall time, throughput and memory scope. The later
+  [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+  passes the 3% gate for 124 cases, independently of those initial shared-allocation timings.
 - ARCHER2 requires direct `g++` and explicit CPU LibSci include/library paths:
   the Cray `CC` wrapper injected HIP/MPI into `_core` and broke import-order
   initialization. The corrected `_core` has only CPU LibSci/libgomp/standard

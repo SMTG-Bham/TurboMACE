@@ -1,0 +1,13 @@
+{
+  "native_hip_sha256": "e2dffec5e3b469dd593dd35f4de501c462a3deb54604f62ed0414eee4b954b68",
+  "tar_sha256": "698bf33ed7250d983c19c38f8c882872a05921208d6296a33763881f1dea78e4",
+  "change": "HIP automatic budget and qualification helper only; native source/binary unchanged",
+  "base_snapshot": "candidate-v2",
+  "files": {
+    "python/turbomace/_memory.py": "a0d6916a879500fcf3623d2a521b7b0775cb4eca7d8ebd6d05f469fbc6f39a2f",
+    "python/turbomace/model.py": "3153e10643a415cc24c182a5e3d1153d5b42fa59d98327259a6f91fff857936a",
+    "tests/backends/hip/test_hip_host_routing.py": "ee67fd43eb1c5ae37ed93644b730df5ce2a910c9454d728fd2ace60a609f9a28",
+    "scripts/hip/qualify_batching.py": "9387a43906bd6df3d535bc878a60e48fa8ce1d2ce5a07a8aa9f2d4ff4cb87805",
+    "tests/backends/hip/test_batching_runner.py": "d5dbf43f537bb13683363dfcbd3e97afefbc68edd814950e1a0701dbfba8c694"
+  }
+}

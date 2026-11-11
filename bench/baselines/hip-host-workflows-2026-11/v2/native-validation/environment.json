@@ -1,0 +1,39 @@
+{
+  "started": "2026-11-11T21:11:10.722427+00:00",
+  "python": "3.11.7 (main, Jun 17 2024, 15:36:19) [GCC 12.3.0]",
+  "platform": "Linux-6.4.0-150600.23.130-default-x86_64-with-glibc2.38",
+  "build": {
+    "backend": "hip",
+    "has_inference": true,
+    "compiled_hip_version": 60342134,
+    "architectures": "gfx90a",
+    "fp64_feature_bytes": 8,
+    "fp32_feature_bytes": 4,
+    "memory_accounting": "process-wide DeviceBuffer allocated capacity per device",
+    "memory_exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding"
+  },
+  "runtime_version": 60342134,
+  "devices": [
+    {
+      "index": 0,
+      "name": "AMD Instinct MI210",
+      "architecture": "gfx90a:sramecc+:xnack-",
+      "wave_size": 64,
+      "total_memory": 68702699520
+    }
+  ],
+  "git_head": "2cf975bc18d08abb5593fbf14f6d00afba090704",
+  "git_status": " M CHANGELOG.md\n M README.md\n M TODO.md\n M bench/README.md\n M build_tools/README.md\n M cpp/bindings/hip_binding.cpp\n M cpp/include/turbomace/hip_runtime.hpp\n M cpp/src/hip/hip_buffer.hpp\n M cpp/src/hip/hip_runtime.hip\n M docs/accuracy.md\n M docs/faq.md\n M docs/guide/vibrations.md\n M docs/performance.md\n M docs/reference/configuration.md\n M python/turbomace/_batching.py\n M python/turbomace/_displacement_evaluation.py\n M python/turbomace/_displacement_run.py\n M python/turbomace/_displacement_store.py\n M python/turbomace/_memory.py\n M python/turbomace/_simulation.py\n M python/turbomace/model.py\n M python/turbomace/phonons.py\n M python/turbomace/vibrations.py\n M tests/backends/hip/test_hip_host_routing.py\n M tests/backends/hip/test_hip_inference.py\n M tests/backends/hip/test_hip_runtime.py\n M tests/native/hip_runtime_test.cpp\n M tests/native/hip_stub/hip/hip_runtime.h\n?? cpp/src/hip/hip_errors.hpp\n?? scripts/hip/bench_displacements.py\n?? scripts/hip/qualify_batching.py\n?? scripts/hip/qualify_foundation.py\n?? tests/backends/hip/test_batching_runner.py\n?? tests/backends/hip/test_displacement_benchmark.py\n?? tests/backends/hip/test_foundation_runner.py\n?? tests/backends/hip/test_hip_displacements.py\n?? tests/backends/hip/test_hip_phonons.py\n",
+  "command": [
+    "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "-ra",
+    "tests/backends/hip",
+    "-m",
+    "hip"
+  ],
+  "exit_code": 0,
+  "finished": "2026-11-11T21:13:35.296454+00:00"
+}

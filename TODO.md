@@ -18,7 +18,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
 - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
 - [ ] Extend the [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)
-      (124 cases, 12 profiles, owned allocation peaks) to Radeon and apply the 3% gate to matched candidates.
+      (124 cases, 12 profiles, owned allocation peaks) to Radeon. The MI210 host-workflow candidate passes
+      its matched 3% gate; apply the same gate to each subsequent optimisation.
       Use the profiles to measure block-sender convolution, eager launches, host graph/staging and serial spline setup.
 - [ ] Continue [the AMD development plan](build_tools/AMD_PLAN.md): resident tensors/neighbour search,
       HIPRTC, graph replay, checkpointing and tiling, then distributed workflows and integration extensions.

@@ -1,0 +1,10 @@
+........................................................................ [ 31%]
+...........................................................s...s........ [ 62%]
+............................................s........................... [ 93%]
+..............                                                           [100%]
+- generated xml file: /mnt/d/TurboMACE/wt/amd-engine-plan/build/amd-sprint/integrated-host.xml -
+=========================== short test summary info ============================
+SKIPPED [1] tests/backends/hip/test_hip_host_routing.py:467: could not import 'torch_sim': No module named 'torch_sim'
+SKIPPED [1] tests/backends/hip/test_hip_runtime.py:18: the optional HIP development extension was not built
+SKIPPED [1] tests/vibrations/test_calculations.py:259: installed ASE does not provide mean-minimum-image phases
+227 passed, 3 skipped, 58 deselected in 24.94s

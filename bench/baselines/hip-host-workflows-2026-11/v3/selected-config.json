@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "name": "budget-v3-all-affected-uniform-batches-and-prior-outliers",
+  "cases": [
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "spline",
+      "precision": "fp64",
+      "outputs": "efs",
+      "batch": 1,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 1,
+        "seed": 1
+      },
+      "name": "residual-fp64-spline-e2e-r1"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "spline",
+      "precision": "fp64",
+      "outputs": "efs",
+      "batch": 8,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp64-spline-e2e-r2-b8"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "spline",
+      "precision": "fp64",
+      "outputs": "efs",
+      "batch": 128,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp64-spline-e2e-r2-b128"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "exact",
+      "precision": "fp64",
+      "outputs": "efs",
+      "batch": 8,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp64-exact-e2e-r2-b8"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "exact",
+      "precision": "fp64",
+      "outputs": "efs",
+      "batch": 128,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp64-exact-e2e-r2-b128"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "spline",
+      "precision": "fp32",
+      "outputs": "efs",
+      "batch": 8,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp32-spline-e2e-r2-b8"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "spline",
+      "precision": "fp32",
+      "outputs": "efs",
+      "batch": 128,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp32-spline-e2e-r2-b128"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "exact",
+      "precision": "fp32",
+      "outputs": "efs",
+      "batch": 8,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp32-exact-e2e-r2-b8"
+    },
+    {
+      "device": "hip:0",
+      "threads": 1,
+      "warmup": 3,
+      "samples": 7,
+      "iterations": 5,
+      "radial": "exact",
+      "precision": "fp32",
+      "outputs": "efs",
+      "batch": 128,
+      "scope": "e2e",
+      "cache": true,
+      "spline_tol": 1e-07,
+      "neighbor_backend": "native",
+      "model": {
+        "kind": "synthetic",
+        "variant": "residual",
+        "seed": 0
+      },
+      "structure": {
+        "kind": "bulk",
+        "repeat": 2,
+        "seed": 1
+      },
+      "name": "residual-fp32-exact-e2e-r2-b128"
+    }
+  ]
+}

@@ -148,11 +148,18 @@ dependency discovery or linkage in ordinary builds. The module reports build
 and device information and exposes `HipEngine`/`HipEngineF32`. Host `compute`,
 Cartesian `compute_graph`, CPU-tensor staging and default ASE evaluation are
 implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
-(`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
-performance acceptance remain pending.
+(`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution remains unqualified.
+The [controlled MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% timing gate.
 The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) passes the selected
 OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
 checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
+
+Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
+The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
+`OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic
+batching. Device queries restore the caller's selected device. Native memory budgeting is independent
+of the PyTorch allocator. See [per-call contracts](../docs/reference/configuration.md#per-call).
 
 The native foundation supplies device-owned grow-only buffers, nonblocking
 streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and
@@ -243,8 +250,9 @@ model variants/all heads in fp64/fp32 and exact/spline modes, optional outputs/A
 force/stress finite differences, deterministic repeats/workspace release and
 empty/invalid graphs. The environment used ROCm 6.3.4 (HIP compile/runtime
 60342134), direct GCC 14 `g++`, CMake 4.4.4, nanobind 3.1.0, Python 3.11.7,
-PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution and
-performance acceptance remain pending.
+PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution remains unqualified.
+The later [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case MI210 timing gate.
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules
 loaded, the Cray `CC` wrapper injected `libamdhip64`, `libmpi_gtl_hsa` and MPI
@@ -331,11 +339,11 @@ cannot find ROCm or host BLAS, use the loaded modules' installation prefixes
 for `CMAKE_PREFIX_PATH`/`BLAS_LIBRARIES`; do not substitute a different GPU stack.
 The recorded ARCHER2 run used `/opt/cray/pe/gcc-native/14/bin/g++` and
 `CRAY_LIBSCI_PREFIX_DIR=/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64`.
-Build, device discovery and the synthetic-model numerical suite passed;
-performance acceptance remains a separate step.
+Build, device discovery and the synthetic-model numerical suite passed.
 Initial shared-allocation graph benchmarks passed accuracy/repeat checks in all
 four precision/radial combinations; [the performance page](../docs/performance.md#initial-mi210-measurements)
-records the measurements and memory scope. The controlled 3% regression gate is still open.
+records those initial measurements and memory scope. The later controlled comparison linked above
+passes the 3% gate; shared-allocation timings are not used as its reference.
 
 For later test runs, submit from the checkout on `/work`:
 

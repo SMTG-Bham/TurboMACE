@@ -6,12 +6,23 @@
 
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
 the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
-suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
-performance acceptance remain pending. Resident tensors, GPU neighbour search, MD/relax, torch-sim, dispersion,
+suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
+remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% timing gate. Resident tensors, GPU neighbour search, MD/relax, torch-sim, dispersion,
 multi-GPU and domain decomposition are explicitly rejected for now.
 CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
 Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
 not qualify AMD execution. See {doc}`getting-started/installation`.
+
+### How does an AMD batch recover from running out of memory?
+
+`model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
+estimates a budget from native free GPU memory; a single structure runs alone even if larger than the
+budget. Native allocation failures release temporary workspace, group remaining structures by species
+and retry smaller chunks with only their own species tables. Results return in their original order.
+A single structure gets one retry after discarding unused species. A structure
+that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
+There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
 
 ### fp64 or fp32?
 

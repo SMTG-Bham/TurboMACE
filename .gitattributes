@@ -9,3 +9,7 @@
 *.pdf binary
 *.tmace binary
 *.model binary
+
+# Preserve byte-identical archived HIP evidence and the recorded source patch.
+bench/baselines/hip-host-workflows-2026-11/** -text whitespace=cr-at-eol
+bench/baselines/hip-host-workflows-2026-11/source/*.patch binary

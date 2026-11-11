@@ -1,0 +1,80 @@
+{
+  "aggregation": "median of all14 per-call timing samples from2 fresh workers per build, each5 calls after3 warmups",
+  "rounds": [
+    {
+      "comparisons": [
+        {
+          "baseline_mad_seconds": 1.5727999999994371e-06,
+          "baseline_seconds": 0.004535893000000001,
+          "candidate_mad_seconds": 2.9153999999993047e-06,
+          "candidate_seconds": 0.0045240466,
+          "case_id": "residual-fp64-spline-e2e-r1-6e247fa4d5ee",
+          "change_fraction": -0.0026117018192450825,
+          "status": "pass"
+        }
+      ],
+      "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases.",
+      "schema_version": 1,
+      "status": "pass",
+      "threshold_fraction": 0.03
+    },
+    {
+      "comparisons": [
+        {
+          "baseline_mad_seconds": 6.590199999999963e-06,
+          "baseline_seconds": 0.0045203338,
+          "candidate_mad_seconds": 6.001200000000338e-06,
+          "candidate_seconds": 0.0045297232,
+          "case_id": "residual-fp64-spline-e2e-r1-6e247fa4d5ee",
+          "change_fraction": 0.0020771474885328267,
+          "status": "pass"
+        }
+      ],
+      "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases.",
+      "schema_version": 1,
+      "status": "pass",
+      "threshold_fraction": 0.03
+    }
+  ],
+  "samples_seconds": {
+    "baseline": [
+      0.0045830374,
+      0.0045374658,
+      0.004535893000000001,
+      0.0045230126,
+      0.0045370770000000005,
+      0.0045351714,
+      0.0045333560000000005,
+      0.0045767096,
+      0.004526924,
+      0.004530749200000001,
+      0.0045181596,
+      0.0045203338,
+      0.0045160676000000005,
+      0.0045136712
+    ],
+    "candidate": [
+      0.0045612326,
+      0.004527284800000001,
+      0.0045234796,
+      0.0045344542,
+      0.0045240466,
+      0.0045211312,
+      0.004522105,
+      0.004552059200000001,
+      0.0045373996,
+      0.0045297232,
+      0.004523722,
+      0.0045323402,
+      0.0045265774000000005,
+      0.0045198808
+    ]
+  },
+  "medians_seconds": {
+    "baseline": 0.004532052600000001,
+    "candidate": 0.004526931100000001
+  },
+  "change_fraction": -0.0011300619061658246,
+  "threshold_fraction": 0.03,
+  "passed": true
+}

@@ -1,0 +1,4 @@
+{
+  "scripts/hip/qualify_batching.py": "cd98bdc8dd004117cc1a44a0726f5d92527ba585571ef0ebfdea8a7d99732887",
+  "tests/backends/hip/test_batching_runner.py": "2118a850b3c9fd18e1789a1ae21801266a1d8d0d0100ef2e2a60e587a80b7dbe"
+}

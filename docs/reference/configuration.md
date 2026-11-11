@@ -34,8 +34,9 @@ Cartesian-shift graphs are supported; resident tensors and prepared/image graphs
 HIP currently uses eager, untiled execution without checkpointing, JIT, TF32 or graph replay.
 CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
 `TM_PLAN`/`TM_PROFILE` apply. See {doc}`../getting-started/installation`.
-Numerical qualification currently covers the synthetic-model suite on ARCHER2 MI210 (`gfx90a`,
-ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
+Numerical qualification is scoped in {doc}`../accuracy`, including the unresolved trained-model findings.
+The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
 
 ## Per call
 
@@ -47,9 +48,23 @@ ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
 | --- | --- |
 | `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
 | `node_energy` | Also return per-atom energies, in input atom order. |
-| `max_atoms` | CUDA `compute`: atoms per engine call (default from free GPU memory; halved after an out-of-memory error). |
+| `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms. A larger single structure is evaluated alone. |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
+
+HIP batches use native `hipMemGetInfo`, including memory used outside TurboMACE, without a Torch CUDA
+allocator query. The initial untiled estimate reserves 20% of the free memory, budgets 4.8 MB per atom
+in fp64 or 1.2 MB in fp32, and caps a chunk at 131072 atoms. This is a conservative heuristic, not a
+model-specific capacity guarantee; explicit positive `max_atoms` overrides it. Single structures
+avoid the query because they cannot be split. Only the native `turbomace._hip.OutOfMemoryError`
+(`RuntimeError` subclass) triggers workspace release and retry; unrelated runtime errors propagate.
+After the first allocation failure, remaining structures are grouped by their exact species sets, in
+first-seen group order. Retry chunks stay within a group and discard unused species tables; completed
+structures are not recomputed. Per-system features travel with their structures, and results are restored
+to the original structure and atom order. One structure gets a single retry with its own species before an allocation failure
+propagates. This is reactive grouping, not a prediction of spline-table capacity. An empty input list returns
+float64 arrays with shapes `(0,)` for energies/per-atom energies, `(0, 3)` for forces and `(0, 3, 3)`
+for stresses, including only requested outputs. Batches preserve structure and atom order.
 
 The adapters ({class}`~turbomace.ase.TurboMACECalculator`, {class}`~turbomace.torchsim.TorchSimModel`) accept a
 loaded model or a path; `radial` and `spline_tol` apply only to a path, and a value that conflicts with a
@@ -70,8 +85,8 @@ Set these on `model.engine` after loading; they persist for that model.
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
-| `memory_report()` | CUDA, CPU | | Memory in use by category. |
-| `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
+| `memory_report()` | CUDA, CPU, HIP | | Memory in use by category. HIP categories overlap; use `_hip.memory_stats(device)` for owned device totals and peaks. |
+| `release_workspace()` | CUDA, CPU, HIP | | Free the per-call buffers until the next call. |
 | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
 
 ## Warnings and fallbacks

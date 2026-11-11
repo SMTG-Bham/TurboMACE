@@ -15,8 +15,14 @@ struct DeviceInfo {
   size_t total_memory;
 };
 
+struct MemoryInfo {
+  size_t free;
+  size_t total;
+};
+
 int device_count();
 DeviceInfo device_info(int index);
+MemoryInfo mem_get_info(int index);
 int runtime_version();
 int compiled_hip_version();
 size_t fp64_feature_bytes();

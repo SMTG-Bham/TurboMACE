@@ -16,6 +16,19 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
 
+HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
+graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
+interleaved species groups and variable atom counts exercise restoration of system/atom order,
+including a previously completed prefix. Host stand-ins
+test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
+qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
+the existing path tolerances; identical repeated batches retain the exact-output check.
+The [MI210 host-workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
+native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
+Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
+and recovery on the same model after external pressure is released. This does not qualify Radeon
+or alter the trained-model accuracy limits.
+
 The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
 cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
 pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.

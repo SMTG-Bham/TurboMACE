@@ -4,6 +4,23 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### HIP host batching and allocation recovery (#219)
+
+- Host `compute` honours `max_atoms` at every batch size, preserves input/output order and graph
+  features, and returns shaped float64 outputs for an empty list. A single oversized structure runs alone.
+- Native free-memory queries provide the initial conservative budget. Typed HIP allocation failures
+  release workspace and shrink the batch; both atom and structure counts shrink so empty structures
+  cannot cause an endless retry. Remaining structures are grouped by species, with results restored to
+  their original system and atom order. Retry chunks drop unused species tables; a single structure
+  gets one retry before its failure propagates. Unrelated runtime errors propagate immediately.
+- Input-upload failures invalidate cached embedding rows before retry. HIP allocation handling does
+  not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
+  and `OutOfMemoryError` type.
+- MI210 qualification passes real allocation-failure/recovery checks in fp64/fp32 and exact/spline
+  modes. The [archived comparison](bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
+  3% gate across 124 cases using the complete matrix and scoped reruns after the budget adjustment.
+  Radeon execution and the separate trained-model accuracy findings remain open.
+
 ### HIP trained-model qualification investigation (#202)
 
 - Added a strict offline checkpoint runner with checksum/source provenance, all heads and precision/radial

@@ -4,7 +4,8 @@ This page gives typical speeds, the published comparison with other tools, and h
 speed and memory. All numbers are indicative: each comes from one machine, one model and one kind of
 structure.
 
-Initial HIP measurements are recorded below; controlled performance acceptance remains pending.
+The [controlled HIP host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes the 3% gate on MI210 for 124 recorded graph/e2e/ASE and batch cases. Radeon timing remains unqualified.
 The generic engine uses eager execution, host-built graphs, strict hipBLAS and GPU kernels adapted
 from the existing CUDA implementation. JIT, graph replay and tiling are disabled; the convolution
 sender uses block barriers. The synthetic-model numerical suite passed on MI210 (`gfx90a`,
@@ -12,8 +13,16 @@ ROCm 6.3.4). Compiler/host checks are not inference benchmarks, and CUDA-versus-
 different hardware do not satisfy the 3% regression gate.
 
 A [controlled MI210 baseline](../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) now records
-124 graph/e2e/ASE cases and 12 per-op profiles on an exclusive ARCHER2 node. These reference
-measurements support matched candidate comparisons; they do not yet establish a candidate's 3% result.
+124 graph/e2e/ASE cases and 12 per-op profiles on an exclusive ARCHER2 node. Its measurements
+provide the reference for the matched host-workflow comparison above.
+
+HIP `compute` batches use an automatic native-memory budget, or an explicit `max_atoms` limit.
+Budgeting adds one free-memory query to a multi-structure submission; single structures avoid it.
+The bound limits retained workspace but can add launches and host graph construction. Benchmark
+both small and large batches in `e2e` scope when changing it; graph-scope timings bypass this policy.
+An initial 4096-atom cap cut owned GPU memory roughly in half but slowed 8192-atom batches by 4-8%.
+The accepted budget instead reserves 20% of free memory, with the conservative per-atom estimate and
+typed allocation recovery. An explicit `max_atoms` remains available for a lower memory target.
 
 ## Initial MI210 measurements
 

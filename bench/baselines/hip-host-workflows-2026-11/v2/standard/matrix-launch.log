@@ -1,0 +1,147 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+residual-fp64-spline-graph-r1: success 4.082 ms
+residual-fp64-spline-graph-r2: success 4.247 ms
+residual-fp64-spline-graph-r4: success 5.617 ms
+residual-fp64-spline-e2e-r1: success 4.669 ms
+residual-fp64-spline-e2e-r2: success 4.874 ms
+residual-fp64-spline-e2e-r4: success 7.357 ms
+residual-fp64-spline-ase-r1: success 4.351 ms
+residual-fp64-spline-ase-r2: success 4.444 ms
+residual-fp64-spline-ase-r4: success 5.938 ms
+residual-fp64-exact-graph-r1: success 4.104 ms
+residual-fp64-exact-graph-r2: success 4.284 ms
+residual-fp64-exact-graph-r4: success 6.168 ms
+residual-fp64-exact-e2e-r1: success 4.550 ms
+residual-fp64-exact-e2e-r2: success 4.881 ms
+residual-fp64-exact-e2e-r4: success 7.860 ms
+residual-fp64-exact-ase-r1: success 4.505 ms
+residual-fp64-exact-ase-r2: success 4.649 ms
+residual-fp64-exact-ase-r4: success 7.212 ms
+residual-fp32-spline-graph-r1: success 4.017 ms
+residual-fp32-spline-graph-r2: success 4.181 ms
+residual-fp32-spline-graph-r4: success 4.762 ms
+residual-fp32-spline-e2e-r1: success 4.408 ms
+residual-fp32-spline-e2e-r2: success 4.786 ms
+residual-fp32-spline-e2e-r4: success 6.460 ms
+residual-fp32-spline-ase-r1: success 4.204 ms
+residual-fp32-spline-ase-r2: success 4.393 ms
+residual-fp32-spline-ase-r4: success 5.099 ms
+residual-fp32-exact-graph-r1: success 3.987 ms
+residual-fp32-exact-graph-r2: success 4.229 ms
+residual-fp32-exact-graph-r4: success 5.220 ms
+residual-fp32-exact-e2e-r1: success 4.427 ms
+residual-fp32-exact-e2e-r2: success 4.850 ms
+residual-fp32-exact-e2e-r4: success 6.929 ms
+residual-fp32-exact-ase-r1: success 4.387 ms
+residual-fp32-exact-ase-r2: success 4.563 ms
+residual-fp32-exact-ase-r4: success 5.958 ms
+att-fp64-spline-graph-r1: success 4.259 ms
+att-fp64-spline-graph-r2: success 4.607 ms
+att-fp64-spline-graph-r4: success 7.155 ms
+att-fp64-spline-e2e-r1: success 4.682 ms
+att-fp64-spline-e2e-r2: success 5.232 ms
+att-fp64-spline-e2e-r4: success 8.851 ms
+att-fp64-spline-ase-r1: success 4.634 ms
+att-fp64-spline-ase-r2: success 5.018 ms
+att-fp64-spline-ase-r4: success 8.386 ms
+att-fp64-exact-graph-r1: success 4.378 ms
+att-fp64-exact-graph-r2: success 4.908 ms
+att-fp64-exact-graph-r4: success 8.680 ms
+att-fp64-exact-e2e-r1: success 4.816 ms
+att-fp64-exact-e2e-r2: success 5.496 ms
+att-fp64-exact-e2e-r4: success 10.393 ms
+att-fp64-exact-ase-r1: success 4.804 ms
+att-fp64-exact-ase-r2: success 5.342 ms
+att-fp64-exact-ase-r4: success 11.085 ms
+att-fp32-spline-graph-r1: success 4.091 ms
+att-fp32-spline-graph-r2: success 4.453 ms
+att-fp32-spline-graph-r4: success 5.742 ms
+att-fp32-spline-e2e-r1: success 4.550 ms
+att-fp32-spline-e2e-r2: success 5.076 ms
+att-fp32-spline-e2e-r4: success 7.468 ms
+att-fp32-spline-ase-r1: success 4.485 ms
+att-fp32-spline-ase-r2: success 4.817 ms
+att-fp32-spline-ase-r4: success 6.572 ms
+att-fp32-exact-graph-r1: success 4.223 ms
+att-fp32-exact-graph-r2: success 4.648 ms
+att-fp32-exact-graph-r4: success 6.836 ms
+att-fp32-exact-e2e-r1: success 4.667 ms
+att-fp32-exact-e2e-r2: success 5.256 ms
+att-fp32-exact-e2e-r4: success 8.532 ms
+att-fp32-exact-ase-r1: success 4.650 ms
+att-fp32-exact-ase-r2: success 5.033 ms
+att-fp32-exact-ase-r4: success 8.099 ms
+residual-fp64-spline-e2e-r2-b8: success 7.849 ms
+residual-fp64-spline-e2e-r2-b128: success 68.288 ms
+residual-fp64-exact-e2e-r2-b8: success 8.488 ms
+residual-fp64-exact-e2e-r2-b128: success 72.587 ms
+residual-fp32-spline-e2e-r2-b8: success 6.969 ms
+residual-fp32-spline-e2e-r2-b128: success 55.213 ms
+residual-fp32-exact-e2e-r2-b8: success 7.442 ms
+residual-fp32-exact-e2e-r2-b128: success 58.789 ms
+nonlinear-fp64-spline-graph-r1: success 4.606 ms
+nonlinear-fp64-spline-graph-r2: success 4.805 ms
+nonlinear-fp64-spline-graph-r4: success 6.462 ms
+nonlinear-fp64-spline-e2e-r1: success 5.043 ms
+nonlinear-fp64-spline-e2e-r2: success 5.400 ms
+nonlinear-fp64-spline-e2e-r4: success 8.191 ms
+nonlinear-fp64-spline-ase-r1: success 4.826 ms
+nonlinear-fp64-spline-ase-r2: success 4.976 ms
+nonlinear-fp64-spline-ase-r4: success 6.729 ms
+nonlinear-fp64-exact-graph-r1: success 4.792 ms
+nonlinear-fp64-exact-graph-r2: success 5.013 ms
+nonlinear-fp64-exact-graph-r4: success 7.819 ms
+nonlinear-fp64-exact-e2e-r1: success 5.283 ms
+nonlinear-fp64-exact-e2e-r2: success 5.628 ms
+nonlinear-fp64-exact-e2e-r4: success 9.543 ms
+nonlinear-fp64-exact-ase-r1: success 5.229 ms
+nonlinear-fp64-exact-ase-r2: success 5.429 ms
+nonlinear-fp64-exact-ase-r4: success 9.184 ms
+nonlinear-fp32-spline-graph-r1: success 4.128 ms
+nonlinear-fp32-spline-graph-r2: success 4.376 ms
+nonlinear-fp32-spline-graph-r4: success 5.147 ms
+nonlinear-fp32-spline-e2e-r1: success 4.572 ms
+nonlinear-fp32-spline-e2e-r2: success 5.001 ms
+nonlinear-fp32-spline-e2e-r4: success 6.859 ms
+nonlinear-fp32-spline-ase-r1: success 4.372 ms
+nonlinear-fp32-spline-ase-r2: success 4.550 ms
+nonlinear-fp32-spline-ase-r4: success 5.488 ms
+nonlinear-fp32-exact-graph-r1: success 4.336 ms
+nonlinear-fp32-exact-graph-r2: success 4.592 ms
+nonlinear-fp32-exact-graph-r4: success 5.960 ms
+nonlinear-fp32-exact-e2e-r1: success 4.809 ms
+nonlinear-fp32-exact-e2e-r2: success 5.262 ms
+nonlinear-fp32-exact-e2e-r4: success 7.683 ms
+nonlinear-fp32-exact-ase-r1: success 4.723 ms
+nonlinear-fp32-exact-ase-r2: success 4.979 ms
+nonlinear-fp32-exact-ase-r4: success 6.946 ms
+STANDARD_COMPARISON_EXIT=1
+mixed-small-fp64-spline-e2e: success 8.592 ms
+mixed-small-fp64-exact-e2e: success 9.186 ms
+mixed-small-fp32-spline-e2e: success 7.641 ms
+mixed-small-fp32-exact-e2e: success 8.173 ms
+mixed-large-fp64-spline-e2e: success 50.559 ms
+mixed-large-fp64-exact-e2e: success 53.758 ms
+mixed-large-fp32-spline-e2e: success 40.404 ms
+mixed-large-fp32-exact-e2e: success 43.088 ms
+MIXED_COMPARISON_EXIT=1
+CANDIDATE_BENCHMARK_MATRIX_FINISHED

@@ -39,7 +39,9 @@ build hashes. Its CPU timings are separate from AMD qualification.
 
 The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
 standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
-Candidate regression acceptance and the Radeon portion of #203 remain separate.
+The [host-workflow candidate](baselines/hip-host-workflows-2026-11/REPORT.md) passes the matched 3% gate;
+the Radeon portion of #203 remains open. Its archive retains the rejected initial batching policy and
+environment mismatch, the revised-budget runs and paired confirmations.
 
 The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records separate
 correctness results for MP-0, OMAT and OFF23 small, including unresolved strict failures. Reproduce it with
@@ -67,6 +69,11 @@ runs 35 steady-state calls after warm-up. `--scopes graph e2e ase`, `--variants`
 run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0"` for these three
 scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
 CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
+
+For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
+including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
+`graph` cases bypass `compute` chunking and cannot establish its performance. Run allocation-pressure
+checks separately from timing, with all other workers stopped and resource cleanup verified before measurements.
 
 HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
 output allocation and device completion. The e2e and ASE scopes also include host neighbour work.

@@ -483,6 +483,10 @@ class TurboMACE:
             self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
         else:
             rows = hx
+            if self.is_hip:
+                # A failed native input-buffer growth discards its old pointer.
+                # Do not let a later retry reuse a Python cache for those old rows.
+                self._hx_cache = None
             self.engine.set_input(self._hx_id, _f64(hx), True)
         self._hx_cache = (key, rows)
         return rows
@@ -1060,7 +1064,8 @@ class TurboMACE:
         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
         call, the neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
-        size is halved and the chunk retried. Models with a joint embedding read
+        size is halved and the chunk retried. HIP uses the same ordered batch contract with
+        host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
@@ -1076,10 +1081,13 @@ class TurboMACE:
         node_energy : bool, optional
             Return per-atom energies (default ``False``).
         max_atoms : int, optional
-            Atoms per engine call on a CUDA model (default: chosen from the free GPU memory, as
-            in :class:`turbomace.relax.Relaxation`). A structure larger than this is evaluated on its
+            Atoms per engine call on a CUDA or HIP model (default: estimated from free GPU memory).
+            HIP initially uses a conservative untiled estimate, capped at 131072 atoms; allocation
+            failures shrink the batch further and group remaining structures by their species sets,
+            restoring the original system and atom order in the returned outputs.
+            A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
-            under 128 atoms.
+            under 128 atoms on CUDA. HIP accepts an empty list and returns correctly shaped empty outputs.
 
         Returns
         -------
@@ -1106,14 +1114,114 @@ class TurboMACE:
             input feature that is missing or invalid.
         torch.cuda.OutOfMemoryError
             On a CUDA model, if a single structure does not fit in GPU memory.
+        RuntimeError
+            On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
+            workspace cleanup. Other native runtime errors propagate without retry.
         """
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if self.is_hip:
+            return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
+        """Host-neighbour HIP batches, with typed OOM backoff and reactive species groups."""
+        from ._batching import (_atom_budget, _halved_budget, _is_device_oom,
+                                _release_device_workspace, _validate_batch_limits)
+        from .neighbors import build_graph
+
+        _validate_batch_limits(max_atoms=max_atoms)
+        if not atoms_list:
+            result = {"energy": np.empty(0, dtype=np.float64)}
+            if forces:
+                result["forces"] = np.empty((0, 3), dtype=np.float64)
+            if stress:
+                result["stress"] = np.empty((0, 3, 3), dtype=np.float64)
+            if node_energy:
+                result["node_energy"] = np.empty(0, dtype=np.float64)
+            return result
+        # A single structure cannot be split, so it needs no synchronising free-memory query.
+        budget = ((1 << 62) if max_atoms is None and len(atoms_list) == 1 else
+                  _atom_budget(max_atoms, self.device, "hip", self))
+        parts, start = [], 0
+        systems_limit = len(atoms_list)
+        retry_elements = False
+        order = group_limits = None
+        while start < len(atoms_list):
+            stop, count = start + 1, len(atoms_list[start])
+            group_stop = len(atoms_list) if group_limits is None else group_limits[start]
+            while (stop < group_stop and stop - start < systems_limit
+                   and count + len(atoms_list[stop]) <= budget):
+                count += len(atoms_list[stop])
+                stop += 1
+            chunk = atoms_list[start:stop]
+            try:
+                graph, cells, pbcs = build_graph(chunk, self.r_max, self.species_of)
+                if retry_elements:
+                    # A smaller batch must also be allowed to drop tables for
+                    # species retained from earlier calls or larger chunks.
+                    self.engine.set_present_elements(np.unique(graph.species).tolist())
+                result = self._compute_built(chunk, graph, cells, pbcs, forces, stress, node_energy, single)
+            except RuntimeError as exc:
+                if not _is_device_oom("hip", exc):
+                    raise
+                _release_device_workspace("hip", self)
+                first_failure = not retry_elements
+                retry_elements = True
+                if first_failure:
+                    # Only allocation failures pay for species grouping and
+                    # result reordering. Keep any completed prefix, then visit
+                    # each remaining exact element set in first-seen order.
+                    original_atoms = atoms_list
+                    groups = {}
+                    for index in range(start, len(atoms_list)):
+                        species = tuple(int(z) for z in np.unique(atoms_list[index].numbers))
+                        groups.setdefault(species, []).append(index)
+                    order = list(range(start))
+                    group_limits = [start] * start
+                    for indices in groups.values():
+                        order.extend(indices)
+                        group_limits.extend([len(order)] * len(indices))
+                    atoms_list = [original_atoms[index] for index in order]
+                if stop - start == 1:
+                    if first_failure:
+                        # One retry can discard unused species tables even when
+                        # the structure itself cannot be divided.
+                        continue
+                    raise
+                budget = _halved_budget(count)
+                # Empty systems still own metadata/embedding rows. Atom-only
+                # halving cannot split a chunk with zero or one total atoms.
+                systems_limit = max(1, (stop - start) // 2)
+                continue
+            parts.append(result)
+            start = stop
+        if len(parts) == 1:
+            return parts[0]
+        result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+        if order is not None and any(index != position for position, index in enumerate(order)):
+            inverse = np.argsort(order)
+            for key in ("energy", "stress"):
+                if key in result:
+                    result[key] = result[key][inverse]
+            # Per-atom arrays need variable-length row slices, not the inverse
+            # system permutation. Empty structures own an empty slice.
+            offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
+            np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
+            for key in ("forces", "node_energy"):
+                if key not in result:
+                    continue
+                grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
+                for index in order:
+                    lo, hi = offsets[index:index + 2]
+                    restored[lo:hi] = grouped[cursor:cursor + hi - lo]
+                    cursor += hi - lo
+                result[key] = restored
+        return result
 
     def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms):
         """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.

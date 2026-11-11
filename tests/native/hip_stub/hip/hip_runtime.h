@@ -82,6 +82,12 @@ inline hipError_t hipSetDevice(int device) {
   hip_test::current_device = device;
   return hipSuccess;
 }
+inline hipError_t hipMemGetInfo(size_t* free, size_t* total) {
+  if (const auto result = hip_test::maybe_fail("hipMemGetInfo"); result != hipSuccess) return result;
+  *total = size_t(16) << 30;
+  *free = size_t(8 + hip_test::current_device) << 30;
+  return hipSuccess;
+}
 inline hipError_t hipMalloc(void** pointer, size_t bytes) {
   ++hip_test::malloc_calls;
   if (const auto result = hip_test::maybe_fail("hipMalloc"); result != hipSuccess) return result;

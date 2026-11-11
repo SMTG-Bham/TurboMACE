@@ -2,6 +2,7 @@
 #include <nanobind/stl/string.h>
 
 #include "turbomace/hip_runtime.hpp"
+#include "../src/hip/hip_errors.hpp"
 #include "../src/hip/hip_memory.hpp"
 
 namespace nb = nanobind;
@@ -9,8 +10,9 @@ namespace hip = turbomace::hip_backend;
 void bind_hip_engines(nb::module_& m);
 
 NB_MODULE(_hip, m) {
-  m.doc() = "Experimental AMD HIP generic inference. Hardware qualification is pending.";
+  m.doc() = "Experimental AMD HIP generic inference; qualified targets are listed in docs/accuracy.md.";
   m.attr("has_inference") = true;
+  nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
   m.def("build_info", [] {
     nb::dict info;
@@ -26,6 +28,14 @@ NB_MODULE(_hip, m) {
   });
   m.def("device_count", &hip::device_count, nb::call_guard<nb::gil_scoped_release>());
   m.def("runtime_version", &hip::runtime_version, nb::call_guard<nb::gil_scoped_release>());
+  m.def("mem_get_info", [](int index) {
+    hip::MemoryInfo info;
+    {
+      nb::gil_scoped_release release;
+      info = hip::mem_get_info(index);
+    }
+    return nb::make_tuple(info.free, info.total);
+  }, nb::arg("index") = 0);
   m.def("memory_stats", [](int device) {
     const auto stats = turbomace::hip_detail::memory_stats(device);
     nb::dict result;

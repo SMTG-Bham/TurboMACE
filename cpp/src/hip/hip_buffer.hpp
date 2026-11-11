@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hip/hip_runtime.h>
+#include "hip_errors.hpp"
 #include "hip_memory.hpp"
 
 #include <cstddef>
@@ -11,14 +12,6 @@
 #include <vector>
 
 namespace turbomace::hip_detail {
-
-struct RuntimeError : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-struct OutOfMemory : RuntimeError {
-  using RuntimeError::RuntimeError;
-};
 
 [[noreturn]] inline void throw_hip_error(hipError_t result, const std::string& message) {
   (void)hipGetLastError();

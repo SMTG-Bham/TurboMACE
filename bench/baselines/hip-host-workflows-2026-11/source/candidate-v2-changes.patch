@@ -1,0 +1,1181 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 03c9cd6..8fd6968 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
+ Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
+ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
+ 
++### HIP host batching and allocation recovery (#219)
++
++- Host `compute` honours `max_atoms` at every batch size, preserves input/output order and graph
++  features, and returns shaped float64 outputs for an empty list. A single oversized structure runs alone.
++- Native free-memory queries provide the initial conservative budget. Typed HIP allocation failures
++  release workspace and shrink the batch; both atom and structure counts shrink so empty structures
++  cannot cause an endless retry. Remaining structures are grouped by species, with results restored to
++  their original system and atom order. Retry chunks drop unused species tables; a single structure
++  gets one retry before its failure propagates. Unrelated runtime errors propagate immediately.
++- Input-upload failures invalidate cached embedding rows before retry. HIP allocation handling does
++  not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
++  and `OutOfMemoryError` type.
++
+ ### CPU planner and historical trajectory regression checks (#198 prerequisites)
+ 
+ - The CPU NonLinear gate now reduces its density gradient independently of
+diff --git a/README.md b/README.md
+index e089108..ea1e711 100644
+--- a/README.md
++++ b/README.md
+@@ -18,6 +18,8 @@ See the [installation guide](docs/getting-started/installation.md) for CUDA, Met
+ 
+ Experimental AMD HIP host-array inference passed numerical qualification on ARCHER2's MI210 (`gfx90a`);
+ Radeon/wave32 execution and performance acceptance remain pending.
++HIP host batches accept `max_atoms` and retry smaller batches after native allocation failures;
++energies, forces, stresses and per-atom energies retain input order.
+ See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
+ 
+ ## Quick example
+diff --git a/TODO.md b/TODO.md
+index d2e545d..0211886 100644
+--- a/TODO.md
++++ b/TODO.md
+@@ -5,7 +5,13 @@ Open work only, in the order to work through it. Finished items are in `CHANGELO
+ several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the performance
+ notebook up to early November 2026.
+ 
+-## AMD engine (#125)
++## AMD engine (#198, initial implementation #125)
++
++The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
++tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
++controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
++(#219), vibrations (#235) and phonons (#236). Each completed issue needs its own correctness evidence;
++engine changes also need the same-hardware 3% comparison before acceptance.
+ 
+ - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
+       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
+diff --git a/bench/README.md b/bench/README.md
+index 28258fa..207f8c1 100644
+--- a/bench/README.md
++++ b/bench/README.md
+@@ -59,6 +59,11 @@ run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0
+ scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
+ CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
+ 
++For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
++including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
++`graph` cases bypass `compute` chunking and cannot establish its performance. Allocation-pressure
++correctness runs must finish before controlled timing starts.
++
+ HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
+ output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
+ No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
+diff --git a/build_tools/README.md b/build_tools/README.md
+index d997cb0..46d2e58 100644
+--- a/build_tools/README.md
++++ b/build_tools/README.md
+@@ -151,6 +151,12 @@ implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
+ (`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
+ performance acceptance remain pending.
+ 
++Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
++The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
++`OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic
++batching. Device queries restore the caller's selected device. Native memory budgeting is independent
++of the PyTorch allocator. See [per-call contracts](../docs/reference/configuration.md#per-call).
++
+ The native foundation supplies device-owned grow-only buffers, nonblocking
+ streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and
+ logical-32 shuffles/masks. `hip_transpile.py` builds an isolated HIP view of this
+diff --git a/cpp/bindings/hip_binding.cpp b/cpp/bindings/hip_binding.cpp
+index c2fe323..406c7da 100644
+--- a/cpp/bindings/hip_binding.cpp
++++ b/cpp/bindings/hip_binding.cpp
+@@ -2,6 +2,7 @@
+ #include <nanobind/stl/string.h>
+ 
+ #include "turbomace/hip_runtime.hpp"
++#include "../src/hip/hip_errors.hpp"
+ #include "../src/hip/hip_memory.hpp"
+ 
+ namespace nb = nanobind;
+@@ -9,8 +10,9 @@ namespace hip = turbomace::hip_backend;
+ void bind_hip_engines(nb::module_& m);
+ 
+ NB_MODULE(_hip, m) {
+-  m.doc() = "Experimental AMD HIP generic inference. Hardware qualification is pending.";
++  m.doc() = "Experimental AMD HIP generic inference; qualified targets are listed in docs/accuracy.md.";
+   m.attr("has_inference") = true;
++  nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
+   bind_hip_engines(m);
+   m.def("build_info", [] {
+     nb::dict info;
+@@ -26,6 +28,14 @@ NB_MODULE(_hip, m) {
+   });
+   m.def("device_count", &hip::device_count, nb::call_guard<nb::gil_scoped_release>());
+   m.def("runtime_version", &hip::runtime_version, nb::call_guard<nb::gil_scoped_release>());
++  m.def("mem_get_info", [](int index) {
++    hip::MemoryInfo info;
++    {
++      nb::gil_scoped_release release;
++      info = hip::mem_get_info(index);
++    }
++    return nb::make_tuple(info.free, info.total);
++  }, nb::arg("index") = 0);
+   m.def("memory_stats", [](int device) {
+     const auto stats = turbomace::hip_detail::memory_stats(device);
+     nb::dict result;
+diff --git a/cpp/include/turbomace/hip_runtime.hpp b/cpp/include/turbomace/hip_runtime.hpp
+index c63bb0c..0f1bd4f 100644
+--- a/cpp/include/turbomace/hip_runtime.hpp
++++ b/cpp/include/turbomace/hip_runtime.hpp
+@@ -15,8 +15,14 @@ struct DeviceInfo {
+   size_t total_memory;
+ };
+ 
++struct MemoryInfo {
++  size_t free;
++  size_t total;
++};
++
+ int device_count();
+ DeviceInfo device_info(int index);
++MemoryInfo mem_get_info(int index);
+ int runtime_version();
+ int compiled_hip_version();
+ size_t fp64_feature_bytes();
+diff --git a/cpp/src/hip/hip_buffer.hpp b/cpp/src/hip/hip_buffer.hpp
+index 1486bcb..46e578a 100644
+--- a/cpp/src/hip/hip_buffer.hpp
++++ b/cpp/src/hip/hip_buffer.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <hip/hip_runtime.h>
++#include "hip_errors.hpp"
+ #include "hip_memory.hpp"
+ 
+ #include <cstddef>
+@@ -12,14 +13,6 @@
+ 
+ namespace turbomace::hip_detail {
+ 
+-struct RuntimeError : std::runtime_error {
+-  using std::runtime_error::runtime_error;
+-};
+-
+-struct OutOfMemory : RuntimeError {
+-  using RuntimeError::RuntimeError;
+-};
+-
+ [[noreturn]] inline void throw_hip_error(hipError_t result, const std::string& message) {
+   (void)hipGetLastError();
+   if (result == hipErrorOutOfMemory) throw OutOfMemory(message);
+diff --git a/cpp/src/hip/hip_runtime.hip b/cpp/src/hip/hip_runtime.hip
+index 26d485b..7a05e5a 100644
+--- a/cpp/src/hip/hip_runtime.hip
++++ b/cpp/src/hip/hip_runtime.hip
+@@ -26,6 +26,15 @@ DeviceInfo device_info(int index) {
+   return {index, properties.name, properties.gcnArchName, properties.warpSize, properties.totalGlobalMem};
+ }
+ 
++MemoryInfo mem_get_info(int index) {
++  if (index < 0) throw std::invalid_argument("HIP device index must be nonnegative");
++  if (index >= device_count()) throw std::out_of_range("HIP device index is out of range");
++  hip_detail::DeviceGuard guard(index);
++  MemoryInfo result{};
++  hip_detail::check_hip(hipMemGetInfo(&result.free, &result.total), "hipMemGetInfo");
++  return result;
++}
++
+ int runtime_version() {
+   int version = 0;
+   hip_detail::check_hip(hipRuntimeGetVersion(&version), "hipRuntimeGetVersion");
+diff --git a/docs/accuracy.md b/docs/accuracy.md
+index b6fa499..663a624 100644
+--- a/docs/accuracy.md
++++ b/docs/accuracy.md
+@@ -16,6 +16,14 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
+ HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
+ result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
+ 
++HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
++graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
++interleaved species groups and variable atom counts exercise restoration of system/atom order,
++including a previously completed prefix. Host stand-ins
++test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
++qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
++the existing path tolerances; identical repeated batches retain the exact-output check.
++
+ ## How close to mace-torch
+ 
+ mace-torch in float64 is the reference. Backend qualification covers supported precisions and radial modes,
+diff --git a/docs/faq.md b/docs/faq.md
+index 6a4e113..4fcf151 100644
+--- a/docs/faq.md
++++ b/docs/faq.md
+@@ -13,6 +13,16 @@ CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Window
+ Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
+ not qualify AMD execution. See {doc}`getting-started/installation`.
+ 
++### How does an AMD batch recover from running out of memory?
++
++`model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
++estimates a budget from native free GPU memory; a single structure runs alone even if larger than the
++budget. Native allocation failures release temporary workspace, group remaining structures by species
++and retry smaller chunks with only their own species tables. Results return in their original order.
++A single structure gets one retry after discarding unused species. A structure
++that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
++There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
++
+ ### fp64 or fp32?
+ 
+ fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to
+diff --git a/docs/guide/vibrations.md b/docs/guide/vibrations.md
+index 4d653ca..a5f39c8 100644
+--- a/docs/guide/vibrations.md
++++ b/docs/guide/vibrations.md
+@@ -14,6 +14,13 @@ lazily once. Calls sharing a native model must execute sequentially.
+ Start from an equilibrium geometry: the calculation does not relax its input. This example assumes
+ `water-relaxed.xyz` contains a water molecule relaxed with the same model.
+ 
++`Vibrations` accepts a native HIP model loaded with `device="hip"` or `device="hip:N"`,
++using `precision="fp64"` or `"fp32"` and spline or exact radial evaluation. Geometry, neighbour
++construction and ASE analysis remain on the host; the HIP engine evaluates energies and forces
++on the AMD GPU. A CPU-only PyTorch build is sufficient for this host workflow. HIP numerical
++qualification of vibrations is pending; the host routing, recovery and restart checks do not
++establish GPU accuracy. This support does not enable the HIP MD or relaxation drivers.
++
+ ```python
+ import turbomace as tm
+ from ase.io import read
+@@ -55,6 +62,11 @@ calculates the finite cell's modes, rather than a wavevector-dependent phonon sp
+ Supply a relaxed input cell with periodicity in all three directions and an explicit positive
+ supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
+ 
++`Phonons` also accepts a native HIP model through host batches, with both feature precisions and
++radial modes. ASE performs the force-constant assembly, acoustic correction, bands and DOS analysis
++on the host. HIP numerical qualification of phonons is pending. The same cell, constraint and
++embedding restrictions apply as on the other backends.
++
+ ```python
+ from ase.io import read
+ from turbomace.phonons import Phonons
+@@ -188,6 +200,14 @@ combined atom target; a geometry larger than that target runs alone. Both are po
+ submissions. There is no separate `skin` setting: the native `compute` path manages its neighbour
+ lists. Batching changes scheduling, not the displacement stencil or ASE analysis.
+ 
++With `max_atoms=None`, HIP queries free memory through its native runtime to choose a conservative
++initial atom target. The current heuristic reserves half the free memory, uses four times the CUDA
++per-atom estimate and caps the target at 4096 atoms; it is not a measured AMD working-set model.
++An explicit `max_atoms` overrides that estimate. Typed HIP allocation failures release reusable
++engine workspace and retry smaller batches without using PyTorch's CUDA allocator. Other runtime
++errors propagate. A displaced geometry that still cannot fit alone fails its input calculation;
++other inputs continue. The constraint and embedding restrictions above also apply to HIP.
++
+ Native batches first save the forces. ASE then reads copies directly through a read-only cache
+ adapter and performs its usual numerical analysis, without another displacement traversal or
+ temporary ASE JSON files. A bounded 64 MiB host cache retains recently used records, with larger
+@@ -223,6 +243,8 @@ ASE version must match. Native model weights, load settings, live TF32 state, an
+ configuration are fingerprinted;
+ custom models need a `checkpoint_fingerprint()` method returning a stable JSON-compatible identity to
+ use persistent checkpoints. Without `checkpoint_dir`, each run starts independently.
++HIP checkpoints also fingerprint the loaded HIP extension's build metadata, so a native rebuild
++requires a new checkpoint directory.
+ 
+ Persistent checkpoints require radial settings to remain as loaded. Directly calling
+ `model.engine.set_options()` is unsupported for checkpointed calculations: the native engine does not
+diff --git a/docs/performance.md b/docs/performance.md
+index bfa2a91..3d6d3bd 100644
+--- a/docs/performance.md
++++ b/docs/performance.md
+@@ -11,6 +11,11 @@ sender uses block barriers. The synthetic-model numerical suite passed on MI210
+ ROCm 6.3.4). Compiler/host checks are not inference benchmarks, and CUDA-versus-AMD timings on
+ different hardware do not satisfy the 3% regression gate.
+ 
++HIP `compute` batches use an automatic native-memory budget, or an explicit `max_atoms` limit.
++Budgeting adds one free-memory query to a multi-structure submission; single structures avoid it.
++The bound limits retained workspace but can add launches and host graph construction. Benchmark
++both small and large batches in `e2e` scope when changing it; graph-scope timings bypass this policy.
++
+ ## Initial MI210 measurements
+ 
+ On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual
+diff --git a/docs/reference/configuration.md b/docs/reference/configuration.md
+index 922ffc1..aa67455 100644
+--- a/docs/reference/configuration.md
++++ b/docs/reference/configuration.md
+@@ -47,10 +47,24 @@ ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
+ | --- | --- |
+ | `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
+ | `node_energy` | Also return per-atom energies, in input atom order. |
+-| `max_atoms` | CUDA `compute`: atoms per engine call (default from free GPU memory; halved after an out-of-memory error). |
++| `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms. A larger single structure is evaluated alone. |
+ | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
+ | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
+ 
++HIP batches use native `hipMemGetInfo`, including memory used outside TurboMACE, without a Torch CUDA
++allocator query. The initial untiled estimate reserves half the free memory, budgets 4.8 MB per atom
++in fp64 or 1.2 MB in fp32, and caps a chunk at 4096 atoms. This is a conservative heuristic, not a
++model-specific capacity guarantee; explicit positive `max_atoms` overrides it. Single structures
++avoid the query because they cannot be split. Only the native `turbomace._hip.OutOfMemoryError`
++(`RuntimeError` subclass) triggers workspace release and retry; unrelated runtime errors propagate.
++After the first allocation failure, remaining structures are grouped by their exact species sets, in
++first-seen group order. Retry chunks stay within a group and discard unused species tables; completed
++structures are not recomputed. Per-system features travel with their structures, and results are restored
++to the original structure and atom order. One structure gets a single retry with its own species before an allocation failure
++propagates. This is reactive grouping, not a prediction of spline-table capacity. An empty input list returns
++float64 arrays with shapes `(0,)` for energies/per-atom energies, `(0, 3)` for forces and `(0, 3, 3)`
++for stresses, including only requested outputs. Batches preserve structure and atom order.
++
+ The adapters ({class}`~turbomace.ase.TurboMACECalculator`, {class}`~turbomace.torchsim.TorchSimModel`) accept a
+ loaded model or a path; `radial` and `spline_tol` apply only to a path, and a value that conflicts with a
+ loaded model raises `ValueError`. Both take `skin` (default 0.5 Å). See {doc}`../guide/interfaces`.
+@@ -70,8 +84,8 @@ Set these on `model.engine` after loading; they persist for that model.
+ | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
+ | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
+ | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
+-| `memory_report()` | CUDA, CPU | | Memory in use by category. |
+-| `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
++| `memory_report()` | CUDA, CPU, HIP | | Memory in use by category. HIP categories overlap; use `_hip.memory_stats(device)` for owned device totals and peaks. |
++| `release_workspace()` | CUDA, CPU, HIP | | Free the per-call buffers until the next call. |
+ | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
+ 
+ ## Warnings and fallbacks
+diff --git a/python/turbomace/_batching.py b/python/turbomace/_batching.py
+index cf58a0d..109aa79 100644
+--- a/python/turbomace/_batching.py
++++ b/python/turbomace/_batching.py
+@@ -34,7 +34,7 @@ def _validate_batch_limits(**limits):
+ 
+ 
+ def _atom_budget(max_atoms, dev, kind, tm) -> int:
+-    """Atoms per batch: ``max_atoms`` if given, else the device default (from free memory on CUDA)."""
++    """Atoms per batch: ``max_atoms`` if given, else the device default (native free memory on CUDA/HIP)."""
+     return int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
+ 
+ 
+@@ -44,6 +44,29 @@ def _is_cuda_oom(kind, exc: BaseException) -> bool:
+     return kind == "cuda" and _is_oom(exc)
+ 
+ 
++def _is_device_oom(kind, exc: BaseException) -> bool:
++    """Recognise allocation errors without mistaking other HIP runtime failures for OOM."""
++    if kind == "hip":
++        from ._hip_backend import load_backend
++
++        return isinstance(exc, getattr(load_backend(), "OutOfMemoryError", ()))
++    return _is_cuda_oom(kind, exc)
++
++
++def _release_device_workspace(kind, model):
++    """Release retryable workspace using the owning backend's allocator."""
++    engine = getattr(model, "engine", None)
++    release = getattr(engine, "release_workspace", None)
++    if callable(release):
++        release()
++    if kind == "hip" and hasattr(model, "_hx_cache"):
++        model._hx_cache = None
++    if kind == "cuda":
++        import torch
++
++        torch.cuda.empty_cache()
++
++
+ def _halved_budget(n_atoms: int) -> int:
+     """Atom budget after a batch of ``n_atoms`` ran out of memory."""
+     return max(1, n_atoms // 2)
+diff --git a/python/turbomace/_displacement_evaluation.py b/python/turbomace/_displacement_evaluation.py
+index 3778c86..33d4466 100644
+--- a/python/turbomace/_displacement_evaluation.py
++++ b/python/turbomace/_displacement_evaluation.py
+@@ -11,7 +11,9 @@ import time
+ 
+ import numpy as np
+ 
+-from ._batching import _atom_budget, _halved_budget, _is_cuda_oom, _validate_batch_limits
++from ._batching import (
++    _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace, _validate_batch_limits,
++)
+ 
+ 
+ _OOM = object()
+@@ -31,12 +33,12 @@ class DisplacementStats:
+     """Force-evaluation counters for one calculation run.
+ 
+     ``batches`` counts public ``compute`` submissions, and ``evaluations`` counts
+-    their geometries, including submissions repeated to isolate CUDA allocation
++    their geometries, including submissions repeated to isolate device allocation
+     failures. Backend-internal chunking and retries are not exposed by that API
+     and are not counted here. ``wall`` is time spent in those submissions.
+     ``max_atoms`` is the initial atom target; a larger single geometry is admitted
+     alone. ``cached`` counts jobs supplied by the caller's persistent force store;
+-    ``failed`` counts jobs with nonfinite results or an unrecoverable CUDA OOM.
++    ``failed`` counts jobs with nonfinite results or an unrecoverable device OOM.
+     """
+ 
+     evaluations: int = 0
+@@ -64,7 +66,7 @@ def _check_model_features(model):
+ 
+ 
+ def _submit(model, jobs, budget, kind, stats):
+-    """Return host results, or a sentinel after a CUDA allocation failure.
++    """Return host results, or a sentinel after a device allocation failure.
+ 
+     Keep the failing compute frame and its device temporaries out of the retry
+     loop, so releasing the allocator cache can actually recover their storage.
+@@ -79,7 +81,7 @@ def _submit(model, jobs, budget, kind, stats):
+             [job.atoms for job in jobs], forces=True, stress=False, max_atoms=budget
+         )
+     except RuntimeError as exc:
+-        if not _is_cuda_oom(kind, exc):
++        if not _is_device_oom(kind, exc):
+             raise
+         return _OOM
+     finally:
+@@ -120,8 +122,8 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
+ 
+     Native ``compute`` forwards supported graph embeddings and dispersion data
+     from each job's ASE atoms. Forces are not modified by ASE constraints here.
+-    Nonfinite results and a single geometry that cannot fit on CUDA yield NaNs;
+-    unexpected model errors propagate. CUDA OOM isolation may repeat submissions
++    Nonfinite results and a single geometry that cannot fit on CUDA/HIP yield NaNs;
++    unexpected model errors propagate. Device OOM isolation may repeat submissions
+     whose results the backend could not return.
+     """
+     _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
+@@ -131,8 +133,11 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
+ 
+     import torch
+ 
+-    kind = "cuda" if getattr(model, "is_cuda", False) else "cpu"
+-    device = torch.device(model.device if kind == "cuda" else "cpu")
++    kind = ("hip" if getattr(model, "is_hip", False)
++            else "cuda" if getattr(model, "is_cuda", False) else "cpu")
++    # HIP host inference needs neither a ROCm PyTorch build nor a torch device:
++    # its budget comes from the native HIP runtime, not the torch allocator.
++    device = model.device if kind == "hip" else torch.device(model.device if kind == "cuda" else "cpu")
+     budget = _atom_budget(max_atoms, device, kind, model)
+     stats.max_atoms = budget
+     limit = None if max_batch is None else int(max_batch)
+@@ -171,17 +176,14 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
+                 del result
+                 continue
+ 
+-            engine = getattr(model, "engine", None)
+-            if callable(getattr(engine, "release_workspace", None)):
+-                engine.release_workspace()
+-            torch.cuda.empty_cache()
++            _release_device_workspace(kind, model)
+             if len(current) == 1:
+                 yield _failed(current[0], stats)
+                 continue
+ 
+             budget = min(budget, _halved_budget(sum(len(job.atoms) for job in current)))
+             # Split by geometry count to guarantee progress even for one unusually
+-            # large geometry. compute also applies the reduced atom budget on CUDA.
++            # large geometry. compute also applies the reduced device atom budget.
+             middle = len(current) // 2
+             remaining.appendleft(current[middle:])
+             remaining.appendleft(current[:middle])
+diff --git a/python/turbomace/_displacement_run.py b/python/turbomace/_displacement_run.py
+index c4fcbf7..2b330e4 100644
+--- a/python/turbomace/_displacement_run.py
++++ b/python/turbomace/_displacement_run.py
+@@ -199,7 +199,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
+         for job, energy, forces in evaluate_displacements(
+                 model, jobs(), max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats):
+             if not np.isfinite(energy) or not np.isfinite(forces).all():
+-                failed[job.parent] = ("nonfinite energy/forces or insufficient CUDA memory for "
++                failed[job.parent] = ("nonfinite energy/forces or insufficient device memory for "
+                                       f"displacement {job.key}")
+                 continue
+             store.put(job.atoms, energy, forces, key=records[job.parent][job.key][0])
+diff --git a/python/turbomace/_displacement_store.py b/python/turbomace/_displacement_store.py
+index 11fd8de..1741ccf 100644
+--- a/python/turbomace/_displacement_store.py
++++ b/python/turbomace/_displacement_store.py
+@@ -99,7 +99,8 @@ def model_identity(model):
+         native = {}
+         for name, mod in sorted(sys.modules.copy().items()):
+             path = getattr(mod, "__file__", None)
+-            if name.startswith("turbomace._core") and path:
++            relevant = name.startswith("turbomace._core") or (model.is_hip and name == "turbomace._hip")
++            if relevant and path:
+                 stat = os.stat(path)
+                 native[name] = [stat.st_size, stat.st_mtime_ns]
+         identity["native_build"] = native
+diff --git a/python/turbomace/_memory.py b/python/turbomace/_memory.py
+index d76f69b..ef229fc 100644
+--- a/python/turbomace/_memory.py
++++ b/python/turbomace/_memory.py
+@@ -19,6 +19,20 @@ def _is_oom(exc: BaseException) -> bool:
+ def _auto_max_atoms(dev, kind, tm):
+     if kind == "cpu":
+         return _DEFAULT_CPU_MAX_ATOMS
++    if kind == "hip":
++        from ._hip_backend import load_backend
++
++        backend = load_backend()
++        query = getattr(backend, "mem_get_info", None)
++        if not callable(query):
++            raise RuntimeError("HIP automatic batching requires a rebuilt HIP extension with mem_get_info")
++        index = int(str(dev).split(":", 1)[1]) if ":" in str(dev) else 0
++        free, _ = query(index)
++        # Initial bound for the untiled generic path, not an AMD working-set
++        # measurement: reserve half the free memory and budget four times the
++        # CUDA estimate. Allocation failures determine the actual fit by retry.
++        per_atom = 4 * _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") == "fp32" else "fp64"]
++        return int(max(1, min(4096, 0.5 * free / per_atom)))
+     import torch
+ 
+     free, _ = torch.cuda.mem_get_info(dev)
+diff --git a/python/turbomace/_simulation.py b/python/turbomace/_simulation.py
+index 055b459..7f0f038 100644
+--- a/python/turbomace/_simulation.py
++++ b/python/turbomace/_simulation.py
+@@ -14,6 +14,9 @@ class _SimulationConfig:
+     """Read-only options and lazy, backend-aware model resolution."""
+ 
+     _run_options = frozenset()
++    # Finite-displacement workflows submit host arrays through compute(). The
++    # resident MD/relaxation drivers must remain gated until their HIP paths exist.
++    _hip_host_compute = False
+ 
+     def _configure(self, model, options):
+         options = dict(options)
+@@ -53,7 +56,7 @@ class _SimulationConfig:
+                     from .model import as_model
+ 
+                     model = as_model(model)
+-            if getattr(model, "is_hip", False):
++            if getattr(model, "is_hip", False) and not self._hip_host_compute:
+                 raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
+                                           "calculator for host-driven simulations")
+             object.__setattr__(self, "_resolved_model", model)
+diff --git a/python/turbomace/model.py b/python/turbomace/model.py
+index 1f3d4a3..dd536df 100644
+--- a/python/turbomace/model.py
++++ b/python/turbomace/model.py
+@@ -483,6 +483,10 @@ class TurboMACE:
+             self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
+         else:
+             rows = hx
++            if self.is_hip:
++                # A failed native input-buffer growth discards its old pointer.
++                # Do not let a later retry reuse a Python cache for those old rows.
++                self._hx_cache = None
+             self.engine.set_input(self._hx_id, _f64(hx), True)
+         self._hx_cache = (key, rows)
+         return rows
+@@ -1060,7 +1064,8 @@ class TurboMACE:
+         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
+         call, the neighbour list is built on the GPU and the batch is split into consecutive
+         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
+-        size is halved and the chunk retried. Models with a joint embedding read
++        size is halved and the chunk retried. HIP uses the same ordered batch contract with
++        host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
+         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
+         Optional ``node_energy`` is a flat array in input atom order, including
+         for batches, whose per-system sums equal the total energies.
+@@ -1076,10 +1081,13 @@ class TurboMACE:
+         node_energy : bool, optional
+             Return per-atom energies (default ``False``).
+         max_atoms : int, optional
+-            Atoms per engine call on a CUDA model (default: chosen from the free GPU memory, as
+-            in :class:`turbomace.relax.Relaxation`). A structure larger than this is evaluated on its
++            Atoms per engine call on a CUDA or HIP model (default: estimated from free GPU memory).
++            HIP initially uses a conservative untiled estimate, capped at 4096 atoms; allocation
++            failures shrink the batch further and group remaining structures by their species sets,
++            restoring the original system and atom order in the returned outputs.
++            A structure larger than the budget is evaluated on its
+             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
+-            under 128 atoms.
++            under 128 atoms on CUDA. HIP accepts an empty list and returns correctly shaped empty outputs.
+ 
+         Returns
+         -------
+@@ -1106,15 +1114,115 @@ class TurboMACE:
+             input feature that is missing or invalid.
+         torch.cuda.OutOfMemoryError
+             On a CUDA model, if a single structure does not fit in GPU memory.
++        RuntimeError
++            On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
++            workspace cleanup. Other native runtime errors propagate without retry.
+         """
+         from .neighbors import build_graph
+ 
+         atoms_list, single = _atoms_sequence(atoms_list)
++        if self.is_hip:
++            return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
+         if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
+             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
+         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+ 
++    def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
++        """Host-neighbour HIP batches, with typed OOM backoff and reactive species groups."""
++        from ._batching import (_atom_budget, _halved_budget, _is_device_oom,
++                                _release_device_workspace, _validate_batch_limits)
++        from .neighbors import build_graph
++
++        _validate_batch_limits(max_atoms=max_atoms)
++        if not atoms_list:
++            result = {"energy": np.empty(0, dtype=np.float64)}
++            if forces:
++                result["forces"] = np.empty((0, 3), dtype=np.float64)
++            if stress:
++                result["stress"] = np.empty((0, 3, 3), dtype=np.float64)
++            if node_energy:
++                result["node_energy"] = np.empty(0, dtype=np.float64)
++            return result
++        # A single structure cannot be split, so it needs no synchronising free-memory query.
++        budget = ((1 << 62) if max_atoms is None and len(atoms_list) == 1 else
++                  _atom_budget(max_atoms, self.device, "hip", self))
++        parts, start = [], 0
++        systems_limit = len(atoms_list)
++        retry_elements = False
++        order = group_limits = None
++        while start < len(atoms_list):
++            stop, count = start + 1, len(atoms_list[start])
++            group_stop = len(atoms_list) if group_limits is None else group_limits[start]
++            while (stop < group_stop and stop - start < systems_limit
++                   and count + len(atoms_list[stop]) <= budget):
++                count += len(atoms_list[stop])
++                stop += 1
++            chunk = atoms_list[start:stop]
++            try:
++                graph, cells, pbcs = build_graph(chunk, self.r_max, self.species_of)
++                if retry_elements:
++                    # A smaller batch must also be allowed to drop tables for
++                    # species retained from earlier calls or larger chunks.
++                    self.engine.set_present_elements(np.unique(graph.species).tolist())
++                result = self._compute_built(chunk, graph, cells, pbcs, forces, stress, node_energy, single)
++            except RuntimeError as exc:
++                if not _is_device_oom("hip", exc):
++                    raise
++                _release_device_workspace("hip", self)
++                first_failure = not retry_elements
++                retry_elements = True
++                if first_failure:
++                    # Only allocation failures pay for species grouping and
++                    # result reordering. Keep any completed prefix, then visit
++                    # each remaining exact element set in first-seen order.
++                    original_atoms = atoms_list
++                    groups = {}
++                    for index in range(start, len(atoms_list)):
++                        species = tuple(int(z) for z in np.unique(atoms_list[index].numbers))
++                        groups.setdefault(species, []).append(index)
++                    order = list(range(start))
++                    group_limits = [start] * start
++                    for indices in groups.values():
++                        order.extend(indices)
++                        group_limits.extend([len(order)] * len(indices))
++                    atoms_list = [original_atoms[index] for index in order]
++                if stop - start == 1:
++                    if first_failure:
++                        # One retry can discard unused species tables even when
++                        # the structure itself cannot be divided.
++                        continue
++                    raise
++                budget = _halved_budget(count)
++                # Empty systems still own metadata/embedding rows. Atom-only
++                # halving cannot split a chunk with zero or one total atoms.
++                systems_limit = max(1, (stop - start) // 2)
++                continue
++            parts.append(result)
++            start = stop
++        if len(parts) == 1:
++            return parts[0]
++        result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
++        if order is not None and any(index != position for position, index in enumerate(order)):
++            inverse = np.argsort(order)
++            for key in ("energy", "stress"):
++                if key in result:
++                    result[key] = result[key][inverse]
++            # Per-atom arrays need variable-length row slices, not the inverse
++            # system permutation. Empty structures own an empty slice.
++            offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
++            np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
++            for key in ("forces", "node_energy"):
++                if key not in result:
++                    continue
++                grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
++                for index in order:
++                    lo, hi = offsets[index:index + 2]
++                    restored[lo:hi] = grouped[cursor:cursor + hi - lo]
++                    cursor += hi - lo
++                result[key] = restored
++        return result
++
+     def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms):
+         """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.
+ 
+diff --git a/python/turbomace/phonons.py b/python/turbomace/phonons.py
+index 453ec7c..c256201 100644
+--- a/python/turbomace/phonons.py
++++ b/python/turbomace/phonons.py
+@@ -127,6 +127,7 @@ class Phonons(_SimulationConfig):
+     """
+ 
+     _run_options = frozenset(("return_stats", "checkpoint_dir"))
++    _hip_host_compute = True
+     _stats_type = PhononStats
+     _result_type = PhononResult
+ 
+diff --git a/python/turbomace/vibrations.py b/python/turbomace/vibrations.py
+index 055692c..b6923e0 100644
+--- a/python/turbomace/vibrations.py
++++ b/python/turbomace/vibrations.py
+@@ -78,6 +78,7 @@ class Vibrations(_SimulationConfig):
+     """
+ 
+     _run_options = frozenset(("indices", "return_stats", "checkpoint_dir"))
++    _hip_host_compute = True
+     _stats_type = VibrationStats
+     _result_type = VibrationResult
+ 
+diff --git a/tests/backends/hip/test_hip_host_routing.py b/tests/backends/hip/test_hip_host_routing.py
+index c21b1f9..7efa98a 100644
+--- a/tests/backends/hip/test_hip_host_routing.py
++++ b/tests/backends/hip/test_hip_host_routing.py
+@@ -6,6 +6,10 @@ import numpy as np
+ import pytest
+ 
+ 
++class RecordingOutOfMemory(RuntimeError):
++    pass
++
++
+ class RecordingEngine:
+     """Record the native protocol; sentinel outputs only, no CPU or GPU inference."""
+ 
+@@ -16,6 +20,10 @@ class RecordingEngine:
+         self.constructor = (n_values, n_elements, sh_lmax, r_max, device)
+         self.calls = []
+         self.inputs = {}
++        self.releases = 0
++
++    def release_workspace(self):
++        self.releases += 1
+ 
+     def set_options(self, spline, tol, budget):
+         self.options = (spline, tol, budget)
+@@ -60,7 +68,8 @@ def hip_factory(monkeypatch):
+         return {"total_memory": 16 << 30}
+ 
+     backend = SimpleNamespace(has_inference=True, HipEngine=RecordingEngine, HipEngineF32=RecordingEngineF32,
+-                              device_info=device_info)
++                              device_info=device_info, OutOfMemoryError=RecordingOutOfMemory,
++                              mem_get_info=lambda index: (8 << 30, 16 << 30))
+     monkeypatch.setattr(_hip_backend, "import_module", lambda name: backend)
+ 
+     def create(**options):
+@@ -137,6 +146,240 @@ def test_host_feature_rows_are_given_to_native_input_setter(hip_factory, monkeyp
+     np.testing.assert_array_equal(model.engine.inputs[9][0], [[3.0, 2.0]])
+ 
+ 
++def test_failed_feature_upload_invalidates_old_python_rows(hip_factory, monkeypatch):
++    from turbomace import embedding
++
++    model = hip_factory[0]()
++    model._hx_id, model._hx_per_system = 9, True
++    monkeypatch.setattr(embedding, "graph_embedding", lambda program, n, feats: feats["charge"].reshape(n, 1))
++    system = np.array([0, 0])
++    model._set_features(system, 1, {"charge": np.array([1.0])})
++    original = model.engine.set_input
++
++    def failed_upload(*args):
++        model.engine.inputs.clear()  # native growth released its old allocation
++        raise RecordingOutOfMemory("input allocation failed")
++
++    monkeypatch.setattr(model.engine, "set_input", failed_upload)
++    with pytest.raises(RecordingOutOfMemory):
++        model._set_features(system, 1, {"charge": np.array([2.0])})
++    monkeypatch.setattr(model.engine, "set_input", original)
++    model._set_features(system, 1, {"charge": np.array([1.0])})
++    np.testing.assert_array_equal(model.engine.inputs[9][0], [[1.0]])
++
++
++@pytest.fixture
++def recorded_batches(hip_factory, monkeypatch):
++    """Non-numerical chunk recorder; real inference is tested on AMD separately."""
++    from ase import Atoms
++
++    model = hip_factory[0]()
++    structures = []
++    for index, count in enumerate((2, 3, 1, 4, 2)):
++        atoms = Atoms("H" * count, positions=np.arange(count * 3).reshape(-1, 3), cell=[20, 20, 20], pbc=True)
++        atoms.info["charge"] = index + 1
++        structures.append(atoms)
++    calls = []
++    state = {"limit": None, "error": None, "systems_limit": None}
++
++    def compute(chunk, graph, cells, pbcs, forces, stress, node_energy, single):
++        ids = [a.info["charge"] for a in chunk]
++        calls.append(ids)
++        if state["error"] is not None:
++            raise state["error"]
++        if state["systems_limit"] is not None and len(chunk) > state["systems_limit"]:
++            raise RecordingOutOfMemory("per-system metadata allocation refused")
++        if state["limit"] is not None and len(graph.positions) > state["limit"]:
++            raise RecordingOutOfMemory("native allocation refused")
++        atom_ids = np.repeat(ids, [len(a) for a in chunk]).astype(float)
++        values = {"energy": np.asarray(ids, dtype=float)}
++        if forces:
++            values["forces"] = np.repeat(atom_ids[:, None], 3, axis=1)
++        if stress:
++            values["dE_dstrain"] = np.repeat(np.asarray(ids, dtype=float)[:, None], 9, axis=1).reshape(-1, 3, 3)
++        if node_energy:
++            values["node_energy"] = atom_ids
++        return model._finish(values, cells, pbcs, forces, stress, node_energy, single)
++
++    monkeypatch.setattr(model, "_compute_built", compute)
++    return model, structures, calls, state
++
++
++@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
++                                                      (False, True, True), (True, True, True)])
++def test_host_batches_preserve_order_and_optional_outputs(recorded_batches, forces, stress, node_energy):
++    model, structures, calls, _ = recorded_batches
++    options = dict(forces=forces, stress=stress, node_energy=node_energy)
++    expected = model.compute(structures, max_atoms=100, **options)
++    calls.clear()
++    actual = model.compute(iter(structures), max_atoms=4, **options)
++    assert calls == [[1], [2, 3], [4], [5]]
++    assert actual.keys() == expected.keys()
++    for key in expected:
++        np.testing.assert_array_equal(actual[key], expected[key])
++    # An oversized structure stays intact; single-Atoms and one-item list shapes remain distinct.
++    one = model.compute(structures[0], max_atoms=1, **options)
++    batch = model.compute([structures[0]], max_atoms=1, **options)
++    assert np.ndim(one["energy"]) == 0 and batch["energy"].shape == (1,)
++    empty = model.compute([], max_atoms=1, **options)
++    assert empty["energy"].shape == (0,)
++
++
++def test_typed_oom_halves_batches_without_losing_results(recorded_batches, monkeypatch):
++    import torch
++
++    model, structures, calls, state = recorded_batches
++    expected = model.compute(structures, max_atoms=100, node_energy=True)
++    calls.clear()
++    state["limit"] = 4
++    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: pytest.fail("HIP must use its own allocator"))
++    actual = model.compute(structures, max_atoms=100, node_energy=True)
++    assert calls[:3] == [[1, 2, 3, 4, 5], [1, 2], [1]]
++    assert model.engine.releases == 2
++    for key in expected:
++        np.testing.assert_array_equal(actual[key], expected[key])
++    state["limit"] = 1
++    with pytest.raises(RecordingOutOfMemory):
++        model.compute(structures[0])
++    assert model.engine.releases == 4
++    state["limit"] = None
++    assert model.compute(structures[0])["energy"] == 1
++
++
++def test_oom_retries_drop_unused_species_tables_in_input_order(recorded_batches, monkeypatch):
++    model, structures, _, _ = recorded_batches
++    structures = structures[:2]
++    structures[1].numbers[:] = 6
++    monkeypatch.setattr(model, "species_of", lambda numbers: (np.asarray(numbers) == 6).astype(np.int32))
++    original = model._compute_built
++    attempts = []
++    model.engine.set_present_elements([0, 1])
++
++    def limited(*args):
++        attempts.append(list(model.engine.elements))
++        if len(model.engine.elements) > 1:
++            raise RecordingOutOfMemory("retained species tables exhaust the device")
++        return original(*args)
++
++    monkeypatch.setattr(model, "_compute_built", limited)
++    actual = model.compute(structures, max_atoms=100)
++    assert attempts == [[0, 1], [0], [1]]
++    np.testing.assert_array_equal(actual["energy"], [1, 2])
++    model.engine.set_present_elements([0, 1])
++    attempts.clear()
++    assert model.compute(structures[0])["energy"] == 1
++    assert attempts == [[0, 1], [0]]
++
++
++@pytest.mark.parametrize("completed_prefix", [False, True])
++@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
++                                                      (False, True, True), (True, True, True)])
++def test_oom_groups_remaining_species_and_restores_variable_atom_rows(
++        recorded_batches, monkeypatch, completed_prefix, forces, stress, node_energy):
++    from ase import Atoms
++
++    model, originals, calls, _ = recorded_batches
++    structures = []
++    # Interleaved species, varying atom counts, two empty systems and distinct
++    # per-system features: output order cannot be reconstructed by equal slices.
++    for index, (species, count) in enumerate(((1, 2), (6, 3), (1, 1), (6, 4), (1, 0), (1, 0))):
++        atoms = Atoms(numbers=[species]*count, positions=np.arange(count*3).reshape(-1, 3),
++                      cell=[20, 20, 20], pbc=True)
++        atoms.info["charge"] = index + 1
++        structures.append(atoms)
++    if completed_prefix:
++        prefix = originals[-1].copy()
++        prefix.info["charge"] = 99
++        structures.insert(0, prefix)
++    monkeypatch.setattr(model, "species_of", lambda numbers: (np.asarray(numbers) == 6).astype(np.int32))
++    options = dict(forces=forces, stress=stress, node_energy=node_energy)
++    expected = model.compute(structures, max_atoms=100, **options)
++    calls.clear()
++    original = model._compute_built
++    attempts = []
++    failed = False
++
++    def mixed_budget(chunk, *args):
++        nonlocal failed
++        ids = [atoms.info["charge"] for atoms in chunk]
++        attempts.append(ids)
++        if not failed and (not completed_prefix or 99 not in ids):
++            failed = True
++            raise RecordingOutOfMemory("mixed-species allocation failed")
++        return original(chunk, *args)
++
++    monkeypatch.setattr(model, "_compute_built", mixed_budget)
++    actual = model.compute(structures, max_atoms=2 if completed_prefix else 100, **options)
++    assert attempts[0] == ([99] if completed_prefix else [1, 2, 3, 4, 5, 6])
++    expected_execution = ([99] if completed_prefix else []) + [1, 3, 2, 4, 5, 6]
++    assert [identity for chunk in calls for identity in chunk] == expected_execution
++    assert model.engine.releases == 1
++    for chunk in calls:
++        atom_sets = {tuple(np.unique(atoms.numbers)) for atoms in structures if atoms.info["charge"] in chunk}
++        assert len(atom_sets) == 1
++    for key in expected:
++        np.testing.assert_array_equal(actual[key], expected[key])
++
++
++def test_unrelated_runtime_errors_are_not_retried(recorded_batches):
++    model, structures, calls, state = recorded_batches
++    state["error"] = RuntimeError("out of memory is part of this unrelated diagnostic")
++    with pytest.raises(RuntimeError, match="unrelated diagnostic"):
++        model.compute(structures, max_atoms=100)
++    assert len(calls) == 1 and model.engine.releases == 0
++
++
++@pytest.mark.parametrize("last_count", [0, 1])
++def test_oom_makes_progress_with_empty_systems(recorded_batches, last_count):
++    from ase import Atoms
++
++    model, _, calls, state = recorded_batches
++    structures = [Atoms(cell=[20, 20, 20], pbc=True),
++                  Atoms("H" * last_count, cell=[20, 20, 20], pbc=True)]
++    for index, atoms in enumerate(structures):
++        atoms.info["charge"] = index + 1
++    state["systems_limit"] = 1
++    actual = model.compute(structures, max_atoms=2)
++    assert calls == [[1, 2], [1], [2]]
++    np.testing.assert_array_equal(actual["energy"], [1, 2])
++    assert model.engine.releases == 1
++
++
++@pytest.mark.parametrize("limit", [0, -1, 1.5, float("inf"), float("nan")])
++def test_invalid_hip_atom_budget_is_rejected_before_execution(recorded_batches, limit):
++    model, structures, calls, _ = recorded_batches
++    with pytest.raises(ValueError, match="max_atoms"):
++        model.compute(structures, max_atoms=limit)
++    assert not calls
++
++
++def test_automatic_budget_uses_native_free_memory_and_device(hip_factory, monkeypatch):
++    import torch
++    from turbomace import _hip_backend
++    from turbomace._memory import _auto_max_atoms
++
++    model = hip_factory[0](device="hip:2")
++    backend = _hip_backend.load_backend()
++    queries = []
++    available = [8 << 30]
++
++    def query(index):
++        queries.append(index)
++        return available[0], 16 << 30
++
++    monkeypatch.setattr(backend, "mem_get_info", query)
++    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *args: pytest.fail("HIP must query its own runtime"))
++    roomy = _auto_max_atoms(model.device, "hip", model)
++    available[0] = 16 << 20  # external allocations reduce the admissible batch
++    constrained = _auto_max_atoms(model.device, "hip", model)
++    assert 1 <= constrained < roomy
++    model.precision = "fp32"
++    assert _auto_max_atoms(model.device, "hip", model) >= constrained
++    available[0] = 0
++    assert _auto_max_atoms(model.device, "hip", model) == 1
++    assert queries == [2] * 4
++
++
+ def test_dispersion_is_rejected_before_native_loading(monkeypatch):
+     from turbomace import Program, _hip_backend, load
+ 
+diff --git a/tests/backends/hip/test_hip_inference.py b/tests/backends/hip/test_hip_inference.py
+index f3466e8..4a17b7e 100644
+--- a/tests/backends/hip/test_hip_inference.py
++++ b/tests/backends/hip/test_hip_inference.py
+@@ -23,6 +23,91 @@ def hip_native():
+     return backend
+ 
+ 
++@pytest.mark.parametrize("precision", ["fp64", "fp32"])
++@pytest.mark.parametrize("radial", ["exact", "spline"])
++@pytest.mark.parametrize("variant", ["residual", "embedding"])
++def test_host_batch_budget_preserves_native_results(hip_native, variant_cases, precision, radial, variant):
++    from support.helpers import FEATURES, sample_structures
++    from turbomace import load
++
++    program, _ = variant_cases(variant)[0]
++    model = load(program, device="hip", precision=precision, radial=radial)
++    structures = sample_structures()
++    if variant == "embedding":
++        for index, atoms in enumerate(structures):
++            atoms.info.update({key: values[index] for key, values in FEATURES.items()})
++    structures = [structures[index].copy() for index in (2, 0, 1, 2, 1)]
++    tolerance = 1e-10 if precision == "fp64" else 2e-6
++    for forces, stress, node_energy in ((True, True, True), (False, False, False),
++                                        (True, False, True), (False, True, True)):
++        options = dict(forces=forces, stress=stress, node_energy=node_energy)
++        expected = model.compute(structures, max_atoms=1000, **options)
++        actual = model.compute(structures, max_atoms=7, **options)
++        repeated = model.compute(structures, max_atoms=7, **options)
++        assert actual.keys() == expected.keys() == repeated.keys()
++        for key in expected:
++            np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
++            np.testing.assert_array_equal(actual[key], repeated[key])
++        automatic = model.compute(structures, **options)
++        for key in expected:
++            np.testing.assert_allclose(automatic[key], expected[key], rtol=tolerance, atol=tolerance)
++        empty = model.compute([], **options)
++        assert empty["energy"].shape == (0,)
++        if forces:
++            assert empty["forces"].shape == (0, 3)
++        if stress:
++            assert empty["stress"].shape == (0, 3, 3)
++        if node_energy:
++            assert empty["node_energy"].shape == (0,)
++
++
++@pytest.mark.parametrize("precision", ["fp64", "fp32"])
++@pytest.mark.parametrize("radial", ["exact", "spline"])
++@pytest.mark.parametrize("variant", ["residual", "embedding"])
++def test_grouped_retry_restores_native_outputs_and_features(
++        hip_native, variant_cases, monkeypatch, precision, radial, variant):
++    """Inject one routing error; all successful evaluations use the real HIP engine.
++
++    Actual allocation-pressure qualification is scripts/hip/qualify_batching.py.
++    This test isolates grouped result/feature ownership from available GPU memory.
++    """
++    from support.helpers import FEATURES, sample_structures
++    from turbomace import load
++
++    program, _ = variant_cases(variant)[0]
++    model = load(program, device="hip", precision=precision, radial=radial)
++    examples = sample_structures()
++    structures = []
++    for index, (source, species) in enumerate(((2, 1), (0, 6), (1, 1), (2, 6))):
++        atoms = examples[source].copy()
++        atoms.numbers[:] = species
++        atoms.info["batch_test_index"] = index
++        if variant == "embedding":
++            atoms.info.update({key: values[index % len(values)] for key, values in FEATURES.items()})
++        structures.append(atoms)
++    expected = model.compute(structures, max_atoms=1000, node_energy=True)
++    original = model._compute_built
++    calls = []
++    failed = False
++
++    def once(chunk, *args):
++        nonlocal failed
++        ids = [atoms.info["batch_test_index"] for atoms in chunk]
++        if not failed:
++            failed = True
++            raise hip_native.OutOfMemoryError("test-only first-call routing failure")
++        calls.append(ids)
++        return original(chunk, *args)
++
++    monkeypatch.setattr(model, "_compute_built", once)
++    actual = model.compute(structures, max_atoms=1000, node_energy=True)
++    assert [index for chunk in calls for index in chunk] == [0, 2, 1, 3]
++    assert all(len({int(structures[index].numbers[0]) for index in chunk}) == 1 for chunk in calls)
++    tolerance = 1e-10 if precision == "fp64" else 2e-6
++    for key in expected:
++        np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
++
++
+ @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+ @pytest.mark.parametrize("radial", ["exact", "spline"])
+ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial):
+diff --git a/tests/backends/hip/test_hip_runtime.py b/tests/backends/hip/test_hip_runtime.py
+index e098e26..f5a2b7e 100644
+--- a/tests/backends/hip/test_hip_runtime.py
++++ b/tests/backends/hip/test_hip_runtime.py
+@@ -20,6 +20,8 @@ def test_hip_build_metadata(hip_module):
+     assert info["backend"] == "hip"
+     assert info["has_inference"] and hip_module.has_inference
+     assert callable(hip_module.HipEngine) and callable(hip_module.HipEngineF32)
++    assert issubclass(hip_module.OutOfMemoryError, RuntimeError)
++    assert callable(hip_module.mem_get_info)
+     assert info["fp32_feature_bytes"] == 4
+     assert info["fp64_feature_bytes"] == 8
+     assert info["compiled_hip_version"] > 0
+@@ -38,5 +40,10 @@ def test_hip_device_discovery(hip_module):
+         assert device["name"] and device["architecture"].startswith("gfx")
+         assert device["total_memory"] > 0
+         assert device["wave_size"] in (32, 64)
++        free, total = hip_module.mem_get_info(index)
++        assert 0 <= free <= total and total > 0
+     with pytest.raises((IndexError, ValueError)):
+         hip_module.device_info(count)
++    for invalid in (-1, count):
++        with pytest.raises((IndexError, ValueError)):
++            hip_module.mem_get_info(invalid)
+diff --git a/tests/native/hip_runtime_test.cpp b/tests/native/hip_runtime_test.cpp
+index 6aaa7e4..c03d0d6 100644
+--- a/tests/native/hip_runtime_test.cpp
++++ b/tests/native/hip_runtime_test.cpp
+@@ -15,6 +15,14 @@ int main() {
+   assert(second.index == 1 && second.architecture == "gfx1100" && second.wave_size == 32);
+   assert(first.total_memory == (size_t(16) << 30));
+   assert(hip_test::current_device == 1);  // querying another GPU must not select it
++  const auto memory = runtime::mem_get_info(0);
++  assert(memory.free == (size_t(8) << 30) && memory.total == first.total_memory);
++  assert(hip_test::current_device == 1);
++  hip_test::inject("hipMemGetInfo");
++  bool memory_failed = false;
++  try { (void)runtime::mem_get_info(0); }
++  catch (const turbomace::hip_detail::RuntimeError&) { memory_failed = true; }
++  assert(memory_failed && hip_test::current_device == 1 && hip_test::last_error == hipSuccess);
+   assert(runtime::runtime_version() == hip_test::runtime_version);
+   assert(runtime::compiled_hip_version() == HIP_VERSION);
+   assert(runtime::fp32_feature_bytes() == 4 && runtime::fp64_feature_bytes() == 8);
+@@ -24,6 +32,10 @@ int main() {
+     try { (void)runtime::device_info(invalid); }
+     catch (const std::logic_error&) { rejected = true; }
+     assert(rejected);
++    rejected = false;
++    try { (void)runtime::mem_get_info(invalid); }
++    catch (const std::logic_error&) { rejected = true; }
++    assert(rejected && hip_test::current_device == 1);
+   }
+   hip_test::inject("hipGetDeviceCount", hipErrorNoDevice);
+   assert(runtime::device_count() == 0);
+diff --git a/tests/native/hip_stub/hip/hip_runtime.h b/tests/native/hip_stub/hip/hip_runtime.h
+index 8ab44c2..c2dbaa1 100644
+--- a/tests/native/hip_stub/hip/hip_runtime.h
++++ b/tests/native/hip_stub/hip/hip_runtime.h
+@@ -82,6 +82,12 @@ inline hipError_t hipSetDevice(int device) {
+   hip_test::current_device = device;
+   return hipSuccess;
+ }
++inline hipError_t hipMemGetInfo(size_t* free, size_t* total) {
++  if (const auto result = hip_test::maybe_fail("hipMemGetInfo"); result != hipSuccess) return result;
++  *total = size_t(16) << 30;
++  *free = size_t(8 + hip_test::current_device) << 30;
++  return hipSuccess;
++}
+ inline hipError_t hipMalloc(void** pointer, size_t bytes) {
+   ++hip_test::malloc_calls;
+   if (const auto result = hip_test::maybe_fail("hipMalloc"); result != hipSuccess) return result;

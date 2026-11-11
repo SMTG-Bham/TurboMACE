@@ -1,0 +1,17 @@
+{
+  "comparisons": [
+    {
+      "baseline_mad_seconds": 1.5727999999994371e-06,
+      "baseline_seconds": 0.004535893000000001,
+      "candidate_mad_seconds": 2.9153999999993047e-06,
+      "candidate_seconds": 0.0045240466,
+      "case_id": "residual-fp64-spline-e2e-r1-6e247fa4d5ee",
+      "change_fraction": -0.0026117018192450825,
+      "status": "pass"
+    }
+  ],
+  "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases.",
+  "schema_version": 1,
+  "status": "pass",
+  "threshold_fraction": 0.03
+}

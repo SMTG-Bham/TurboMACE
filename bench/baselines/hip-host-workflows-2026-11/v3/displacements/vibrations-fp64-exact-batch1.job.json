@@ -1,0 +1,17 @@
+{
+  "device": "hip:0",
+  "max_atoms": 128,
+  "max_batch": 1,
+  "min_force_calls": 30,
+  "name": "vibrations-fp64-exact-batch1",
+  "precision": "fp64",
+  "program": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/qualification/displacements-candidate-v3/one-layer.tmace",
+  "program_sha256": "9540a9d34f9f14039bee30fea9b3382b7250072079da80762675863d95b983c8",
+  "radial": "exact",
+  "report": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/qualification/displacements-candidate-v3/vibrations-fp64-exact-batch1.json",
+  "result_arrays": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/qualification/displacements-candidate-v3/vibrations-fp64-exact-batch1.npz",
+  "samples": 15,
+  "threads": 1,
+  "warmups": 3,
+  "workflow": "vibrations"
+}
