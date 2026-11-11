@@ -398,7 +398,7 @@ def _cuda_nl_numpy(atoms, cutoff: float):
             shift.cpu().numpy().astype(np.float64))
 
 
-def skin_reference(pos, cell, pbc, system, cache=None):
+def skin_reference(pos, cell, pbc, system, cache=None, host=None):
     """Reference data for the Verlet-skin rule, taken when a neighbour list is built (torch tensors).
 
     Parameters
@@ -420,6 +420,13 @@ def skin_reference(pos, cell, pbc, system, cache=None):
         with a singular cell: any cell change rebuilds). ``pos`` and ``cell`` are copies, ``cinv``
         the inverse cells and ``frac`` the fractional positions (``None`` unless ``"strain"``).
         Building it synchronises with the device a few times; it is meant for rebuild steps only.
+
+    ``host``: ``(cell, pbc)`` as float64 ``(S, 3, 3)`` and bool ``(S, 3)`` numpy copies of ``cell`` and ``pbc``, which
+    the caller already holds (the drivers' rebuilds, #118). The determinants and inverses are then taken on the host
+    with stacked LAPACK calls (as the neighbour search does) and uploaded: no device synchronisation and two copies and
+    one ``einsum`` instead of about 37 small launches. The inverses round differently from ``torch.linalg.inv_ex``,
+    so the skin bound (and a rebuild decision at an exact tie) can differ at rounding level; ``TM_SKIN_HOST=0`` keeps
+    the device path (A/B).
     """
     import torch
 
@@ -429,10 +436,39 @@ def skin_reference(pos, cell, pbc, system, cache=None):
         if mode == "strain":
             out["frac"] = torch.einsum("ni,nij->nj", pos, cinv[system])
         return out
-    out = _skin_reference(pos, cell, pbc, system)
+    if host is not None and os.environ.get("TM_SKIN_HOST", "") != "0":
+        out = _skin_reference_host(pos, cell, system, *host)
+    else:
+        out = _skin_reference(pos, cell, pbc, system)
     if cache is not None:
         cache["ref"], cache["system"] = (out["mode"], out["cell"], out["cinv"]), system
     return out
+
+
+def _skin_reference_host(pos, cell, system, cell_h, pbc_h):
+    """:func:`_skin_reference` with the decisions and inverses taken from host copies of the cells (same modes)."""
+    import torch
+
+    out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
+    periodic = bool(np.asarray(pbc_h).any())
+    S = cell_h.shape[0]
+    if not S:
+        return dict(out, mode="free") if not periodic or not pos.shape[0] else dict(out, mode="cell_must_match")
+    if not periodic:
+        return dict(out, mode="free")
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        det = np.abs(np.linalg.det(cell_h))
+        try:
+            cinv = np.linalg.inv(cell_h)
+            bad = not (np.isfinite(cinv).all() and det.min() > 1e-12)
+        except np.linalg.LinAlgError:  # an exactly singular cell
+            cinv, bad = None, True
+    if pos.shape[0] and bad:
+        return dict(out, mode="cell_must_match")
+    if cinv is None:  # no atoms and a singular cell: the device path's result (rare)
+        return _skin_reference(pos, cell, torch.as_tensor(pbc_h), system)
+    cinv_t = torch.from_numpy(np.ascontiguousarray(cinv)).to(device=cell.device, dtype=cell.dtype)
+    return dict(out, mode="strain", cinv=cinv_t, frac=torch.einsum("ni,nij->nj", pos, cinv_t[system]))
 
 
 def _skin_reference(pos, cell, pbc, system):

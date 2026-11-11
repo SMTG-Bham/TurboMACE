@@ -3,6 +3,7 @@
 import os
 import weakref
 
+import numpy as np
 import torch
 
 from ._graph_version import next_graph_version
@@ -158,15 +159,27 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     counts_only = _counts_only(tm, len(pos)) if cells is not None else False
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
     engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
-    snd, rcv, esys, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True, cells=cells,
-                                                   with_system=not engine_graph, counts_only=counts_only,
-                                                   prep=cache["nl"] if cache is not None else None)
+    # #118: one host copy of the cells and flags serves the search and the skin reference (the reference took its
+    # determinants and inverses on the device: ~37 launches and a sync; TM_SKIN_HOST=0); fixed-cell MD keeps both in
+    # ``cache`` instead. The drivers build ``system`` themselves, so the search skips its range check, which also lets
+    # batches up to 4096 atoms take its fused path (4 launches and one sync instead of ~30 and two; TM_NL_TRUSTED=0).
+    host = None
+    if cache is None and pos.is_cuda and torch.is_tensor(cell) and os.environ.get("TM_SKIN_HOST", "") != "0":
+        cell_h = np.ascontiguousarray(cell.detach().to(torch.float64).cpu().numpy().reshape(-1, 3, 3))
+        pbc_h = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
+        host = (cell_h, np.broadcast_to(pbc_h.reshape(-1, 3), (cell_h.shape[0], 3)).copy())
+    snd, rcv, esys, images = batched_neighbor_list(pos, cell if host is None else host[0],
+                                                   pbc if host is None else host[1], r_list, system, n_systems,
+                                                   compact=True, cells=cells, with_system=not engine_graph,
+                                                   counts_only=counts_only,
+                                                   prep=cache["nl"] if cache is not None else None,
+                                                   trusted_system=os.environ.get("TM_NL_TRUSTED", "") != "0")
     counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
     if cells is not None and not counts_done and os.environ.get("TM_MD_REGEN", "") != "1":
         cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)
     dev = pos.device
     out = {"version": next_graph_version(),
-           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None),
+           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None, host=host),
            "fixed_cell": fixed_cell}
     if counts_done:  # no edge arrays: the engine gets the degrees and regenerates every tile's edges
         out["cells"] = cells
