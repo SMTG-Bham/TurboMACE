@@ -164,7 +164,16 @@ struct Graph {
     synNodeId id = 0;
     SYN(synNodeCreateWithId(g, in.data(), out.data(), uint32_t(in.size()), uint32_t(out.size()),
                             params, psize, guid, name.c_str(), &id, nullptr, nullptr));
+    pin_builtin(g, id, guid);
     return id;
+  }
+  // Built-in MME GEMMs: deterministic implementation and IEEE fp32. Without it the graph compiler chose
+  // different GEMM implementations in different processes, and some changed results at float32 rounding
+  // level even for identity products (TurboMACE issue #164: 1 process in 3 differed at 108 atoms).
+  static void pin_builtin(synGraphHandle g, synNodeId id, const std::string& guid) {
+    if (guid.rfind("gemm", 0) != 0 && guid.rfind("batch_gemm", 0) != 0) return;
+    SYN(synNodeSetDeterministic(g, id, true));
+    SYN(synNodeTypeSetPrecision(g, guid.c_str(), syn_type_single));
   }
 };
 

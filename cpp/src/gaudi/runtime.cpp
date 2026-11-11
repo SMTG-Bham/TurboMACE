@@ -1464,6 +1464,7 @@ __attribute__((visibility("default"))) void* tmg_plan_fuse(void* plan_h, uint64_
             SYN(synNodeCreateWithId(G->g, in.data(), outv.data(), uint32_t(in.size()), uint32_t(outv.size()),
                                     sn.params.empty() ? nullptr : sn.params.data(), uint32_t(sn.params.size()),
                                     sn.guid.c_str(), name.c_str(), &id, nullptr, nullptr));
+            Graph::pin_builtin(G->g, id, sn.guid);
             // every node after the previous one: Synapse's coherence check wants all nodes that touch one
             // section connected, and buffers viewed whole by one launch and in parts by another share a
             // section (this gives up the MME/TPC overlap inside tmg_group recipes)
@@ -1623,7 +1624,7 @@ std::string rcache_path(const std::string& sig) {
     if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
     // bump this salt whenever the glue library (tm_bench_glue.cpp) or BenchParams change: the key holds
     // their values, not their meaning, and a stale recipe would run the old kernel binding
-    version += "|tmg-rcache-1";
+    version += "|tmg-rcache-2";  // 2: deterministic fp32 GEMMs (#164)
   }
   char hex[17];
   std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(version + "|" + sig));
@@ -1663,6 +1664,11 @@ std::unique_ptr<Recipe> make_recipe(Graph& g, const std::string& name, const std
     g_rc_compile_s += now_s() - t0;
     return r;
   }
+  static const bool log = [] {
+    const char* v = std::getenv("TM_GAUDI_RCACHE_LOG");  // debugging: cache file, recipe name and key
+    return v && *v && std::string(v) != "0";
+  }();
+  if (log) std::fprintf(stderr, "rcache %s %s %.200s\n", rcache_path(sig).c_str(), name.c_str(), sig.c_str());
   if (auto r = rcache_load(sig, cache_failures)) return r;
   const std::string path = rcache_path(sig), fail = path + ".fail";
   const double t0 = now_s();

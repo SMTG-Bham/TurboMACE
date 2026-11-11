@@ -122,6 +122,24 @@ addresses (shifting every allocation in one process changes nothing) or recipe c
 (recompiling every recipe in one process changes nothing). A device read of memory nothing writes
 (content random at allocation, then constant) would fit; not found yet.
 
+*11 November (issue #164, gaudi001 module 4).* With the recipe disk cache warm, 12 of 12 processes now
+agree bitwise (108 and 864 atoms): every process loads the same compiled recipes. With the cache off
+(`TM_GAUDI_RCACHE=0`) 4 of 12 processes give one of four other 108-atom results (864 atoms agreed). The
+recipe files of two agreeing processes differ byte for byte (serialisation is not deterministic), so they
+were bisected by swapping files between per-process caches: one recipe, the `_to_rows` transpose GEMM
+`gemm|9216|6|6|1|0` (the [6, E] edge arrays times I6), flips the result. In isolation that GEMM is exact
+and writes nothing outside its output in 8 fresh compilations, and pinning every built-in GEMM to a
+deterministic IEEE fp32 implementation (`synNodeSetDeterministic`, `synNodeTypeSetPrecision`, now always
+on, no speed change) still leaves 2 of 12 processes different. Filling every new device buffer with a
+value (`TM_GAUDI_POISON`, a debugging switch in `runtime.py`) changes the 108-atom result
+deterministically (1e30 and 0 give two of the variants seen; NaN gives the usual result but makes the
+864-atom result differ between two calls in one process), while poisoning the same named buffers from
+`Buffers.get` (`TM_GAUDI_POISON_ONLY`) does not. So the result depends on memory contents or timing, not
+on the GEMM's arithmetic, and the read value steers something like a work split (the results stay finite
+and within float32 rounding). Next: per-kernel output dumps of a differing and an agreeing process
+(debug mode, one recipe per op), starting with the consumers of `dV6` and the chunk tables.
+`TM_GAUDI_RCACHE_LOG=1` prints each recipe's cache file, name and key.
+
 **Speed** (best of 3 steps after warm-up, energy + forces, fp32 on the card):
 
 | Atoms (edges) | Step | Atom-steps/s | 6 November | A100 fp32, same size (estimate) |

@@ -27,6 +27,13 @@ def lib_dir() -> str:
     return os.environ.get("TM_GAUDI_LIB_DIR", os.path.join(_ROOT, "build", "gaudi"))
 
 
+# TM_GAUDI_POISON=<float> (debugging, e.g. nan): fill every new device buffer with that value, to find
+# kernels that read memory nothing wrote (TurboMACE issue #164)
+_POISON = float(os.environ["TM_GAUDI_POISON"]) if os.environ.get("TM_GAUDI_POISON") else None
+# TM_GAUDI_POISON_ONLY=name1,name2: poison only the named Buffers (exact names), nothing else
+_POISON_ONLY = set(os.environ["TM_GAUDI_POISON_ONLY"].split(",")) if os.environ.get("TM_GAUDI_POISON_ONLY") else None
+
+
 class GaudiError(RuntimeError):
     pass
 
@@ -140,6 +147,8 @@ class Runtime:
             raise GaudiError(self.L.tmg_error().decode())
         with self._lock:
             self.gen += 1
+        if _POISON is not None and nbytes >= 4 and _POISON_ONLY is None:  # debugging: see _POISON
+            self.h2d(np.full(int(nbytes) // 4, _POISON, np.float32), a)
         return a
 
     def free(self, addr: int) -> None:
@@ -643,6 +652,8 @@ class Buffers:
                 self.rt.free(a)
             a, n = self.rt.malloc(nbytes), nbytes
             self.bufs[name] = (a, n)
+            if _POISON is not None and _POISON_ONLY is not None and name in _POISON_ONLY and nbytes >= 4:
+                self.rt.h2d(np.full(int(nbytes) // 4, _POISON, np.float32), a)
         return a
 
     def put(self, name: str, arr: np.ndarray) -> int:
