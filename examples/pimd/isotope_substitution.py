@@ -15,7 +15,7 @@ from turbomace.pimd import PILE, pimd
 args = parser(__doc__.splitlines()[0], steps=8000).parse_args()
 model = load_model(args)
 water = molecule("H2O")
-discard = args.steps // 8 // 10
+discard = args.steps / 8 * 0.25  # fs: the first eighth of the run (equilibration)
 
 for name, masses in (("H2O", None), ("D2O", {"H": 2.01410178})):
     res = pimd([water] * 8, model, beads=32, temperature=300.0, timestep=0.25, steps=args.steps,

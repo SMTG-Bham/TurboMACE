@@ -113,7 +113,8 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     select : sequence of int, optional
         Atoms whose correlation functions are averaged (default all).
     seed : int
-        Seed of the equilibration; the dynamics uses ``seed + 1``.
+        Seed of the equilibration; the dynamics uses a seed hashed from it
+        (:func:`turbomace.pimd.noise.stage_seed`).
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``, ...). ``bias``,
         ``checkpoint_dir`` and ``thermostat`` are not accepted.
@@ -122,7 +123,9 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     from .state import resolve_masses
     from .thermostats import PILE
 
-    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "walker_ids"):
+    from .noise import stage_seed
+
+    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
     if method not in ("rpmd", "trpmd"):
@@ -143,13 +146,15 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     masses = resolve_masses(atoms, pimd_kwargs.get("masses"))[idx]
 
     walkers = [atoms.copy() for _ in range(int(trajectories))]
-    common = dict(beads=beads, temperature=temperature, timestep=timestep, log_interval=0, **pimd_kwargs)
+    common = dict(beads=beads, temperature=temperature, timestep=timestep, **pimd_kwargs)
     starts = pimd(walkers, model, steps=int(equilibration), seed=int(seed), init="free",
+                  log_interval=max(1, int(equilibration)),
                   thermostat=PILE(tau=100.0) if prep_thermostat is None else prep_thermostat, **common)
     if any(r.failed for r in starts):
         raise RuntimeError("an equilibration walker stopped on a non-finite energy or force")
     dynamics = None if method == "rpmd" else PILE(tau=None, pile_lambda=trpmd_lambda)
-    runs = pimd(walkers, model, steps=int(steps), seed=int(seed) + 1, thermostat=dynamics,
+    runs = pimd(walkers, model, steps=int(steps), seed=stage_seed(seed, 1), thermostat=dynamics,
+                log_interval=int(steps),
                 initial_beads=[r.beads for r in starts], trajectory_interval=int(sample_interval), **common)
     if any(r.failed for r in runs):
         raise RuntimeError("a trajectory stopped on a non-finite energy or force")

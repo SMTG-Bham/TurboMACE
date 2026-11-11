@@ -83,7 +83,7 @@ def _set_coordinate(atoms, atom, axis, value):
 
 def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: float, beads: int,
               temperature: float = 300.0, points: int = 12, replicas: int = 4, sampling_steps: int = 4000,
-              discard: int = 1000, shooting: int = 256, shooting_steps: int = 400, timestep: float = 0.25,
+              discard: float = 250.0, shooting: int = 256, shooting_steps: int = 400, timestep: float = 0.25,
               thermostat=None, seed: int = 0, reactant: str = "unbound", **pimd_kwargs) -> RPMDRate:
     """RPMD rate along ``xi = q_c[atom, axis]`` from ``x_reactant`` over the dividing surface ``x_barrier``.
 
@@ -105,8 +105,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     points, replicas : int
         Nodes between ``x_reactant`` and ``x_barrier`` (Gauss-Legendre for an unbound reactant, a uniform grid
         including both ends for a bound one), and walkers per node.
-    sampling_steps, discard : int
-        Steps of every constrained sampling run (nodes and dividing surface) and the steps left out of the averages.
+    sampling_steps : int
+        Steps of every constrained sampling run (nodes and dividing surface).
+    discard : float
+        Equilibration time (fs) left out of the averages of every sampling run.
     shooting, shooting_steps : int
         Shooting trajectories from the dividing surface and their length.
     timestep : float
@@ -114,7 +116,8 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     thermostat : PILE, optional
         Sampling thermostat (default ``PILE(tau=50)``).
     seed : int
-        Seeds ``seed``, ``seed + 1`` and ``seed + 2`` go to the profile, the dividing surface and the shooting.
+        Seed of the profile; the dividing surface and the shooting use seeds hashed from it
+        (:func:`turbomace.pimd.noise.stage_seed`).
     reactant : str
         ``"unbound"`` (scattering along the coordinate) or ``"bound"`` (a well; see the module docstring).
     **pimd_kwargs
@@ -124,7 +127,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     from .state import resolve_masses
     from .thermostats import PILE
 
-    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "walker_ids", "freeze_centroid"):
+    from .noise import stage_seed
+
+    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "freeze_centroid",
+                "log_interval"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
     if atoms.pbc.any():
@@ -137,9 +143,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         raise ValueError("a bound reactant needs at least 3 grid points")
     if x_barrier == x_reactant:
         raise ValueError("x_barrier must differ from x_reactant")
-    if min(int(points), int(replicas), int(shooting), int(shooting_steps)) < 1 or not 0 <= discard < sampling_steps:
+    if min(int(points), int(replicas), int(shooting), int(shooting_steps)) < 1 or \
+            not 0 <= discard < sampling_steps * timestep:
         raise ValueError("points, replicas, shooting and shooting_steps must be positive and 0 <= discard < "
-                         "sampling_steps")
+                         "sampling_steps * timestep (fs)")
     try:
         temperature = float(temperature)
     except TypeError:
@@ -151,13 +158,14 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     therm = PILE(tau=50.0) if thermostat is None else thermostat
     mask = np.zeros((len(atoms), 3), dtype=bool)
     mask[atom, axis] = True
-    common = dict(beads=beads, temperature=temperature, timestep=timestep, log_interval=0, **pimd_kwargs)
+    common = dict(beads=beads, temperature=temperature, timestep=timestep, **pimd_kwargs)
 
     def constrained(values, n_each, seed_):
         structures = [_set_coordinate(atoms, atom, axis, v) for v in values for _ in range(n_each)]
         starts = [np.repeat(a.positions[None], beads, 0) for a in structures]
         res = pimd(structures, model, steps=int(sampling_steps), thermostat=therm, seed=seed_, initial_beads=starts,
-                   freeze_centroid=[mask] * len(structures), trajectory_interval=10, **common)
+                   freeze_centroid=[mask] * len(structures), trajectory_interval=10,
+                   log_interval=int(sampling_steps), **common)
         if any(r.failed for r in res):
             raise RuntimeError("a constrained walker stopped on a non-finite energy or force")
         return res
@@ -170,10 +178,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     else:
         nodes = np.linspace(x_reactant, x_barrier, int(points))
     prof = constrained(nodes, int(replicas), int(seed))
-    skip = int(discard) // 10
     force, force_err = np.zeros(len(nodes)), np.zeros(len(nodes))
     for j in range(len(nodes)):
-        stats = [mean_and_error(r.centroid_forces[:, atom, axis], skip) for r in prof[j * replicas:(j + 1) * replicas]]
+        stats = [mean_and_error(r.centroid_forces[r.trajectory_steps * timestep >= discard, atom, axis])
+                 for r in prof[j * replicas:(j + 1) * replicas]]
         force[j] = np.mean([m for m, _, _ in stats])
         force_err[j] = np.sqrt(np.sum([e * e for _, e, _ in stats])) / replicas
     profile = None
@@ -205,10 +213,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         delta_f_err = float(np.sqrt(((T[jmin] - T[-1]) ** 2) @ force_err ** 2))
 
     # transmission coefficient: shooting from the dividing surface
-    surface = constrained([x_barrier], int(shooting), int(seed) + 1)
+    surface = constrained([x_barrier], int(shooting), stage_seed(seed, 1))
     runs = pimd([_set_coordinate(atoms, atom, axis, x_barrier) for _ in surface], model, steps=int(shooting_steps),
-                thermostat=None, seed=int(seed) + 2, initial_beads=[r.beads for r in surface], trajectory_interval=1,
-                **common)
+                thermostat=None, seed=stage_seed(seed, 2), initial_beads=[r.beads for r in surface],
+                trajectory_interval=1, log_interval=int(shooting_steps), **common)
     if any(r.failed for r in runs):
         raise RuntimeError("a shooting trajectory stopped on a non-finite energy or force")
     xi = np.array([r.trajectory[1:, atom, axis] for r in runs])  # [N, steps]: t = dt .. (frame 0 is on the surface)

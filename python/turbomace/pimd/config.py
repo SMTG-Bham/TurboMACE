@@ -1,8 +1,8 @@
 """Versioned configuration of a path-integral run (#59).
 
-Everything that defines the sampled ensemble and the trajectory is recorded: the model's identity, the method, bead
-count, temperatures, timestep, masses, cells and periodicity, the thermostat, the seed and noise policy, the bias
-(and the PLUMED inputs and versions), and the output and checkpoint cadence. A checkpoint stores it, and a restart
+Everything that defines the sampled ensemble and the trajectory is recorded: the model's identity, the bead count,
+temperatures, timestep, masses, cells and periodicity, the thermostat, the seed and noise policy, the structure
+ids, the bias (and the PLUMED inputs and versions), and the output and checkpoint cadence. A checkpoint stores it, and a restart
 refuses a configuration that would change the ensemble or the noise (:meth:`PIMDConfig.mismatches`); the run
 length and the output cadence may change.
 """
@@ -22,8 +22,8 @@ CONFIG_SCHEMA = "turbomace.pimd.config"
 CONFIG_VERSION = 1
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
-_FIXED = ("method", "beads", "temperature", "timestep", "thermostat", "seed", "noise", "walker_ids", "numbers",
-          "masses", "cells", "pbc", "model", "bias")
+_FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
+          "cells", "pbc", "model", "bias")
 
 
 def array_digest(*arrays) -> str:
@@ -78,7 +78,7 @@ class PIMDConfig:
     timestep: float
     thermostat: Optional[dict]
     seed: int
-    walker_ids: list
+    structure_ids: list
     numbers: str
     masses: str
     cells: str
@@ -93,8 +93,7 @@ class PIMDConfig:
     beads_in_trajectory: bool = False
     checkpoint_interval: int = 0
     bias: Optional[dict] = None
-    method: str = "pimd"
-    noise: str = "counter-based (walker id, mode, atom, step)"
+    noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)
     schema: str = CONFIG_SCHEMA

@@ -36,9 +36,11 @@ def statistical_inefficiency(x, mintime: int = 3) -> float:
     return max(1.0, g)
 
 
-def mean_and_error(x, discard: int = 0):
-    """``(mean, standard error, g)`` of ``x[discard:]`` with the error widened by the statistical inefficiency."""
-    x = np.asarray(x, dtype=np.float64)[discard:]
+def mean_and_error(x, skip: int = 0):
+    """``(mean, standard error, g)`` of ``x[skip:]`` with the error widened by the statistical inefficiency.
+
+    ``skip`` counts samples (array entries); the drivers' ``discard`` is an equilibration time in fs."""
+    x = np.asarray(x, dtype=np.float64)[skip:]
     if len(x) == 0:
         return float("nan"), float("nan"), float("nan")
     g = statistical_inefficiency(x)

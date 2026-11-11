@@ -138,12 +138,15 @@ def overlap_matrix(u_kn, N_k, f_k):
     return W @ (W.T * N[None, :])
 
 
-def wham(x_k, bias, kT: float, bins, g_k=None, tol: float = 1e-12, max_iter: int = 100000):
-    """Histogram WHAM (Kumar et al., J. Comput. Chem. 13, 1011 (1992)): ``(bin centres, F(x) (min 0, NaN where
+def wham(x_k, bias, temperature: float, bins, g_k=None, tol: float = 1e-12, max_iter: int = 100000):
+    """Histogram WHAM (Kumar et al., J. Comput. Chem. 13, 1011 (1992)): ``(bin centres, F(x) (eV, min 0, NaN where
     empty), f_k)``.
 
-    ``x_k``: CV samples per window; ``bias(x)`` the bias energies ``[K, len(x)]``; ``g_k`` statistical
-    inefficiencies (counts are divided by them)."""
+    ``x_k``: CV samples per window; ``bias(x)`` the bias energies ``[K, len(x)]`` (eV); ``temperature`` in K, as
+    in :func:`free_energy_profile`; ``g_k`` statistical inefficiencies (counts are divided by them)."""
+    from .. import units
+
+    kT = units.kB * float(temperature)
     edges = np.asarray(bins, dtype=np.float64)
     centres = 0.5 * (edges[1:] + edges[:-1])
     K = len(x_k)
@@ -265,7 +268,7 @@ def free_energy_profile(x_k, bias, temperature: float, bins=50, method: str = "m
     def profile(xs):
         if method == "mbar":
             return _mbar_profile(xs, bias, kT, edges)
-        _, F, f = wham(xs, bias, kT, edges)
+        _, F, f = wham(xs, bias, temperature, edges)
         return F, f, None, None
 
     N_k = np.array([len(v) for v in x_k])

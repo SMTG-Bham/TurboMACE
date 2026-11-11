@@ -16,7 +16,7 @@ about twenty kernels on a GPU.
 from __future__ import annotations
 
 __all__ = ["INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "counter_tag", "hashed_keys", "mode_keys", "normals",
-           "normals_tagged", "seed_tag"]
+           "normals_tagged", "seed_tag", "stage_seed"]
 
 _MASK = 0x7FFFFFFFFFFFFFFF
 _STREAM = 1 << 22  # above the streams of turbomace.md (integrators.py)
@@ -77,6 +77,15 @@ def _normals6(ids, stream: int):
 def seed_tag(seed: int) -> int:
     """The seed's part of every draw's tag (a host integer, fixed per run)."""
     return _mix_int(int(seed) & _MASK)
+
+
+def stage_seed(seed: int, stage: int) -> int:
+    """Seed of stage ``stage`` (1, 2, ...) of a multi-stage driver (:func:`~turbomace.pimd.rpmd`,
+    :func:`~turbomace.pimd.rpmd_rate`) called with ``seed``; stage 0 is ``seed`` itself. The stages' seeds are
+    hashed, not ``seed + stage``, so the calls with seeds ``s`` and ``s + 1`` share no stream."""
+    if int(stage) == 0:
+        return int(seed)
+    return _mix_int((int(seed) & _MASK) ^ _mix_int((0x9E3779B97F4A7C15 * (int(stage) + 1)) & _MASK)) & _MASK
 
 
 def counter_tag(seedtag: int, counter):

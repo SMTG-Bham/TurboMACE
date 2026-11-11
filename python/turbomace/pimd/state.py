@@ -146,9 +146,9 @@ class RingPolymerState:
             raise ValueError(f"a walker may have at most {MAX_ATOMS - 1} atoms")
         ids = np.asarray(walker_ids, dtype=np.int64)
         if ids.shape != (len(positions),) or (ids < 0).any() or (ids >= MAX_WALKER_ID).any():
-            raise ValueError(f"walker_ids must be one integer in [0, {MAX_WALKER_ID}) per structure")
+            raise ValueError(f"structure_ids must be one integer in [0, {MAX_WALKER_ID}) per structure")
         if len(set(ids.tolist())) != len(ids):
-            raise ValueError("walker_ids must be distinct")
+            raise ValueError("structure_ids must be distinct")
         offsets = np.concatenate([[0], np.cumsum(counts)])
         f64 = dict(dtype=torch.float64, device=device)
         x = torch.as_tensor(np.concatenate([np.asarray(a, dtype=np.float64) for a in positions]), **f64)

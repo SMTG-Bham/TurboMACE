@@ -86,7 +86,7 @@ class IsotopeTI:
 
 
 def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 300.0, points: int = 4,
-                        replicas: int = 1, steps: int = 20000, discard: int = 2000, trajectory_interval: int = 10,
+                        replicas: int = 1, steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10,
                         initial_masses=None, init: str = "free", **pimd_kwargs) -> IsotopeTI:
     """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by mass thermodynamic integration.
 
@@ -106,8 +106,10 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         Gauss-Legendre points on the mass path.
     replicas : int
         Independent walkers per point (different noise), averaged.
-    steps, discard : int
-        Steps per walker, and the leading steps left out of the averages.
+    steps : int
+        Steps per walker.
+    discard : float
+        Equilibration time (fs) left out of the averages.
     trajectory_interval : int
         Steps between the samples of the per-atom kinetic energy.
     initial_masses : None, dict or array
@@ -119,15 +121,18 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         ``bias`` and ``checkpoint_dir`` are not accepted: a bias changes the ensemble, and the per-atom samples are
         kept per call, not across restarts.
     """
+    import inspect
+
     from .driver import pimd
 
-    for key in ("bias", "checkpoint_dir", "walker_ids", "structures"):
+    for key in ("bias", "checkpoint_dir", "structure_ids", "structures"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_free_energy does not accept {key!r}")
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
-    if trajectory_interval < 1 or discard < 0 or discard >= steps:
-        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps")
+    timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
+    if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
+        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
     try:
         temperature = float(temperature)
     except TypeError:
@@ -143,13 +148,12 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
                    trajectory_interval=trajectory_interval, init=init, **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force; the integrand is incomplete")
-    skip = discard // trajectory_interval
     integrand, error = np.zeros(points), np.zeros(points)
     for j in range(points):
         coeff = 2.0 * np.sqrt(path[j]) * dmu  # [n]
         means, errs = [], []
         for r in results[j * replicas:(j + 1) * replicas]:
-            mean, err, _ = mean_and_error(r.kinetic_cv_atoms @ coeff, skip)
+            mean, err, _ = mean_and_error((r.kinetic_cv_atoms @ coeff)[r.trajectory_steps * timestep >= discard])
             means.append(mean)
             errs.append(err)
         integrand[j] = np.mean(means)

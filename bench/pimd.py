@@ -86,8 +86,8 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
                      f"RESTRAINT ARG=d AT=0.97 KAPPA=5.0\nPRINT ARG=d STRIDE=100 FILE={tmp.name}/COLVAR\n")
         return PlumedBias([p])
 
-    kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0), log_interval=0,
-              skin=skin)
+    kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0),
+              log_interval=1 << 30, skin=skin)  # logs only the first and the last step
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
     pimd(box, model, steps=warmup, bias=bias(), **kw)  # warm-up: kernel compilation, spline tables, graphs

@@ -53,53 +53,60 @@ class PIMDResult:
     ----------
     atoms : ase.Atoms
         The input structure at the final centroid positions, with the masses used and the centroid momenta.
+        ``atoms.calc`` is ``None``: the potential is evaluated at the beads, not at the centroid (use
+        ``energy``). A failed walker is returned with its input geometry, as in :class:`turbomace.md.MDResult`.
+    energy : float
+        Final potential energy estimator ``(1/P) sum_s V(q_s)`` (eV, the log's ``potential``; NaN if ``failed``).
     beads, bead_momenta : numpy.ndarray
-        Final bead positions and momenta ``[P, n, 3]`` (continuous paths, not wrapped).
+        Final bead positions and momenta ``[P, n, 3]`` (continuous paths, not wrapped); for a failed walker, the
+        positions at which the model (or the bias) returned a non-finite value.
     log : numpy.ndarray
         One row per log step (:data:`LOG_DTYPE`); with a checkpoint directory, the whole run's log across restarts.
-    trajectory, trajectory_steps : numpy.ndarray
+    trajectory, trajectory_steps : numpy.ndarray or None
         Centroid positions ``[frames, n, 3]`` (bead positions ``[frames, P, n, 3]`` with ``beads_in_trajectory``)
-        and their steps, every ``trajectory_interval`` steps of this call.
-    rgyr : numpy.ndarray
+        and their steps, every ``trajectory_interval`` steps of this call; ``None`` without frames, as in
+        :class:`turbomace.md.MDResult`. The per-frame arrays below are ``None`` then as well.
+    rgyr : numpy.ndarray or None
         Per-atom radius of gyration ``[frames, n]`` (Angstrom) at the trajectory frames.
-    kinetic_cv_atoms : numpy.ndarray
+    kinetic_cv_atoms : numpy.ndarray or None
         Per-atom centroid-virial kinetic energy ``[frames, n]`` (eV) at the trajectory frames; a frame's row sums
         to the walker's ``kinetic_cv`` at that step. Its mean gives ``dF/dm_i = -<K_i>/m_i`` (isotope effects).
-    centroid_momenta : numpy.ndarray
+    centroid_momenta : numpy.ndarray or None
         Centroid momenta ``[frames, n, 3]`` (ASE units, as ``atoms.get_momenta()``) at the trajectory frames: the
         bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``.
-    centroid_forces : numpy.ndarray
+    centroid_forces : numpy.ndarray or None
         Bead average of the potential's forces ``[frames, n, 3]`` (eV/A, no bias) at the trajectory frames: the
         force on the centroid (its mean along a frozen centroid coordinate is minus the centroid free-energy
         gradient).
     steps : int
         Steps completed.
     failed : bool
-        A non-finite energy or force stopped this walker; ``beads`` are then the positions at which the model (or
-        the bias) returned it, ``steps`` the steps completed before.
+        A non-finite energy or force stopped this walker; ``steps`` are the steps completed before.
     config : dict
         The run's configuration record.
     """
 
     atoms: object
+    energy: float
     beads: np.ndarray
     bead_momenta: np.ndarray
     log: np.ndarray
-    trajectory: np.ndarray
-    trajectory_steps: np.ndarray
-    rgyr: np.ndarray
-    kinetic_cv_atoms: np.ndarray
-    centroid_momenta: np.ndarray
-    centroid_forces: np.ndarray
+    trajectory: Optional[np.ndarray]
+    trajectory_steps: Optional[np.ndarray]
+    rgyr: Optional[np.ndarray]
+    kinetic_cv_atoms: Optional[np.ndarray]
+    centroid_momenta: Optional[np.ndarray]
+    centroid_forces: Optional[np.ndarray]
     steps: int
     failed: bool
     config: dict
 
-    def mean(self, name: str, discard: int = 0):
-        """``(mean, standard error, statistical inefficiency)`` of a log field over rows ``discard:``."""
+    def mean(self, name: str, discard: float = 0.0):
+        """``(mean, standard error, statistical inefficiency)`` of a log field over the rows at times of at least
+        ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`)."""
         from .statistics import mean_and_error
 
-        return mean_and_error(self.log[name], discard)
+        return mean_and_error(self.log[name][self.log["time"] >= discard])
 
 
 @dataclass
@@ -129,8 +136,8 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
     count("beads", beads)
     number("steps", steps, positive=False, integer=True, minimum=0, bool_error="an integer")
     number("timestep", timestep)
-    for name, v in (("log_interval", log_interval), ("trajectory_interval", trajectory_interval),
-                    ("checkpoint_interval", checkpoint_interval)):
+    number("log_interval", log_interval, positive=True, integer=True, bool_error="an integer")
+    for name, v in (("trajectory_interval", trajectory_interval), ("checkpoint_interval", checkpoint_interval)):
         number(name, v, positive=False, integer=True, minimum=0, bool_error="an integer")
     count("keep", keep)
     number("seed", seed, positive=False, integer=True, minimum=0, bool_error="an integer")
@@ -141,7 +148,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
-         checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, walker_ids=None, bias=None,
+         checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
@@ -176,9 +183,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
-    log_interval, trajectory_interval : int
-        Log every this many steps (and at the start and the end; 0: never) and keep centroids every this many steps
-        (0: none).
+    log_interval : int
+        Log every this many steps (at least 1), and at the start and the end, as :func:`turbomace.md.md`.
+    trajectory_interval : int
+        Keep centroids every this many steps (0: none).
     beads_in_trajectory : bool
         Keep every bead in the trajectory instead of the centroids.
     checkpoint_dir : path, optional
@@ -187,8 +195,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Checkpoint every this many steps (and at the end) when ``checkpoint_dir`` is set.
     keep : int
         Checkpoints kept.
-    walker_ids : sequence of int, optional
-        Stable walker ids (default ``0 .. W-1``); the noise of a walker depends on its id, not its position.
+    structure_ids : sequence of int, optional
+        Stable ids, one per structure (default ``0 .. W-1``), as in :func:`turbomace.md.md`: the noise of a walker
+        depends on its id, not on its position in the call, and checkpoint logs are filed under it.
     bias : CentroidBias, optional
         A bias on the centroids (:class:`~turbomace.pimd.plumed.PlumedBias`,
         :class:`~turbomace.pimd.bias.DistanceRestraint`): ``H_P + P B(centroid)``, the full centroid force on every
@@ -231,7 +240,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     temps = np.broadcast_to(np.asarray(temperature, dtype=np.float64), (W,)).copy()
     if not (np.isfinite(temps).all() and (temps > 0).all()):
         raise ValueError("temperature must be positive and finite")
-    ids = np.arange(W) if walker_ids is None else np.asarray(walker_ids, dtype=np.int64)
+    ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = []
     for i, at in enumerate(items):
         if at.pbc.any() and not at.pbc.all():
@@ -259,7 +268,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
-        walker_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
+        structure_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
         masses=array_digest(np.concatenate(mlist)),
         cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
@@ -589,7 +598,7 @@ class _Run:
             self._bias_eval(0, checkpoint=False)
         bad = self._non_finite()
         if bad:
-            raise ValueError(f"non-finite energy or forces at the start for walker ids "
+            raise ValueError(f"non-finite energy or forces at the start for structure ids "
                              f"{[int(st.walker_ids[w]) for w in bad]}")
         self._bias_commit(0)
 
@@ -649,7 +658,7 @@ class _Run:
         """Log row and trajectory frame of step ``n`` as device tensors (no host sync), if due."""
         cfg = self.config
         out = []
-        if cfg.log_interval and (n % cfg.log_interval == 0 or n == cfg.steps):
+        if n % cfg.log_interval == 0 or n == cfg.steps:
             out.append((n, "log", estimators(self.state, self.E, self.F, self.heat,
                                              None if self.bias is None else self.B)))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
@@ -900,19 +909,21 @@ class _Run:
         st = self.state
         q = st.q.detach().cpu().numpy()
         p = st.p.detach().cpu().numpy()
+        e = self.E.mean(0).detach().cpu().numpy()
         out = []
         for i, at in enumerate(self.items):
             wid = self.all_ids[i]
             a = at.copy()
             a.calc = None
             failed = wid in self.failed
-            if failed:
+            energy = float("nan")
+            if failed:  # MDResult convention: the input geometry; the beads keep the failure positions
                 step, qb, pb = self.failed[wid]
             else:
                 w = int(np.nonzero(st.walker_ids == wid)[0][0])
                 a0, a1 = st.offsets[w], st.offsets[w + 1]
                 step, qb, pb = st.step, q[:, a0:a1], p[:, a0:a1]
-            if qb is not None:
+                energy = float(e[w])
                 a.set_masses(self.masses[i])
                 a.positions = qb.mean(0)
                 a.set_momenta(pb.mean(0))
@@ -920,16 +931,16 @@ class _Run:
             if self.dir is not None and self._log_path(wid).exists():
                 log = read_log(self.dir, wid)
             n = len(at)
-            shape = (0, self.P, n, 3) if self.config.beads_in_trajectory else (0, n, 3)
+            has = bool(self.frames[wid])
             out.append(PIMDResult(
-                atoms=a, beads=qb if qb is not None else np.repeat(at.positions[None], self.P, 0),
+                atoms=a, energy=energy, beads=qb if qb is not None else np.repeat(at.positions[None], self.P, 0),
                 bead_momenta=pb if pb is not None else np.zeros((self.P, n, 3)), log=log,
-                trajectory=np.array(self.frames[wid]) if self.frames[wid] else np.zeros(shape),
-                trajectory_steps=np.array(self.frame_steps[wid], dtype=np.int64),
-                rgyr=np.array(self.rg_frames[wid]) if self.rg_frames[wid] else np.zeros((0, n)),
-                kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if self.kcv_frames[wid] else np.zeros((0, n)),
-                centroid_momenta=np.array(self.pc_frames[wid]) if self.pc_frames[wid] else np.zeros((0, n, 3)),
-                centroid_forces=np.array(self.fc_frames[wid]) if self.fc_frames[wid] else np.zeros((0, n, 3)),
+                trajectory=np.array(self.frames[wid]) if has else None,
+                trajectory_steps=np.array(self.frame_steps[wid], dtype=np.int64) if has else None,
+                rgyr=np.array(self.rg_frames[wid]) if has else None,
+                kinetic_cv_atoms=np.array(self.kcv_frames[wid]) if has else None,
+                centroid_momenta=np.array(self.pc_frames[wid]) if has else None,
+                centroid_forces=np.array(self.fc_frames[wid]) if has else None,
                 steps=int(step), failed=failed, config=self.config.to_dict()))
         return out
 
@@ -941,9 +952,10 @@ def _atom_ids(st):
     return torch.as_tensor(st.walker_ids, dtype=torch.int64, device=st.device)[st.walker]
 
 
-def read_log(checkpoint_dir, walker_id) -> np.ndarray:
-    """The whole log of walker ``walker_id`` of a checkpointed run (:data:`LOG_DTYPE`), across restarts."""
-    path = Path(checkpoint_dir) / f"walker_{int(walker_id)}" / _LOG_NAME
+def read_log(checkpoint_dir, structure_id) -> np.ndarray:
+    """The whole log of the walker with id ``structure_id`` of a checkpointed run (:data:`LOG_DTYPE`), across
+    restarts."""
+    path = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _LOG_NAME
     rows = [line.split() for line in path.read_text().splitlines() if line and not line.startswith("#")]
     out = np.zeros(len(rows), dtype=LOG_DTYPE)
     for j, r in enumerate(rows):

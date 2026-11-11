@@ -125,11 +125,10 @@ def test_initial_beads_and_centroid_momenta():
     per component (#63). Wrong shapes are rejected."""
     T, P, W, n = 300.0, 8, 32, 8
     prep = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=200,
-                thermostat=PILE(tau=20.0), seed=1, init="free", log_interval=0)
+                thermostat=PILE(tau=20.0), seed=1, init="free")
     starts = [r.beads for r in prep]
     res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4, seed=2,
-               thermostat=None, initial_beads=starts, trajectory_interval=1, beads_in_trajectory=True,
-               log_interval=0)
+               thermostat=None, initial_beads=starts, trajectory_interval=1, beads_in_trajectory=True)
     for r, q0 in zip(res, starts):
         np.testing.assert_array_equal(r.trajectory[0], q0)
         assert r.centroid_momenta.shape == (5, n, 3)
@@ -158,7 +157,7 @@ def test_frozen_centroid_coordinates():
     mask[:, 0] = True
     res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4000,
                thermostat=PILE(tau=20.0), seed=6, initial_beads=starts, freeze_centroid=[mask] * W,
-               trajectory_interval=10, log_interval=0)
+               trajectory_interval=10)
     for r in res:
         np.testing.assert_allclose(r.trajectory[:, :, 0], x0, rtol=0, atol=1e-12)
         np.testing.assert_allclose(r.centroid_momenta[:, :, 0], 0.0, rtol=0, atol=1e-12)
@@ -178,8 +177,8 @@ def test_classical_limit_is_velocity_verlet():
     from ase.md.verlet import VelocityVerlet
 
     at = argon_cluster()
-    start = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=0, log_interval=0)
-    res = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=200, timestep=4.0, log_interval=0)
+    start = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=0)
+    res = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=200, timestep=4.0)
     ref = at.copy()
     ref.set_momenta(start.bead_momenta[0])
     ref.calc = LJCalculator()
@@ -194,7 +193,7 @@ def test_pile_without_centroid_thermostat():
     from turbomace.pimd import transform
 
     T, P, W, n = 300.0, 8, 16, 8
-    kw = dict(beads=P, temperature=T, timestep=0.5, seed=7, init="free", log_interval=0, thermostat=PILE(tau=None))
+    kw = dict(beads=P, temperature=T, timestep=0.5, seed=7, init="free", thermostat=PILE(tau=None))
     start = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=0, **kw)
     end = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=3000, **kw)
     C = transform(P)
@@ -232,7 +231,7 @@ def test_walkers_and_microbatches_do_not_change_a_trajectory():
     walkers = hydrogens(3, 4, spacing=0.3)
     kw = dict(beads=4, temperature=200.0, timestep=0.5, steps=60, seed=9, log_interval=10)
     all3 = pimd(walkers, HarmonicTrap(K_TRAP), **kw)
-    alone = pimd(walkers[1], HarmonicTrap(K_TRAP), walker_ids=[1], **kw)
+    alone = pimd(walkers[1], HarmonicTrap(K_TRAP), structure_ids=[1], **kw)
     split = pimd(walkers, HarmonicTrap(K_TRAP), max_atoms=4, **kw)
     np.testing.assert_allclose(all3[1].beads, alone.beads, rtol=0, atol=1e-13)
     for name in ("potential", "kinetic_cv", "conserved"):
@@ -284,8 +283,14 @@ def test_non_finite_walker_stops_alone():
     assert [r.failed for r in res] == [False, True, False]
     assert res[1].steps == 9 and res[0].steps == res[2].steps == 30
     assert np.isfinite(res[1].beads).all()
+    # MDResult conventions (#95): input geometry and NaN energy for the failed walker, the potential for the others
+    np.testing.assert_array_equal(res[1].atoms.positions, walkers[1].positions)
+    assert np.isnan(res[1].energy) and res[1].atoms.calc is None
+    for r in (res[0], res[2]):
+        assert r.energy == pytest.approx(r.log["potential"][-1], rel=1e-14) and r.log["step"][-1] == 30
+        assert r.trajectory is None and r.trajectory_steps is None and r.centroid_forces is None
     ok = pimd([walkers[0], walkers[2]], HarmonicTrap(K_TRAP), beads=3, steps=30, seed=1, log_interval=5,
-              walker_ids=[0, 2])
+              structure_ids=[0, 2])
     np.testing.assert_array_equal(res[2].beads, ok[1].beads)
 
 
@@ -301,5 +306,23 @@ def test_argument_checks():
     with pytest.raises(ValueError, match="init"):
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, init="ring")
     with pytest.raises(ValueError, match="distinct"):
-        pimd([at, at], HarmonicTrap(1.0), beads=2, steps=1, walker_ids=[3, 3])
+        pimd([at, at], HarmonicTrap(1.0), beads=2, steps=1, structure_ids=[3, 3])
+    with pytest.raises(ValueError, match="log_interval"):  # as turbomace.md.md (#95)
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, log_interval=0)
+    with pytest.raises(TypeError):
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, walker_ids=[0])
     assert repr(PILE(tau=50)) == "PILE(tau=50.0, pile_lambda=1.0)"
+
+
+def test_mean_discards_by_time_and_stage_seeds_differ():
+    """``PIMDResult.mean(field, discard)`` drops the rows before ``discard`` fs (#95); the stage seeds of the
+    multi-stage drivers are hashed, so neighbouring seeds share no stream."""
+    from turbomace.pimd.noise import stage_seed
+    from turbomace.pimd.statistics import mean_and_error
+
+    res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=2, steps=40, timestep=0.5, log_interval=5, seed=3)
+    keep = res.log["time"] >= 10.0
+    assert keep.sum() == 5  # steps 20, 25, .. 40
+    assert res.mean("potential", 10.0) == mean_and_error(res.log["potential"], skip=4)
+    seeds = {stage_seed(s, k) for s in range(4) for k in range(3)}
+    assert len(seeds) == 12 and stage_seed(5, 0) == 5 and all(0 <= x < 2 ** 63 for x in seeds)

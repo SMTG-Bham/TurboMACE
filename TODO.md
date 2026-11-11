@@ -350,8 +350,8 @@ coefficients per edge.
 ## Features and scope
 - [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63).
       Open issues, as of 10 November, in the suggested order:
-  - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged): conventions (#95; now
-        also the stage 4 additions: `rpmd(method=)`, `discard` in steps, `initial_beads`, `freeze_centroid`),
+  - [ ] Interface audit, before merging (renames need no shims while `pimd` is unmerged): conventions (#95; done
+        11 November, recorded in the guide's "Conventions" section; close the issue once pushed),
         namespace (#101; eight stage 4 names added), trajectories on disk, callback and replica averages (#102),
         umbrella resume from the run directory (#99), `PlumedBias` log-file collisions (#100), argument checks (#98),
         ASE constraints and input momenta (#97), restarts after a failed walker (#96).

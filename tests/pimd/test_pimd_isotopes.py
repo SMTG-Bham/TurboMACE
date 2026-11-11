@@ -79,7 +79,7 @@ def test_harmonic_trap_isotope_free_energy(P):
     target = np.where(np.arange(n) % 2 == 0, MD, MH)  # atoms 0, 2, 4, 6 become D
     nd = int((target == MD).sum())
     res = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), target, beads=P, temperature=T, points=3, replicas=6,
-                              steps=8000, discard=1000, timestep=0.5, thermostat=PILE(tau=20.0), seed=4)
+                              steps=8000, discard=500.0, timestep=0.5, thermostat=PILE(tau=20.0), seed=4)
     assert len(res.results) == 18 and res.masses.shape == (3, n)
     np.testing.assert_allclose(res.masses[:, 1::2], MH)  # unchanged atoms stay at their mass
     exact_nodes = [3 * nd * exact_integrand(P, MH, MD, s) for s in res.lambdas]
@@ -98,7 +98,7 @@ def test_classical_limit():
     (to the quadrature error) with no sampling error and no quantum excess."""
     atoms = Atoms("H3", positions=[[0, 0, 0], [0.7, 0, 0], [1.4, 0, 0]])
     res = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, beads=1, temperature=T, points=3, steps=200,
-                              discard=50, seed=1)
+                              discard=25.0, seed=1)
     assert res.error == 0.0
     assert res.delta_f == pytest.approx(res.delta_f_classical, rel=1e-5)
     assert res.delta_f_classical == pytest.approx(-4.5 / BETA * np.log(MD / MH), rel=1e-12)
@@ -108,7 +108,7 @@ def test_argument_checks():
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
     model = HarmonicTrap(K_TRAP)
     for kw in ({"bias": object()}, {"checkpoint_dir": "x"}, {"points": 0}, {"replicas": 0},
-               {"discard": 100, "steps": 100}, {"temperature": [300.0, 310.0]}):
+               {"discard": 50.0, "steps": 100}, {"temperature": [300.0, 310.0]}):
         args = dict(beads=2, steps=10, discard=0)
         args.update(kw)
         with pytest.raises(ValueError):

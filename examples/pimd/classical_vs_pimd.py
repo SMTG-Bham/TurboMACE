@@ -18,11 +18,11 @@ args = parser(__doc__.splitlines()[0], steps=8000).parse_args()
 model = load_model(args)
 water = molecule("H2O")
 T = 300.0
-discard = args.steps // 8 // 10  # log rows to drop (equilibration)
 
 for beads, dt in ((1, 0.5), (32, 0.25)):
     res = pimd([water] * 8, model, beads=beads, temperature=T, timestep=dt, steps=args.steps,
                thermostat=PILE(tau=50.0), init="free", log_interval=10, trajectory_interval=10, seed=1)
+    discard = args.steps / 8 * dt  # fs: the first eighth of the run (equilibration)
     field = "kinetic_md" if beads == 1 else "kinetic_cv"  # at P = 1 the virial estimator is 3N kT/2 by construction
     k = np.mean([r.mean(field, discard)[0] for r in res])
     err = np.sqrt(np.sum([r.mean(field, discard)[1] ** 2 for r in res])) / len(res)

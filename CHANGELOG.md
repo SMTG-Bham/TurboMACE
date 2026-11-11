@@ -6,6 +6,30 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: conventions aligned with `turbomace.md` (#95)
+
+The `pimd` branch is not merged, so these renames have no deprecation shims. The guide's new "Conventions"
+section records the decisions.
+
+- **Ids:** `pimd(walker_ids=)` is now `structure_ids=`, as in `md` and `MultiGPU.md`. The configuration record's
+  `walker_ids` is `structure_ids`, and `read_log(checkpoint_dir, structure_id)` follows.
+- **Method selection:** `pimd` keeps `thermostat=PILE(...)|None`, and `rpmd` keeps `method="rpmd"|"trpmd"`. PILE
+  acts on normal modes, so it does not join `md`'s component registry. The unused `PIMDConfig.method` field is
+  removed.
+- **Results:** `PIMDResult.energy` holds the final potential estimator (eV, NaN if failed), like `MDResult.energy`.
+  `trajectory`, `trajectory_steps` and the per-frame arrays are `None` without frames, not empty arrays. A failed
+  walker's `atoms` is its input geometry, while `beads` keeps the failure positions. `atoms.calc` stays `None`,
+  because the model is never evaluated at the centroid.
+- **`discard` is a time in fs everywhere:** `PIMDResult.mean(name, discard)` (it was log rows),
+  `isotope_free_energy` (default 1000 fs, was 2000 steps) and `rpmd_rate` (default 250 fs, was 1000 steps), as
+  `umbrella_pmf` already was. `mean_and_error(x, skip)` counts samples under its own name.
+- **`analysis.wham(x_k, bias, temperature, bins)`** takes a temperature in K, as `free_energy_profile` does (it took
+  `kT` in eV).
+- **`log_interval` must be at least 1**, as in `md` (0 meant "never log"). `rpmd` and `rpmd_rate` log only the
+  first and last steps of their stages.
+- **Seeds:** the later stages of `rpmd` and `rpmd_rate` take seeds hashed from `seed` (`noise.stage_seed`), not
+  `seed + 1` and `seed + 2`, so calls with neighbouring seeds share no noise.
+
 ### Path-integral MD: RPMD rates for bound reactants (#66, part)
 
 - **`rpmd_rate(..., reactant="bound")`:** the constrained runs cover a uniform grid from inside the reactant's wall

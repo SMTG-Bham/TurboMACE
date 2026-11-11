@@ -65,7 +65,7 @@ def test_chunks_with_a_device_restraint_and_failure(monkeypatch):
 def test_chunked_checkpoint_restart(monkeypatch, tmp_path):
     """Chunks end on checkpoint steps; a chunked run interrupted and resumed is the single-step run."""
     walkers = [Atoms("H3", positions=[[0, 0, 0], [0.4, 0, 0], [0, 0.4, 0]])] * 2
-    kw = dict(beads=4, temperature=250.0, timestep=0.5, seed=6, log_interval=5, init="free", walker_ids=[3, 9])
+    kw = dict(beads=4, temperature=250.0, timestep=0.5, seed=6, log_interval=5, init="free", structure_ids=[3, 9])
     ref, _ = run(monkeypatch, 1, walkers, HarmonicTrap(1.0), steps=60, **kw)
     run(monkeypatch, 8, walkers, HarmonicTrap(1.0), steps=30, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
     assert (tmp_path / "latest").read_text().strip() == "step0000000030"

@@ -74,7 +74,7 @@ def test_classical_limit_is_transition_state_theory():
     error), the profile integrates to the barrier, the 1D barrier top has no recrossings (kappa = 1) and the rate is
     classical TST."""
     r = rpmd_rate(hydrogen(), Eckart(), atom=0, axis=0, x_reactant=-6 * A, x_barrier=0.0, beads=1, temperature=600.0,
-                  points=12, replicas=1, sampling_steps=200, discard=50, shooting=64, shooting_steps=80, seed=2)
+                  points=12, replicas=1, sampling_steps=200, discard=12.5, shooting=64, shooting_steps=80, seed=2)
     assert r.delta_f_error == 0.0
     assert r.delta_f == pytest.approx(V0 * (1 - 1 / np.cosh(6.0) ** 2), rel=2e-5)  # 12-point quadrature
     np.testing.assert_allclose(r.mean_force, 2 * V0 / A / np.cosh(r.nodes / A) ** 2 * np.tanh(r.nodes / A),
@@ -91,7 +91,7 @@ def test_eckart_rpmd_rate(T, P, low, high):
     tunnelling raises the rate 1.5-fold) and within 40% of it at 200 K, where tunnelling raises it about 110-fold over
     classical TST."""
     r = rpmd_rate(hydrogen(), Eckart(), atom=0, axis=0, x_reactant=-6 * A, x_barrier=0.0, beads=P, temperature=T,
-                  points=12, replicas=4, sampling_steps=3000, discard=1000, shooting=256, shooting_steps=160, seed=1)
+                  points=12, replicas=4, sampling_steps=3000, discard=250.0, shooting=256, shooting_steps=160, seed=1)
     exact = exact_rate(T)
     assert low < r.k / exact < high
     assert r.k_error < 0.2 * r.k
@@ -149,7 +149,7 @@ def test_bound_reactant_quantum_rate_exceeds_classical():
     """In the double well at 300 K (hbar omega of the well 0.18 eV, about 7 kB T), zero-point energy and tunnelling
     raise the RPMD QTST rate (P = 32) far above the classical one."""
     kw = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, temperature=300.0, points=21, replicas=2,
-              sampling_steps=3000, discard=1000, shooting=32, shooting_steps=40, seed=4, reactant="bound")
+              sampling_steps=3000, discard=250.0, shooting=32, shooting_steps=40, seed=4, reactant="bound")
     quantum = rpmd_rate(hydrogen(), DoubleWell(), beads=32, **kw)
     assert quantum.k_qtst > 10 * double_well_tst(300.0, x_r=-1.0)
     assert quantum.k_qtst_error < 0.3 * quantum.k_qtst
@@ -158,7 +158,7 @@ def test_bound_reactant_quantum_rate_exceeds_classical():
 
 def test_argument_checks():
     for kw in ({"axis": 3}, {"atom": 1}, {"x_barrier": -1.0}, {"bias": object()}, {"freeze_centroid": []},
-               {"points": 0}, {"discard": 10, "sampling_steps": 10}, {"temperature": [300.0, 310.0]},
+               {"points": 0}, {"discard": 2.5, "sampling_steps": 10}, {"temperature": [300.0, 310.0]},
                {"reactant": "well"}, {"reactant": "bound", "points": 2}):
         args = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=1, sampling_steps=10, discard=0,
                     shooting=2, shooting_steps=2)

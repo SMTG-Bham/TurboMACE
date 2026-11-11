@@ -51,6 +51,19 @@ def test_profile_recovers_an_analytic_free_energy(method):
     assert "PMF" in pmf.label and pmf.method == method
 
 
+def test_wham_takes_a_temperature():
+    """``wham`` takes the temperature in K, like ``free_energy_profile`` (#95)."""
+    from turbomace.pimd.analysis import wham
+
+    centres = np.linspace(-0.8, 0.8, 9)
+    x_k = sample_windows(centres, 2.0, 500, seed=3)
+    edges = np.linspace(-0.8, 0.8, 17)
+    _, F, _ = wham(x_k, harmonic_bias(centres, 2.0), T, edges)
+    pmf = free_energy_profile(x_k, harmonic_bias(centres, 2.0), T, bins=edges, method="wham", n_bootstrap=0,
+                              decorrelate=False)
+    np.testing.assert_allclose(F, pmf.free_energy, rtol=0, atol=1e-12)
+
+
 def test_mbar_reproduces_known_window_free_energies():
     """Harmonic windows on a flat landscape have analytic free energies: f_k equal for unconfined windows."""
     centres = np.array([0.0, 0.15, 0.3])

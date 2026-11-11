@@ -17,25 +17,26 @@ water = molecule("H2O")
 
 classical = pimd(water, model, beads=1, temperature=300, timestep=0.5, steps=20000, thermostat=PILE(tau=100))
 quantum = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, thermostat=PILE(tau=100))
-print(classical.mean("kinetic_cv", discard=200))   # (mean, standard error, statistical inefficiency), eV
-print(quantum.mean("kinetic_cv", discard=200))     # well above 3N kT/2: zero-point motion
+print(classical.mean("kinetic_cv", discard=500))   # (mean, standard error, statistical inefficiency), eV
+print(quantum.mean("kinetic_cv", discard=500))     # well above 3N kT/2: zero-point motion; discard: fs
 ```
 
 Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one result for a single `ase.Atoms`):
 
 | Attribute | Meaning |
 | --- | --- |
-| `atoms` | The input structure at the final centroid positions, with the masses used and the centroid momenta |
-| `beads`, `bead_momenta` | Final bead positions and momenta `(P, N, 3)`; the paths are continuous, never wrapped bead by bead |
+| `atoms` | The input structure at the final centroid positions, with the masses used and the centroid momenta; `atoms.calc` is `None` (see Conventions). A failed walker returns its input geometry |
+| `energy` | Final potential energy estimator `(1/P) sum_s V(q_s)` (eV; the log's `potential`), NaN if `failed` |
+| `beads`, `bead_momenta` | Final bead positions and momenta `(P, N, 3)`; the paths are continuous, never wrapped bead by bead. For a failed walker, the positions at which the model returned the non-finite value |
 | `log` | One row per log step (below); with a checkpoint directory, the whole run across restarts |
-| `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True` |
+| `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
-| `mean(field, discard)` | Mean of a log field with its correlation-aware standard error |
+| `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error |
 
 ## Main options
 
@@ -51,17 +52,37 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
-| `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps; keep frames every this many steps (`0`: none) |
+| `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints and per-walker logs (below) |
-| `walker_ids` | `0 .. W-1` | Stable ids: the noise of a walker depends on its id, not on its position in the call |
+| `structure_ids` | `0 .. W-1` | Stable ids, as in `md`: the noise of a walker depends on its id, not on its position in the call |
 | `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s, since beads move about `sqrt(P)` times faster than atoms); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
 | `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
 
-Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps and relaxation times in fs.
+Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
+equilibration (`discard`) in fs.
 Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. Models must run on
 the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar models (long-range electrostatics) are
 not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
 walker's cell, periodicity and charge.
+
+## Conventions
+
+`pimd` and its drivers follow `turbomace.md.md` where both have the same thing to say (#95):
+
+- **Ids:** `structure_ids`, as in `md` and `MultiGPU.md`.
+- **Method selection:** `pimd` takes `thermostat=PILE(...)` or `None` (constant `H_P`), and a restart refuses a
+  different one through the thermostat's record in the configuration. PILE acts on the normal modes, not on atom
+  velocities, so it is not one of `md`'s `Ensemble`/`Thermostat` components. `rpmd` chooses its dynamics with a
+  string, `method="rpmd"` or `"trpmd"`, like `md`'s `noise="auto"`.
+- **Results:** a `PIMDResult` has `energy` like `MDResult`, `None` for a trajectory without frames, and the input
+  geometry for a failed walker. `atoms.calc` stays `None`: the model is evaluated at the beads, never at the
+  centroid, so a calculator on the centroid geometry would report an energy that was not computed there.
+- **Equilibration:** `discard` is a time in fs everywhere (`PIMDResult.mean`, `umbrella_pmf`,
+  `isotope_free_energy`, `rpmd_rate`). The array helper `mean_and_error(x, skip)` counts samples instead.
+- **Temperatures:** in K everywhere, including `turbomace.pimd.analysis.wham`.
+- **Logging:** `log_interval` is at least 1, as in `md`; the first and last steps are always logged.
+- **Seeds:** the multi-stage drivers (`rpmd`, `rpmd_rate`) give their later stages seeds hashed from `seed`
+  (`turbomace.pimd.noise.stage_seed`), so calls with seeds `s` and `s + 1` share no noise.
 
 ## What is sampled
 
@@ -143,7 +164,7 @@ batched run:
 from turbomace.pimd import isotope_free_energy
 
 ti = isotope_free_energy(water, model, {"H": 2.01410178}, beads=32, temperature=300, points=3, replicas=4,
-                         steps=20000, discard=2000, timestep=0.25)
+                         steps=20000, discard=500, timestep=0.25)   # discard: fs
 print(ti.delta_f, ti.error)            # F(D2O) - F(H2O), eV, with its sampling error
 print(ti.delta_f_classical)            # -(3/2) kB T sum ln(m1/m0), exact
 print(ti.quantum_excess)               # the nuclear quantum part
@@ -198,7 +219,7 @@ centroid, `xi = q_c[atom, axis]`, with the dividing surface at `x_barrier`:
 from turbomace.pimd import rpmd_rate
 
 r = rpmd_rate(atoms, model, atom=0, axis=0, x_reactant=-2.3, x_barrier=0.0, beads=48, temperature=200,
-              points=12, replicas=4, sampling_steps=4000, discard=1000, shooting=512, shooting_steps=240)
+              points=12, replicas=4, sampling_steps=4000, discard=250, shooting=512, shooting_steps=240)
 r.k, r.k_error              # A/fs: flux per unit reactant density along xi
 r.k_qtst, r.kappa_plateau   # the two factors
 r.nodes, r.mean_force       # the integrand of the centroid free-energy profile; r.delta_f = F(x_b) - F(x_r)
@@ -236,7 +257,7 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
   it, so a crash leaves the previous checkpoint in force.
 - **Truncated output:** a restart cuts every walker's log back to its size at the checkpoint, so rows written
-  after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir, walker_id)` reads a whole log.
+  after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir, structure_id)` reads a whole log.
 - **Same trajectory:** the noise is counter-based, so a restarted run follows the uninterrupted one. It is
   identical bit for bit when no neighbour list is involved, and agrees to rounding otherwise.
 
@@ -398,14 +419,15 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 
 ## Reproducibility and batching
 
-- **Walker ids:** the random numbers depend only on `(seed, walker id, normal mode, atom, step)`. A walker therefore
+- **Structure ids:** the random numbers depend only on `(seed, structure id, normal mode, atom, step)`. A walker therefore
   draws the same noise whether it runs alone or beside others, and whether its beads share one force call or are
   split into microbatches.
 - **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
   others changes only the rounding of the normal-mode products.
 - **Failures:** a walker whose energy or forces become non-finite stops and is marked `failed`, and the other
-  walkers continue. Its `beads` are the positions at which the model (or the bias) returned the non-finite value,
-  and `steps` counts the steps completed before that.
+  walkers continue. Its `atoms` are the input structure (as in `md`), its `beads` the positions at which the model
+  (or the bias) returned the non-finite value, its `energy` NaN, and `steps` counts the steps completed before
+  that.
 - **Fewer host syncs:** on CUDA the half steps replay as CUDA graphs. Without a host-side bias, steps run in
   speculative chunks of up to `TM_PIMD_SYNC` steps (default 16 on CUDA, 1 on the CPU) with one host sync each. A
   chunk in which a step needed a neighbour-list rebuild or met a non-finite value goes back to its start, takes
