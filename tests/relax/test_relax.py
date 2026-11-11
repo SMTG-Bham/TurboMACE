@@ -55,6 +55,36 @@ def test_expm_matches_torch():
         assert torch.allclose(expm(a), torch.linalg.matrix_exp(a), atol=1e-12, rtol=1e-12)
 
 
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+def test_graphed_lbfgs_step_is_bit_identical():
+    """The L-BFGS step replays as a CUDA graph per batch shape (turbomace._graphed, W4): the same kernels, so the same
+    bits as running it op by op, also with other shapes captured in between and after its history wraps around."""
+    from turbomace.relax.optimizers import LBFGS, Layout, _lbfgs_core
+
+    g = torch.Generator().manual_seed(2)
+    for counts in ((3, 5), (4,), (3, 5), (2, 2, 6)):
+        dev = torch.device("cuda")
+        row_sys = torch.repeat_interleave(torch.arange(len(counts)), torch.tensor(counts)).to(dev)
+        lay = Layout(row_sys, len(counts), row_sys, max(counts))
+        opt = LBFGS(memory=3)
+        like = torch.zeros(1, dtype=torch.float64, device=dev)
+        st_graph = opt.new_state(sum(counts), len(counts), max(counts), like)
+        st_plain = {k: v.clone() for k, v in st_graph.items()}
+        x = torch.rand((sum(counts), 3), generator=g, dtype=torch.float64).to(dev)
+        live = torch.ones(len(counts), dtype=torch.bool, device=dev)
+        keys = ("s", "y", "rho", "gamma", "valid", "prev_x", "prev_g", "has_prev")
+        for _ in range(6):
+            f = (torch.rand((sum(counts), 3), generator=g, dtype=torch.float64) - 0.5).to(dev) - 0.3 * x
+            dr = opt.step(st_graph, lay, x, f, live)
+            out = _lbfgs_core(lay, tuple(st_plain[k] for k in keys), x, f, live, (opt.h0, opt.maxstep))
+            st_plain.update(zip(keys, out[:-1]))
+            assert torch.equal(dr, out[-1])
+            for k in keys:
+                assert torch.equal(st_graph[k], st_plain[k]), k
+            x = x + dr
+
+
 def test_frechet_basis_matches_finite_difference():
     g = torch.Generator().manual_seed(1)
     L = torch.rand((5, 3, 3), generator=g) - 0.5
@@ -614,3 +644,136 @@ def test_relax_backs_off_after_oom():
     for a, b in zip(ref, res):
         assert b.converged and not b.failed
         assert abs(a.energy - b.energy) / len(a.atoms) < 1e-6
+
+
+# ---------------------------------------------------------------- refill cost and the deterministic auto rule
+
+def _results_equal(r1, r2):
+    for a, b in zip(r1, r2):
+        assert a.steps == b.steps and a.converged == b.converged and a.failed == b.failed
+        assert a.energy == b.energy
+        assert np.array_equal(a.atoms.positions, b.atoms.positions)
+        assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
+        assert np.array_equal(a.atoms.get_forces(), b.atoms.get_forces())
+        assert np.array_equal(a.atoms.get_stress(), b.atoms.get_stress())
+
+
+@pytest.mark.parametrize("opt", ["fire", "lbfgs"])
+@pytest.mark.parametrize("refill", ["eager", 0.5])
+def test_fast_refill_equals_the_previous_path(opt, refill, monkeypatch):
+    """``TM_REFILL_FAST=0`` (harvest at once, index tensors built twice) and the default path (finished systems
+    stashed beside the next steps, index tensors from one host copy) give the same results bit for bit, with
+    admission around refills (small budget) and with the cell relaxed."""
+    initial = argon(7, seed=5)
+    kw = dict(optimizer=make(opt), fmax=1e-3, steps=3000, max_atoms=12, refill=refill, return_stats=True)
+    monkeypatch.setenv("TM_REFILL_FAST", "0")
+    old, st_old = relax([a.copy() for a in initial], LJModel(), **kw)
+    monkeypatch.delenv("TM_REFILL_FAST")
+    new, st_new = relax([a.copy() for a in initial], LJModel(), **kw)
+    assert st_old.refills >= 2 and st_new.batch_atoms == st_old.batch_atoms
+    _results_equal(old, new)
+
+
+def test_auto_refill_does_not_read_the_clock(monkeypatch):
+    """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
+    times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
+    import time
+
+    import turbomace.relax.driver as drv
+
+    initial = argon(8, seed=2)
+    kw = dict(optimizer=FIRE(), fmax=1e-3, steps=3000, max_atoms=15, refill="auto", return_stats=True)
+    runs = []
+    for scale in (0.0, 1.0, 50.0):
+        t = {"now": 0.0, "k": 0}
+
+        def clock(scale=scale, t=t):
+            t["k"] += 1
+            t["now"] += scale * (1 + (t["k"] * 7919) % 13) * 1e-3
+            return t["now"]
+
+        monkeypatch.setattr(drv.time, "perf_counter", clock)
+        runs.append(relax([a.copy() for a in initial], LJModel(), **kw))
+        monkeypatch.undo()
+    (ref, st_ref) = runs[0]
+    assert st_ref.refills >= 1
+    for res, st in runs[1:]:
+        assert st.batch_atoms == st_ref.batch_atoms and st.refills == st_ref.refills
+        _results_equal(ref, res)
+
+
+def test_auto_refill_model_costs():
+    """A rebuild the skin forces anyway makes a refill cheaper, and queued structures make frozen atoms dearer."""
+    from turbomace.relax.driver import _REFILL_MODEL, _refill_model
+
+    for key in _REFILL_MODEL:
+        a, b, refill, rebuild = _refill_model(*key)
+        assert min(a, b, refill, rebuild) > 0
+    assert _refill_model("cuda", "fp32") != _refill_model("cuda", "fp64")
+    assert _refill_model("cuda", "anything") == _refill_model("cuda", "fp64")
+
+
+def test_timed_rule_runs(monkeypatch):
+    monkeypatch.setenv("TM_REFILL_RULE", "timed")
+    initial = argon(6, seed=7)
+    res, st = relax([a.copy() for a in initial], LJModel(), fmax=1e-3, steps=3000, max_atoms=12, refill="auto",
+                    return_stats=True)
+    assert all(r.converged for r in res) and len(st.batch_atoms) >= 2
+
+@pytest.mark.cuda
+@needs_cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("optimizer", ["lbfgs", "fire", "bfgs"])
+def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision, optimizer):
+    """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under
+    ``TM_MD_REGEN=1`` (#88 follow-up: only the fixed-cell NVT MD run was tested) and follows the stored-edge list
+    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included; with L-BFGS, FIRE and BFGS (#122: only
+    L-BFGS was run)."""
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    program = export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+    a = [s for s in sample_structures() if s.pbc.all()][0] * (5, 5, 5)
+    a.rattle(0.05, seed=4)
+    res = {}
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_MD_REGEN", mode)
+        tm = load(program, device="cuda", precision=precision)
+        e = tm.engine
+        e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
+        opt = {"lbfgs": LBFGS, "fire": FIRE, "bfgs": BFGS}[optimizer]()
+        res[mode], st = relax([a], tm, optimizer=opt, cell=ExpCell(), fmax=1e-9, steps=25, skin=0.05, return_stats=True)
+        assert st.rebuilds > 1
+        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    x, y = res["0"][0], res["1"][0]
+    assert not x.failed and not y.failed
+    assert np.array_equal(x.atoms.positions, y.atoms.positions) and np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+    assert x.energy == y.energy
+
+
+def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):
+    """The optimiser step runs out of memory beside a large engine's workspace (2.1M atoms: the L-BFGS graph capture,
+    #88 follow-up): the driver gives the workspace back once and takes the same (pure) step again."""
+    import turbomace.relax.driver as drv
+
+    released = []
+    monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: released.append(n) or True)
+    ref = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    released.clear()
+    real, calls = LBFGS.step, []
+
+    def step(self, *args, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(LBFGS, "step", step)
+    got = relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)[0]
+    assert len(released) >= 2  # before the first step of each batch (the helper stubbed above), and for the failed step
+    assert got.converged and np.array_equal(got.atoms.positions, ref.atoms.positions) and got.energy == ref.energy
+    monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: False)  # nothing to release: the error stands
+    calls.clear()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        relax(argon(), LJModel(), optimizer=LBFGS(), fmax=1e-4, steps=200)

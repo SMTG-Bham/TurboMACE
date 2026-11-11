@@ -55,11 +55,13 @@ geometry and the objective (``step(..., ctx=)``), for methods that need the atom
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
+from .._graphed import ROW_STEPS, SYS_STEPS, bucket, graphed, pad0, padding_on
+from .._segsum import Segments
 from .._validation import number
 
 # names of make_optimizer (internal)
@@ -103,6 +105,8 @@ class Layout:
     cell_sys: torch.Tensor = None    # [Sc] int64, or None (fixed cell)
     cell_dense: torch.Tensor = None  # [Sc, 9] int64, or None
     cell_scale: torch.Tensor = None  # [S] float64 Angstrom^3, or None
+    _seg: Segments = field(default=None, init=False, repr=False, compare=False)  # plan of ssum (lazy)
+    _padded: dict = field(default_factory=dict, init=False, repr=False, compare=False)  # padded plans
 
     @staticmethod
     def cell_index(atom_counts, device):
@@ -113,8 +117,44 @@ class Layout:
         return torch.arange(len(counts)).to(device), dense.to(device)
 
     def ssum(self, rowvals: torch.Tensor) -> torch.Tensor:
-        """Per-system sum of a per-row value ``[R]``."""
-        return rowvals.new_zeros(self.n_sys).index_add_(0, self.row_sys, rowvals)
+        """Per-system sum of a per-row value ``[R]`` (deterministic on CUDA: :mod:`turbomace._segsum`)."""
+        return self.segments.sum(rowvals)
+
+    @property
+    def segments(self) -> Segments:
+        """The :class:`~turbomace._segsum.Segments` plan of ``row_sys`` (built on first use, no host sync)."""
+        seg = self._seg
+        if seg is None or seg.index is not self.row_sys or seg.n != self.n_sys:
+            seg = self._seg = Segments(self.row_sys, self.n_sys)
+        return seg
+
+    def plan_sorted(self) -> "Layout":
+        """Promise that ``row_sys`` is non-decreasing (the sum plan needs no sort); returns ``self``."""
+        self._seg = Segments(self.row_sys, self.n_sys, sorted=True)
+        return self
+
+    def plan_from_host(self, host_row_sys) -> "Layout":
+        """Set the sum plan from a host copy of ``row_sys`` (no device sort; the driver builds rows on the host)."""
+        self._seg = Segments.from_host(self.row_sys, host_row_sys, self.n_sys)
+        return self
+
+    def padded_plan(self, R: int, Rb: int, Sb: int) -> tuple:
+        """The plan tensors (:func:`_plan_args`) of ``row_sys`` padded to ``Rb`` rows, the padding rows forming system
+        ``Sb - 1`` and systems ``n_sys .. Sb - 2`` empty (as :func:`_padded_call` pads); cached per shape."""
+        key = (R, Rb, Sb)
+        if key not in self._padded:
+            seg = self.segments
+            if not seg.deterministic:
+                self._padded[key] = ()
+            else:
+                o = seg.offsets
+                off = torch.cat([o, o.new_full((Sb - 1 - self.n_sys,), R), o.new_full((1,), Rb)])
+                if seg.perm is None:
+                    self._padded[key] = (off,)
+                else:
+                    pad = torch.arange(R, Rb, dtype=seg.perm.dtype, device=seg.perm.device)
+                    self._padded[key] = (off, torch.cat([seg.perm, pad]))
+        return self._padded[key]
 
     def sdot(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         return self.ssum((a * b).sum(-1))
@@ -173,6 +213,7 @@ class Optimizer:
     tags: dict = {}
     params: tuple = ("maxstep",)
     needs_energy = False  # True: step() also takes energy= (per-system objective at x)
+    uses_cell_scale = False  # True: reads Layout.cell_scale (the driver builds it only then)
     uses_context: bool = False
 
     def __init_subclass__(cls, **kw):
@@ -364,7 +405,6 @@ class LBFGS(Optimizer):
         self.memory = _positive("memory", memory, integer=True, minimum=1)
         self.alpha = _positive("alpha", alpha)
         self.m, self.h0 = self.memory, 1.0 / self.alpha
-        self.head = 0
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
@@ -375,36 +415,108 @@ class LBFGS(Optimizer):
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def step(self, st, lay, x, f, live):
-        g = -f
-        s, y = x - st["prev_x"], g - st["prev_g"]
-        sy, yy = lay.sdot(s, y), lay.sdot(y, y)
-        ok = live & st["has_prev"] & (sy > CURVATURE_EPS)
-        k = self.head
-        st["s"][k], st["y"][k] = s, y
-        st["rho"][k] = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
-        st["gamma"][k] = torch.where(ok, sy / yy.clamp_min(1e-300), 0.0)
-        st["valid"][k] = ok
-        self.head = (k + 1) % self.m
-        order = [(self.head - 1 - i) % self.m for i in range(self.m)]  # newest first
-        q = g.clone()
-        alphas = {}
-        for j in order:
-            a = torch.where(st["valid"][j], st["rho"][j] * lay.sdot(st["s"][j], q), 0.0)
-            alphas[j] = a
-            q = q - lay.rows(a) * st["y"][j]
-        gamma = torch.full_like(sy, self.h0)
-        for j in reversed(order):  # oldest to newest: the newest valid pair wins
-            gamma = torch.where(st["valid"][j], st["gamma"][j], gamma)
-        r = lay.rows(gamma) * q
-        for j in reversed(order):
-            b = torch.where(st["valid"][j], st["rho"][j] * lay.sdot(st["y"][j], r), 0.0)
-            r = r + lay.rows(alphas[j] - b) * st["s"][j]
-        dr = cap_rows(lay, -r, self.maxstep) * lay.rows(live)
-        lv = lay.rows(live)
-        st["prev_x"] = torch.where(lv, x, st["prev_x"])
-        st["prev_g"] = torch.where(lv, g, st["prev_g"])
-        st["has_prev"] = st["has_prev"] | live
-        return dr
+        # history slots are kept newest first (slot 0 is the pair added by this step), so the step is the same
+        # computation every time and can replay as a CUDA graph (W4; before, a rotating head picked the slots)
+        keys = ("s", "y", "rho", "gamma", "valid", "prev_x", "prev_g", "has_prev")
+        out = _layout_call(_lbfgs_core, lay, tuple(st[k] for k in keys), x, f, live, (self.h0, self.maxstep))
+        st.update(zip(keys, out[:-1]))
+        return out[-1]
+
+
+def _layout_call(core, lay, *args):
+    """``core(lay, *args)``; on a plain single-device :class:`Layout`, replayed as a CUDA graph per signature
+    (:mod:`turbomace._graphed`; the same kernels, so the same bits). Distributed layouts reduce over the ranks and
+    run directly."""
+    if type(lay) is Layout:
+        if padding_on(lay.row_sys):
+            return _padded_call(core, lay, *args)
+        return _graphed_core(core, lay.row_sys, lay.n_sys, _plan_args(lay.segments), *args)
+    return core(lay, *args)
+
+
+def _plan_args(seg):
+    """A plan's tensors for the graphed core (graph inputs, so no sort is replayed): ``()`` when the sums are not
+    deterministic (``TM_DET_SUM=0``), else ``(offsets,)`` or ``(offsets, perm)``."""
+    if not seg.deterministic:
+        return ()
+    return (seg.offsets,) if seg.perm is None else (seg.offsets, seg.perm)
+
+
+def _padded_call(core, lay, state, x, f, live, p):
+    """``core`` on rows and systems padded to bucket sizes, so a refill that changes the batch's shape mostly reuses a
+    captured graph instead of capturing a new one (W4). The padding rows (zeros) form one extra, never-live system,
+    so every real system sees the same values and sums as unpadded; the outputs are cut back."""
+    R, S = x.shape[0], lay.n_sys
+    Rb, Sb = bucket(R, ROW_STEPS), bucket(S + 1, SYS_STEPS)
+    row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+    st = (pad0(hs, Rb, dim=1), pad0(hy, Rb, dim=1), pad0(hrho, Sb, dim=1), pad0(hgamma, Sb, dim=1),
+          pad0(hvalid, Sb, dim=1), pad0(prev_x, Rb), pad0(prev_g, Rb), pad0(has_prev, Sb))
+    out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), st, pad0(x, Rb), pad0(f, Rb), pad0(live, Sb),
+                        p)
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr = out
+    return (hs[:, :R], hy[:, :R], hrho[:, :S], hgamma[:, :S], hvalid[:, :S], prev_x[:R], prev_g[:R], has_prev[:S],
+            dr[:R])
+
+
+def _flat(args):
+    for a in args:
+        if isinstance(a, tuple):
+            yield from _flat(a)
+        else:
+            yield a
+
+
+@graphed
+def _graphed_flat(core, row_sys, n_sys, shape, *flat):
+    it = iter(flat)
+    plan, *args = [tuple(next(it) for _ in range(n)) if n >= 0 else next(it) for n in shape]
+    lay = Layout(row_sys, n_sys, row_sys, 0)
+    if plan:  # the caller's sum plan (see _plan_args)
+        lay._seg = Segments(row_sys, n_sys, offsets=plan[0], perm=plan[1] if len(plan) > 1 else None)
+    return core(lay, *args)
+
+
+def _graphed_core(core, row_sys, n_sys, *args):
+    shape = tuple(len(a) if isinstance(a, tuple) else -1 for a in args)
+    return _graphed_flat(core, row_sys, n_sys, shape, *_flat(args))
+
+
+def _lbfgs_core(lay, state, x, f, live, p):
+    """One L-BFGS step (pure; history newest first): the new state and the step."""
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+    h0, maxstep = p
+    g = -f
+    s, y = x - prev_x, g - prev_g
+    sy, yy = lay.sdot(s, y), lay.sdot(y, y)
+    ok = live & has_prev & (sy > CURVATURE_EPS)
+    rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
+    gam = torch.where(ok, sy / yy.clamp_min(1e-300), 0.0)
+    hs = torch.cat([s[None], hs[:-1]])
+    hy = torch.cat([y[None], hy[:-1]])
+    hrho = torch.cat([rho[None], hrho[:-1]])
+    hgamma = torch.cat([gam[None], hgamma[:-1]])
+    hvalid = torch.cat([ok[None], hvalid[:-1]])
+    m = hs.shape[0]
+    q = g.clone()
+    alphas = []
+    for j in range(m):  # newest first
+        a = torch.where(hvalid[j], hrho[j] * lay.sdot(hs[j], q), 0.0)
+        alphas.append(a)
+        q = q - lay.rows(a) * hy[j]
+    gamma = torch.full_like(sy, h0)
+    for j in reversed(range(m)):  # oldest to newest: the newest valid pair wins
+        gamma = torch.where(hvalid[j], hgamma[j], gamma)
+    r = lay.rows(gamma) * q
+    for j in reversed(range(m)):
+        b = torch.where(hvalid[j], hrho[j] * lay.sdot(hy[j], r), 0.0)
+        r = r + lay.rows(alphas[j] - b) * hs[j]
+    dr = cap_rows(lay, -r, maxstep) * lay.rows(live)
+    lv = lay.rows(live)
+    prev_x = torch.where(lv, x, prev_x)
+    prev_g = torch.where(lv, g, prev_g)
+    has_prev = has_prev | live
+    return hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr
 
 
 def _bfgs_update(h, s, y, sy, ok):
@@ -605,6 +717,7 @@ class CellAwareBFGS(BFGS):
     """
 
     params = ("maxstep", "alpha", "bulk_modulus", "poisson_ratio")
+    uses_cell_scale = True
 
     def __init__(self, maxstep=0.2, alpha=70.0, bulk_modulus=145.0, poisson_ratio=0.3):
         super().__init__(maxstep, alpha)

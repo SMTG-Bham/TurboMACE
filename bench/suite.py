@@ -613,6 +613,19 @@ def _comparable_provenance(row):
     # Extension code is expected to change when measuring an optimization.
     runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
+    # Which cores a job was given differs from job to job on a shared node; the count is what matters.
+    if isinstance(runtime.get("cpu_affinity"), list):
+        runtime["cpu_affinity"] = len(runtime["cpu_affinity"])
+    # The kernel's patch level moves when a node is patched (the OS family and C library stay compared).
+    platform_name = runtime.get("platform")
+    if isinstance(platform_name, str) and "-with-" in platform_name:
+        runtime["platform"] = platform_name.split("-", 1)[0] + "-with-" + platform_name.rsplit("-with-", 1)[1]
+    # A different build of the same engine has its own CMakeLists hash when the build files changed; the compiler
+    # flags (cache), compiler versions and BLAS libraries stay compared.
+    build = runtime.get("build_provenance")
+    if isinstance(build, dict) and isinstance(build.get("settings"), dict):
+        settings = {k: v for k, v in build["settings"].items() if k not in ("cmake_project_sha256", "build_packages")}
+        runtime["build_provenance"] = {**build, "settings": settings}
     provenance["runtime"] = runtime
     return provenance
 

@@ -6,8 +6,9 @@ atoms within one cutoff of it, and exchanges ghost features with its neighbourin
 interaction layer. No rank needs the whole structure, so the size is limited only by the total GPU memory.
 
 Before reaching for it: one GPU already handles a lot. With MACE-OMAT-0 medium in fp32, an 80 GB A100
-evaluates about 12 million atoms of SrTiO3 on its own (the engine tiles large systems automatically; see
-{doc}`compute`). Use domain decomposition when a structure does not fit on one GPU, or to make one large MD
+evaluates 25.3 million atoms of SrTiO3 on its own (three consecutive calls; the engine tiles large systems automatically and, near
+the limit, keeps each tiled layer's input in pinned host memory during its backward pass, about 2.5 KB of host
+memory per atom; see {doc}`compute` and {doc}`../performance`). Use domain decomposition when a structure does not fit on one GPU, or to make one large MD
 run faster. For many independent structures, use {doc}`multi-gpu`.
 
 ## Requirements

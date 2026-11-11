@@ -62,6 +62,7 @@ import dataclasses
 import numpy as np
 import torch
 
+from .._segsum import Segments
 from .optimizers import CURVATURE_EPS, Optimizer, _fraction, _positive, cap_norm
 
 __all__ = ["Exp", "PreconFIRE", "PreconLBFGS", "Preconditioner"]
@@ -242,8 +243,9 @@ class Exp(Preconditioner):
         snd, rcv, esys, d = snd[keep], rcv[keep], esys[keep], d[keep]
         c = torch.exp(-self.A * (d / rnn[esys] - 1.0))
         n = ctx.positions.shape[0]
-        deg = ctx.positions.new_zeros(n).index_add_(0, rcv, c)
-        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n}
+        seg = Segments(rcv, n)  # edge sums into receivers, deterministic on CUDA
+        deg = seg.sum(c)
+        st["_graph"] = {"snd": snd, "rcv": rcv, "c": c, "deg": deg, "fac": None, "n": n, "seg": seg}
 
     def _ensure(self, st, ctx):
         """Build the graph if missing (first step, after a refill) or when a system needs it (one host read).
@@ -273,7 +275,7 @@ class Exp(Preconditioner):
     def _lap(self, g, u, stab):
         """``(L + stab I) u`` on the atom rows (unit mu)."""
         out = (g["deg"] + stab).unsqueeze(-1) * u
-        return out.index_add(0, g["rcv"], -g["c"].unsqueeze(-1) * u.index_select(0, g["snd"]))
+        return g["seg"].add_(out, -g["c"].unsqueeze(-1) * u.index_select(0, g["snd"]))
 
     def apply(self, st, lay, ctx, u):
         """``P u`` on all rows."""
@@ -324,9 +326,10 @@ class Exp(Preconditioner):
         """Jacobi-preconditioned CG on ``(L + c_stab) y = q``, per system (3 right-hand sides each)."""
         S = ctx.cell.shape[0]
         sysi = ctx.system
+        seg = Segments(sysi, S, sorted=True)  # atoms are in system order
 
         def sdot(a, b):
-            return a.new_zeros(S).index_add_(0, sysi, (a * b).sum(-1))
+            return seg.sum((a * b).sum(-1))
 
         minv = (1.0 / (g["deg"] + self.c_stab)).unsqueeze(-1)
         y = q * minv
@@ -381,8 +384,9 @@ class Exp(Preconditioner):
         dg = g - st["p_g0"]
         v = x - st["p_x0"]
         va, dga = v[:n], dg[:n]
-        num = ctx.positions.new_zeros(lay.n_sys).index_add_(0, ctx.system, (va * dga).sum(-1))
-        den = ctx.positions.new_zeros(lay.n_sys).index_add_(0, ctx.system, (va * self._lap(graph, va, 0.0)).sum(-1))
+        aseg = Segments(ctx.system, lay.n_sys, sorted=True)
+        num = aseg.sum((va * dga).sum(-1))
+        den = aseg.sum((va * self._lap(graph, va, 0.0)).sum(-1))
         rnn = st["p_rnn"]
         mu_est = torch.where(den > 0, num / torch.where(den > 0, den, torch.ones_like(den)), float("nan"))
         mu_est = torch.where(torch.isfinite(mu_est), mu_est.clamp_min(self.mu_min),
@@ -391,8 +395,9 @@ class Exp(Preconditioner):
         st["p_mu"] = torch.where(upd, mu_est, st["p_mu"])
         if cell_rows:
             vc, dgc = v[n:], dg[n:]
-            numc = vc.new_zeros(lay.n_sys).index_add_(0, lay.row_sys[n:], (vc * dgc).sum(-1))
-            denc = vc.new_zeros(lay.n_sys).index_add_(0, lay.row_sys[n:], (vc * vc).sum(-1))
+            cseg = Segments(lay.row_sys[n:], lay.n_sys, sorted=True)
+            numc = cseg.sum((vc * dgc).sum(-1))
+            denc = cseg.sum((vc * vc).sum(-1))
             muc = torch.where(denc > 0, numc / torch.where(denc > 0, denc, torch.ones_like(denc)), float("nan"))
             floor = self.mu_min * rnn * rnn
             muc = torch.where(torch.isfinite(muc) & (muc > floor), muc, floor)
@@ -425,7 +430,7 @@ class Exp(Preconditioner):
         if x.shape[0] > n:
             # a strain of size `probe` in the filter's variable (n_atoms L): the identity of the paper plus half of it
             # off the diagonal, so that a part survives every constraint (hydrostatic, constant volume, masks)
-            counts = pos.new_zeros(lay.n_sys).index_add_(0, ctx.system, torch.ones_like(pos[:, 0]))
+            counts = Segments(ctx.system, lay.n_sys, sorted=True).sum(torch.ones_like(pos[:, 0]))
             shape = torch.full((3, 3), 0.5, dtype=x.dtype, device=x.device).fill_diagonal_(1.0)
             out[n:] = (self.probe * counts.view(-1, 1, 1) * shape).reshape(-1, 3)
         return out

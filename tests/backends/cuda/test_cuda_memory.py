@@ -59,6 +59,14 @@ for name in NAMES:
         for k, v in tm.compute_graph(g, node_energy=True).items():
             out[f"{name}/{precision}/ckpt/{k}"] = v
         out[f"{name}/{precision}/ckpt_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
+        tm.engine.checkpointing = False
+        tm.engine.auto_checkpoint = 1  # W1: what an untiled call that does not fit does
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/{precision}/autockpt/{k}"] = v
+        out[f"{name}/{precision}/autockpt_active"] = np.array(tm.engine.checkpoint_active)
+        tm.engine.auto_checkpoint = 0
+        tm.compute_graph(g)
+        out[f"{name}/{precision}/autockpt_off"] = np.array(tm.engine.checkpoint_active)
 np.savez(sys.argv[1], **out)
 '''
 
@@ -86,6 +94,10 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     for key in planned:
         if key.endswith("node_bytes"):
             assert 0 < planned[key], key
+        elif key.endswith("autockpt_active"):
+            assert bool(planned[key]) and not bool(planned[key.replace("_active", "_off")]), key
+        elif key.endswith("autockpt_off"):
+            continue
         elif key.endswith("ckpt_bytes"):
             base = planned[key.replace("ckpt_bytes", "node_bytes")]
             assert planned[key] <= base, key
@@ -93,3 +105,48 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
                 assert planned[key] < base, key
         else:
             assert np.array_equal(planned[key], own[key]), key
+            if "/autockpt/" in key:  # automatic checkpointing (W1) gives the checkpointed results
+                assert np.array_equal(planned[key], planned[key.replace("/autockpt/", "/ckpt/")]), key
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_reserve_external_makes_the_choosers_leave_room(precision):
+    """engine.reserve_external (#114): bytes the caller keeps beside the engine. Every chooser plans as if that much less
+    were free, so a reservation of the whole device turns an untiled call into a tiled or checkpointed one (same results
+    to rounding), and setting it back to 0 returns to the untiled plan with the first call's bits."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    e = tm.engine
+    at = sample_structures()[0] * (12, 12, 12)  # 27,648 atoms: room for several 1024-row tiles
+    g, cells, pbcs = build_graph([at], tm.r_max, tm.species_of)
+
+    def run():
+        r = tm.compute_graph(g, forces=True, virial=True, cells=cells, pbc=pbcs)
+        rep = e.memory_report()
+        return r, bool(rep["tile_rows_active"] > 0 or e.checkpoint_active)
+
+    ref, squeezed = run()
+    assert e.reserve_external == 0 and not squeezed
+    _, total = torch.cuda.mem_get_info()
+    e.reserve_external = total
+    assert e.reserve_external == total
+    res, squeezed = run()
+    assert squeezed
+    tol = 1e-9 if precision == "fp64" else 1e-5
+    for k in [k for k in ref if np.asarray(ref[k]).dtype.kind == "f"]:
+        a, r = np.asarray(res[k]), np.asarray(ref[k])
+        assert np.abs(a - r).max() <= tol * max(1.0, np.abs(r).max()), k
+    e.reserve_external = 0
+    back, squeezed = run()
+    assert not squeezed
+    for k in [k for k in ref if np.asarray(ref[k]).dtype.kind == "f"]:
+        assert np.array_equal(np.asarray(back[k]), np.asarray(ref[k])), k
+    with pytest.raises(ValueError):
+        e.reserve_external = -1

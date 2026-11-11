@@ -217,9 +217,13 @@ gate, matching [CONTRIBUTING.md](../CONTRIBUTING.md); any accepted regression ne
 a documented justification. Missing cases, changed workloads, unsuccessful cases
 and incompatible provenance must not be treated as passing performance results.
 The Git revision is expected to change between baseline and candidate.
-The extension hash can also change. Changes to the benchmark runner itself,
+The extension hash can also change, and so can the cores a job was given (`cpu_affinity`: only their number is compared), the kernel patch level, and the CMake project file hash and build-package versions (the compiler flags, compiler versions and BLAS libraries are still compared). Changes to the benchmark runner itself,
 dependencies, hardware, model/fixture hashes or recorded build/runtime settings
 make the reports incomparable; establish a new baseline after those changes.
+On a cluster, `scripts/cluster/merged_gate.slurm` (stage `bench`) does this in one job: it runs
+`bench/configs/cuda.json` on the candidate, installs `BASE` (default `origin/main`) from `build/gate-base` into
+the same venv, runs the same config with the candidate's harness (so the runner hash matches), compares, and
+reinstalls the candidate.
 Both reports must be finalized and contain every case in their recorded workload
 manifest, with complete provenance. Two interrupted runs containing the same
 partial subset are not a valid comparison.

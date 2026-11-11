@@ -22,12 +22,26 @@ next_graph_version
     Process-wide source of neighbour-graph versions, for code that builds graphs itself and reuses them.
 """
 
+import atexit as _atexit
+import sys as _sys
+
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
 from .dispersion import Dispersion
 from .model import Graph, TurboMACE, load
 from .multi_gpu import MultiGPU
 from .program import Program
+
+def _drain_nvrtc():
+    """Wait for NVRTC compiles still running on background threads (CUDA first-call prefetch): one running when the
+    process exits crashes or spins in libnvrtc, whose statics are destroyed before the extension's."""
+    core = _sys.modules.get("turbomace._core")
+    drain = getattr(core, "_nvrtc_drain", None)
+    if drain is not None:
+        drain()
+
+
+_atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
 __version__ = "0.1.0"

@@ -38,6 +38,18 @@ class CudaEngine {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -124,10 +136,26 @@ class CudaEngine {
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  // Counts-only graph of a regen plan (W2 round 6): the graph without edge arrays. `counts` is the neighbour search's
+  // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
+  // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
+  // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
+                            int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
+  // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of
+  // staging the positions and cells in and the outputs out (four device copies fewer per call). Results are the same.
+  // Ignored (staged as usual) with node inputs, node energies or a graph without its own image shifts.
+  void set_static_io(bool on);
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots, #114):
+  // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
+  // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.
+  void set_reserve_external(int64_t bytes);
+  int64_t reserve_external() const;
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
@@ -182,6 +210,18 @@ class CudaEngineF32 {
   // device memory, part of a forward pass more work). Off by default.
   void set_checkpointing(bool on);
   bool checkpointing() const;
+  // Untiled runs with gradients: -1 checkpoint (as set_checkpointing) for a call whose untiled plan does not fit in
+  // device memory (default), 0 never, 1 always. Results are those of checkpointing (W1). checkpoint_active: what
+  // the last call did.
+  void set_auto_checkpoint(int mode);
+  int auto_checkpoint() const;
+  bool checkpoint_active() const;
+  // Tiled runs with gradients: -1 move the tiled layers' conv inputs to pinned host memory for their backward
+  // pass only when no tile size fits in device memory without it (default), 0 never, 1 always. Same results.
+  // host_offload_active: what the last call did.
+  void set_host_offload(int mode);
+  int host_offload() const;
+  bool host_offload_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -268,10 +308,26 @@ class CudaEngineF32 {
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                      uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream);
+  // Counts-only graph of a regen plan (W2 round 6): the graph without edge arrays. `counts` is the neighbour search's
+  // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
+  // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
+  // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
+                            int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
+  // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
+  // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of
+  // staging the positions and cells in and the outputs out (four device copies fewer per call). Results are the same.
+  // Ignored (staged as usual) with node inputs, node energies or a graph without its own image shifts.
+  void set_static_io(bool on);
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots, #114):
+  // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
+  // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.
+  void set_reserve_external(int64_t bytes);
+  int64_t reserve_external() const;
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
@@ -305,5 +361,16 @@ class CudaEngineF32 {
  private:
   std::unique_ptr<f32::CudaEngineImpl> impl;
 };
+
+// On-disk NVRTC cubin cache (cpp/src/cuda/cuda_kernel_cache.hpp), for tests: the directory in use ("" when
+// disabled), the key of a program (header used when `header_name` is non-empty; `extra_options` appended to the
+// engine's NVRTC options), and the process-wide hit/compile/store/reload counters.
+std::string cuda_kernel_cache_dir();
+std::string cuda_kernel_cache_key(const std::string& source, const std::string& name, const std::string& architecture,
+                                  const std::string& header_name, const std::string& header_source,
+                                  const std::vector<std::string>& extra_options);
+std::map<std::string, long> cuda_kernel_cache_stats();
+// Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
+void cuda_nvrtc_drain();
 
 }  // namespace turbomace

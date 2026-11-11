@@ -10,6 +10,9 @@ structure.
 
 | Hardware | Model | System | TurboMACE | Compared with |
 | --- | --- | --- | --- | --- |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 522k atom-steps/s on a prepared graph, 480k with the GPU neighbour list | 2.3x symmetrix-xl 0.1.2 (ASE, same GPU), 5.7x mace-torch + cuEquivariance 0.13 |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms in LAMMPS, 1 GPU | 471k atom-steps/s | 2.1x symmetrix-xl 0.1.2, 4.6x mace-million (ML-IAP) |
+| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 240k atom-steps/s with the GPU neighbour list (251k on a prepared graph) | 2.6x symmetrix-xl 0.1.2 (ASE) |
 | A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
 | A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
 | 16 Ice Lake cores, fp32 | MACE-OMAT-0 medium | SrTiO3, 320 atoms | 27 ms per step | 1.7x symmetrix-xl, about 75x mace-torch (fp64) |
@@ -39,9 +42,20 @@ and the reorganised k-space kernels cut them from 32 to about 5 ms of GPU time i
 went from 42 to 16 ms (2.6x; 2.4x at 512 atoms, 1.24x at 1728 atoms in fp64, where the float64 network
 dominates). Their cost grows with the square of the atom count, as in mace-torch ({doc}`guide/polar`).
 
+The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
+
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
-model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and a few seconds on CUDA, once per
-process. Warm up before timing anything.
+model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and about 1.4 s on CUDA (fp32, A100,
+empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
+table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
+are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
+instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
+from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
+calls waits for that compile (about 9 s) when it exits. The
+table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
+takes about 7 s for MACE-OMAT-0 medium with three elements.
+
+**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
 
 ## Batched relaxation and MD
 
@@ -67,8 +81,65 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
-Small systems on CUDA (under 256 atoms) replay a captured CUDA graph automatically, which removes kernel
-launch overhead; batching many small structures is still much faster than calling them one by one.
+Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
+neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
+structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
+about 60 atoms per call.
+`turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
+steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
+1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
+Its integrator half then replays as CUDA graphs (`TM_MD_GRAPH`, bit-identical): 64 atoms 0.92 to 0.63 ms per step in fp32 and 0.90 to 0.78 in fp64 (with `TM_TAIL_SMALL`) (the engine call is 0.42 / 0.57 ms); larger cells are bound by the engine.
+Single steps, rebuilds and the engine's input and output buffers join the graphs (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`, `TM_STATIC_IO`, all bit-identical; interleaved A/B on one A100 node): 64 atoms 0.595 to 0.549 ms per step in fp32 and 0.748 to 0.704 in fp64, 135 atoms 1.034 to 0.962 and 1.366 to 1.291, 8 x 60 atoms 1.945 to 1.862 and 3.150 to 3.066, 1080 atoms 3.518 to 3.445 and 5.773 to 5.692.
+The two integrator halves of those step graphs are two fused kernels instead of about 35 small ones (`TM_MD_FUSED`, bit-identical; interleaved A/B on one A100 node): per step 64 atoms 0.561 to 0.521 ms in fp32 and 0.703 to 0.657 in fp64, 135 atoms 0.950 to 0.910 and 1.278 to 1.239, eight 60-atom systems 2.54 to 1.74, 1080 atoms unchanged (the engine call is 0.40 / 0.55 ms at 64 atoms, 0.77 / 1.08 at 135).
+The fused kernels by ensemble (#122; MACE-OMAT-0 medium, A100-80, median of three interleaved repeats in one job, 61440653; ms per step, `TM_MD_FUSED=0` -> default): fp32 64 atoms NVE 0.472 -> 0.452 (-4.1%), Bussi 0.551 -> 0.531 (-3.6%), Berendsen 0.512 -> 0.495 (-3.2%), Langevin 0.514 -> 0.481 (-6.5%); 135 atoms NVE -2.8%, Bussi -2.0%, Berendsen -2.4%, Langevin -4.0%; eight 60-atom systems -1.1 to -1.2% (Langevin -2.4%); fp64 64 atoms -3.2% / -2.3% / -2.4% / -5.6%, 135 atoms -2.2% / -1.4% / -2.0% / -2.9%, eight 60-atom systems -0.7 to -0.9% (Langevin -1.6%). Bussi and Berendsen gain less than Langevin because their post half keeps the torch kernels. In this job the unfused eight-system fp32 step was 1.72 ms (2.54 in the job that added the kernels), so there the kernels now save 1-2%, not 31%; not investigated why the unfused path is faster now.
+Small-cell engine and chunk planning (round small-md-2, bit-identical, interleaved A/B on one A100 node): the ZBL repulsion runs one block per node up to 4096 nodes (`TM_ZBL_BLOCK`), the node-energy op is two kernels (`TM_ENERGY_FUSE`) and `md` plans its speculative chunks with factor 1.0 up to 256 atoms (`TM_MD_PLAN_SAFETY`); per MD step in fp32 64 atoms 0.499 to 0.478 ms, 135 atoms 0.886 to 0.849, eight 60-atom systems 1.695 to 1.669 (fp64 0.641 to 0.619, 1.215 to 1.177, 2.916 to 2.889); the engine call is 0.398 to 0.390 ms at 64 atoms and 0.754 to 0.724 at 135 in fp32.
+On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a
+few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
+variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
+The neighbour-list rebuilds of `turbomace.relax` (a variable cell cannot reuse the search's host preparation) got 3 ms cheaper at ~100 systems per batch (`TM_NL_PREP`, identical edges): 256 structures with a variable cell relax 2-6% faster (FIRE fp32 6128 to 6479 structure steps per second, L-BFGS 2977 to 3100).
+Refills of `turbomace.relax` got cheaper and deterministic (`TM_REFILL_FAST`, `TM_REFILL_RULE`; A100, 256 mixed structures with a variable cell, interleaved A/B, median of three runs): the refill path alone (identical results bit for bit) is 1.9-2.9% faster at one batch and 3.9-6.4% faster when a 1200-atom budget makes the queue refill (FIRE and L-BFGS, fp32 and fp64), the modelled `refill="auto"` rule (same batches in every run; refills 95 -> 21 in FIRE, 81 -> 18 in L-BFGS) adds up to 5% (one batch) and 10% (budget), the two together are +1.7 to +5.6% and +4.1 to +11.3% on structure steps per second. The automatic atom budget of `relax`, `md` and `compute()` was 13.5k atoms in both precisions (the model had no `precision` attribute, and the constants were 12x and 5x the measured working set of 0.205 MB/atom in fp32 and about 0.85 MB/atom in fp64); with the measured values 2048 mixed structures relax 6-9% faster in fp32 and 2-5% in fp64, 4096 structures 16% (L-BFGS) to 68% (FIRE) faster, and `compute()` of 4096 structures 13% (fp32) and 7% (fp64) faster.
+The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so identical runs repeat bit
+for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
+relaxation step (L-BFGS with `ExpCell`, fp32; FIRE and fixed cells 0-0.6%) and nothing measurable per MD step.
+
+Small graphs on CUDA split each node's edges in the convolution forward pass over up to four warps (`TM_FWD_J`,
+`TM_FWD_JW`), so the pass fills more of the GPU: on an A100 a MACE-OMAT-0 medium call is 9-11% faster at 64-135
+atoms in both precisions (64-atom NVT step 0.997 -> 0.933 ms in fp32, 1.149 -> 1.041 ms in fp64; 135 atoms 1.715 ->
+1.567 and 2.112 -> 1.926 ms) and 5% faster for 8 x 60 atoms in fp32; from about 500 atoms (fp64) or 1000 (fp32)
+the kernel is unchanged.
+
+Small graphs on CUDA also run each linear layer as one kernel per pass instead of one cuBLAS GEMM per path and
+element (`TM_LIN_SMALL`, up to 1280 atoms in fp32 and 512 in fp64): on an A100 a MACE-OMAT-0 medium call is about 30%
+faster at 64-135 atoms in fp32 (GPU time 0.642 -> 0.435 ms at 64 atoms), 6-10% at 480-512 atoms, and 10% faster at
+64-135 atoms in fp64. A later tile retune (fp32 4 x 4 outputs per thread, half-size K chunks, at most two thread blocks
+per SM) took a further 4-5% off the call at 64 atoms to 1080 atoms in fp32 and 3-4% at 64-135 atoms in fp64 (Si 64
+fp32 0.420 -> 0.404 ms, fp64 0.570 -> 0.548 ms; SrTiO3 135 fp32 0.848 -> 0.816 ms, fp64 1.165 -> 1.128 ms).
+
+In fp64 on CUDA, the convolution's backward passes are tuned automatically (`TM_CONV_SPLIT`): the sender pass
+runs as two kernels, each over part of the paths, from about 4000 atoms, and the receiver pass works on one
+channel per thread where it would take two. MACE-OMAT-0, MPA-0 and MACE-OFF23 medium calls are 4-7% faster from
+10k atoms to 1M, MACE-OFF23 small 2-3%; at 1000 atoms and below the device time is the same or lower. fp32
+keeps its kernels (splitting was slower there).
+
+On CUDA the convolution's receiver pass also writes each edge's contribution to dE/dH into an edge-sized buffer
+when there is room for it beside the call's plan, and the sender pass only sums those rows per sender
+(`TM_CONV_GHBUF`; 2 KB per edge in fp32 and 4 KB in fp64 on MACE-OMAT-0 medium). On an A100-80 this makes
+MACE-OMAT-0 medium calls 9-17% faster from 135 atoms to 1M in fp32 and to 400k in fp64 (MACE-OFF23 medium
+8-15%, MPA-0 medium 17%, MACE-OFF23 small 14% at 100k). Larger untiled calls run it in blocks of receivers,
+tiled ones per tile, and in blocks of receivers inside a tile when a tile's rows do not fit (1M atoms fp64: 5.25 -> 4.47 s per call; 2M atoms fp32: 13%); near the capacity limit it is off. The buffer is never counted
+when the engine decides to tile or checkpoint, so the largest system that fits is unchanged.
+
+fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients of every column and then the
+(c, d) coefficients (`TM_SPLINE_PLANES=0` for the interleaved layout), so each 16-byte coefficient load of a warp
+reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
+bit-identical.
+
+The CUDA convolution finds each edge's spline row and interval once per pass group instead of in every kernel
+(`TM_CONV_LOC=0` for the old kernels): a small kernel writes the row index and the interval parameter of every
+edge of the call or tile (12 bytes per edge in fp32, 20 in fp64) before the forward pass and once before the two
+backward passes, which then read them. MACE-OMAT-0 and MPA-0 medium calls are 4-5% faster from 10k atoms to 1M
+(fp32 and fp64, tiled runs included), 2-4% at 1000 atoms; MACE-OFF23 small 2-4% at 10k atoms. Results are
+bit-identical.
 
 ## Choosing settings for memory
 
@@ -77,10 +148,34 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 
 - **fp32** halves the memory of the network values.
 - **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
-  MACE-OMAT-0 medium in fp32 runs about 375k atoms of SrTiO3 untiled and 12 million tiled on one 80 GB A100,
-  at some cost in speed.
+  MACE-OMAT-0 medium in fp32 runs 1.6 million atoms of SrTiO3 untiled (with automatic checkpointing) and 25.3 million tiled on one 80 GB
+  A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled). Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
+  engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
+  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
+  million 9.8 s with 8k-atom tiles, 10.0 million 26-31 s (see below), 12.0 million 35.1 s with every tile kept;
+  untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device
+  and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
+  consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
+  identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
+  atoms for all of them). By default it uses at most a quarter of the host memory available to the process
+  (`TM_TILE_HOST_MB` sets another budget), keeps as many tiles as that holds and is off below a quarter of the
+  tiles. 10.0 million
+  atoms in a job with 240 GB of host memory: no host keep 31.3 s per call; the default budget (59 GiB, 39% of the
+  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too: 10.0 million atoms, all tiles, first call 30.8 s (32.9 s with the background thread), second 27.9 s. A job with
+  about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
+  memory to it.
+- **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
+  host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
+  medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
+  million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
+  speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
+  first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
+  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; one call of 25.7 million fits, a second does not). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
+  for that much host memory.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
-  about 1.3x less memory per atom, about 8% slower, identical results.
+  about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
+  call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0
+  medium fp32 then needs about 54 KB per atom instead of 70.
 - **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many

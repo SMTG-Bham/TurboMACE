@@ -12,6 +12,7 @@ from __future__ import annotations
 import operator
 import os
 import re
+import sys
 import warnings
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
@@ -21,21 +22,107 @@ import numpy as np
 from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
+from . import _cuda_io
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from .lowering import _f64, lower
 from .program import Program
 
-# compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host
-# list is faster (fixed cost about 0.9 ms per call; crossover 100-140 atoms, fp32 and fp64, A100, PERF_NOTES.md)
+# compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host list is
+# faster. The GPU search (one-block prep, count, scan, fill; host preparation cached for repeated cells) costs about
+# 0.23 ms of host time per call, the host list 0.3-0.9 ms from 40 to 135 atoms, so with MACE-OMAT-0 medium the GPU list wins
+# from about 56 atoms (1.33 against 1.39 ms at Si 64 fp32) and the bench's small synthetic model is even (+0.5%, engine 0.28 ms);
+# the threshold stays at 128 until non-periodic structures (an extra host read) are measured there (W4 e2e-small, was ~0.9 ms of search)
 _CUDA_NL_MIN_ATOMS = 128
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
+_PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
+# The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
+# SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
+# the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
+# released (the arena is then allocated again, about 1.2 s at 12M atoms). TM_NL_RELEASE=1: always release.
+_LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
 
+
+def _release_for_list(engine, n_atoms, device=None, per_atom=0):
+    """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it.
+
+    ``per_atom``: a counts-only search (no edge arrays, see ``_counts_graph``) needs only about this many bytes per
+    atom, whatever the engine's last graph held.
+    """
+    if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
+        return
+    if per_atom:  # the search needs this much, not the list estimate below
+        if os.environ.get("TM_NL_RELEASE", "") != "1":
+            try:
+                import torch
+
+                free, _ = torch.cuda.mem_get_info(device)
+                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                if free >= per_atom * n_atoms + (1 << 30):
+                    return
+            except Exception:  # noqa: BLE001 - no estimate: release as before
+                pass
+        engine.release_workspace()
+        return
+    if os.environ.get("TM_NL_RELEASE", "") != "1":
+        try:
+            import torch
+            rep = engine.memory_report()
+            n_prev, e_prev = int(rep.get("n_nodes", 0)), int(rep.get("n_edges", 0))
+            if n_prev > 0 and e_prev > 0:
+                edges = 1.05 * e_prev * n_atoms / n_prev
+                free, _ = torch.cuda.mem_get_info(device)
+                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                if os.environ.get("TM_DEBUG"):
+                    need = _LIST_BYTES_PER_EDGE * edges + (1 << 30)
+                    print(f"neighbour list: free {free / 2**30:.1f} GiB, estimate {need / 2**30:.1f} GiB "
+                          f"({_LIST_BYTES_PER_EDGE} B x {edges:.3g} edges)", file=sys.stderr)
+                if free >= _LIST_BYTES_PER_EDGE * edges + (1 << 30):
+                    return
+        except Exception:  # noqa: BLE001 - no estimate: release as before
+            pass
+    engine.release_workspace()
+
+
+# The counts-only search (no edge arrays) of a regen plan peaks at about this many bytes per atom (cell list, bins, sort
+# temporaries, counts; measured 10M atoms), so the engine's workspace is kept beside it when this much is free.
+_COUNTS_SEARCH_BYTES_PER_ATOM = 300
+# The stored path's peak per edge: the search's 20-byte list plus the graph build's 16 bytes (sort ping-pong buffers).
+_STORED_GRAPH_BYTES_PER_EDGE = 36
 
 _MiB = 1 << 20
+
+
+class _StageMarks:
+    """TM_PROFILE: wall time of the host stages of :meth:`TurboMACE.compute` on CUDA (synchronised at each mark)."""
+
+    def __init__(self, device):
+        import time
+
+        self.on = os.environ.get("TM_PROFILE", "") not in ("", "0")
+        self.device, self.rows, self.time = device, [], time
+        self.t = self._now()
+
+    def _now(self):
+        if not self.on:
+            return 0.0
+        import torch
+
+        torch.cuda.synchronize(self.device)
+        return self.time.perf_counter()
+
+    def __call__(self, name):
+        if self.on:
+            now = self._now()
+            self.rows.append((name, now - self.t))
+            self.t = self._now()
+
+    def report(self):
+        if self.on:
+            print("compute stages: " + ", ".join(f"{n} {1e3 * s:.0f} ms" for n, s in self.rows), file=sys.stderr)
 
 
 def default_spline_budget(device: str = "cpu") -> int:
@@ -194,6 +281,7 @@ class TurboMACE:
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
         self.dispersion = dispersion
+        self.precision = precision
         if self.is_cuda:
             idx = int(self.device.split(":")[1]) if ":" in self.device else 0
             self.device = f"cuda:{idx}"  # match the native engine even if the current device changes
@@ -462,11 +550,86 @@ class TurboMACE:
                                   int(cells["bin_start"].numel()), float(cells["cutoff"]),
                                   bool(cells["self_interaction"]), stream)
 
+    def prepare_graph_counts(self, species, system, cells, n_systems: int, version: int):
+        """CUDA: build the engine's graph from the neighbour search's degrees alone (no edge arrays), then hand it the
+        cell list.
+
+        ``cells`` is the dict ``batched_neighbor_list(..., cells=cells, counts_only=True)`` filled: the per-atom
+        degree (``counts``; also the receiver degree of the symmetric list) gives ``row_ptr`` (20 bytes per edge of pair
+        arrays and 24 of sort scratch are never allocated), and every edge is regenerated per tile from the cell list
+        (``set_cell_list`` follows at once). A plan that is not fully tiled materialises the edges by regeneration
+        first. Later ``compute_torch`` calls with ``version`` pass no edge arrays, as after :meth:`prepare_graph`.
+        """
+        import torch
+
+        if not self.is_cuda:
+            raise ValueError("prepare_graph_counts needs a CUDA model")
+        dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
+        N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
+        if E > np.iinfo(np.int32).max:
+            raise ValueError(f"the neighbour list has {E} edges, more than the engine's int32 edge indices hold "
+                             f"({np.iinfo(np.int32).max}); use fewer atoms or, in md/relax, a smaller skin")
+        counts = cells["counts"]
+        for name, t, shape, dt in (("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
+                                   ("counts", counts, (N,), torch.int64)):
+            if not (isinstance(t, torch.Tensor) and t.device == dev and t.dtype == dt and t.is_contiguous()
+                    and t.shape == shape):
+                raise ValueError(f"{name} must be a contiguous {dt} tensor of shape {shape} on {dev}")
+        if int(version) < 0:
+            raise ValueError("prepare_graph_counts needs a non-negative graph version")
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        try:
+            self.engine.prepare_graph_counts(N, E, S, species.data_ptr(), system.data_ptr(), counts.data_ptr(),
+                                             int(version), stream)
+        except RuntimeError as exc:
+            if _is_oom(exc):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._prepared = (int(version), N, E, S)
+        self.set_cell_list(cells)
+
+    def _counts_graph(self, n_atoms: int, regen: bool):
+        """Whether the next large ``compute()`` builds a counts-only graph (``prepare_graph_counts``): ``True``, ``False``
+        or a callable of the search's edge count that decides after the count pass.
+
+        With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
+        graph is counts-only when the last call here was tiled without the host offload (and about this size: a tiled plan
+        regenerates), or when
+        the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
+        (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
+        regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
+        """
+        mode = os.environ.get("TM_COUNTS_GRAPH", "")
+        if mode == "0" or not regen or not self.is_cuda or n_atoms <= 0:
+            return False
+        if mode == "1":
+            return True
+        import torch
+
+        dev = torch.device(self.device)
+        try:
+            rep = self.engine.memory_report()
+            n_prev = int(rep.get("n_nodes", 0))
+            # (not with the host offload: there the tile choice sits on a knife edge of free memory, 25M atoms 8k-row tiles
+            # became 4k-row ones from a few hundred MB, +3%, and the saved 2.5 s are 3% of 90 s)
+            if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
+                    and not getattr(self.engine, "host_offload_active", False)):
+                return True
+        except Exception:  # noqa: BLE001 - no history
+            pass
+
+        def no_room(n_edges):
+            free, _ = torch.cuda.mem_get_info(dev)
+            free += torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
+            return free < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
+
+        return no_room
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
                       cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
-                      external_fields=None):
+                      external_fields=None, out=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -531,6 +694,11 @@ class TurboMACE:
             Polar models: spin multiplicity ``2S + 1`` per system (default 1) and uniform external field
             ``(S, 3)`` in V/Angstrom (default zero). Polar models also need ``cells`` and ``pbc``
             (see :mod:`turbomace.polar`).
+        out : tuple of torch.Tensor, keyword-only, optional
+            CUDA: ``(energy, forces, virial)`` float64 tensors to write the results into instead of fresh ones
+            (``forces`` and ``virial`` are ``None`` for outputs not asked for), returned in the result dict. The
+            MD step graphs pass buffers that keep their addresses, together with the same ``positions`` and
+            ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
 
         Returns
         -------
@@ -641,9 +809,18 @@ class TurboMACE:
             from .polar import set_inputs
 
             set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
-        energy = torch.empty(S, dtype=real, device=dev)
-        F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
-        W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
+        if out is not None:
+            energy, F, W = out
+            if not (self.is_cuda and energy.shape == (S,) and (F is None) == (not forces) and (W is None) == (not virial)
+                    and (F is None or F.shape == (N, 3)) and (W is None or W.shape == (S, 3, 3))
+                    and all(t.dtype == torch.float64 and t.device == dev and t.is_contiguous()
+                            for t in (energy, F, W) if t is not None)):
+                raise ValueError("out must be CUDA float64 contiguous tensors (energy (S,), forces (N, 3), virial "
+                                 "(S, 3, 3), None for outputs not asked for) on the positions' device")
+        else:
+            energy = torch.empty(S, dtype=real, device=dev)
+            F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
+            W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
         NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
         if on_mps:
             torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
@@ -659,6 +836,8 @@ class TurboMACE:
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
             self.engine.set_image_cells(cells.data_ptr() if image_shifts else 0)
+            self.engine.set_static_io(out is not None and self.dispersion is None
+                                      and os.environ.get("TM_STATIC_IO", "").strip() != "0")
             try:
                 if self.dispersion is not None:
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
@@ -674,6 +853,7 @@ class TurboMACE:
                 raise
             finally:
                 self.engine.set_image_cells(0)
+                self.engine.set_static_io(False)
             if check_geometry:
                 self.engine.check_geometry()
         else:
@@ -790,6 +970,18 @@ class TurboMACE:
             import torch
 
             dev = torch.device(self.device)
+            if _cuda_io.enabled() and self.dispersion is None and not node_energy:
+                # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
+                io = self._io()
+                pos, sp, sy, sn, rc, sh = io.stage([
+                    np.ascontiguousarray(g.positions, dtype=np.float64),
+                    np.ascontiguousarray(g.species, dtype=np.int32), np.ascontiguousarray(g.system, dtype=np.int32),
+                    np.ascontiguousarray(g.sender, dtype=np.int32), np.ascontiguousarray(g.receiver, dtype=np.int32),
+                    np.ascontiguousarray(g.shifts, dtype=np.float64).reshape(-1, 3)])
+                views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
+                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
+                                   out=(views["e"], views.get("f"), views.get("w")))
+                return self._fetch_io()
             t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa
             res = self.compute_torch(
                 t(g.positions, torch.float64), t(g.species, torch.int32),
@@ -832,6 +1024,53 @@ class TurboMACE:
             out.update(charges=q, dipoles=p,
                        dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S))
         return out
+
+    def _io(self):
+        """The model's packed-transfer helper (:mod:`._cuda_io`), made on first use."""
+        io = getattr(self, "_cuda_io", None)
+        if io is None:
+            io = self._cuda_io = _cuda_io.CudaIO(self.device)
+        return io
+
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy):
+        """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
+
+        ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
+        copied to the device and handed to ``prepare_graph`` once per version; every call then stages only the
+        positions and the cell (one copy), passes ``sender=receiver=shifts=None`` (the engine forms the shifts from the
+        cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
+        captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
+        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply.
+        """
+        import torch
+
+        N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
+        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
+                or N > _PACKED_IO_MAX_ATOMS):
+            return None
+        io = self._io()
+        td = getattr(self, "_topo_dev", None)
+        if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
+            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]])
+            sp, sy = sp.clone(), sy.clone()
+            self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
+            self._topo_dev = td = (ver, sp, sy)
+        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)])
+        views = io.outputs(N, 1, True, stress)
+        from .embedding import features_from_atoms
+
+        self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
+                           features=features_from_atoms(self.program, [atoms]), cells=cell_t,
+                           out=(views["e"], views["f"], views.get("w")))
+        res = self._fetch_io()
+        return self._finish(res, [cell], [pbc], True, stress, False, True)
+
+    def _fetch_io(self):
+        """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
+        res = self._io().fetch()
+        self.engine.check_geometry()
+        names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
+        return {names[k]: v for k, v in res.items()}
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
@@ -926,7 +1165,12 @@ class TurboMACE:
         from ._memory import _auto_max_atoms
 
         dev = torch.device(self.device)
-        budget = int(max_atoms) if max_atoms else _auto_max_atoms(dev, "cuda", self)
+        if max_atoms:
+            budget = int(max_atoms)
+        elif len(atoms_list) == 1:  # one structure is one chunk whatever the budget: skip the (synchronising) query
+            budget = 1 << 62
+        else:
+            budget = _auto_max_atoms(dev, "cuda", self)
         parts, start = [], 0
         while start < len(atoms_list):
             stop, n = start + 1, len(atoms_list[start])
@@ -955,36 +1199,72 @@ class TurboMACE:
         from .neighbors import batched_neighbor_list
 
         dev = torch.device(self.device)
+        marks = _StageMarks(dev)
         S = len(atoms_list)
         counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
         species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
-        f64 = dict(dtype=torch.float64, device=dev)
-        pos = torch.as_tensor(np.concatenate([a.positions for a in atoms_list]), **f64).contiguous()
-        cell = torch.as_tensor(np.stack([a.cell.array for a in atoms_list]), **f64)
-        pbc = torch.as_tensor(np.stack([a.pbc for a in atoms_list]), dtype=torch.bool, device=dev)
-        system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
-        if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
-            self.engine.release_workspace()  # the new list must fit next to the engine's graph (#32)
+        pos_np = np.ascontiguousarray(np.concatenate([a.positions for a in atoms_list]), dtype=np.float64)
+        cell_np = np.ascontiguousarray(np.stack([a.cell.array for a in atoms_list]), dtype=np.float64)
+        pbc_np = np.stack([a.pbc for a in atoms_list]).astype(bool)
+        sys_np = np.repeat(np.arange(S, dtype=np.int64), counts)
+        packed = _cuda_io.enabled() and len(pos_np) <= _PACKED_IO_MAX_ATOMS
+        if packed:  # one host-to-device copy; the search takes the cells and flags from the host arrays
+            io = self._io()
+            pos, cell, species_t, system32, system = io.stage(
+                [pos_np, cell_np, species, sys_np.astype(np.int32), sys_np])
+            pbc = pbc_np
+        else:
+            f64 = dict(dtype=torch.float64, device=dev)
+            pos = torch.as_tensor(pos_np, **f64).contiguous()
+            cell = torch.as_tensor(cell_np, **f64)
+            pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
+            system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+        marks("setup")
         mode = int(getattr(self.engine, "regen_edges", 0))
         regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
+        # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr from
+        # it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
+        counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
+        # the new list must fit next to the engine's graph (#32); a counts-only search needs little
+        _release_for_list(self.engine, len(pos), dev, _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
+        marks("release")
         cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.r_max, system, S, compact=True, cells=cells)
-        del esys  # the engine forms the shifts from the int32 image indices and the cells (#31)
-        species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
+        prep = None
+        if packed and cells is None and not counts_only:  # same cells, flags and counts as the last call: keep the host-side search preparation
+            key = (cell_np.tobytes(), pbc_np.tobytes(), counts.tobytes(), float(self.r_max))
+            held = getattr(self, "_nl_prep", None)
+            if held is None or held[0] != key:
+                held = self._nl_prep = (key, {})
+            prep = held[1]
+        snd, rcv, _, sh = batched_neighbor_list(pos, cell_np if packed else cell, pbc, self.r_max, system, S,
+                                               compact=True, cells=cells, prep=prep, trusted_system=True,
+                                               with_system=False,  # the engine forms the shifts from the int32 image
+                                               counts_only=counts_only)  # indices and the cells (#31)
+        marks("neighbour list")
+        if not packed:
+            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
-        # the engine keeps its own copy of the graph and image indices (#32): free the list before the
-        # engine sizes its buffers
-        self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
+        counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
+        if counts_only:
+            self.prepare_graph_counts(species_t, system32, cells, S, version)
+        else:
+            # the engine keeps its own copy of the graph and image indices (#32): free the list before the
+            # engine sizes its buffers
+            self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
         del snd, rcv, sh
-        if cells:
+        marks("prepare graph")
+        if cells and not counts_only:
             self.set_cell_list(cells)
         del cells
         if len(pos) >= _CUDA_RELEASE_CACHE_ATOMS:
             # The engine allocates with cudaMalloc, which cannot reuse blocks torch's caching allocator keeps
             # from building the neighbour list; give them back first on large systems.
             torch.cuda.empty_cache()
+        marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
         if self.dispersion is not None:
+            if packed:
+                pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
         if self.is_polar:
             from .polar import inputs_from_atoms
@@ -992,10 +1272,26 @@ class TurboMACE:
             x = inputs_from_atoms(atoms_list)
             extra.update(pbc=pbc, total_charges=x["total_charge"], total_spins=x["total_spin"],
                          external_fields=x["external_field"])
+        if packed and not node_energy and self.dispersion is None and not self.is_polar:
+            views = io.outputs(len(pos_np), S, forces, stress)
+            self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
+                               features=features_from_atoms(self.program, atoms_list),
+                               out=(views["e"], views.get("f"), views.get("w")), **extra)
+            marks("engine")
+            out = io.fetch()
+            out = {"energy": out["e"], **({"forces": out["f"]} if forces else {}),
+                   **({"dE_dstrain": out["w"]} if stress else {})}
+            marks("results")
+            marks.report()
+            return out
         res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, **extra)
-        return {k: v.cpu().numpy() for k, v in res.items()}
+        marks("engine")
+        out = {k: v.cpu().numpy() for k, v in res.items()}
+        marks("results")
+        marks.report()
+        return out
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
