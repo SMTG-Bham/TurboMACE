@@ -685,6 +685,19 @@ struct CudaEngineImpl {
   // The pinned buffer is page-locked host memory (posix_memalign, first-touched by several threads, then
   // cudaHostRegister: about 5x faster than cudaHostAlloc, 0.3 s per GB). Above 4 GiB (and unless forced) it is
   // prepared on a background thread and the calls replay until it is ready.
+  // Progressive preparation (#115, default for buffers above two chunks; TM_HK_PROGRESSIVE=0 prepares the whole buffer
+  // before the call as before): the address range is reserved at once and hk_prog touches and registers it front to
+  // back in chunks of TM_HK_CHUNK_MB (default 1024) while the call runs. The copies fill the buffer front to back (tile
+  // blocks follow each other), and each copy waits only until its own slice is ready (hk_wait). At 10.0M atoms fp32 the
+  // whole-buffer preparation (59 GiB) was about 2.3 s of the first call.
+  std::thread hk_prog;
+  std::atomic<size_t> hk_ready{0};       // bytes from hk_host prepared (all of it after a failed registration)
+  std::atomic<bool> hk_prog_stop{false};
+  bool hk_chunked = false;               // hk_host was registered chunk by chunk (hk_regs), not as one range
+  mutable double hk_wait_s = 0;         // TM_DEBUG: time the copies waited for their slices
+  double hk_touch_s = 0, hk_reg_s = 0;   // TM_DEBUG: zero-filling and registration time of hk_prog
+  std::vector<std::pair<void*, size_t>> hk_regs;  // registered chunks (written by hk_prog, read after it is joined)
+  void hk_wait(const void* end) const;   // block until [hk_host, end) is prepared
   std::thread hk_thread;
   std::atomic<int> hk_state{0};  // background allocation: 0 none, 1 running, 2 done, 3 failed
   void* hk_pend = nullptr;

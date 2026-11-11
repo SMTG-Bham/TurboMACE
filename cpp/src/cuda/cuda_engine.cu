@@ -1320,6 +1320,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
+          E.hk_wait(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0) + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
           CK(cudaMemcpyAsync(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
                              size_t((t.n1 - t.n0) * w) * sizeof(fp), cudaMemcpyDeviceToHost, E.hk_stream));
         }
@@ -1432,6 +1433,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
+          E.hk_wait(E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0) + (tu.n1 - tu.n0) * w);
           CK(cudaMemcpyAsync(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w,
                              E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0), size_t((tu.n1 - tu.n0) * w) * sizeof(fp),
                              cudaMemcpyHostToDevice, E.hk_stream));

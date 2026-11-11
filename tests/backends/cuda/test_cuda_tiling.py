@@ -630,3 +630,48 @@ def test_counts_graph_follows_the_last_call(monkeypatch):
     for a, b in zip(outs[""], outs["0"]):
         for k in a:
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
+
+
+_HK_CHILD = """
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+tm = load(export_model(make_model()), device="cuda", precision={precision!r})
+g, _, _ = build_graph([sample_structures()[0] * (10, 10, 10)], tm.r_max, tm.species_of)
+e = tm.engine
+e.tile_geometry, e.keep_tiles, e.tile_rows = 1, 0, 512
+outs = [tm.compute_graph(g, node_energy=True) for _ in range(2)]
+rep = e.memory_report()
+assert rep["tile_host_keep_tiles"] > 0, rep
+np.savez({out!r}, pinned=rep["tile_host_keep_pinned"],
+         **{{f"{{i}}_{{k}}": np.asarray(v) for i, o in enumerate(outs) for k, v in o.items()}})
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path):
+    """#115: the host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
+    call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. Same bits
+    as preparing the whole buffer first (TM_HK_PROGRESSIVE=0), on the first and the second call."""
+    import os
+
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.process_helpers import python_env, run_python
+
+    tests = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    res = {}
+    for mode, env in (("chunked", {"TM_HK_CHUNK_MB": "1"}), ("whole", {"TM_HK_PROGRESSIVE": "0"})):
+        out = str(tmp_path / f"{mode}.npz")
+        r = run_python(_HK_CHILD.format(tests=tests, precision=precision, out=out),
+                       env=python_env({"TM_TILE_HOST": "1", "TM_TILE_HOST_FRAC": "1", "TM_DEBUG": "1", **env}),
+                       options=("-W", "ignore"))
+        assert ("prepared beside the call" in r.stderr) == (mode == "chunked"), r.stderr[-2000:]
+        res[mode] = dict(np.load(out))
+    assert res["chunked"]["pinned"] > 2 << 20  # more than two chunks: the progressive path
+    for k in res["whole"]:
+        assert np.array_equal(res["chunked"][k], res["whole"][k]), k
