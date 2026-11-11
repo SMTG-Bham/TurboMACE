@@ -8,6 +8,7 @@ build configuration with `python -m bench.suite compare bench/baselines/<file> <
 | `a100-cuda.json` | `bench/configs/cuda.json` (17 cases, 64 to 1000 atoms, fp64 and fp32) | one A100-40GB, CUDA 12.6 | git revision and build provenance are in the file |
 | `icelake-cpu.json` | `bench/configs/cpu.json` (23 cases, 8 to 1000 atoms, one thread unless the case says otherwise) | Intel Xeon Platinum 8360Y (Ice Lake), same node as the GPU | the job had 8 of the node's 72 CPUs and the node was not exclusive, so other jobs may have shared it; re-record on an idle node before using it to gate a CPU change |
 | `m1max-metal.json` | `bench/configs/metal.json` (20 cases, 64 to 1000 atoms, fp32, 32- and 128-channel models, host arrays, resident MPS tensors, end-to-end, ASE, torch-sim) | Apple M1 Max (32-core GPU), macOS | recorded from a clean tree at revision `f52691f`, `dirty: false`; a laptop with Spotlight and the desktop app running, so single cases vary by up to 2x between runs: compare minima or rerun noisy cases before acting on a 3% difference |
+| `gaudi2-hpu.json` | `bench/configs/gaudi2.json` (8 cases: MACE-MP-0 medium, 64 to 10,648 atoms, graph, end-to-end, ASE, a batch of 16, triclinic, a molecule; fp32 on the card) | one Intel Gaudi2 card (ASU Sol gaudi001, SDK 1.24.2), shared node | recorded 11 November 2026 from a clean tree at `8baf091` (`dirty: false`) in Slurm job 1046103; host-side timings vary by about 10% on the shared node, so A/B in one allocation before acting on a 3% difference |
 
 ## Published result sets
 
