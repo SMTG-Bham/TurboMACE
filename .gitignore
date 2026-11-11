@@ -12,6 +12,7 @@ docs/_build/
 # local tools, environments and editor files
 .claude/
 CLAUDE.local.md
+CLAUDE.md
 .venv*/
 .DS_Store
 .ipynb_checkpoints/
