@@ -4,6 +4,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU planner and historical trajectory regression checks (#198 prerequisites)
+
+- The CPU NonLinear gate now reduces its density gradient independently of
+  conditional gradient stores. GCC previously selected different floating-point
+  contraction paths for first-writer overwrite and accumulation; the planner
+  comparisons remain bit-exact in both precisions, with fusion still enabled.
+- Historical MD/relaxation tests pin the recorded cluster's atom identities instead
+  of relying on NumPy's unstable equal-distance sort. Replaying the original
+  implementations in the current environment reproduces all 987 arrays exactly.
+  Saved floating recordings permit only documented FP64 roundoff, while discrete
+  results, repeated runs and speculative-chunk equivalence remain exact. No
+  reference archive or engine accuracy target was changed.
+
 ### ASE-backed phonons and vibrations (`phonons-vibrations-46`, #46)
 
 - `Vibrations(model, ...).run(structures)` and `Phonons(model, ...).run(structures)` follow the reusable,

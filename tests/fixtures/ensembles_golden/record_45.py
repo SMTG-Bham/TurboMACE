@@ -2,7 +2,8 @@
 
 FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45, so their
 cases no longer match ``relax.npz`` (the string API before #48). This script records those cases with the classes
-of #45 into ``relax_45.npz``; ``tests/md/test_ensembles_golden.py`` replays them bit for bit. Rerun it from the
+of #45 into ``relax_45.npz``; ``tests/md/test_ensembles_golden.py`` checks portable FP64 agreement with the
+recordings and exact repeated runs (see README.md). Rerun it from the
 repository root only for an intended change of these optimisers, and say why in the commit:
 
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record_45.py

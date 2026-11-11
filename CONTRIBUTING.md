@@ -39,6 +39,13 @@ all candidate configurations, scan points, trajectory lengths and accuracy
 criteria. The `slow` marker includes extended dynamics qualification as well as
 tests needing foundation models; run those explicitly for full qualification.
 
+Keep same-environment determinism checks exact. Historical trajectory fixtures
+also need fixed input atom identities and a documented allowance for platform
+math-library roundoff; do not regenerate them to hide a failure. The replay
+evidence and limits for the MD/relaxation recordings are in
+`tests/fixtures/ensembles_golden/README.md`. Engine accuracy gates are separate
+and must not be weakened to accommodate a fixture portability problem.
+
 ## 2. Clean-room provenance
 TurboMACE is written only from:
 - the design notes kept in the repository (`CLAUDE.md`, `archive/PERF_NOTES-2026-10.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
