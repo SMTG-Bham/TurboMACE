@@ -1000,6 +1000,28 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
 - Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
   rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
 
+### Constraints: FixSymmetry in MD, constraints with supported barostats and with `domains=` (all opt-in)
+
+- `FixSymmetry` works in `md`: velocities are averaged over the group after every kick and thermostat stage
+  (equal masses within each orbit are required, `ValueError` otherwise); the temperature counts `3n` less the
+  rank of the group average and, with `fix_com`, only the translations every rotation keeps
+  (`Constraint.free_translations`). New options `angle_tolerance` and supplied fractional
+  `rotations`/`translations`; `repr`/`to_dict` are unchanged when they are not set.
+- `turbomace.constraints.symmetrize` (onto the exact symmetric structure: group-averaged metric, nearest lattice,
+  Reynolds-averaged positions) and `space_group` (moyopy, optional extra `turbomace[symmetry]`). `MDResult` and
+  `RelaxResult` get `symmetry_kept`, `space_group_start`, `space_group_end`, filled only for runs with
+  `FixSymmetry`.
+- Position and bond constraints with supported barostats: after a barostat stage `MDStepper` averages the cell deformation over
+  `FixSymmetry`'s group and moves the positions back onto the constraints from the old ones carried affinely
+  (position constraints in the cell frame, bonds by SHAKE); bond constraints add their virial to the pressure
+  the barostat sees. `CRescale(anisotropic=True)` noise is symmetrised under `FixSymmetry`.
+- Every constraint with `domains=`: `domain_decomposition.md.DomainConstraints` gathers the field by atom id on
+  every rank and applies the single-device constraints (an `N x 3` all-reduce per call), in MD and relax.
+- `MD(model, log_stress=True).run(...)`: the stress tensor in the log (`LOG_STRESS_DTYPE`), off by default.
+- Ported onto the reusable `MD`/`Relaxation` configuration API, retaining deterministic CUDA sums and Monte Carlo
+  retries. Constraints with `MonteCarloBarostat`, restraints with barostats and symmetry with incompatible
+  per-axis barostat state still raise `NotImplementedError`. Runs without these options are unchanged.
+
 ### Per-step overhead of batched MD and relaxation (W4)
 
 Measured on an A100-80 (MACE-OMAT-0 medium; MD: NVT Langevin, 1 fs, skin 0.5 A, log every 10 steps; relaxation:

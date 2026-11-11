@@ -202,7 +202,11 @@ searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same tra
 
 Fixed atoms, rigid bonds (RATTLE), fixed lines and planes, springs and external forces work in NVE
 and NVT, either from `atoms.constraints` or as TurboMACE objects; the temperature then counts only
-the free degrees of freedom. They cannot be combined with a barostat. See {doc}`constraints`.
+the free degrees of freedom. Position and bond constraints also work with supported barostats and with `domains=`, and `FixSymmetry` keeps the
+space group in MD. See {doc}`constraints`.
+
+`MD(model, log_stress=True).run(...)` adds the stress tensor (GPa, kinetic plus virial, `-trace/3` is the logged
+pressure) to the log as `log["stress"]`; it is off by default.
 
 ```python
 from turbomace.md import FixAtoms

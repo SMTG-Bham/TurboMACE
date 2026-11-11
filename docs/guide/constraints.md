@@ -2,7 +2,7 @@
 
 Both batched drivers, {class}`turbomace.relax.Relaxation` and {class}`turbomace.md.MD`, take a `constraints=`
 argument. Use it to fix atoms, keep atoms on lines or planes, hold bond lengths, angles and dihedrals, keep
-the space group in a relaxation, or add springs and constant pulling forces. Constraints that ASE structures
+the space group in MD or a relaxation, or add springs and constant pulling forces. Constraints that ASE structures
 already carry are converted for you.
 
 The examples on this page assume a model file `model.tmace` that covers the elements used (for example
@@ -59,7 +59,7 @@ structures do.
 
 ## Available constraints
 
-| Class | What it does | Degrees of freedom removed | `relax` | `md` |
+| Class | What it does | Degrees of freedom removed | `Relaxation` | `MD` |
 | --- | --- | --- | --- | --- |
 | `FixAtoms(indices=None, mask=None)` | Atoms do not move (zero force and velocity). | 3 per atom | yes, also with a variable cell | yes |
 | `FixCartesian(indices, mask=(True, True, True))` | Fix the Cartesian components marked `True` for the listed atoms. | 1 per fixed component | yes | yes |
@@ -68,7 +68,7 @@ structures do.
 | `FixCom()` | The centre of mass stays where it is. | 3 | yes, also with a variable cell | yes |
 | `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | Rigid bonds (SHAKE/RATTLE in MD), for example rigid water. Lengths default to the starting ones. | 1 per pair | yes | yes |
 | `FixInternals(bonds=, angles_deg=, dihedrals_deg=, bondcombos=, ...)` | Fix bond lengths, angles, dihedrals and linear combinations of bond lengths, with ASE's argument layout. | 1 per coordinate | yes | yes |
-| `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True)` | Keep the space group of the starting structure (forces, steps and the cell are symmetrised). | | yes, also with a variable cell | no |
+| `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None, translations=None)` | Keep the space group of the starting structure (forces, steps, velocities and the cell are symmetrised). | `3n` less the rank of the group average | yes, also with a variable cell | yes, also with a barostat (equal masses within each orbit) |
 | `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes | yes |
 | `ExternalForce(a1, a2, f_ext)` | A constant force `f_ext` pulling atoms `a1` and `a2` apart (negative pushes them together). | none (adds energy) | yes | yes |
 
@@ -136,7 +136,37 @@ print(r.atoms.cell.cellpar())
 ```
 
 `FixSymmetry` finds the operations itself (no spglib needed) and needs a structure periodic in all three
-directions. A structure that is only nearly symmetric keeps its asymmetric part unchanged.
+directions. A structure that is only nearly symmetric keeps its asymmetric part unchanged; move it onto the
+exact symmetric structure first with `symmetrize`. `angle_tolerance` (degrees) matches the cell angles as
+angles when searching; `rotations` and `translations` (fractional, e.g. from spglib or moyopy, in the
+structure's own cell and atom order) give the operations instead of searching.
+
+### Symmetric MD, a fixed-symmetry anneal
+
+```python
+from turbomace.constraints import FixSymmetry, space_group, symmetrize
+from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, Langevin, MD
+from turbomace.relax import ExpCell, Relaxation
+
+start = symmetrize(atoms, symprec=0.01)          # exact symmetric structure, same cell orientation
+fix = FixSymmetry(symprec=0.01)
+hot = MD(model, ensemble=NVT(Langevin()), constraints=[fix]).run(start, temperature=1500.0, steps=20000)
+# or with the cell free and kept symmetric:
+# MD(model, ensemble=NPT(Bussi(), BerendsenBarostat(mode="anisotropic")), constraints=[fix]).run(start)
+r = Relaxation(model, cell=ExpCell(), constraints=[fix]).run(hot.atoms)
+print(r.symmetry_kept, r.space_group_start, r.space_group_end)
+```
+
+In MD the velocities are averaged over the group after every kick and thermostat stage, which is the
+mass-weighted projection when the atoms each operation maps onto each other have equal masses (checked:
+`ValueError` otherwise). The temperature counts `3n` less the rank of the group average, and with `fix_com`
+only the translations every rotation keeps (none with an inversion centre). With a barostat the cell's
+deformation is averaged over the group too, so the cell keeps its shape class (anisotropic barostats included).
+
+Results of runs with `FixSymmetry` carry `symmetry_kept` (whether the starting operations still map the final
+structure within `symprec`) and, when moyopy is installed (`pip install moyopy`), `space_group_start` and
+`space_group_end` as `(number, symbol)`; `turbomace.constraints.space_group(atoms, symprec)` gives the same
+for any structure. Without `FixSymmetry` these fields stay `None`.
 
 ### Different constraints per structure
 
@@ -168,19 +198,32 @@ ValueError: structure 0: the ASE constraint ... has no unambiguous TurboMACE equ
 constraints=[] to ignore the structures' constraints or give them explicitly (turbomace.constraints)
 ```
 
-## What is not supported
+## With a barostat and over many GPUs
 
-These combinations raise `NotImplementedError` before a run starts:
+Position and bond constraints also work with supported barostats (`MD(model, ensemble=NPT(...), constraints=[...])`). After
+each barostat step the positions are moved back onto the constraints: fixed atoms, lines, planes, the centre of
+mass and the symmetrised displacements hold in the reference frame of the cell (as in a variable-cell
+relaxation), and bond lengths and internal coordinates hold as they are (SHAKE after the coordinate scaling).
+The barostat sees the virial of the bond constraints' forces, so the pressure of rigid molecules is the one of
+the constrained system.
+
+Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
+whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
+grows with the structure, not the number of constrained atoms. Constraints need the structure as an
+`ase.Atoms` (not `DistributedAtoms` or a resumed checkpoint).
+
+## What is not supported
 
 | Combination | What to do instead |
 | --- | --- |
-| Any constraint with a barostat (`MD(..., ensemble=NPT(...)).run(...)`) | Equilibrate the cell first, then run NVT with the constraints. |
-| Any constraint with `domains=` (one structure over many GPUs) | Pass `constraints=[]` if the structure carries ASE constraints you do not need. |
-| `FixSymmetry` in `md` | Use it in `relax` only. |
 | A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with anything other than `FixAtoms`, `FixCom` or `FixSymmetry` | Use `cell=NoCell()`. |
+| `FixSymmetry` in MD with unequal masses on atoms its operations swap (`ValueError`) | Give those atoms equal masses, or lower the symmetry. |
 
-`Hookean` and `ExternalForce` forces are not in the virial, which is why they cannot be combined with a
-changing cell.
+`Hookean` and `ExternalForce` forces are not in the virial, so they cannot be combined with a barostat or a
+variable-cell relaxation. Constraints with `MonteCarloBarostat` remain unsupported: its volume proposal and
+acceptance Jacobian assume unconstrained atoms. `FixSymmetry` also rejects anisotropic `LangevinPiston`,
+`MaskedMTK` and masked `Melchionna`, whose per-axis state cannot be kept consistent by averaging the cell.
+Use `CRescale`, `BerendsenBarostat`, unmasked `MTK`/`Melchionna`, or an isotropic piston instead.
 
 When several constraint types act on the same atoms (a bond whose atom also sits in a fixed plane), the
 projections are applied in turn until they agree; incompatible constraints that never agree produce a

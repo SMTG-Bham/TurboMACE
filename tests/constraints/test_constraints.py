@@ -278,11 +278,9 @@ def test_ase_constraints_convert():
 
 def test_md_rejects_unsupported_combinations():
     at = argon()
-    with pytest.raises(NotImplementedError, match="barostat"):
-        MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[FixAtoms([0])]).run(at, steps=1)
-    with pytest.raises(NotImplementedError, match="relax only"):
-        MD(LJModel(), constraints=[FixSymmetry()]).run(at, steps=1)
-    with pytest.raises(NotImplementedError, match="domains"):
+    MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[FixAtoms([0])]).run(at, steps=1)
+    MD(LJModel(), constraints=[FixSymmetry()]).run(at, steps=1)
+    with pytest.raises(ValueError, match="distributed"):
         MD(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at, steps=1)
     with pytest.raises(ValueError, match="constraints must be"):
         MD(LJModel(), constraints="all").run(at, steps=1)
@@ -355,7 +353,7 @@ def test_relax_variable_cell_with_fixed_atoms_and_rejections():
     for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), Hookean(0, 1, 1.0)):
         with pytest.raises(NotImplementedError, match="variable cell"):
             Relaxation(LJModel(), cell=ExpCell(), constraints=[c]).run(at)
-    with pytest.raises(NotImplementedError, match="domains"):
+    with pytest.raises(ValueError, match="distributed"):
         Relaxation(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at)
 
 

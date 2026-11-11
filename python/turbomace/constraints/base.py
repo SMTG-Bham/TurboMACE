@@ -133,6 +133,14 @@ class Constraint:
         """Degrees of freedom this constraint removes from a structure."""
         return 0
 
+    def free_translations(self, data) -> int:
+        """Uniform translations of the structure this constraint leaves free (3 unless it restricts them, e.g.
+        :class:`FixSymmetry` with an inversion): what ``md(..., fix_com=True)`` removes from the degrees of freedom."""
+        return 3
+
+    def check_md(self, data) -> None:
+        """Raise ``ValueError`` if the bound constraint cannot be used in MD (beyond ``in_md``)."""
+
     def atom_rows(self, data):
         """Rows of the linearised constraint that involve a single atom, as ``(idx, rows)`` with ``rows`` of shape
         ``(len(idx), k, 3)`` (each ``(k, 3)`` block spans the directions removed from that atom), or ``None``."""
@@ -176,6 +184,7 @@ class _Packed:
     :class:`BatchConstraints`)."""
 
     projects = True  # False for restraints, which only add forces
+    internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
 
     def add_forces(self, ctx, pos, forces, energy):
         pass

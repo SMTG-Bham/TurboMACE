@@ -76,6 +76,8 @@ class CRescale(Barostat):
                 r = integ.barostat_normals_aniso(st.sys_keys, st.nstep, st.seed)
             else:
                 r = torch.randn((st.S, 3, 3), dtype=f64, device=st.vel.device, generator=st.gen)
+            if st.constraints is not None and st.constraints.has_cell:  # FixSymmetry: noise within the group
+                r = st.constraints.cell(st, r)
             mu = integ.crescale_mu_aniso(k_tensor, st.W, st.volume, st.kt, p0, beta, tau_p, dt, r)
             st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, mu[st.system]))
             st.vel.copy_(torch.einsum("ni,nij->nj", st.vel, torch.linalg.inv(mu)[st.system]))

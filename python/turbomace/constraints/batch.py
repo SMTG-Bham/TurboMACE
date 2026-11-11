@@ -42,6 +42,9 @@ class BatchConstraints:
         self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
         self.proj = [p for p in self.packed if p.projects]
         self.has_cell = FixSymmetry in groups
+        self.internal = [p for p in self.proj if p.internal]
+        self._bond_tree = _bond_tree(bound, offsets, device, self.internal)
+        self.has_bonds = bool(self.internal) and self._bond_tree is not None
 
     @staticmethod
     def build(bound, offsets, S, device, w, mass) -> Optional["BatchConstraints"]:
@@ -78,16 +81,59 @@ class BatchConstraints:
         warnings.warn("constraints: the alternating projections of several constraints did not converge "
                       f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
 
-    def forces(self, batch, pos, forces, energy):
-        """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``."""
+    def forces(self, batch, pos, forces, energy, virial=None):
+        """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``.
+
+        ``virial``: a per-system ``(S, 3, 3)`` ``dE/dstrain`` to which the virial of the bond constraints' forces is
+        added (in place), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with each cluster made whole, so a
+        barostat sees the pressure of the constrained system (as GROMACS adds the constraint virial)."""
         ctx = self._ctx(batch)
         for p in self.packed:
             p.add_forces(ctx, pos, forces, energy)
         if not self.proj:
             return
+        if virial is not None and self.has_bonds:
+            # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
+            # internal forces and would make the virial depend on the origin)
+            b = forces * self.w[:, None]
+            for p in self.internal:
+                p.project(ctx, b, pos)
+            virial.add_(self._bond_virial(batch, pos, b / self.w[:, None] - forces))
         a = forces * self.w[:, None]
         self._alternate(lambda: [p.project(ctx, a, pos) for p in self.proj], a)
         forces.copy_(a / self.w[:, None])
+
+    def shake_virial(self, batch, x_old, x_free, h, dt):
+        """Virial of the bond-type constraints' position corrections in a drift of ``h`` within a step ``dt``:
+        the SHAKE correction ``dx`` of a velocity-Verlet drift is the displacement of a constraint force
+        ``G = 2 m dx / (h dt)`` acting over the step (the centripetal tension of rotating rigid molecules, which
+        the force projection does not see). Returns ``-sum_i x_i G_i`` per system ``(S, 3, 3)``."""
+        ctx = self._ctx(batch)
+        x = x_free.clone()
+        for p in self.internal:
+            p.adjust_positions(ctx, x_old, x)
+        g = (2.0 / (h * dt)) * self.mass[:, None] * (x - x_free)
+        return self._bond_virial(batch, x, g)
+
+    def _bond_virial(self, batch, pos, f_c):
+        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
+        atoms, levels = self._bond_tree
+        x = pos.clone()
+        cell = batch.cell
+        inv = torch.linalg.inv(cell)
+        system = batch.system
+        for child, parent in levels:  # minimum image of each bond, root outwards
+            d = pos[child] - pos[parent]
+            sc = system[child]
+            frac = torch.einsum("ni,nij->nj", d, inv[sc])
+            d = d - torch.einsum("ni,nij->nj", torch.round(frac), cell[sc])
+            x[child] = x[parent] + d
+        xb, fb = x[atoms], f_c[atoms]
+        outer = xb[:, :, None] * fb[:, None, :]
+        full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
+        full[atoms] = outer
+        return -(batch.sum(full) if hasattr(batch, "sum") else torch.zeros((self.S, 3, 3), dtype=pos.dtype,
+                                                                            device=pos.device).index_add_(0, system, full))
 
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
@@ -111,13 +157,66 @@ class BatchConstraints:
         x_new.copy_(x_old + delta)
 
     def cell(self, batch, g):
-        """Symmetrise a per-system cell gradient or step ``(S, 3, 3)`` (identity without :class:`FixSymmetry`)."""
+        """Symmetrise a per-system cell gradient, step or deformation ``(S, 3, 3)`` (identity without
+        :class:`FixSymmetry`): the group average ``(1/|G|) sum_g Q_g^T g Q_g``, which commutes with every operation."""
         if not self.has_cell:
             return g
         ctx = self._ctx(batch)
         for p in self.packed:
             g = p.cell(ctx, g)
         return g
+
+
+def _bond_tree(bound, offsets, device, internal=()):
+    """The atoms of the bonded clusters of a batch (from the constraints' ``bond_rows`` and the atoms of each
+    packed internal coordinate) and, level by level from each cluster's lowest atom, ``(child, parent)`` index
+    tensors of a spanning tree; ``None`` without bonds."""
+    adj: Dict[int, List[int]] = {}
+    for p in internal:  # FixInternals: chain the atoms of every coordinate (global indices)
+        key_con, key_atom = getattr(p, "key_con", None), getattr(p, "key_atom", None)
+        if key_con is None:
+            continue
+        groups: Dict[int, List[int]] = {}
+        for c, a in zip(key_con.tolist(), key_atom.tolist()):
+            groups.setdefault(int(c), []).append(int(a))
+        for atoms_c in groups.values():
+            for a, b in zip(atoms_c, atoms_c[1:]):
+                adj.setdefault(a, []).append(b)
+                adj.setdefault(b, []).append(a)
+    for j, cons in enumerate(bound):
+        off = int(offsets[j])
+        for c, d in cons:
+            br = c.bond_rows(d)
+            if br is None:
+                continue
+            for a, b in np.asarray(br[0]).reshape(-1, 2):
+                a, b = int(a) + off, int(b) + off
+                adj.setdefault(a, []).append(b)
+                adj.setdefault(b, []).append(a)
+    if not adj:
+        return None
+    seen, levels = set(), []
+    for root in sorted(adj):
+        if root in seen:
+            continue
+        seen.add(root)
+        frontier, depth = [root], 0
+        while frontier:
+            nxt = []
+            for p in frontier:
+                for c in adj[p]:
+                    if c not in seen:
+                        seen.add(c)
+                        nxt.append((c, p))
+            if nxt:
+                if len(levels) <= depth:
+                    levels.append(([], []))
+                levels[depth][0].extend(c for c, _ in nxt)
+                levels[depth][1].extend(p for _, p in nxt)
+            frontier = [c for c, _ in nxt]
+            depth += 1
+    t = lambda v: torch.as_tensor(v, dtype=torch.int64, device=device)  # noqa: E731
+    return t(sorted(seen)), [(t(c), t(p)) for c, p in levels]
 
 
 # ---------------------------------------------------------------- the constraints argument
@@ -178,14 +277,70 @@ def bind_all(per_struct, structures, driver, variable_cell=False):
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell is not implemented; use "
                                           "cell=NoCell() (structure {i})".replace("{i}", str(i)))
             try:
-                bound.append((c, c.bind(at)))
+                data = c.bind(at)
+                if driver == "md":
+                    c.check_md(data)
+                bound.append((c, data))
             except ValueError as exc:
                 raise ValueError(f"structure {i}: {exc}") from None
         out.append(bound)
     return out
 
 
-def removed_dof(bound) -> int:
+SYMMETRY_DOF_MAX_ATOMS = 1500  # FixSymmetry with other constraints: dense rank of a 3n x 3n projector
+
+
+def _removed_with_symmetry(bound, masses):
+    """``removed_dof`` of FixSymmetry together with other constraints: ``3n`` less the dimension of the symmetric
+    subspace (range of the group average ``P``) on which the other constraints' linearised rows vanish."""
+    sym = [(c, d) for c, d in bound if isinstance(c, FixSymmetry)]
+    others = [(c, d) for c, d in bound if not isinstance(c, FixSymmetry) and c.removed_dof(d)]
+    if len(sym) > 1:
+        raise NotImplementedError("more than one FixSymmetry on a structure in MD")
+    rot, perm = sym[0][1]["rot"], sym[0][1]["perm"]
+    g, n = perm.shape
+    if n > SYMMETRY_DOF_MAX_ATOMS:
+        raise NotImplementedError(f"FixSymmetry with other constraints in MD counts the degrees of freedom with a "
+                                  f"dense {3 * n} x {3 * n} projector; up to {SYMMETRY_DOF_MAX_ATOMS} atoms")
+    p = np.zeros((n, 3, n, 3))
+    for k in range(g):  # u'_i = (1/|G|) sum_g Q_g^T u_{g(i)}
+        p[np.arange(n), :, perm[k], :] += rot[k].T[None] / g
+    p = p.reshape(3 * n, 3 * n)
+    vals, vecs = np.linalg.eigh(0.5 * (p + p.T))
+    basis = vecs[:, vals > 0.5]
+    rows = []
+    for c, d in others:
+        ar, br = c.atom_rows(d), c.bond_rows(d)
+        if ar is not None:
+            for i, blk in zip(np.asarray(ar[0]), np.asarray(ar[1])):
+                for r in np.asarray(blk).reshape(-1, 3):
+                    row = np.zeros(3 * n)
+                    row[3 * int(i):3 * int(i) + 3] = r
+                    rows.append(row)
+        if br is not None:
+            for (a, b), v in zip(np.asarray(br[0]), np.asarray(br[1])):
+                row = np.zeros(3 * n)
+                row[3 * int(a):3 * int(a) + 3] = v
+                row[3 * int(b):3 * int(b) + 3] = -np.asarray(v)
+                rows.append(row)
+        if ar is None and br is None:
+            if c.fixes_com:
+                if masses is None:
+                    raise NotImplementedError("FixSymmetry with FixCom needs the masses")
+                for k in range(3):
+                    row = np.zeros((n, 3))
+                    row[:, k] = masses
+                    rows.append(row.reshape(-1))
+            else:
+                raise NotImplementedError(f"{type(c).__name__} together with FixSymmetry in MD is not implemented "
+                                          "(its degrees of freedom cannot be counted in the symmetric subspace)")
+    free = basis.shape[1]
+    if rows:
+        free -= int(np.linalg.matrix_rank(np.asarray(rows) @ basis, tol=1e-8))
+    return 3 * n - free
+
+
+def removed_dof(bound, masses=None) -> int:
     """Degrees of freedom removed by all constraints of one structure, counting overlapping constraints once.
 
     The sum of the per-constraint counts is exact unless constraints act on the same atoms (``FixAtoms`` on atoms
@@ -193,6 +348,9 @@ def removed_dof(bound) -> int:
     ``atom_rows`` / ``bond_rows`` are therefore counted as the rank of their linearised rows, per cluster of atoms
     linked by bonds; the others (``FixCom`` ...) add their own count.
     """
+    if any(isinstance(c, FixSymmetry) for c, _ in bound) and \
+            any(not isinstance(c, FixSymmetry) and c.removed_dof(d) for c, d in bound):
+        return _removed_with_symmetry(bound, masses)
     total = 0
     atom_blocks, bond_blocks = [], []
     for c, d in bound:
@@ -272,3 +430,8 @@ def anchors(bound) -> bool:
 
 def fixes_com(bound) -> bool:
     return any(c.fixes_com for c, _ in bound)
+
+
+def free_translations(bound) -> int:
+    """Uniform translations the constraints of one structure leave free (3 without any that restrict them)."""
+    return min([3] + [int(getattr(c, "free_translations", lambda d: 3)(d)) for c, d in bound])
