@@ -79,7 +79,9 @@ notebook up to early November 2026.
 - [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) a relaxation near the memory limit has no engine reserve for the
       optimiser: the engine's choosers know nothing of the driver's working set (L-BFGS history x vectors, cell algebra), so `relax`
       releases the workspace at the first step and again on an out-of-memory step; an engine-side reserve (`set_reserve(bytes)` in the
-      choosers' 0.85 x free) would avoid the re-plan; unmeasured above 2.1M atoms (fp64, FIRE/BFGS, larger systems); (b) the relax
+      choosers' 0.85 x free) would avoid the re-plan; unmeasured above 2.1M atoms (fp64, FIRE/BFGS, larger systems) near the
+      memory limit (#122 added correctness at 2.16M atoms: counts-only relax with FIRE/L-BFGS in fp64/fp32 and fp64 NpT
+      against stored edges, `tests/relax/test_relax_large.py`, slow; BFGS only small, its Hessian is dense); (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
       with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
       regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.

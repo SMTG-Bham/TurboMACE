@@ -12,7 +12,7 @@
 # Run from the checkout to test (its .venv-cluster, or TURBOMACE_VENV). BASE (default origin/main) is checked out
 # in build/gate-base and built into the same venv for the benchmark only; the candidate is reinstalled afterwards.
 # Both benchmark runs use this checkout's bench/ harness, so `bench.suite compare` compares the engines alone.
-# STAGES (default all): build cuda generic q1 drivers sanitizer bench. Each stage prints a summary line;
+# STAGES (default all): build cuda generic q1 drivers large sanitizer bench. Each stage prints a summary line;
 # the job exits 1 if any stage failed. Logs and reports go to build/gate/.
 set -uo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
@@ -21,7 +21,7 @@ VENV=${TURBOMACE_VENV:-$ROOT/.venv-cluster}
 source "$VENV/bin/activate"
 cd "$ROOT"
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
-STAGES=${STAGES:-build cuda generic q1 drivers sanitizer bench}
+STAGES=${STAGES:-build cuda generic q1 drivers large sanitizer bench}
 BASE=${BASE:-origin/main}
 ARCH=${CUDA_ARCH:-80}
 OUT=$ROOT/build/gate/${SLURM_JOB_ID:-local}
@@ -64,7 +64,11 @@ if has q1; then
   tests q1 -- tests/qualification/test_q1_parity.py
 fi
 if has drivers; then
-  tests drivers -- tests/md tests/relax tests/constraints tests/search tests/interfaces/test_torchsim.py
+  tests drivers -- tests/md tests/relax tests/constraints tests/search tests/interfaces/test_torchsim.py \
+    --ignore=tests/relax/test_relax_large.py  # the large stage
+fi
+if has large; then  # relax (FIRE, L-BFGS) and NpT above 2^21 atoms, counts-only graph vs stored edges (80 GB GPU)
+  tests large -- -m "cuda and slow" tests/relax/test_relax_large.py
 fi
 if has sanitizer; then
   # "fp32_against_mace and <variant>" selects test_cuda_fp64_against_cpu_and_fp32_against_mace[<variant>]: the CUDA

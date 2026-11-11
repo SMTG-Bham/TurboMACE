@@ -62,8 +62,11 @@ and stress.
     variables into a job, so pass them with `--export`; see the script headers).
   - Merged-main gate (#122): `sbatch --account=<project> --qos=bbgpu [--export=ALL,BASE=<ref>,STAGES="..."]
     scripts/cluster/merged_gate.slurm` from the checkout to test: build, `-m cuda` suite, generic kernels
-    (`TM_JIT=0 TM_GRAPH=0`), q1 parity, md/relax/constraints/search/torch-sim, compute-sanitizer (racecheck fp32+fp64
-    `corr4`/`att`, graph replay, memcheck, generic path), and `bench/configs/cuda.json` against `BASE` (default
+    (`TM_JIT=0 TM_GRAPH=0`), q1 parity, md/relax/constraints/search/torch-sim, `large` (slow
+    `tests/relax/test_relax_large.py`: relax with FIRE/L-BFGS and NpT at 2.16M atoms, the drivers' automatic
+    counts-only graph against stored edges bit for bit; 80 GB GPU, ~5 min), compute-sanitizer (racecheck fp32+fp64
+    `corr4`/`att`, graph replay, memcheck, generic path, `k_lin_tc`/`k_lin_tc2`, multi-node symcon, pinned host
+    buffers), and `bench/configs/cuda.json` against `BASE` (default
     `origin/main`) built in `build/gate-base` and run in the same job with this checkout's harness, then
     `bench.suite compare` (3% gate). Logs under `build/gate/<job>/`; exit 1 if any stage failed.
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with

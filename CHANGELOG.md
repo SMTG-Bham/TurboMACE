@@ -24,6 +24,13 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
   That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
   with 0 hazards/errors.
+- Relaxation and NpT above 2^21 atoms (`tests/relax/test_relax_large.py`, `cuda` + `slow`, 80 GB GPU): at 2,162,688
+  atoms the drivers pick the counts-only graph themselves (`TM_MD_REGEN` unset) and follow the stored-edge list
+  (`TM_MD_REGEN=0`) bit for bit at a fixed tile size, rebuilds and a moving cell included: relax with `ExpCell` and
+  FIRE (fp64), L-BFGS (fp32, fp64), and fp64 NpT (`CRescale`) (jobs 61441723, 61441863; 30-194 s per case, 11 GB host
+  memory). Before, only fixed-cell NVT, NpT at 2.1M and relax at 1.1M had been compared, never fp64 or FIRE. The
+  small counts-only relax test now runs FIRE and BFGS as well as L-BFGS (6 passed); BFGS is not run large, its
+  Hessian is dense. `merged_gate.slurm` has a `large` stage for them (the `drivers` stage skips that file).
 - Dynamics-level checks of the 3xTF32 linears (`TM_LIN_TC`, #122 comment; job 61440783, A100, forced with
   `TM_LIN_TC=1` against `TM_LIN_TC=0`, fp64 as reference; scripts `scratch/2026-11/cuda-issues/lintc/`): O2 and
   SrTiO3 bond scans in 0.002 A steps show the same jitter as cuBLAS fp32 (5.6e-7 vs 5.7e-7 eV on the dimer, 9e-6 vs
