@@ -29,9 +29,9 @@ TOL_E, TOL_F = 2e-5, 2e-4  # eV/atom, eV/A (G2 targets, fp32 on the card against
 FP32_FACTOR = 3.0
 # not supported yet, with the issue that adds each (the reasons come from check_program)
 REJECTED = {
-    "density": "#159", "no_apply_cutoff": "#159", "bias_readout_multihead": "#162", "nonlinear": "#159 #161",
+    "bias_readout_multihead": "#162", "nonlinear": "#161",
     "nonlinear_mixed": "#159 #161 #162", "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)",
-    "embedding": "#162", "embedding_density": "#159 #162",
+    "embedding": "#162", "embedding_density": "#162",
 }
 
 
@@ -65,3 +65,24 @@ def test_variant_on_card(name):
         assert np.abs(r["forces"] - c["forces"]).max() <= tol_f
         if at.pbc.all():
             assert np.abs(r["stress"] - c["stress"]).max() <= max(TOL_E, FP32_FACTOR * np.abs(d["stress"] - c["stress"]).max())
+
+
+def test_mp_family_combination():
+    """Density blocks + Agnesi transform + ZBL, the ingredients of MPA-0, OMAT-0 and MP-0b3 (seed 1: a random
+    model with sane energies; seed 0 reaches -1e9 eV, where only relative float32 agreement is meaningful)."""
+    import turbomace as tm
+    from support.helpers import make_model, sample_structures
+    from turbomace.export.mace_export import export_model
+    from turbomace.gaudi.model import GaudiModel, check_program
+
+    prog = export_model(make_model(block="RealAgnosticDensityResidualInteractionBlock",
+                                   first_block="RealAgnosticDensityInteractionBlock", distance_transform="Agnesi",
+                                   pair_repulsion=True, hidden="64x0e+64x1o", seed=1))
+    assert not check_program(prog)
+    cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
+    for at in sample_structures():
+        r, c = g.compute(at), cpu.compute(at)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        if at.pbc.all():
+            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E

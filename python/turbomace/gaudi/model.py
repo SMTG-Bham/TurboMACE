@@ -617,7 +617,8 @@ def zbl_edges(a: dict, r: np.ndarray, el_s: np.ndarray, el_r: np.ndarray):
 
 
 # op kinds GaudiModel runs (on the card, or on the host once per element set for element-only values)
-SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy", "zbl"}
+SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy", "zbl",
+                 "edge_sum", "node_div"}
 SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
 
 
@@ -743,6 +744,8 @@ class GaudiModel:
         if self.pair_radial:
             factorise, radial_path = False, "R0"
         table, self.h = spline_table(self.program, n_int)
+        self._dens_tab = {o.attrs["col"]: table[:, :, o.attrs["col"]].copy()
+                          for o in self.program.ops if o.op == "edge_sum"}
         # sampled rows of the stored (float32) table, for spline_error
         self._spline_rows, self._spline_err = table[1::64].astype(np.float32), None
         ops = [op for op in self.program.ops if op.op != "radial"]
@@ -754,9 +757,9 @@ class GaudiModel:
                 self.species_ops.append(op)
         meta = {}  # value -> (C, [l per block])
         for op in ops:
-            if op.op in ("add", "act"):
+            if op.op in ("add", "act", "node_div"):
                 meta[op.output] = meta[op.inputs[0]]
-            elif op.op not in ("energy", "zbl"):
+            elif op.op not in ("energy", "zbl", "edge_sum"):
                 irr = _irreps(op)
                 meta[op.output] = (irr[0][0], [l for _, l in irr])
         self.meta = meta
@@ -766,6 +769,8 @@ class GaudiModel:
                 used[x] = used.get(x, 0) + 1
         self.steps = []
         self.host_ops: Dict[str, object] = {}  # outputs computed on the host (ZBL), see _host_terms
+        self.edge_sums: Dict[str, object] = {}  # density sums (edge_sum) evaluated on the host for node_div
+        self._nd: Dict[str, tuple] = {}  # per node_div of the current call: host data for its rho gradient
         self.convs: Dict[str, GaudiConv] = {}
         dev = [op for op in ops if op.output not in self.species_vals]
         i = 0
@@ -801,6 +806,11 @@ class GaudiModel:
                 self.steps.append(("energy", op, None, None))
             elif op.op == "zbl":  # evaluated on the host in float64 (_host_terms), added after the device step
                 self.host_ops[op.output] = op
+            elif op.op == "edge_sum":  # density: per-node sums of a radial column, on the host (_density)
+                self.edge_sums[op.output] = op
+            elif op.op == "node_div":
+                Cd = meta[op.inputs[0]][0]
+                self.steps.append(("node_div", op, rt.kernel(gen_node.generate_row_scale(Cd)), op.inputs[0]))
             else:
                 raise NotImplementedError(f"op {op.op} is not supported by the Gaudi backend yet")
             i += 1
@@ -1045,6 +1055,7 @@ class GaudiModel:
         ``defer_sender`` the sender grouping is computed by :meth:`_sender_arrays`, called once the
         forward pass is queued."""
         rptr = out["rptr"]
+        self._hg = (out, N, E)  # host graph arrays of this call (density and host terms)
         if self.pair_radial:
             self._pair_rows(out, N, E)
         chunks = balanced_chunks(rptr, self.n_chunks)
@@ -1442,6 +1453,8 @@ class GaudiModel:
                 dst, sl = b.get(f"v:{op.output}", L * 4), b.get(f"slope:{op.output}", L * 4)
                 rt.launch(rt.node(obj, *gen_node.flat_space(L), [([L], "f32")] * 3, 1), [vals[op.inputs[0]], dst, sl])
                 vals[op.output], slopes[op.output] = dst, sl
+            elif kind == "node_div":
+                vals[op.output] = self._node_div_fwd(op, obj, vals[op.inputs[0]])
             elif kind == "energy":  # queued download; the energy is assembled after the backward is queued
                 e_op = op
                 e_bufs = [np.zeros(N, np.float32) if name in self.host_ops
@@ -1503,6 +1516,8 @@ class GaudiModel:
             elif kind == "add":
                 for name in op.inputs:
                     acc(name, g)
+            elif kind == "node_div":
+                acc(op.inputs[0], self._node_div_bwd(op, obj, g))
             elif kind == "act":
                 L = self._size(op.output)
                 dst = b.get(f"g:{op.output}", L * 4)
@@ -1551,12 +1566,78 @@ class GaudiModel:
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
         try:
             res = self._step_impl(up, species, need_grad)
-            return self._host_terms(res, up, need_grad) if self.host_ops else res
+            return self._host_terms(res, up, need_grad) if (self.host_ops or self.edge_sums) else res
         except GaudiOutOfMemory:
             # the buffers grown for the failed graph would crowd out the next one: free them (and everything
             # tied to that graph); the model stays usable
             self.release_workspace()
             raise
+
+    def _radial_col(self, col: int, E: int):
+        """(value, d/dr) of radial column ``col`` per real edge of the current graph, float64, from the stored spline
+        (per element pair when the radials depend on it)."""
+        out = self._hg[0]
+        erow = out["erow"][:E].astype(np.int64)
+        t = np.asarray(out["et"][:E], np.float64)
+        base = erow % self.n_int
+        if self.pair_radial:
+            key = tuple(int(e) for e in self._els)
+            T = np.stack([self._pair_host[(a, b)][:, :, col] for a in key for b in key]).astype(np.float64)
+            c = T[erow // self.n_int, base]
+        else:
+            c = self._dens_tab[col][base]
+        v = c[:, 0] + t * (c[:, 1] + t * (c[:, 2] + t * c[:, 3]))
+        dv = (c[:, 1] + t * (2 * c[:, 2] + 3 * t * c[:, 3])) / self.h
+        return v, dv
+
+    def _rows_of(self, name: str, N: int):
+        """(rows per node per block d, node index of every row) of a node value's device layout [C, N*rows]."""
+        ls = self.meta[name][1]
+        ds = [2 * l + 1 for l in ls]
+        rownode = np.concatenate([np.repeat(np.arange(N), d) for d in ds])
+        return ds, rownode
+
+    def _node_div_fwd(self, op, k, x: int) -> int:
+        """out = x / (a rho + b) per node, rho = sum over the node's edges of a radial column (edge_sum, host)."""
+        out, N, E = self._hg
+        es = self.edge_sums[op.inputs[1]]
+        rcv = np.repeat(np.arange(N), np.diff(out["rptr"][: N + 1]))
+        rv, _ = self._radial_col(es.attrs["col"], E) if E else (np.zeros(0), None)
+        rho = np.bincount(rcv[:E], rv, minlength=N)
+        den = op.attrs["a"] * rho + op.attrs["b"]
+        ds, rownode = self._rows_of(op.inputs[0], N)
+        srow = (1.0 / den)[rownode].astype(np.float32)
+        R, C = len(srow), self.meta[op.inputs[0]][0]
+        sa = self._put_async(f"nds:{op.output}", srow)
+        dst = self.buf.get(f"v:{op.output}", R * C * 4)
+        sp, sc = gen_node.row_space(R)
+        self.rt.launch(self.rt.node(k, sp, sc, [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [x, sa, dst])
+        self._nd[op.output] = [op, den, sa, x, R, C, rownode, es.attrs["col"], None]
+        return dst
+
+    def _node_div_bwd(self, op, k, g: int) -> int:
+        """dE/dx = g / den (row scale) and, for the host, per-row sums of g * x (dE/drho, see _host_terms)."""
+        rt, b = self.rt, self.buf
+        ctx = self._nd[op.output]
+        _, den, sa, x, R, C, rownode, col, _ = ctx
+        gx = b.get(f"g:{op.output}", R * C * 4)
+        sp, sc = gen_node.row_space(R)
+        rt.launch(rt.node(k, sp, sc, [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [g, sa, gx])
+        L = R * C
+        prod = b.get(f"ndp:{op.output}", L * 4)
+        rt.launch(rt.node(self.k_mul, *gen_node.flat_space(L), [([L], "f32")] * 3, 2), [g, x, prod])
+        ones = self._ones(C)
+        rs = b.get(f"ndr:{op.output}", R * 4)
+        rt.launch(rt.gemm(R, C, 1, False, False), [prod, ones, rs])
+        ctx[8] = rt.d2h_async(rs, self._pinned(f"ndr:{op.output}", R, np.float32))
+        return gx
+
+    def _ones(self, C: int) -> int:
+        key = ("ones", C)
+        a = self._eyes.get(key)
+        if a is None:
+            a = self._eyes[key] = self.buf.put(f"ones{C}", np.ones((C, 1), np.float32))
+        return a
 
     def _host_terms(self, res, up: tuple, need_grad: bool):
         """Add the host-evaluated terms (ZBL pair repulsion, float64) to a step's per-node energies, forces and
@@ -1593,6 +1674,25 @@ class GaudiModel:
                                    0.5 * (vec[:, 0] * g[:, 1] + vec[:, 1] * g[:, 0])], 1)
                     for k in range(6):
                         W[:, k] += np.bincount(rcv, w6[:, k], minlength=N)
+            if self.edge_sums and need_grad and (F is not None or W is not None):
+                self.rt.sync()
+                for name, (op, den, sa, x, R, C, rownode, col, rsum) in self._nd.items():
+                    if rsum is None:
+                        continue
+                    dden = -np.bincount(rownode, np.asarray(rsum, np.float64), minlength=N) / den**2
+                    drho = op.attrs["a"] * dden
+                    _, dv = self._radial_col(col, E)
+                    g = (drho[rcv] * dv / r)[:, None] * vec  # dE/dvec through rho = sum of the column
+                    if F is not None:
+                        for k in range(3):
+                            F[:, k] += np.bincount(snd, g[:, k], minlength=N) - np.bincount(rcv, g[:, k], minlength=N)
+                    if W is not None:
+                        w6 = np.stack([vec[:, 0] * g[:, 0], vec[:, 1] * g[:, 1], vec[:, 2] * g[:, 2],
+                                       0.5 * (vec[:, 1] * g[:, 2] + vec[:, 2] * g[:, 1]),
+                                       0.5 * (vec[:, 0] * g[:, 2] + vec[:, 2] * g[:, 0]),
+                                       0.5 * (vec[:, 0] * g[:, 1] + vec[:, 1] * g[:, 0])], 1)
+                        for k in range(6):
+                            W[:, k] += np.bincount(rcv, w6[:, k], minlength=N)
         return node_e, F, W
 
     def _step_impl(self, up: tuple, species: np.ndarray, need_grad: bool):
