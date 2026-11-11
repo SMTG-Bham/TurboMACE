@@ -106,3 +106,5 @@ make -C docs html            # docs/_build/html/index.html
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and
 [CHANGELOG.md](CHANGELOG.md) for changes.
+The [CPU planner regression report](bench/baselines/cpu-nl-gate-2026-11/REPORT.md)
+records the NonLinear determinism fix and its four-case performance gate.

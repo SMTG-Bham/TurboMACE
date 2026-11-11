@@ -208,6 +208,12 @@ allocator; use `nvidia-smi` or `memory_report()`.
 
 ## Reproducing the benchmarks
 
+The CPU NonLinear density-gradient determinism fix has a four-case A/B report
+in `bench/baselines/cpu-nl-gate-2026-11/REPORT.md`. All cases pass the 3% gate;
+reported workspace/arena memory is unchanged in the fp64/fp32 spline profiles.
+The report retains raw samples, per-operation profiles, compiler identity/flags,
+library hashes and the measured timing variation.
+
 The repository's benchmark suite times fixed workloads with seeded synthetic models, so it needs no model
 download:
 

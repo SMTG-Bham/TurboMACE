@@ -20,6 +20,9 @@ notebook up to early November 2026.
 - [ ] Fix GitHub Actions billing so CI can start (jobs currently fail in 2-4 s: "recent account payments have
       failed or your spending limit needs to be increased"), then get `ci.yml` green: CPU tests on Linux and
       macOS, the `nvidia/cuda` compile job.
+      The separate CPU NonLinear planner and historical-trajectory failures have
+      fixes passing the Linux CPU suite (2629 passed, 46 skipped); evidence is in `bench/baselines/cpu-nl-gate-2026-11/`
+      and `tests/fixtures/ensembles_golden/README.md`. Actions still needs its own run.
 - [ ] Add a top-level MIT `LICENSE` file and complete the package metadata: authors, project URLs,
   classifiers,
       keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares

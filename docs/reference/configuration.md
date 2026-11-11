@@ -112,6 +112,8 @@ Set these before starting Python (they are read once per process).
 | `OMP_NUM_THREADS` | CPU threads. |
 | `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
+| `TM_PLAN=0` | CPU/CUDA/HIP: give values separate buffers instead of the lifetime-planned arena; also disables CUDA tiling. CPU planner comparisons retain exact outputs in both precisions. For debugging and comparisons. |
+| `TM_OVERWRITE=0` | CPU: zero gradients and accumulate every contribution instead of letting the first writer overwrite. Results remain exact with the default path, including NonLinear density gradients. For comparisons. |
 | `TM_ISA=base\|v3\|v4` | x86-64 CPUs: force the baseline, AVX2 (`v3`) or AVX-512 (`v4`) build of the CPU engine. Default: the best the CPU supports. |
 | `TM_JIT=0` | CUDA and Metal: use the generic kernels instead of compiling model-specialised ones (slower; for debugging). |
 | `TM_KERNEL_CACHE=dir` | CUDA: directory of the on-disk cache of compiled model-specialised kernels. Default `$XDG_CACHE_HOME/turbomace/kernels`, else `~/.cache/turbomace/kernels`; `TM_KERNEL_CACHE=0` turns the cache off. Entries are keyed by the kernel source, GPU architecture, compiler options and NVRTC version, so the directory can be shared between models, GPUs, processes and MPI ranks; unreadable or corrupt entries are recompiled. Delete the directory to clear it. |

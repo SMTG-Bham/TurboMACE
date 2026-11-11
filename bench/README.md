@@ -33,6 +33,10 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
+baseline/candidate JSON reports, the four-case comparison, profiles and exact
+build hashes. Its CPU timings are separate from AMD qualification.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run

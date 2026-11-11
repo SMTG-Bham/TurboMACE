@@ -16,6 +16,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   Saved floating recordings permit only documented FP64 roundoff, while discrete
   results, repeated runs and speculative-chunk equivalence remain exact. No
   reference archive or engine accuracy target was changed.
+- Linux CPU validation passed 2629 tests, with 46 skips and no failures, including
+  all 26 formerly failing cases. Four NonLinear performance comparisons passed
+  the 3% gate; raw reports and limits are in `bench/baselines/cpu-nl-gate-2026-11/`.
 
 ### ASE-backed phonons and vibrations (`phonons-vibrations-46`, #46)
 
