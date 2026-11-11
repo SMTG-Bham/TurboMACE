@@ -4,6 +4,26 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Coordinates far from the origin at 10^7+ atoms: measured, no change needed (`cuda-coords-111`, #111)
+
+- A rattled SrTiO3 3x3x3 cell (135 atoms, MACE-OMAT-0 medium) replicated R^3 times must give every replica atom
+  its original's energy and force. Job 61444413 (A100-80), largest deviation from the small cell, nearest / farthest
+  1% of atoms from the origin:
+
+  | fp32 atoms (cube) | force (eV/A) | per-atom energy (eV) | force near / far |
+  | --- | --- | --- | --- |
+  | 1.08M (234 A) | 3.98e-6 | 3.69e-6 | 3.7e-6 / 4.0e-6 |
+  | 4.42M (375 A) | 4.04e-6 | 3.69e-6 | 4.0e-6 / 3.9e-6 |
+  | 10.7M (504 A) | 4.11e-6 | 3.69e-6 | 4.0e-6 / 4.0e-6 |
+  | 25.0M (668 A) | 4.04e-6 | 3.69e-6 | 4.0e-6 / 3.9e-6 |
+
+  fp64: 8.7e-14 eV/A at 1080 atoms, 9.8e-13 at 1.08M, 1.9e-12 at 4.4M and 10.7M (the float64 rounding of positions
+  hundreds of Angstrom from the origin). The error does not grow with N in fp32: positions (float64 on CUDA), the
+  neighbour search and the edge geometry are float64, and only relative vectors reach float32. The acceptance of
+  #111 (25M no worse than 1M beyond rounding, no speed change) holds without an engine change.
+- `tests/backends/cuda/test_cuda_owned_graph.py::test_rattled_replica_matches_the_small_cell` (slow; fp32 4.4M
+  atoms, fp64 1.1M) keeps it: deviations from the small cell and the farthest atoms against the nearest.
+
 ### CPU conv node-loop chunk from the graph size (`cpu-opt-conv-chunk`)
 
 The three conv node loops (forward, receiver pass, sender pass) size their dynamic-schedule chunk from the node

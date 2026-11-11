@@ -51,6 +51,11 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 - **Batches, tiles, several GPUs.** Batching structures together, receiver tiling of large systems,
   {doc}`guide/multi-gpu` and {doc}`guide/large-systems` change only the summation order: about 1e-15
   relative in fp64 and 1e-6 in fp32.
+- **Very large cells.** Positions, the neighbour search and the edge vectors are float64 on CUDA in both precisions,
+  so fp32 does not lose accuracy far from the origin: a rattled 135-atom SrTiO3 cell replicated up to 25.0M atoms
+  (a 668 Å cube) reproduces the small cell's forces within 4.0e-6 eV/Å and per-atom energies within 3.7e-6 eV at
+  every size from 1.1M atoms, the atoms farthest from the origin no worse than the nearest (fp64: 1.9e-12 eV/Å at
+  10.7M atoms).
 - **LAMMPS** (`pair_style turbomace`) matches the Python API to the same level on 1, 2 and 4 MPI ranks.
 - **Determinism.** Repeating a call gives identical bits on the CPU and on CUDA, including tiled runs.
 - **Invariances.** Translation, rotation, permutation and splitting a batch agree to 1e-11; wrapped and
