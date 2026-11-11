@@ -902,7 +902,12 @@ and stress.
   receiver and the generic kernels. The `_wm` NVRTC conv variants for materialised weights and the exact
   radial MLP kernels (#23, 2 November): racecheck 0 hazards on fp32/fp64 `att` (q1 parity) and fp64 exact
   `corr4`/`density`; memcheck 0 errors on fp64 exact `att`/`agnesi_zbl`/`nonlinear_mixed` and `att_mixed`
-  (`TM_GRAPH=0`). Not covered: large systems (sanitizer runs are too slow) and multi-GPU.
+  (`TM_GRAPH=0`). 11 November (#122, job 61439995): racecheck and memcheck 0 on `k_lin_tc`/`k_lin_tc2` (forced,
+  untiled and 16-row tiles), the multi-node symcon kernels (`TM_SYMCON_ATOMS` 3/4 from 0 nodes, fp64/fp32) and the
+  pinned host buffers of host offload and host keep; `merged_gate.slurm`'s sanitizer stage runs all of these. A test
+  that runs its configurations in child processes is not instrumented by compute-sanitizer (the summary is the
+  parent's alone): run the child program in the checked process, as the gate's `sanc` does. Not covered: large
+  systems (sanitizer runs are too slow) and multi-GPU.
 - **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in
   `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while
   others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block

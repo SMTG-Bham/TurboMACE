@@ -24,6 +24,14 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
   That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
   with 0 hazards/errors.
+- Sanitizer coverage of kernels the q1 cases never reach (job 61439995, A100): racecheck and memcheck report 0
+  hazards/errors for the tensor-core linears `k_lin_tc` and `k_lin_tc2` (fp32, forced with `TM_LIN_TC=1`, untiled and
+  16-row tiles), the multi-node symmetric contraction (`TM_SYMCON_ATOMS` 4 in fp64/fp32 and 3 in fp32 from 0 nodes),
+  and the pinned host buffers of the host offload and host keep (`test_host_offload_is_bit_identical`,
+  `test_host_keep_is_bit_identical`, `residual`). `merged_gate.slurm` runs them in its sanitizer stage.
+  `test_cuda_lin_small` runs each configuration in a child process, which compute-sanitizer did not instrument even
+  with `--target-processes all` (one summary, the parent's), so the gate runs that test's child program in the
+  checked process itself, one configuration per run; each process writes its own sanitizer log.
 - Two native tests failed on `main` wherever the CUDA headers are found (job 61395457, CPU node with the stub):
   `test_cuda_compile` lacked the `cpp/include` include path and an `nvrtcVersion` stub that the on-disk kernel cache
   key reads (the test now also sets `TM_KERNEL_CACHE=0`, so no run hits or writes the user's cache), and
