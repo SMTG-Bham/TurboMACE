@@ -477,6 +477,17 @@ and stress.
     cell lengths, AFTER_KICK moves cell and positions by eq. 32 of Gronbech-Jensen and Farago 2014, POST_STEP
     the piston's second half kick; per-system state `mass`, `vel`; force uses N kT/V, not 2K; tests
     `tests/md/test_md_gjf.py`).
+  - `montecarlo.py` (#117): `MonteCarloBarostat(pressure, interval, max_dv, adapt)`, isotropic volume moves in ln V
+    every `interval` steps at POST_STEP (Frenkel and Smit Sec. 5.4; Aqvist et al. 2004), accepted on
+    `dU + P dV - (N + 1) kT ln(V'/V)`, positions scaled about the origin, momenta untouched; per-system step `dlnv`
+    adapted every 10 moves towards 0.4-0.6 acceptance; draws from `integrators.mc_barostat_stream` (`1 << 22` + seed)
+    with `noise="hash"`. `needs_virial = False`; `evaluates = True` (new `Component` attribute): `apply` calls
+    `state.trial_energy(pos, cell)` (energy-only `compute_torch`, the driver's `trial`, which rebuilds the batch's list
+    when the trial geometry leaves the skin: on CUDA the engine owns one graph, so a list for the trial alone breaks
+    the next evaluation) and `state.request_forces(accepted)` (`finish_step` then re-evaluates before logging). An
+    ensemble with an `evaluates` component runs one sync per step (no speculative chunks or step graphs). Not with
+    `domains=` (`MDState.trial_energy` raises). Tests `tests/md/test_md_montecarlo.py` (ideal gas against the exact
+    Gamma distribution of V; LJ against CRescale; CUDA list rebuilds; slow OMAT SrTiO3 against CRescale).
   - `stepper.py`: `MDStepper` (the one velocity-Verlet skeleton: stages, drift split only when a component
     acts at MID) and `MDState` (`sum` per system, `kinetic`, `kinetic_tensor`, `remove_com_velocity`,
     `set_cell`, `cached`); `driver._Batch` and `domain_decomposition.md._DomainState` (sums allreduced, cell

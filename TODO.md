@@ -486,6 +486,11 @@ CHANGELOG). Open:
   of reimplementing the GEMMs inside it.
 
 ### Small systems and batching (W4, branch `md-graph`)
+- [ ] NpT at small sizes (#117 measurements, A100-80, OMAT-0 fp32, SrTiO3 135 atoms, ms per step): NVT 1.45, NpT with
+      CRescale 5.96, with `MonteCarloBarostat` 4.4-4.8. CRescale runs without step graphs (a varying cell) and the Monte-
+      Carlo barostat syncs every step (`evaluates`). Two ideas: speculative chunks that end at each Monte-Carlo move
+      (the moves are every `interval` steps, so the chunks between them need no trial evaluation), and step graphs
+      for a varying cell (the cell as a graph input).
 Profile before W4 (A100-80, MACE-OMAT-0 medium, NVT Langevin 1 fs, skin 0.5 A, log every 10; ms per MD step / engine
 call alone): 64 atoms fp32 1.31 / 0.79, 135 atoms 1.99 / 1.36, 8x60 atoms 2.77 / 2.23, 64x60 atoms 11.3-12.6 / 10.3.
 The rest was the per-step host sync serialising ~0.7 ms of Python host work (skin check 0.25 ms, integrator 0.2 ms,

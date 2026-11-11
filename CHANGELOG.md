@@ -4,6 +4,40 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
+
+- `turbomace.md.MonteCarloBarostat(pressure, interval=25, max_dv=0.01, adapt=True)` (`md/montecarlo.py`):
+  isotropic volume moves in ln V every `interval` steps, accepted on `dU + P dV - (N + 1) kT ln(V'/V)` (Frenkel and
+  Smit Sec. 5.4, used between MD steps as in Aqvist et al. 2004). Positions are scaled about the origin and momenta
+  are untouched. The trial costs one energy-only evaluation (no forces, no virial), and an accepted move one force
+  evaluation. Each system's step adapts towards half of the moves accepted, and `noise="hash"` gives it its own
+  stream. It needs no virial.
+- MD protocol: `Component.evaluates` and `MDState.trial_energy(pos, cell)` / `request_forces(which)`. The driver's
+  trial rebuilds the batch's list when the trial geometry leaves the skin (on CUDA the engine owns one graph; a list
+  for the trial alone broke the next evaluation). An ensemble with such a component syncs once per step. Not with
+  `domains=`.
+- Tests `tests/md/test_md_montecarlo.py`:
+  - **Ideal gas:** zero potential, against the exact Gamma distribution of V, mean and variance. With the Jacobian
+    mutated to N the mean is off by 11% and the test fails.
+  - **Lennard-Jones argon:** the same mean volume as CRescale within 1%.
+  - **Bookkeeping and CUDA:** one energy-only trial per move; batch invariance; CUDA moves that need a new list
+    (fp64, fp32); validation and serialisation.
+  - **Slow:** MACE-OMAT-0 on SrTiO3 135 atoms at 2 GPa.
+- MACE-OMAT-0 medium fp32, SrTiO3 135 atoms, 2 GPa, 300 K, four seeds of 6,000 steps (job 61464113): mean volume
+  1654.3 +- 0.4 A^3 (CRescale 1653.4 +- 1.4), volume fluctuation 7.3 (6.9) A^3, mean virial pressure 1.99 +- 0.03 GPa
+  (2.07 +- 0.12), though the barostat never reads the virial.
+- Speed, ms per step (A100-80, fp32, Bussi thermostat; NVT / CRescale / MC every 10, 25, 100 steps):
+
+  | atoms | NVT | CRescale | MC 10 | MC 25 | MC 100 |
+  | --- | --- | --- | --- | --- | --- |
+  | 135 | 1.45 | 5.96 | 4.76 | 4.54 | 4.42 |
+  | 1,080 | 3.71 | 6.09 | 4.99 | 4.71 | 4.52 |
+  | 10,985 | 23.4 | 24.1 | 25.1 | 24.7 | 24.4 |
+
+  At 135 and 1080 atoms MC is 18-26% faster than CRescale; at 11k atoms it is 1-4% slower (one sync per step). Most
+  of its small-system cost is that sync: running speculative chunks that end at each move is a follow-up.
+  NpT with CRescale is also 4x slower than NVT at 135 atoms (no step graphs with a varying cell).
+
 ### CPU conv node-loop chunk from the graph size (`cpu-opt-conv-chunk`)
 
 The three conv node loops (forward, receiver pass, sender pass) size their dynamic-schedule chunk from the node
