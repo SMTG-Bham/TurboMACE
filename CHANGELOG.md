@@ -921,6 +921,35 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
 - Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
   rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
 
+### Path-integral MD: RPMD rates along general collective variables (#66)
+
+- **`CartesianCV` and `DistanceCV`** (`turbomace.pimd`): collective variables of the centroid, the same atoms in every
+  walker. `DistanceCV(pairs, coefficients)` is `sum_k c_k |q_c[j_k] - q_c[i_k]|`, which covers one distance and the
+  bond-distance difference of a transfer reaction.
+- **`pimd(..., constrain_centroid=(cv, at))`:** RATTLE on the centroid. The centroid momentum along `M^-1 grad xi` is
+  removed after every kick and thermostat step, and after each free ring-polymer step three Newton steps move the
+  centroid back onto `xi = at` (no host sync; the half steps stay CUDA graphs). The starting paths are moved onto the
+  surface; a restart refuses another `cv` or `at`. Isolated structures, not with `freeze_centroid`.
+- **`rpmd_rate(..., cv=...)`:** the reaction coordinate can be a `DistanceCV`. Averages in the constrained ensemble are
+  reweighted by `Z^(-1/2)` (blue moon, `Z = sum_i |grad_i xi|^2 / m_i`); the mean force is den Otter's
+  `<f_c . b + kB T div b>` with `b = grad xi / |grad xi|^2` (the divergence is the Jacobian term); the flux factor is
+  `(2 pi beta)^(-1/2) <Z^(1/2)>` on the dividing surface; `kappa` uses `d xi / dt` with the same weights. A
+  `CartesianCV` takes the existing coordinate path, bit for bit. `atom`, `axis`, `x_reactant`, `x_barrier` and `beads`
+  now default to `None` (the last three are still required).
+- **Tested** (`tests/pimd/test_pimd_cv.py`): derivatives against finite differences; `CartesianCV` constraint equal
+  to `freeze_centroid` to rounding; a bond-distance difference held to 1e-9 with `d xi / dt` below 1e-12; in
+  harmonic traps (exact Gaussian centroids), the distance mean force with its `2 kB T / r` Jacobian term and the
+  exact `k_QTST`; along a bond-distance difference with the H trap off the O-N axis, the constrained runs give
+  `<Z^(-1/2)>_c = 1 / <Z^(1/2)>` on the surface to 2% where it changes by 36% along the variable (the blue-moon
+  weight that the reweighting relies on); and (slow) that variable's profile and `k_QTST` against a Monte Carlo
+  reference of the exact centroid density. On CUDA (`tests/pimd/test_pimd_cuda.py`) the constraint runs inside the
+  captured half steps and speculative chunks, resumes from checkpoints and follows the CPU engine; with MACE-OFF23
+  small on water (P = 8) a bond-distance difference stays within 1e-15 for 400 steps.
+- **Limitation found:** near the end of a distance difference's range (`|s| -> r_ON`, the surface pinching around the
+  acceptor) the `1/r` term of the Jacobian makes the mean force heavy-tailed; a node at `s = r_ON` was 0.15-0.25
+  kB T high in three runs. Keep the nodes clear of it (documented in the guide).
+- **Closes #66** with the RPMD rate parts of 10 November. Ring-polymer instantons are #143.
+
 ### Path-integral MD: Cayley-modified free ring-polymer step (#139, part)
 
 - **`pimd(free_ring="cayley")`** (also through `rpmd`, `rpmd_rate`, `isotope_free_energy` and `umbrella`) replaces

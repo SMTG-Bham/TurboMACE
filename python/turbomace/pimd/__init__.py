@@ -6,7 +6,7 @@ reports the centroid-virial estimators; :class:`PlumedBias` and :class:`Distance
 :func:`umbrella` and :func:`umbrella_pmf` run batched umbrella windows and reconstruct the centroid PMF;
 :func:`isotope_free_energy` integrates isotope substitution free energies over the masses; :func:`rpmd`
 runs RPMD and TRPMD and returns centroid correlation functions; :func:`rpmd_rate` gives RPMD rate
-constants. See ``docs/guide/pimd.md``.
+constants along a Cartesian coordinate or a :class:`DistanceCV` of the centroid. See ``docs/guide/pimd.md``.
 
 This namespace holds the user API (#101). The building blocks stay in their submodules:
 :mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
@@ -14,11 +14,13 @@ This namespace holds the user API (#101). The building blocks stay in their subm
 (``thermostat_from_dict``), :mod:`~turbomace.pimd.config` (``PIMDConfig``), :mod:`~turbomace.pimd.checkpoint`,
 :mod:`~turbomace.pimd.analysis` (``mbar``, ``wham``, ``overlap_matrix``, ``harmonic_bias``),
 :mod:`~turbomace.pimd.umbrella` (``PROTON_TRANSFER_TEMPLATE``), :mod:`~turbomace.pimd.estimators`,
-:mod:`~turbomace.pimd.isotopes` (``mass_path``) and :mod:`~turbomace.pimd.rpmd` (``autocorrelation``).
+:mod:`~turbomace.pimd.isotopes` (``mass_path``), :mod:`~turbomace.pimd.rpmd` (``autocorrelation``) and
+:mod:`~turbomace.pimd.cv` (``CentroidCV``, the base of the collective variables).
 """
 
 from .analysis import PMF, free_energy_profile, read_colvar
 from .bias import CentroidBias, DistanceRestraint
+from .cv import CartesianCV, DistanceCV
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
 from .isotopes import IsotopeTI, isotope_free_energy
 from .plumed import PlumedBias
@@ -28,7 +30,8 @@ from .statistics import mean_and_error, replica_mean, statistical_inefficiency, 
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["CentroidBias", "DistanceRestraint", "IsotopeTI", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult",
-           "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile",
-           "isotope_free_energy", "mean_and_error", "pimd", "read_colvar", "read_log", "read_trajectory",
-           "replica_mean", "rpmd", "rpmd_rate", "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]
+__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeTI", "LOG_DTYPE", "PILE",
+           "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate",
+           "UmbrellaWindows", "free_energy_profile", "isotope_free_energy", "mean_and_error", "pimd", "read_colvar",
+           "read_log", "read_trajectory", "replica_mean", "rpmd", "rpmd_rate", "statistical_inefficiency",
+           "subsample", "umbrella", "umbrella_pmf"]

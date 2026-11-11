@@ -790,13 +790,13 @@ coefficients per edge.
       the interface audit (11 November: conventions #95, recorded in the guide's "Conventions" section; namespace
       #101; umbrella resume #99; PLUMED log names #100; argument checks #98; constraints and momenta #97; restarts
       after a failed walker #96; frames on disk, callback and replica averages #102) and restartable stage 4
-      drivers (#144). Open issues, as of 11 November, in the suggested order:
+      drivers (#144) and RPMD rates (#66, 11 November). Open issues, as of 11 November, in the suggested order:
   - [ ] Merge `main` into `pimd` and open the pull request (#147; `pimd` was 44 ahead and 116 behind `origin/main`
         on 11 November; a trial merge conflicts in 7 files, including the CUDA engine's polar-model code).
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
-        validating the bias strain term (#65); general collective-variable dividing surfaces for RPMD rates (#66;
-        Cartesian-coordinate rates for unbound and bound reactants done 10 November); ring-polymer instantons
-        (#143).
+        validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
+        Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
+        the centroid and blue-moon reweighting.
   - [ ] Performance (#67): the half steps replay as CUDA graphs and unbiased runs take speculative chunks
         (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15 steps at a 1.0 A
         skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under 2^18 edges are

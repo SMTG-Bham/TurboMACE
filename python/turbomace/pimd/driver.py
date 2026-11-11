@@ -226,13 +226,49 @@ def _check_inputs(items):
                       "checkpoint_dir to continue a path-integral run)", TurboMACEWarning, stacklevel=3)
 
 
+def _constraint(constrain_centroid, freeze_centroid, items, ids):
+    """``(cv, {walker id: value})`` from ``pimd``'s ``constrain_centroid=(cv, at)``."""
+    from .cv import CentroidCV
+
+    if freeze_centroid is not None:
+        raise ValueError("freeze_centroid and constrain_centroid cannot be combined")
+    try:
+        cv, at = constrain_centroid
+    except (TypeError, ValueError):
+        raise ValueError("constrain_centroid must be a pair (cv, at)") from None
+    if not isinstance(cv, CentroidCV):
+        raise TypeError(f"constrain_centroid needs a turbomace.pimd CartesianCV or DistanceCV, got {cv!r}")
+    at = np.atleast_1d(np.asarray(at, dtype=np.float64))
+    if at.ndim != 1 or len(at) not in (1, len(items)) or not np.isfinite(at).all():
+        raise ValueError(f"constrain_centroid's at must be finite, one value or one per structure ({len(items)})")
+    for i, a in enumerate(items):
+        cv.check(len(a))
+        if a.pbc.any():
+            raise ValueError(f"constrain_centroid needs isolated structures; structure {i} is periodic")
+    at = np.broadcast_to(at, (len(items),))
+    return cv, {int(ids[i]): float(at[i]) for i in range(len(items))}
+
+
+def _place_on_surface(state, cons, masses):
+    """Move each walker's starting paths rigidly so that the centroid is on ``xi = at`` (along ``M^-1 grad xi``)."""
+    import torch
+
+    cv, at = cons
+    q = state.q.cpu().numpy()
+    for w in range(state.W):
+        a0, a1 = state.offsets[w], state.offsets[w + 1]
+        qc = q[:, a0:a1].mean(0)
+        q[:, a0:a1] += (cv.place(qc, masses[w], at[int(state.walker_ids[w])]) - qc)[None]
+    state.q.copy_(torch.as_tensor(q, device=state.device))
+
+
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          free_ring: str = "exact",
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
-         callback: Optional[Callable[[PIMDFrame], None]] = None):
+         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -311,6 +347,15 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         surface, or a point of a centroid free-energy profile by thermodynamic integration of
         ``centroid_forces``). The thermostat's ``heat`` and the conserved quantity then include the removed
         centroid kinetic energy. The configuration records the masks, so a restart refuses other ones.
+    constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
+        A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
+        one per structure), by RATTLE on the centroid. The centroid momentum along ``M^-1 grad xi`` is removed after
+        every kick and thermostat step, and after each free ring-polymer step the centroid moves back onto the
+        surface along that direction (three Newton steps, no host synchronisation); the internal modes are free.
+        The starting paths are moved rigidly onto the surface. The sampled ensemble carries the blue-moon weight
+        ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i``, relative to the surface (see
+        :mod:`turbomace.pimd.cv`; :func:`~turbomace.pimd.rpmd_rate` reweights by it). Isolated structures only, not
+        with ``freeze_centroid``; the configuration records ``cv`` and ``at``, so a restart refuses other ones.
 
     Returns
     -------
@@ -327,12 +372,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         not positive and finite or not one value or one per structure, ``masses`` that are not ``None``, a dict of
         element symbols or atomic numbers present in the structures, or one positive array per structure,
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
-        with a different configuration, repeated ``structure_ids``, or malformed ``initial_beads`` or
-        ``freeze_centroid``.
+        with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
+        ``freeze_centroid`` or ``constrain_centroid``, or both of the last two.
     TypeError
         For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
-        :class:`~turbomace.pimd.bias.CentroidBias`, or a ``beads_in_trajectory`` or ``return_stats`` that is not a
-        boolean.
+        :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory`` or ``return_stats`` that is not a
+        boolean, or a ``constrain_centroid`` variable that is not a :class:`~turbomace.pimd.CartesianCV` or
+        :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
         For a structure with ASE constraints, a polar model, or a model on the Metal backend.
     """
@@ -387,6 +433,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             if mk.shape != (len(at), 3):
                 raise ValueError(f"freeze_centroid[{i}] must have shape ({len(at)}, 3), got {mk.shape}")
             freeze[int(ids[i])] = mk
+    cons = None
+    if constrain_centroid is not None:
+        cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
+        _place_on_surface(state, cons, mlist)
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
@@ -397,10 +447,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
         free_ring=str(free_ring), initial_beads=None if initial_beads is None else array_digest(*q0),
-        freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]))
+        freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
+        constrain_centroid=None if cons is None else
+        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))})
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze, callback=callback)
+               freeze=freeze, callback=callback, constraint=cons)
     try:
         results = run.execute()
     finally:
@@ -495,10 +547,11 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None, callback=None):
+                 bias=None, freeze=None, callback=None, constraint=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
+        self.constraint = constraint  # (cv, walker id -> value), or None
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
@@ -545,6 +598,13 @@ class _Run:
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
         self.fmask = None if self.freeze is None else torch.as_tensor(
             np.concatenate([self.freeze[int(i)] for i in st.walker_ids]).astype(np.float64), device=st.device)
+        self.cv = None if self.constraint is None else self.constraint[0]
+        if self.cv is not None:
+            self.cv_base = torch.as_tensor(st.offsets[:-1], dtype=torch.int64, device=st.device)
+            self.cv_at = torch.as_tensor([self.constraint[1][int(i)] for i in st.walker_ids], dtype=torch.float64,
+                                         device=st.device)
+            self.inv_mass = (1.0 / st.masses)[:, None]
+            self.cv.torch_terms(st.q.mean(0), self.cv_base)  # device copies of its indices, before any graph capture
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
@@ -599,7 +659,10 @@ class _Run:
             p.add_(Fb[None], alpha=self.h)  # the full centroid force on every bead
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
+        mg = None if self.cv is None else self._cv_project(q, p)
         free_ring_step(self.C, q, p, self.coeff)
+        if mg is not None:
+            self._cv_shake(q, p, mg)
 
     def _post_fn(self, q, p, F, Fb, heat, n_t):
         """B(dt/2) O(dt/2) of step ``n_t``."""
@@ -610,6 +673,32 @@ class _Run:
             self._o_fn(p, heat, 2 * n_t + 1)
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))
+        if self.cv is not None:
+            self._cv_project(q, p)
+
+    def _cv_project(self, q, p):
+        """RATTLE's momentum stage on the centroid: remove the centroid momentum along ``M^-1 grad xi`` so that
+        ``d xi / dt = 0`` (the same shift on every bead, so the internal modes are untouched). Returns
+        ``M^-1 grad xi`` for :meth:`_cv_shake`."""
+        st = self.state
+        _, g = self.cv.torch_terms(q.mean(0), self.cv_base)
+        mg = g * self.inv_mass
+        lam = st.walker_sum((mg * p.mean(0)).sum(-1)) / st.walker_sum((g * mg).sum(-1))
+        p.sub_((lam[st.walker][:, None] * g)[None])
+        return mg
+
+    def _cv_shake(self, q, p, mg):
+        """RATTLE's position stage on the centroid: move it along ``mg`` (``M^-1 grad xi`` before the free ring
+        step) back onto ``xi = at``, by a fixed number of Newton steps (no host sync), with the matching impulse."""
+        st = self.state
+        qc = q.mean(0)
+        mu = self.cv_at.new_zeros(st.W)
+        for _ in range(3):  # the drift off the surface is O(dt^2); Newton converges quadratically
+            x, g = self.cv.torch_terms(qc + mu[st.walker][:, None] * mg, self.cv_base)
+            mu = mu - (x - self.cv_at) / st.walker_sum((g * mg).sum(-1))
+        d = mu[st.walker][:, None] * mg
+        q.add_(d[None])
+        p.add_((d * st.masses[:, None] / self.dt)[None])
 
     def _tensors(self):
         st = self.state
@@ -703,6 +792,8 @@ class _Run:
         st.p.copy_(from_modes(self.C, Pm))
         if self.fmask is not None:
             st.p.sub_(self.fmask * st.p.mean(0))
+        if self.cv is not None:
+            self._cv_project(st.q, st.p)
         st.step = 0
         self.n_t.fill_(0)
         self._evaluate(rebuild=True)

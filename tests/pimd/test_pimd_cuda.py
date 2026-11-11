@@ -141,3 +141,27 @@ def test_cuda_callback_and_disk_frames_under_chunks(synthetic, tmp_path):
     for a, b in zip(mem, disk):
         np.testing.assert_array_equal(b.trajectory_steps, a.trajectory_steps)
         np.testing.assert_allclose(b.trajectory, a.trajectory, rtol=0, atol=1e-12)
+
+
+def test_cuda_centroid_constraint_in_graphs_and_restarts(synthetic, tmp_path):
+    """``constrain_centroid`` inside the captured half steps and speculative chunks (#66): a bond-distance difference
+    and a Cartesian coordinate of methanol's centroid stay on their surfaces, a resumed run (its first use of the
+    variable after a restore) continues the uninterrupted one, and CUDA follows the CPU engine."""
+    from ase.build import molecule
+
+    from turbomace import load
+    from turbomace.pimd import CartesianCV, DistanceCV
+
+    mol = molecule("CH3OH")  # C, O, H (methyl), H (methyl), H (hydroxyl), H (methyl)
+    for cv, at in ((DistanceCV([(1, 4), (0, 1)], [1, -1]), None), (CartesianCV(4, 2), 0.2)):
+        at = float(cv.value(mol.positions)) + 0.05 if at is None else at
+        kw = dict(beads=4, temperature=300.0, timestep=0.25, seed=2, trajectory_interval=1,
+                  constrain_centroid=(cv, at))
+        tm = load(synthetic, device="cuda", precision="fp64")
+        full = pimd(mol, tm, steps=60, **kw)
+        assert np.abs(cv.value(full.trajectory) - at).max() < 1e-10
+        pimd(mol, tm, steps=30, checkpoint_dir=tmp_path / type(cv).__name__, checkpoint_interval=10, **kw)
+        resumed = pimd(mol, tm, steps=60, checkpoint_dir=tmp_path / type(cv).__name__, checkpoint_interval=10, **kw)
+        np.testing.assert_allclose(resumed.trajectory[-1], full.trajectory[-1], atol=1e-10)
+        cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), steps=60, **kw)
+        np.testing.assert_allclose(full.trajectory, cpu.trajectory, atol=1e-8)

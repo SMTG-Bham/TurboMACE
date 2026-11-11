@@ -1,8 +1,8 @@
 """RPMD rate constants by the Bennett-Chandler factorisation (#66).
 
 Craig and Manolopoulos, J. Chem. Phys. 122, 084106 (2005); 123, 034102 (2005). The reaction coordinate is one
-Cartesian component of one atom's centroid, ``xi = q_c[atom, axis]``, with the dividing surface at ``xi = x_b``.
-The rate is ``k = k_QTST kappa``:
+Cartesian component of one atom's centroid, ``xi = q_c[atom, axis]``, or a collective variable of the centroid
+(``cv=``, :mod:`turbomace.pimd.cv`), with the dividing surface at ``xi = x_b``. The rate is ``k = k_QTST kappa``:
 
 * **QTST** from the centroid free-energy profile, by thermodynamic integration of the mean centroid force with
   the coordinate frozen (``pimd(..., freeze_centroid=...)``): ``F(x_b) - F(x_r) = -int <f_c> d xi`` over
@@ -18,6 +18,14 @@ The rate is ``k = k_QTST kappa``:
   surface (the internal modes and every other coordinate thermostatted), then released with fresh Maxwell-Boltzmann
   momenta at ``P T`` and run as RPMD (constant ``H_P``). ``kappa(t) = <v0 h(xi(t) - x_b)> / <v0 h(v0)>`` (signs taken
   towards the product side), and its plateau is ``kappa`` at the last time.
+* **A general collective variable** ``xi(q_c)`` (``cv=DistanceCV(...)``, for example a bond-distance difference) is
+  held by RATTLE on the centroid (``pimd(..., constrain_centroid=...)``), which samples the surface with the
+  blue-moon weight ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i``. Every average is reweighted by ``Z^(-1/2)``: the
+  mean force is ``-dF/ds = <Z^(-1/2) (f_c . b + kB T div b)>_c / <Z^(-1/2)>_c`` with ``b = grad xi / |grad xi|^2``
+  (den Otter 2000; the divergence is the Jacobian term, ``2 kB T / r`` for a distance), the flux factor
+  ``(2 pi beta m)^(-1/2)`` becomes ``(2 pi beta)^(-1/2) <Z^(1/2)> = (2 pi beta)^(-1/2) / <Z^(-1/2)>_c`` on the
+  dividing surface, ``v0`` is ``d xi / dt = grad xi . v_c`` and the shooting averages carry the weight ``Z^(-1/2)``
+  of their starting configuration. A Cartesian ``cv`` reduces to the coordinate path above.
 """
 
 from __future__ import annotations
@@ -49,7 +57,8 @@ class RPMDRate:
     profile : numpy.ndarray or None
         For a bound reactant, the centroid free energy at the nodes relative to its minimum (eV).
     nodes, mean_force, mean_force_error : numpy.ndarray
-        The integration nodes (A) and the mean centroid force along the coordinate there (eV/A).
+        The integration nodes (A) and the mean centroid force along the coordinate there (eV/A): ``-dF/ds``, which
+        for a collective variable includes the Jacobian term and the blue-moon reweighting.
     times, kappa, kappa_error : numpy.ndarray
         The transmission coefficient against time (fs), from the first step (``kappa -> 1`` as ``t -> 0+``).
     kappa_plateau, kappa_plateau_error : float
@@ -81,11 +90,13 @@ def _set_coordinate(atoms, atom, axis, value):
     return a
 
 
-def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: float, beads: int,
-              temperature: float = 300.0, points: int = 12, replicas: int = 4, sampling_steps: int = 4000,
-              discard: float = 250.0, shooting: int = 256, shooting_steps: int = 400, timestep: float = 0.25,
-              thermostat=None, seed: int = 0, reactant: str = "unbound", run_dir=None, **pimd_kwargs) -> RPMDRate:
-    """RPMD rate along ``xi = q_c[atom, axis]`` from ``x_reactant`` over the dividing surface ``x_barrier``.
+def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_barrier: float = None,
+              beads: int = None, temperature: float = 300.0, points: int = 12, replicas: int = 4,
+              sampling_steps: int = 4000, discard: float = 250.0, shooting: int = 256, shooting_steps: int = 400,
+              timestep: float = 0.25, thermostat=None, seed: int = 0, reactant: str = "unbound", run_dir=None,
+              cv=None, **pimd_kwargs) -> RPMDRate:
+    """RPMD rate along ``xi = q_c[atom, axis]`` (or ``cv``) from ``x_reactant`` over the dividing surface
+    ``x_barrier``.
 
     Parameters
     ----------
@@ -94,12 +105,13 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     model : TurboMACE or path
         The potential.
     atom, axis : int
-        The reaction coordinate: Cartesian component ``axis`` (0, 1, 2) of atom ``atom``'s centroid.
+        The reaction coordinate: Cartesian component ``axis`` (0, 1, 2) of atom ``atom``'s centroid. Leave both
+        out with ``cv``.
     x_reactant, x_barrier : float
-        The reactant point and the dividing surface (A). For an unbound reactant, where the reactant's density is
-        taken; for a bound one, the far end of the profile, inside the reactant's wall.
+        The reactant point and the dividing surface (A, or the unit of ``cv``). For an unbound reactant, where the
+        reactant's density is taken; for a bound one, the far end of the profile, inside the reactant's wall.
     beads : int
-        ``P``.
+        ``P``. ``x_reactant``, ``x_barrier`` and ``beads`` are required.
     temperature : float
         K.
     points, replicas : int
@@ -125,6 +137,10 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         (#144). Called again with the same arguments, ``rpmd_rate`` restores finished stages, resumes an
         unfinished one and gives the uninterrupted result; ``run_dir/driver.json`` refuses other arguments
         (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within a stage.
+    cv : CartesianCV or DistanceCV, optional
+        A collective variable of the centroid as the reaction coordinate instead of ``atom`` and ``axis`` (see the
+        module docstring). The structure is moved onto each node along ``M^-1 grad xi``; ``k`` is the flux per unit
+        reactant density along ``xi`` for an unbound reactant.
     **pimd_kwargs
         Passed to every :func:`~turbomace.pimd.pimd` call (``masses``, ``max_atoms``, ``checkpoint_interval``,
         ...).
@@ -135,13 +151,30 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
 
     from .noise import stage_seed
 
+    from .cv import CartesianCV, CentroidCV
+
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "freeze_centroid",
-                "log_interval"):
+                "constrain_centroid", "log_interval"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
+    if x_reactant is None or x_barrier is None or beads is None:
+        raise ValueError("rpmd_rate needs x_reactant, x_barrier and beads")
     if atoms.pbc.any():
         raise ValueError("rpmd_rate needs an isolated structure")
-    if not (0 <= int(atom) < len(atoms) and int(axis) in (0, 1, 2)):
+    general = None  # the collective variable, unless the coordinate is Cartesian
+    if cv is not None:
+        if atom is not None or axis is not None:
+            raise ValueError("give either atom and axis or cv, not both")
+        if not isinstance(cv, CentroidCV):
+            raise TypeError(f"cv must be a turbomace.pimd CartesianCV or DistanceCV, got {cv!r}")
+        cv.check(len(atoms))
+        if isinstance(cv, CartesianCV):
+            atom, axis = cv.atom, cv.axis
+        else:
+            general = cv
+    elif atom is None or axis is None:
+        raise ValueError("rpmd_rate needs atom and axis, or cv")
+    if general is None and not (0 <= int(atom) < len(atoms) and int(axis) in (0, 1, 2)):
         raise ValueError("atom must index the structure and axis must be 0, 1 or 2")
     if reactant not in ("unbound", "bound"):
         raise ValueError(f"reactant must be 'unbound' or 'bound', got {reactant!r}")
@@ -157,31 +190,60 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         temperature = float(temperature)
     except TypeError:
         raise ValueError("rpmd_rate takes one temperature") from None
-    atom, axis = int(atom), int(axis)
     sign = 1.0 if x_barrier > x_reactant else -1.0
-    mass = resolve_masses(atoms, pimd_kwargs.get("masses"))[atom]
+    masses = resolve_masses(atoms, pimd_kwargs.get("masses"))
     beta = 1.0 / (units.kB * temperature)
+    kt = units.kB * temperature
     therm = PILE(tau=50.0) if thermostat is None else thermostat
-    mask = np.zeros((len(atoms), 3), dtype=bool)
-    mask[atom, axis] = True
     from .rpmd import _stages
 
-    stage = _stages(run_dir, "rpmd_rate", dict(atoms=atoms, atom=atom, axis=axis, x_reactant=x_reactant,
-                                               x_barrier=x_barrier, beads=beads, temperature=temperature, points=points,
-                                               replicas=replicas, sampling_steps=sampling_steps, shooting=shooting,
-                                               shooting_steps=shooting_steps, timestep=timestep, thermostat=thermostat,
-                                               seed=seed, reactant=reactant, **pimd_kwargs))
+    record = dict(atoms=atoms, x_reactant=x_reactant, x_barrier=x_barrier, beads=beads, temperature=temperature,
+                  points=points, replicas=replicas, sampling_steps=sampling_steps, shooting=shooting,
+                  shooting_steps=shooting_steps, timestep=timestep, thermostat=thermostat, seed=seed,
+                  reactant=reactant, **pimd_kwargs)
+    if general is None:
+        atom, axis = int(atom), int(axis)
+        mass = masses[atom]
+        mask = np.zeros((len(atoms), 3), dtype=bool)
+        mask[atom, axis] = True
+        record.update(atom=atom, axis=axis)
+    else:
+        record.update(cv=general)
+    stage = _stages(run_dir, "rpmd_rate", record)
     common = dict(beads=beads, temperature=temperature, timestep=timestep, **pimd_kwargs)
 
+    def on_surface(v):
+        if general is None:
+            return _set_coordinate(atoms, atom, axis, v)
+        a = atoms.copy()
+        a.positions = general.place(a.positions, masses, v)
+        return a
+
     def constrained(values, n_each, seed_, name):
-        structures = [_set_coordinate(atoms, atom, axis, v) for v in values for _ in range(n_each)]
+        structures = [on_surface(v) for v in values for _ in range(n_each)]
         starts = [np.repeat(a.positions[None], beads, 0) for a in structures]
+        hold = dict(freeze_centroid=[mask] * len(structures)) if general is None else \
+            dict(constrain_centroid=(general, [v for v in values for _ in range(n_each)]))
         res = pimd(structures, model, steps=int(sampling_steps), thermostat=therm, seed=seed_, initial_beads=starts,
-                   freeze_centroid=[mask] * len(structures), trajectory_interval=10,
-                   log_interval=int(sampling_steps), checkpoint_dir=stage(name), **common)
+                   trajectory_interval=10, log_interval=int(sampling_steps), checkpoint_dir=stage(name), **hold,
+                   **common)
         if any(r.failed for r in res):
             raise RuntimeError("a constrained walker stopped on a non-finite energy or force")
         return res
+
+    def node_force(r):
+        """Mean of minus dF/ds over one constrained run after ``discard``, and its error."""
+        keep = r.trajectory_steps * timestep >= discard
+        if general is None:
+            m, e, _ = mean_and_error(r.centroid_forces[keep, atom, axis])
+            return m, e
+        x, f = r.trajectory[keep], r.centroid_forces[keep]
+        g = general.gradient(x)
+        y = np.einsum("tia,tia->t", f, g) / np.einsum("tia,tia->t", g, g) + kt * general.divergence(x)
+        w = general.metric(x, masses) ** -0.5
+        ratio = float((w * y).mean() / w.mean())
+        _, e, _ = mean_and_error(w * (y - ratio) / w.mean())  # the ratio's error (linearised)
+        return ratio, e
 
     # QTST: thermodynamic integration of the mean centroid force
     if reactant == "unbound":
@@ -193,17 +255,25 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
     prof = constrained(nodes, int(replicas), int(seed), "profile")
     force, force_err = np.zeros(len(nodes)), np.zeros(len(nodes))
     for j in range(len(nodes)):
-        stats = [mean_and_error(r.centroid_forces[r.trajectory_steps * timestep >= discard, atom, axis])
-                 for r in prof[j * replicas:(j + 1) * replicas]]
-        force[j] = np.mean([m for m, _, _ in stats])
-        force_err[j] = np.sqrt(np.sum([e * e for _, e, _ in stats])) / replicas
+        stats = [node_force(r) for r in prof[j * replicas:(j + 1) * replicas]]
+        force[j] = np.mean([m for m, _ in stats])
+        force_err[j] = np.sqrt(np.sum([e * e for _, e in stats])) / replicas
     profile = None
-    prefactor = np.sqrt(1.0 / (2 * np.pi * beta * mass)) * units.fs  # A/fs
+    surface = constrained([x_barrier], int(shooting), stage_seed(seed, 1), "surface")
+    if general is None:
+        prefactor = np.sqrt(1.0 / (2 * np.pi * beta * mass)) * units.fs  # A/fs
+        flux_rel_err = 0.0
+    else:  # (2 pi beta)^(-1/2) <Z^(1/2)> on the surface = (2 pi beta)^(-1/2) / <Z^(-1/2)> in the constrained runs
+        zs = [general.metric(r.trajectory[r.trajectory_steps * timestep >= discard], masses) ** -0.5 for r in surface]
+        zinv = float(np.mean(np.concatenate(zs)))
+        zerr = float(np.sqrt(np.sum([mean_and_error(z)[1] ** 2 for z in zs])) / len(zs))
+        prefactor = np.sqrt(1.0 / (2 * np.pi * beta)) / zinv * units.fs
+        flux_rel_err = zerr / zinv
     if reactant == "unbound":
         delta_f = float(-(wts @ force))
         delta_f_err = float(np.sqrt((wts ** 2) @ force_err ** 2))
         k_qtst = float(prefactor * np.exp(-beta * delta_f))
-        k_qtst_err = k_qtst * beta * delta_f_err
+        k_qtst_err = k_qtst * float(np.hypot(beta * delta_f_err, flux_rel_err))
     else:
         # G_i = F(x_i) - F(x_b) = int_{x_i}^{x_b} <f> dx (trapezoid): G = T @ force with T[i, j] the weight of node j
         n_nodes = len(nodes)
@@ -219,24 +289,31 @@ def rpmd_rate(atoms, model, atom: int, axis: int, x_reactant: float, x_barrier: 
         Z = c @ boltz  # int exp(-beta (F - F_b)) dx, scaled by exp(beta G.min())
         k_qtst = float(prefactor / Z * np.exp(beta * G.min()))  # 1/int exp(-beta G) = exp(beta G.min()) / Z
         dlnk = beta * (c * boltz) @ T / Z  # d ln k / d force_j
-        k_qtst_err = k_qtst * float(np.sqrt(dlnk ** 2 @ force_err ** 2))
+        k_qtst_err = k_qtst * float(np.sqrt(dlnk ** 2 @ force_err ** 2 + flux_rel_err ** 2))
         profile = G - G.min()
         delta_f = float(profile[-1])
         jmin = int(np.argmin(G))
         delta_f_err = float(np.sqrt(((T[jmin] - T[-1]) ** 2) @ force_err ** 2))
 
     # transmission coefficient: shooting from the dividing surface
-    surface = constrained([x_barrier], int(shooting), stage_seed(seed, 1), "surface")
-    runs = pimd([_set_coordinate(atoms, atom, axis, x_barrier) for _ in surface], model, steps=int(shooting_steps),
+    runs = pimd([on_surface(x_barrier) for _ in surface], model, steps=int(shooting_steps),
                 thermostat=None, seed=stage_seed(seed, 2), initial_beads=[r.beads for r in surface],
                 trajectory_interval=1, log_interval=int(shooting_steps), checkpoint_dir=stage("shooting"), **common)
     if any(r.failed for r in runs):
         raise RuntimeError("a shooting trajectory stopped on a non-finite energy or force")
-    xi = np.array([r.trajectory[1:, atom, axis] for r in runs])  # [N, steps]: t = dt .. (frame 0 is on the surface)
-    v0 = sign * np.array([r.centroid_momenta[0, atom, axis] for r in runs]) / mass
+    if general is None:
+        xi = np.array([r.trajectory[1:, atom, axis] for r in runs])  # [N, steps]: t = dt .. (frame 0 on the surface)
+        v0 = sign * np.array([r.centroid_momenta[0, atom, axis] for r in runs]) / mass
+        w = np.ones(len(runs))
+    else:
+        x0 = np.array([r.trajectory[0] for r in runs])
+        xi = np.array([general.value(r.trajectory[1:]) for r in runs])
+        v0 = sign * np.einsum("nia,nia->n", general.gradient(x0),
+                              np.array([r.centroid_momenta[0] for r in runs]) / masses[:, None])
+        w = general.metric(x0, masses) ** -0.5  # surface configurations from the constrained ensemble
     side = (sign * (xi - x_barrier) > 0).astype(np.float64)
-    a = v0[:, None] * side
-    b = v0 * (v0 > 0)
+    a = (w * v0)[:, None] * side
+    b = w * v0 * (v0 > 0)
     kappa = a.sum(0) / b.sum()
     n = len(runs)
     kappa_err = np.sqrt(((a - kappa[None] * b[:, None]) ** 2).sum(0) / (n * (n - 1))) / b.mean() if n > 1 else \

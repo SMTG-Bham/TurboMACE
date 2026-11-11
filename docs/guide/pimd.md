@@ -52,6 +52,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
+| `constrain_centroid` | `None` | A pair `(cv, at)`: the collective variable `cv` (`CartesianCV`, `DistanceCV`) of every walker's centroid stays at `at` (one value or one per walker) by RATTLE on the centroid; isolated structures, not with `freeze_centroid` (see "RPMD rate constants") |
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
 | `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
@@ -259,6 +260,41 @@ r.times, r.kappa            # the transmission coefficient against time
   value at the last time, so check that `r.kappa` is flat at the end.
 - **The constrained ensemble:** the frozen coordinate's centroid momentum is removed after every kick and thermostat
   step, so the centroid stays exactly on the surface. A stiff umbrella would only approximate this.
+
+### General collective variables
+
+`cv=` replaces `atom` and `axis` with a collective variable of the centroid: `CartesianCV(atom, axis)` (the same as
+`atom`, `axis`) or `DistanceCV(pairs, coefficients)`, `xi = sum_k c_k |q_c[j_k] - q_c[i_k]|`, for example the
+bond-distance difference of a proton transfer from O to N:
+
+```python
+from turbomace.pimd import DistanceCV, rpmd_rate
+
+xi = DistanceCV([(0, 1), (1, 2)], [1, -1])       # r_OH - r_HN (atoms O, H, N)
+r = rpmd_rate(atoms, model, cv=xi, x_reactant=-0.8, x_barrier=0.0, beads=32, temperature=300,
+              reactant="bound", points=17, replicas=8, sampling_steps=4000, shooting=512, shooting_steps=200)
+```
+
+- **Constraint:** `pimd(..., constrain_centroid=(xi, at))` holds `xi(q_c) = at` by RATTLE on the centroid. The
+  centroid momentum along `M^-1 grad xi` is removed after every kick and thermostat step; after each free ring-polymer
+  step three Newton steps (no host synchronisation, so the half steps stay CUDA graphs) move the centroid back onto
+  the surface. The internal modes are free. `rpmd_rate` moves the input structure onto each node along
+  `M^-1 grad xi`.
+- **Reweighting:** the constrained ensemble weights a configuration by `Z^(1/2)`, `Z = sum_i |grad_i xi|^2 / m_i`,
+  relative to the surface `delta(xi - s)` (the blue-moon factor). The mean force is
+  `-dF/ds = <Z^(-1/2) (f_c . b + kB T div b)> / <Z^(-1/2)>` with `b = grad xi / |grad xi|^2`; `div b` is the
+  Jacobian term, `2 kB T / r` for a distance. The flux factor `(2 pi beta m)^(-1/2)` becomes
+  `(2 pi beta)^(-1/2) <Z^(1/2)>` on the dividing surface, the shooting uses `v0 = grad xi . v_c` and weights each
+  trajectory by `Z^(-1/2)` of its start. For a distance `Z` is constant; for a bond-distance difference it follows
+  the angle at the transferred atom.
+- **Units:** `k` is per unit reactant density along `xi` for an unbound reactant, as for a Cartesian coordinate. For a
+  distance between two fragments that is not the bimolecular rate; it lacks the `4 pi R^2` of the reactant's
+  relative motion, which you supply.
+- **Ends of the range:** `r_OH - r_HN` cannot exceed `r_ON`. As `s` approaches it the surface pinches around N,
+  `r_HN` can become small, and the `1/r_HN` term of the Jacobian makes the mean force heavy-tailed: a node at
+  `s = r_ON` came out 0.15-0.25 kB T high in tests. Keep the nodes and the dividing surface clear of the ends.
+- **Not yet:** periodic structures (the distances are between continuous centroids) and variables other than
+  linear combinations of distances.
 
 ## Restartable drivers
 
@@ -509,6 +545,12 @@ The tests check the following (see {doc}`../accuracy`):
   Manolopoulos (2005) (`slow` tests), RPMD is within 10% of the exact quantum rate at 600 K, above the 283 K
   crossover, and within 40% at 200 K, where tunnelling raises the exact rate about 110-fold over classical TST.
   `freeze_centroid` keeps frozen coordinates fixed to 1e-12, with the exact harmonic mean force `-k x0`.
+  `constrain_centroid` with a `CartesianCV` reproduces `freeze_centroid` to rounding, and with a bond-distance
+  difference keeps `xi` to 1e-9 and `d xi / dt` to 1e-12. Along `DistanceCV` in harmonic traps (centroids exactly
+  Gaussian at any `P`), the mean force matches `-kB T r / s^2 + 2 kB T / r` (the Jacobian term resolved at every
+  node) and `k_QTST` the exact value; along a bond-distance difference with an off-axis proton trap, the profile
+  matches a Monte Carlo reference, and the constrained runs carry the blue-moon weight (`<Z^(-1/2)>` equals
+  `1/<Z^(1/2)>` of the exact density within 2% where it changes by 36%) (`tests/pimd/test_pimd_cv.py`).
   For a bound reactant in a double well, one bead gives the classical profile and the classical TST rate; with
   P = 32 at 300 K (well `hbar omega` about 7 kB T), the centroid barrier drops from 0.25 to 0.17 eV and the QTST
   rate rises about 15-fold.

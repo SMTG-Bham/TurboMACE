@@ -26,7 +26,8 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "cells", "pbc", "model", "bias",
           "beads_in_trajectory",  # the frame files' layout (#102)
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
-          "free_ring")  # the free ring-polymer step (#139)
+          "free_ring",  # the free ring-polymer step (#139)
+          "constrain_centroid")  # the centroid's collective-variable constraint (#66)
 
 
 def array_digest(*arrays) -> str:
@@ -99,6 +100,7 @@ class PIMDConfig:
     initial_beads: Optional[str] = None
     free_ring: str = "exact"
     freeze_centroid: Optional[str] = None
+    constrain_centroid: Optional[dict] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)
