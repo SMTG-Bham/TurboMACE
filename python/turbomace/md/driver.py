@@ -21,6 +21,7 @@ The dynamics is an ensemble object (:mod:`turbomace.md.ensembles`: ``NVE()``, ``
 from __future__ import annotations
 
 import math
+import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import build_graph, graph_inputs
+from .._driver_graph import EngineReserve, build_graph, graph_inputs
 from .._segsum import Segments
 from ..neighbors import skin_bound
 from . import integrators as integ
@@ -139,6 +140,8 @@ class _Item:
     cell_ref: Optional[np.ndarray] = None  # the input cell (anisotropic NpT keeps the box's orientation to it)
     steps_done: int = 0
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
+    rng_state: Optional[torch.Tensor] = None  # generator state before an interrupted single-structure step
+    eval_state: Optional[tuple] = None  # host energy/forces/virial/volume retained across an NpT retry
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
@@ -453,9 +456,12 @@ def md(structures: Sequence, model, ensemble=DEFAULT_ENSEMBLE, temperature=300.0
     stats = MDStats()
     results: list = [None] * len(items)
     t0 = time.perf_counter()
-    for elements, part in _element_groups(tm, dev, items):
-        tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
-        _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
+    try:
+        for elements, part in _element_groups(tm, dev, items):
+            tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+            _run(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats)
+    finally:
+        EngineReserve(tm, dev).close()  # later calls of the model plan without the snapshots' reservation
     stats.wall = time.perf_counter() - t0
     out = results[0] if single else results
     return (out, stats) if return_stats else out
@@ -490,6 +496,26 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
     sync_max = _sync_interval(kind)
+    # #114: large batches may keep room for the snapshots of speculative chunks of this many steps (TM_MD_RESERVE_STEPS,
+    # default 0: at 15.9M atoms it cost 10% and starved the skin rebuild, see _reserve_steps)
+    reserve, res_steps = EngineReserve(tm, dev), _reserve_steps(sync_max)
+    oom_at = {}  # structure index -> completed step of its last out-of-memory retry
+
+    def retry_alone(it, rng_state, eval_state=None):
+        """A batch of one structure ran out of memory: free the engine's workspace and torch's cache and take the
+        structure again from its last completed step, once per step (#114: 15.9M atoms fp32 ran out of memory at the
+        first skin rebuild, with 3 GiB free beside the workspace, and the structure was reported failed). The retry
+        replays from the stored state, so the trajectory is the one without the interruption."""
+        if oom_at.get(it.index) == it.steps_done:
+            return False
+        oom_at[it.index] = it.steps_done
+        it.rng_state = rng_state
+        if eval_state is not None:
+            it.eval_state = tuple(None if t is None else t.cpu().numpy().copy() for t in eval_state)
+        if hasattr(tm, "engine") and hasattr(tm.engine, "release_workspace"):
+            tm.engine.release_workspace()
+        queue.appendleft(it)
+        return True
     # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
     # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph)
     virial_always = kind == "cuda"
@@ -512,6 +538,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         virial = virial or (virial_always and b.any_periodic)
         if out is not None:
             kw["out"] = (out[0], out[1], out[2] if virial else None)
+        reserve.update(b, b.n_atoms, _SNAP_BYTES * b.n_atoms * res_steps)
         res = tm.compute_torch(b.pos, b.species, b.system32, *edges, b.S, nl["version"], forces=True, virial=virial,
                                **kw)
         b.energy, b.forces = res["energy"], res["forces"]
@@ -680,14 +707,19 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         del b.logs[n_logs:]
         del b.frames[n_frames:]
 
-    while queue:
-        b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of, cfg)
-        b._trial = trial
+    def run_batch(items):
+        # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
+        b = _Batch(items, dev, tm.species_of, cfg)
+        b._trial = trial  # state.trial_energy for components that evaluate trial geometries (#117)
         stats.batches += 1
         stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=dev)
         gen.manual_seed(cfg["seed"] * 1_000_003 + stats.batches)
+        if b.S == 1 and b.items[0].rng_state is not None:
+            gen.set_state(b.items[0].rng_state)
+            b.items[0].rng_state = None
         b.gen = gen
+        rng_before_step, eval_before_step = gen.get_state(), None
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
         cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
@@ -701,11 +733,20 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                 raise
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
-                continue
+                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not retry_alone(it0, rng_before_step):
+                    finish(it0, True)
+                return True
             requeue(b, _halved_budget(b.n_atoms))
-            torch.cuda.empty_cache()
-            continue
+            return True
+        if b.S == 1 and b.items[0].eval_state is not None:
+            # Post-step barostats rescale the cell without recomputing forces. Rebuilding the graph must not replace
+            # those retained outputs, which the next half kick uses, or round the saved volume differently.
+            for dst, src in zip((b.energy, b.forces, b.W, b.volume), b.items[0].eval_state):
+                if dst is not None and src is not None:
+                    dst.copy_(torch.from_numpy(src))
+            b.bad = _bad_of(b)
+            b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             record(b)
         outcome = "done"
@@ -721,7 +762,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
-        kcap = _snapshot_cap(b, sync_max) if speculate else 1
+        kcap = _snapshot_cap(b, sync_max, res_steps if reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
         sg, sg_on = None, (speculate and _step_graph_on(kind) and not varies_cell and not stateful
                            and all(c.graph_safe for c in cfg["ensemble"].components))
@@ -749,7 +790,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     sg_on = False
                     sg = None
                     continue
-                gst0 = b.gen.get_state() if b.gen is not None else None
+                rng_before_step = b.gen.get_state()
+                gst0 = rng_before_step
                 sg.pre()
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
@@ -792,6 +834,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     b.gen.set_state(gst0)
                 b.bad = None
             if k == 1:  # one step, one sync
+                rng_before_step = b.gen.get_state()
+                eval_before_step = (b.energy, b.forces, b.W, b.volume) if varies_cell else None
                 b.x0.copy_(b.pos)
                 b.v0.copy_(b.vel)
                 b.c0.copy_(b.cell)
@@ -823,6 +867,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                         raise
                     outcome = "oom"
                     break
+                eval_before_step = None
                 finish_step(b, nxt, log_now)
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
@@ -890,6 +935,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
                     del b.logs[n_logs[fail]:]
                     del b.frames[n_frames[fail]:]
                     if outcome == "oom":
+                        rng_before_step = b.gen.get_state()
                         break
                     stats.replays += 1
                     single = True
@@ -953,9 +999,16 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
             stats.oom_retries += 1
             if b.S == 1:
-                finish(to_items(b, b.x0, b.v0, b.c0, b.cs0)[0], True)
+                it0 = to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
+                if not retry_alone(it0, rng_before_step, eval_before_step):
+                    finish(it0, True)
             else:
                 requeue(b, _halved_budget(b.n_atoms))
+        return outcome == "oom"
+
+    while queue:
+        if run_batch(_admit(queue, budget, max_systems)):
+            # The failed batch's live allocations are gone; return cached blocks before rebuilding.
             torch.cuda.empty_cache()
 
 
@@ -1058,15 +1111,34 @@ def _step_graph_on(kind):
     return kind == "cuda" and not os.environ.get("TM_MD_GRAPH", "").strip().startswith("0")
 
 
-def _snapshot_cap(b, sync_max):
+def _snapshot_cap(b, sync_max, reserved=0):
     """Most steps a speculative chunk (and the step graphs' snapshot ring) may take for batch ``b``: each step keeps a
     copy of positions, velocities and forces (9 float64 per atom), and a quarter of the device's free memory (counting
     torch's cached blocks) is what the copies may use. 16.1M atoms had 1 GiB free beside the engine's workspace: a
     chunk of 3 steps ran out of memory (the 'third md() call' of the W1 close-out was the first call with more than 2
-    steps), where the chunk length makes no difference to the trajectory (``TM_MD_SYNC``)."""
+    steps), where the chunk length makes no difference to the trajectory (``TM_MD_SYNC``). With an engine reservation
+    (#114, ``reserved`` steps) the chunk may also use what the engine left free for it, less 512 MiB."""
     if b.pos.device.type != "cuda":
         return sync_max
-    return max(1, min(sync_max, int(0.25 * _free_device_bytes(b.pos.device) // (72 * b.n_atoms))))
+    free = _free_device_bytes(b.pos.device)
+    k = int(0.25 * free // (_SNAP_BYTES * b.n_atoms))
+    if reserved:
+        k = max(k, min(reserved, int((free - (512 << 20)) // (_SNAP_BYTES * b.n_atoms))))
+    return max(1, min(sync_max, k))
+
+
+_SNAP_BYTES = 72  # device bytes per atom and step of a speculative chunk's snapshots (positions, velocities, forces)
+
+
+def _reserve_steps(sync_max):
+    """Chunk length the engine keeps room for on large batches (#114), ``TM_MD_RESERVE_STEPS=n``, at most ``sync_max``.
+    Default 0 (no reservation: the chunk takes what the engine leaves, as before). Measured at 15.9M atoms fp32
+    (MACE-OMAT-0, A100-80, jobs 61447377, 61450638): 4 reserved steps gave chunks of 4 instead of 1 but the run was
+    about 10% slower (smaller tiles), and the first skin rebuild then ran out of memory even after the workspace
+    was released; at about 45 s per step a chunk saves nothing worth that."""
+    v = os.environ.get("TM_MD_RESERVE_STEPS", "").strip()
+    n = int(v) if v else 0
+    return max(0, min(n, sync_max)) if sync_max > 1 else 0
 
 
 def _free_device_bytes(device):

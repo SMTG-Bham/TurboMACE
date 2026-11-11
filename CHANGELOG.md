@@ -38,6 +38,108 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   of its small-system cost is that sync: running speculative chunks that end at each move is a follow-up.
   NpT with CRescale is also 4x slower than NVT at 135 atoms (no step graphs with a varying cell).
 
+### Engine memory reservation for the relax and MD drivers; MD retries a single structure that runs out of memory (`cuda-reserve-114`, #114)
+
+- `engine.reserve_external` (CUDA, bytes): what the caller will still allocate beside the engine. `room_held` subtracts
+  it, so every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer) and the
+  near-limit tile growth plan around it; a change resets the choosers' keys. Test: `test_cuda_memory.py::
+  test_reserve_external_makes_the_choosers_leave_room` (a reservation of the whole device tiles or checkpoints the call,
+  0 returns the untiled bits).
+- `relax` from 2^20 atoms reserves the optimiser's memory (`_driver_graph.EngineReserve`, `optimizer_work_bytes`)
+  instead of releasing the engine's workspace before the first step. Measured first (job 61445982, 2.16M atoms):
+  L-BFGS with `memory=20` grows torch's pool by about 400 row vectors (17.6 GB) over its first two steps, ~130 of them
+  temporaries of the captured step that come back every step; FIRE 8, FIRE 2.0 6. The fp32 L-BFGS run without a cell
+  had 0.2 GB free before its third step with the old release. MACE-OMAT-0 medium, L-BFGS + ExpCell, 7 steps (job
+  61447377): 4.0M atoms fp32 0 releases 71.4 s (release: 77.4 s), 2.1M fp64 0 releases 75.1 s (83.0 s).
+  `RelaxStats.workspace_releases` counts the fallback releases; `TM_ENGINE_RESERVE=0` restores the old behaviour.
+- MD at 15.9M atoms fp32 on `main` ended "failed" after 11 steps (jobs 61447377, 61448802, 61449854): not a
+  non-finite value (every evaluation was finite) but an out-of-memory error at the first skin rebuild (3 GiB free
+  beside the workspace), which the driver reports as a failed structure for a batch of one. It now frees the
+  engine's workspace and takes the structure again from its last completed step, once per step
+  (`retry_alone`; same trajectory, NVE bit for bit in `test_cuda_md_single_structure_retries_an_out_of_memory_call`);
+  15.9M atoms then ran 16 steps with 3 rebuilds (job 61450638).
+- MD OOM recovery releases the old batch, CUDA step graphs and snapshots before allocating the replacement batch;
+  engine reservations hold a weak batch reference. The retry restores the pre-step torch generator state, including
+  stochastic thermostats; NpT also keeps its retained pre-rescaling forces, virial, energy and volume. CPU regression
+  tests cover NVE, Langevin, Bussi, GJF and NpT, initial and mid-run failures,
+  torch/hash noise, speculative chunks, batch lifetimes and repeated failure. The CUDA recovery test also checks Langevin and NpT.
+- MD chunk reservation (`TM_MD_RESERVE_STEPS`, default 0): 4 reserved steps at 15.9M atoms gave chunks of 4 instead of 1
+  but cost about 10% per step (smaller tiles), and the first rebuild then ran out of memory even after the retry. At
+  ~45 s per step a speculative chunk saves nothing, so it stays off; #114's "chunks of at least 4 steps at 16M atoms"
+  is available but not the default.
+- Tests: CUDA `tests/relax` + `tests/md` 700 passed (before the MD retry), `tests/md` 402 passed after it.
+
+### Coordinates far from the origin at 10^7+ atoms: measured, no change needed (`cuda-coords-111`, #111)
+
+- A rattled SrTiO3 3x3x3 cell (135 atoms, MACE-OMAT-0 medium) replicated R^3 times must give every replica atom
+  its original's energy and force. Job 61444413 (A100-80), largest deviation from the small cell, nearest / farthest
+  1% of atoms from the origin:
+
+  | fp32 atoms (cube) | force (eV/A) | per-atom energy (eV) | force near / far |
+  | --- | --- | --- | --- |
+  | 1.08M (234 A) | 3.98e-6 | 3.69e-6 | 3.7e-6 / 4.0e-6 |
+  | 4.42M (375 A) | 4.04e-6 | 3.69e-6 | 4.0e-6 / 3.9e-6 |
+  | 10.7M (504 A) | 4.11e-6 | 3.69e-6 | 4.0e-6 / 4.0e-6 |
+  | 25.0M (668 A) | 4.04e-6 | 3.69e-6 | 4.0e-6 / 3.9e-6 |
+
+  fp64: 8.7e-14 eV/A at 1080 atoms, 9.8e-13 at 1.08M, 1.9e-12 at 4.4M and 10.7M (the float64 rounding of positions
+  hundreds of Angstrom from the origin). The error does not grow with N in fp32: positions (float64 on CUDA), the
+  neighbour search and the edge geometry are float64, and only relative vectors reach float32. The acceptance of
+  #111 (25M no worse than 1M beyond rounding, no speed change) holds without an engine change.
+- `tests/backends/cuda/test_cuda_owned_graph.py::test_rattled_replica_matches_the_small_cell` (slow; fp32 4.4M
+  atoms, fp64 1.1M) keeps it: deviations from the small cell and the farthest atoms against the nearest.
+
+### Validation gaps of the merged-main gate: CPU nodes, sanitizer coverage, same-job benchmark, tensor-core dynamics, relax/NpT above 2^21 atoms (`cuda-gaps-122`, #122)
+
+- A CUDA build links `libcuda.so.1`, so `turbomace` cannot be imported on a node without the NVIDIA driver. On a
+  BlueBEAR CPU node the CPU suite (`-m "not cuda and not slow"`) then stopped with 93 collection errors, and the
+  8 `tests/bench` failures reported in #122 (`test_compare_benchmarks.py`, two in `test_benchmark_suite.py`) were
+  the tests that import `turbomace` inside the test (job 61394744). `tests/conftest.py` now stops such a session
+  at once with one line naming the fixes: the toolkit's stub on the library path (`$EBROOTCUDA/lib64/stubs`), a CPU
+  build, or a GPU node. Other import errors are left to the tests. No test is marked or skipped.
+- fp64 racecheck: `racecheck.slurm`'s `-k "fp32_against_mace and corr4"` (and `att`) selects
+  `test_cuda_fp64_against_cpu_and_fp32_against_mace`, which runs the CUDA fp64 engine before fp32, so fp64 `corr4`
+  and `att` were already under the sanitizer; the script and `CLAUDE.md` now say so.
+- `scripts/cluster/merged_gate.slurm`: the merged-main gate as one committed job (it lived as a scratch script),
+  with the benchmark against a baseline built and run in the same job instead of an older job's report. `BASE`
+  (default `origin/main`) is checked out in `build/gate-base` and installed into the same venv for the benchmark;
+  both runs use the candidate's `bench/` harness, so `bench.suite compare` sees the same runner and compares the
+  engines alone; the candidate is reinstalled afterwards. Each install removes the tree's `CMakeCache.txt` first: the
+  first run (job 61395808) found every case incomparable because the candidate's older cache spelled
+  `CUDAToolkit_CUPTI_INCLUDE_DIR` without the `../` of a fresh configure (same directory, same timings).
+  That run's other stages passed on an A100: CUDA 315, generic kernels 140, q1 103, drivers 854, five sanitizer runs
+  with 0 hazards/errors.
+- Relaxation and NpT above 2^21 atoms (`tests/relax/test_relax_large.py`, `cuda` + `slow`, 80 GB GPU): at 2,162,688
+  atoms the drivers pick the counts-only graph themselves (`TM_MD_REGEN` unset) and follow the stored-edge list
+  (`TM_MD_REGEN=0`) bit for bit at a fixed tile size, rebuilds and a moving cell included: relax with `ExpCell` and
+  FIRE (fp64), L-BFGS (fp32, fp64), and fp64 NpT (`CRescale`) (jobs 61441723, 61441863; 30-194 s per case, 11 GB host
+  memory). Before, only fixed-cell NVT, NpT at 2.1M and relax at 1.1M had been compared, never fp64 or FIRE. The
+  small counts-only relax test now runs FIRE and BFGS as well as L-BFGS (6 passed); BFGS is not run large, its
+  Hessian is dense. `merged_gate.slurm` has a `large` stage for them (the `drivers` stage skips that file).
+- Dynamics-level checks of the 3xTF32 linears (`TM_LIN_TC`, #122 comment; job 61440783, A100, forced with
+  `TM_LIN_TC=1` against `TM_LIN_TC=0`, fp64 as reference; scripts `scratch/2026-11/cuda-issues/lintc/`): O2 and
+  SrTiO3 bond scans in 0.002 A steps show the same jitter as cuBLAS fp32 (5.6e-7 vs 5.7e-7 eV on the dimer, 9e-6 vs
+  1.5e-5 eV on SrTiO3); 30 ps NVE of three SrTiO3 135-atom replicas drifts at most 2e-5 meV/atom/ps with the same
+  0.002 meV/atom fluctuation as cuBLAS fp32 and fp64; FIRE takes the same steps to fmax 1e-3 eV/A on five 320-atom
+  cells and L-BFGS within one step (fp64 differs from fp32 by up to 10). Table in `docs/accuracy.md`.
+- Fused MD kernel timings by ensemble (job 61440653, A100, `TM_MD_FUSED=0` vs default, median of three interleaved
+  repeats, script `scratch/2026-11/cuda-issues/mdfused/time_md.py`): faster for every ensemble, size and precision;
+  fp32 64 atoms NVE -4.1%, Bussi -3.6%, Berendsen -3.2%, Langevin -6.5%; 135 atoms -2.0 to -4.0%; eight 60-atom
+  systems -1.1 to -2.4%; fp64 -0.7 to -5.6%. Full numbers in `docs/performance.md`. The unfused eight-system step is
+  1.72 ms now against 2.54 ms when the kernels were added, so their gain there is 1-2%, not 31%.
+- Sanitizer coverage of kernels the q1 cases never reach (job 61439995, A100): racecheck and memcheck report 0
+  hazards/errors for the tensor-core linears `k_lin_tc` and `k_lin_tc2` (fp32, forced with `TM_LIN_TC=1`, untiled and
+  16-row tiles), the multi-node symmetric contraction (`TM_SYMCON_ATOMS` 4 in fp64/fp32 and 3 in fp32 from 0 nodes),
+  and the pinned host buffers of the host offload and host keep (`test_host_offload_is_bit_identical`,
+  `test_host_keep_is_bit_identical`, `residual`). `merged_gate.slurm` runs them in its sanitizer stage.
+  `test_cuda_lin_small` runs each configuration in a child process, which compute-sanitizer did not instrument even
+  with `--target-processes all` (one summary, the parent's), so the gate runs that test's child program in the
+  checked process itself, one configuration per run; each process writes its own sanitizer log.
+- Two native tests failed on `main` wherever the CUDA headers are found (job 61395457, CPU node with the stub):
+  `test_cuda_compile` lacked the `cpp/include` include path and an `nvrtcVersion` stub that the on-disk kernel cache
+  key reads (the test now also sets `TM_KERNEL_CACHE=0`, so no run hits or writes the user's cache), and
+  `test_cuda_math`'s reference layout of `DeviceSpline` lacked `cstride`/`cdoff` from the fp64 plane layout
+  (752 vs 744 bytes).
 ### CPU conv node-loop chunk from the graph size (`cpu-opt-conv-chunk`)
 
 The three conv node loops (forward, receiver pass, sender pass) size their dynamic-schedule chunk from the node

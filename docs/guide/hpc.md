@@ -26,7 +26,10 @@ TURBOMACE_CUDA=ON pip install --no-build-isolation -e . \
 ```
 
 The CUDA build needs `libnvrtc` and `libcuda` when it is imported, so load the CUDA module in every job that
-uses it. See {doc}`../getting-started/installation` for the build options.
+uses it. See {doc}`../getting-started/installation` for the build options. `libcuda` comes with the NVIDIA
+driver, which CPU-only nodes do not have: to use a CUDA build there (for CPU runs or the CPU tests), add the
+toolkit's stub directory (`$EBROOTCUDA/lib64/stubs` on BlueBEAR, `$CUDA_HOME/lib64/stubs` elsewhere) to
+`LD_LIBRARY_PATH`, or install a CPU build. Without either, the test suite stops with a one-line message.
 
 Points that apply on most clusters:
 
@@ -140,6 +143,8 @@ scancel <id>                                         # when done
 | --- | --- |
 | `env.sh`, `build.sh` | Modules and the build above |
 | `test.slurm` | The test suite on one GPU |
+| `merged_gate.slurm` | The checks before a merge in one job: build, CUDA suite, generic kernels, q1 parity, MD/relax/torch-sim tests, relax and NpT at 2M atoms (80 GB GPU), compute-sanitizer, and the CUDA benchmark matrix against `BASE` (default `origin/main`) built and run in the same job; `STAGES=` selects stages, logs in `build/gate/<job>` |
+| `racecheck.slurm` | compute-sanitizer alone over the specialised and generic kernels |
 | `relax_gpu.slurm`, `md_gpu.slurm`, `relax_sweep*.slurm` | The relaxation and MD benchmarks of {doc}`../performance` (pass the Python environment with `--export=ALL,TM_ENV=<env>`) |
 | `dd_md.slurm` | Domain-decomposed MD across nodes |
 | `build_lammps_plugin.sh`, `lammps_env.sh` | The LAMMPS plugin ({doc}`lammps`) |

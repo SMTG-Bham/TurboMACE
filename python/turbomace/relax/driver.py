@@ -53,7 +53,7 @@ import torch
 
 from .._batching import (_atom_budget, _dispersion_charges, _dispersion_inputs, _element_groups, _halved_budget,
                          _is_cuda_oom, _structure_list, _validate_batch_limits)
-from .._driver_graph import _release_for_optimizer, build_graph, graph_inputs
+from .._driver_graph import EngineReserve, _release_for_optimizer, build_graph, graph_inputs, optimizer_work_bytes
 from .._segsum import Segments
 from ..neighbors import skin_bound
 from .filters import ExpCell, as_cell_filter
@@ -105,6 +105,7 @@ class RelaxStats:
     refills: int = 0
     host_syncs: int = 0
     oom_retries: int = 0
+    workspace_releases: int = 0  # engine workspaces released for the optimiser (#114: none while the engine reserves)
     wall: float = 0.0
     max_atoms: int = 0
     batch_atoms: List[int] = field(default_factory=list)
@@ -584,19 +585,22 @@ def relax(structures: Sequence, model, optimizer: Optimizer = DEFAULT_OPTIMIZER,
     stats = RelaxStats()
     t0 = time.perf_counter()
     results: list = [None] * len(items)
-    for elements, part in _element_groups(tm, dev, items):
-        tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
-        if batching == "serial":
-            groups = [(part, 1)]
-        elif batching == "batched" or serial_atoms is None:
-            groups = [(part, max_systems)]
-        else:
-            groups = [([it for it in part if it.n < serial_atoms], max_systems),
-                      ([it for it in part if it.n >= serial_atoms], 1)]
-        for group, cap in groups:
-            if group:
-                _run(group, tm, dev, kind, optimizer, fmax, steps, cell, skin, max_atoms, cap, refill, structures,
-                     results, stats)
+    try:
+        for elements, part in _element_groups(tm, dev, items):
+            tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+            if batching == "serial":
+                groups = [(part, 1)]
+            elif batching == "batched" or serial_atoms is None:
+                groups = [(part, max_systems)]
+            else:
+                groups = [([it for it in part if it.n < serial_atoms], max_systems),
+                          ([it for it in part if it.n >= serial_atoms], 1)]
+            for group, cap in groups:
+                if group:
+                    _run(group, tm, dev, kind, optimizer, fmax, steps, cell, skin, max_atoms, cap, refill, structures,
+                         results, stats)
+    finally:
+        EngineReserve(tm, dev).close()  # later calls of the model plan without the optimiser's reservation
     stats.wall = time.perf_counter() - t0
     out = results[0] if single else results
     return (out, stats) if return_stats else out
@@ -632,6 +636,13 @@ def _refill_model(kind, precision):
 def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atoms, max_systems, refill, structures,
          results, stats):
     opt = optimizer.fresh()
+    reserve = EngineReserve(tm, dev)  # #114: the engine plans around the optimiser's memory
+
+    def release(n_atoms):  # the fallback: free the engine's workspace (first step without a reservation, or an OOM)
+        if _release_for_optimizer(tm, n_atoms):
+            stats.workspace_releases += 1
+            return True
+        return False
     relax_cell = cellf.variable_cell
     queue = deque(items)
     fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
@@ -785,6 +796,8 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
         try:
             edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, cell, len(b.counts))
             kw.update(graph_kw)
+            rows = b.n_atoms + (3 * len(b.counts) if relax_cell else 0)
+            reserve.update(b, b.n_atoms, optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3))
             res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, len(b.counts), nl["version"],
                                    forces=True, virial=relax_cell, **kw)
         except RuntimeError as exc:
@@ -814,8 +827,9 @@ def _run(items, tm, dev, kind, optimizer, fmax, max_steps, cellf, skin, max_atom
         rebuilt_last = rebuild
         if warm is not b:  # the optimiser's first step on this batch captures its graph and needs working memory
             warm = b
-            _release_for_optimizer(tm, b.n_atoms)
-        _advance(b, res, pos, cell, opt, lay, fmax, max_steps, on_oom=lambda: _release_for_optimizer(tm, b.n_atoms))
+            if not reserve.active(b.n_atoms):
+                release(b.n_atoms)
+        _advance(b, res, pos, cell, opt, lay, fmax, max_steps, on_oom=lambda: release(b.n_atoms))
     _flush(pending, structures, results, relax_cell, dev)
     return results
 

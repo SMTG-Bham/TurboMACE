@@ -578,6 +578,16 @@ void TM_ENGINE::set_checkpointing(bool on) {
   impl->drop_graph();
 }
 bool TM_ENGINE::checkpointing() const { return impl->ckpt_user; }
+void TM_ENGINE::set_reserve_external(int64_t bytes) {
+  if (bytes < 0) throw std::invalid_argument("reserve_external must be non-negative");
+  auto& E = *impl;
+  if (E.reserve_ext == bytes) return;
+  E.reserve_ext = bytes;
+  // every chooser decides again with the new room, and the plan follows (it reallocates the arena if it changed)
+  E.choose_key[0] = E.ckpt_key[0] = E.keep_key[0] = E.hk_key[0] = E.geo_key[0] = E.h_key[0] = E.gh_key[0] = -1;
+  E.plan_key[0] = -1;
+}
+int64_t TM_ENGINE::reserve_external() const { return impl->reserve_ext; }
 void TM_ENGINE::set_auto_checkpoint(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("auto_checkpoint must be -1 (auto), 0 or 1");
   impl->ckpt_mode = mode;

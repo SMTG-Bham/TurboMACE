@@ -841,12 +841,13 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
                                 bytes(g.ish32)
                           : 0;
   const int64_t sub = gh_sub_held();
-  const int64_t sum = node + geo + off + lists + graph + base + sub;
+  // minus what the caller keeps beside the engine (engine.reserve_external, #114): every chooser sees that much less
+  const int64_t sum = node + geo + off + lists + graph + base + sub - reserve_ext;
   if (who && env_flag("TM_DEBUG"))
-    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f)\n",
+    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f reserve -%.3f)\n",
             who, free_b / 1073741824.0, sum / 1073741824.0, (double(free_b) + double(sum)) / 1073741824.0,
             node / 1073741824.0, geo / 1073741824.0, off / 1073741824.0, lists / 1073741824.0, graph / 1073741824.0,
-            base / 1073741824.0, sub / 1073741824.0);
+            base / 1073741824.0, sub / 1073741824.0, reserve_ext / 1073741824.0);
   return sum;
 }
 
@@ -882,7 +883,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
     // atoms, the difference between tile sizes is not).
     regrown = true;
     // measured, not estimated: a 1 GiB reserve is enough here (the estimate-based fallback keeps 2 GiB)
-    const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(int64_t(1) << 30));
+    const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(reserve_ext) - double(int64_t(1) << 30));
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;
     const double base = double(need_at(chosen));

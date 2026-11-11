@@ -151,6 +151,11 @@ class CudaEngine {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots, #114):
+  // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
+  // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.
+  void set_reserve_external(int64_t bytes);
+  int64_t reserve_external() const;
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
@@ -302,6 +307,11 @@ class CudaEngineF32 {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
+  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots, #114):
+  // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
+  // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.
+  void set_reserve_external(int64_t bytes);
+  int64_t reserve_external() const;
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);

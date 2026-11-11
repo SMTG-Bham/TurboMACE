@@ -1,6 +1,7 @@
 """Neighbour-graph ownership and shift lifetime shared by MD and relaxation drivers."""
 
 import os
+import weakref
 
 import torch
 
@@ -41,6 +42,65 @@ def _release_for_optimizer(tm, n_atoms):
         tm.engine.release_workspace()
         return True
     return False
+
+
+_RESERVE_QUANTUM = 256 << 20  # the reservation moves in these steps, so small changes do not re-plan the engine
+
+
+def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
+    """Device bytes a relaxation optimiser's state and step temporaries take on ``rows`` packed rows (#114), from its
+    state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): L-BFGS with ``memory=20`` grows torch's
+    pool by about 400 row vectors over its first two steps (the graph-captured two-loop recursion keeps ~130 vectors of
+    temporaries besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per
+    ``hist_row`` tag (L-BFGS: 414), and a dense Hessian (BFGS) three times over."""
+    tags = list(opt.tags.values())
+    m = int(getattr(opt, "m", 0) or getattr(opt, "memory", 0) or 0)
+    vecs = 6 + 4 * tags.count("row") + 10 * m * tags.count("hist_row")
+    dense = 3 * n_sys * (3 * dense_rows) ** 2 * 8 if "dense" in tags else 0
+    return vecs * 24 * int(rows) + dense
+
+
+class EngineReserve:
+    """Keeps a large CUDA engine's memory choosers clear of what the driver will still allocate (#114): before each
+    evaluation of a batch, ``engine.reserve_external`` is what the driver expects to need (``need``) less what torch's
+    pool has grown since the batch started (what the driver has already taken is no longer in the free memory the
+    engine measures, so it is not counted twice). The first evaluation of a batch plans around the whole need; once
+    the optimiser has taken its memory the reservation drops to zero and the engine plans once more. From 2^20 atoms
+    on CUDA TurboMACE models; ``TM_ENGINE_RESERVE=0`` turns it off (the drivers then release the workspace as before)."""
+
+    def __init__(self, tm, device):
+        from .model import TurboMACE
+
+        self.on = (isinstance(tm, TurboMACE) and tm.is_cuda and device.type == "cuda"
+                   and os.environ.get("TM_ENGINE_RESERVE", "") != "0")
+        self.tm, self.device, self.key, self.need, self.base = tm, device, None, 0, 0
+
+    def active(self, n_atoms):
+        from .model import _CUDA_RELEASE_CACHE_ATOMS
+
+        return self.on and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS
+
+    def update(self, key, n_atoms, need):
+        """Call before an evaluation; ``key`` identifies the batch (a new key restarts the count)."""
+        if not self.active(n_atoms):
+            self.set(0)
+            return
+        # Bookkeeping must not keep the old batch's device tensors alive through a retry or refill.
+        if self.key is None or self.key() is not key:
+            self.key, self.need, self.base = weakref.ref(key), int(need), torch.cuda.memory_reserved(self.device)
+        taken = torch.cuda.memory_reserved(self.device) - self.base
+        self.set(max(0, self.need - taken))
+
+    def set(self, nbytes):
+        if not self.on:
+            return
+        q = -(-int(nbytes) // _RESERVE_QUANTUM) * _RESERVE_QUANTUM
+        if self.tm.engine.reserve_external != q:
+            self.tm.engine.reserve_external = q
+
+    def close(self):
+        self.key = None
+        self.set(0)
 
 
 def _regen_cells(tm, n_atoms):

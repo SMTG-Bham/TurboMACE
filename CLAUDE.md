@@ -60,6 +60,15 @@ and stress.
     and MD scripts (`relax_*.slurm`, `md_gpu.slurm`) also need the Python environment:
     `sbatch --account=<project> --export=ALL,TM_ENV=<python env> ...` (BlueBEAR does not copy the shell's
     variables into a job, so pass them with `--export`; see the script headers).
+  - Merged-main gate (#122): `sbatch --account=<project> --qos=bbgpu [--export=ALL,BASE=<ref>,STAGES="..."]
+    scripts/cluster/merged_gate.slurm` from the checkout to test: build, `-m cuda` suite, generic kernels
+    (`TM_JIT=0 TM_GRAPH=0`), q1 parity, md/relax/constraints/search/torch-sim, `large` (slow
+    `tests/relax/test_relax_large.py`: relax with FIRE/L-BFGS and NpT at 2.16M atoms, the drivers' automatic
+    counts-only graph against stored edges bit for bit; 80 GB GPU, ~5 min), compute-sanitizer (racecheck fp32+fp64
+    `corr4`/`att`, graph replay, memcheck, generic path, `k_lin_tc`/`k_lin_tc2`, multi-node symcon, pinned host
+    buffers), and `bench/configs/cuda.json` against `BASE` (default
+    `origin/main`) built in `build/gate-base` and run in the same job with this checkout's harness, then
+    `bench.suite compare` (3% gate). Logs under `build/gate/<job>/`; exit 1 if any stage failed.
   - Dev loop: reserve once with `sbatch --wrap "sleep 14400"`, then run each step with
     `srun --jobid=<id> --overlap <script>`. Cancel the reservation when done.
   - Scripts must live on RDS, not node-local `/tmp`, or compute nodes will not see them.
@@ -214,6 +223,8 @@ and stress.
 | `TM_MD_EMPTY_CACHE=0` | `md`/`relax` rebuilds from 2^20 atoms: keep torch's cached neighbour-search blocks after the engine takes the graph (default: `empty_cache()` as `compute()` does; the cache starved the tiled plan of host keep, 10M atoms 33.6 -> 30.9 s per step; A/B) |
 | `TM_MD_REGEN=0/1` | `md`/`relax` rebuilds from 2^20 atoms: pass the search's cell list so tiled plans regenerate edges, and (from 2^21 atoms, or `1` always) build a counts-only graph (`_driver_graph._counts_only`, `prepare_graph_counts`: no edge arrays, the engine regenerates every tile's edges); `0` never. Default: from 2^21 atoms counts-only, from 2^20 as `compute()` decides (`_counts_graph`), below stored edges. 10M atoms fp32 per step 30.83 -> 28.99 s; MD at 20.1M atoms runs (stored edges fail at 16M); beyond about 22M atoms the skin list exceeds int32 edges (clear error) (W1 close-out) |
 | `TM_OPT_RELEASE=0` | `relax` from 2^20 atoms on CUDA: keep the engine workspace when the optimiser takes its first step on a batch (`_driver_graph._release_for_optimizer`, called by `relax/driver.py::_run` once per batch and by `_advance` when `opt.step` runs out of memory, which then repeats the (pure) step). The engine sizes its arena to what is free (15% margin) while the L-BFGS graph capture needs several vectors times the history: 2.1M atoms fp32 ran out of memory at the first step, stored edges and counts-only alike (A/B, merged-verify) |
+| `TM_ENGINE_RESERVE=0` | `relax`/`md` from 2^20 atoms on CUDA (#114): no engine reservation. Default: `_driver_graph.EngineReserve` sets `engine.reserve_external` (C++ `set_reserve_external`, `CudaEngineImpl::reserve_ext`, subtracted in `room_held`, so by every chooser, and in the regrow from measured free memory; a change resets the chooser keys and the plan) before each evaluation to the driver's expected need less what torch's pool has grown since the batch started, so what the optimiser already holds is not counted twice; it drops to 0 after the first optimiser step (one re-plan) and when `relax`/`md` returns. relax: `optimizer_work_bytes` from the optimiser's state tags (6 + 4 per `row` + 10 m per `hist_row` row vectors of 24 B per row, a dense Hessian x3; measured at 2.16M atoms: L-BFGS m=20 ~400 vectors, FIRE 8, FIRE2 6), and the first step no longer releases the workspace (`RelaxStats.workspace_releases` counts fallback releases: 0 at 4.0M fp32 and 2.1M fp64, 8-10% faster). `0`: the release of `TM_OPT_RELEASE` as before (A/B) |
+| `TM_MD_RESERVE_STEPS=n` | `md` from 2^20 atoms on CUDA: reserve room for speculative chunks of n steps (72 B per atom and step; `_snapshot_cap` may use it, less 512 MiB). Default 0: at 15.9M atoms fp32, 4 steps gave chunks of 4 but the run was ~10% slower and the first skin rebuild ran out of memory even after the retry (#114) |
 | `TM_COUNTS_GRAPH=0/1` | CUDA `compute()` from 2^20 atoms with regenerated edges: counts-only graph (`prepare_graph_counts`, `build_graph_counts_device`, `DGraph::counts_only`). The search's count pass (`counts`, int64 per atom in input order = receiver degree of the symmetric list; `batched_neighbor_list(..., counts_only=True)` skips the fill pass and returns Nones, the degrees and `n_edges` in the `cells` dict) gives `row_ptr = prefix(counts[node_perm])`; senders and image shifts exist only per tile (`tile_edges`, regenerated from the cell list) or, when a plan is not fully tiled (`regen_want` false, `plan()` finds a graph-sized reader, or `h_senders` needs distinct-sender counts), in full after `materialise_edges` (row ranges of 2^22 edges, `k_mat_pack` into `ishp`/`ish8`/`ish32`). `regen_want` is also true for a counts-only graph under automatic `regen_edges`. Python `TurboMACE._counts_graph` decides: `1` always, `0` never, default when the last call was tiled without the host offload (`memory_report()["tile_rows_active"]`, `host_offload_active`, size within 2x) or the stored path's 36 B/edge would not fit (callable of the edge count, evaluated after the count pass); `_release_for_list(..., per_atom=300)` keeps the arena beside the search. `memory_report()` `graph_counts_only`, `regen_active`. `check_geometry` reports flag 32 (regenerated degree != row_ptr). Bit-identical to the stored graph of the same plan (`test_counts_graph_matches_stored_regen`); MD/relax rebuilds use it too (`TM_MD_REGEN`). 10.0M atoms fp32 29.36 -> 27.80 s |
 | `TM_NL_BYTES_PER_EDGE=n` | CUDA: bytes per edge assumed for the next neighbour list in `_release_for_list` (default 64) |
 | `TM_SPLINE_PLANES=0` | CUDA fp64: interleaved spline rows `[n_out][4]` instead of the default two planes per row (`[n_out]` (a, b) pairs, then `[n_out]` (c, d) pairs; `DeviceSpline::cstride`/`cdoff`, filled in `cuda_radial.cu`; W3, A/B, bit-identical). Every device consumer of a spline table must read it through `DeviceSpline::coef/val/der` |
@@ -907,12 +918,24 @@ and stress.
   receiver and the generic kernels. The `_wm` NVRTC conv variants for materialised weights and the exact
   radial MLP kernels (#23, 2 November): racecheck 0 hazards on fp32/fp64 `att` (q1 parity) and fp64 exact
   `corr4`/`density`; memcheck 0 errors on fp64 exact `att`/`agnesi_zbl`/`nonlinear_mixed` and `att_mixed`
-  (`TM_GRAPH=0`). Not covered: large systems (sanitizer runs are too slow) and multi-GPU.
+  (`TM_GRAPH=0`). 11 November (#122, job 61439995): racecheck and memcheck 0 on `k_lin_tc`/`k_lin_tc2` (forced,
+  untiled and 16-row tiles), the multi-node symcon kernels (`TM_SYMCON_ATOMS` 3/4 from 0 nodes, fp64/fp32) and the
+  pinned host buffers of host offload and host keep; `merged_gate.slurm`'s sanitizer stage runs all of these. A test
+  that runs its configurations in child processes is not instrumented by compute-sanitizer (the summary is the
+  parent's alone): run the child program in the checked process, as the gate's `sanc` does. Not covered: large
+  systems (sanitizer runs are too slow) and multi-GPU.
 - **Run the generic CUDA path too.** A fresh process with `TM_JIT=0 TM_GRAPH=0` exposed a race in
   `k_conv_fwd`: warps could overwrite the single-buffered input features and weights for the next edge while
   others still read the previous one (fp32 `corr4` error 0.0055 eV/atom). The default JIT path hid it. A block
   barrier after consumption fixed it. After any conv-kernel change, run the CUDA tests on both paths and run
-  `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`.
+  `compute-sanitizer --tool racecheck` on fp32 `corr4`, fp64 `corr4` and fp64 `att`. The selector
+  `-k "fp32_against_mace and corr4"` (and `... and att`) in `racecheck.slurm` and the merged-main job covers all three:
+  it matches `test_cuda_fp64_against_cpu_and_fp32_against_mace[<variant>]`, which runs the CUDA fp64 engine before
+  fp32 (#122).
+- **CUDA build on a CPU node:** a CUDA build links `libcuda.so.1`, so `turbomace` does not import where there is no
+  driver; `tests/conftest.py` then stops the session with one line (`pytest_sessionstart`) instead of 93 collection
+  errors. Run the CPU suite there with the toolkit's stub on the library path (`$EBROOTCUDA/lib64/stubs`,
+  `CUDA_STUB_DIR` in `relax_cpu.slurm`) or with a CPU build (#122).
 - **Behaviour contracts** (these raise now; do not loosen them silently):
   - `precision` other than `"fp64"`/`"fp32"`, an unsupported `device` or `radial`;
   - `radial=` / `spline_tol=` on the ASE calculator or the torch-sim model that conflict with an already

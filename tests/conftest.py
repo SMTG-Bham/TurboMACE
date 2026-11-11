@@ -11,6 +11,24 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 sys.path.insert(0, os.path.dirname(__file__))
 
 
+def pytest_sessionstart(session):
+    """Stop at once when a CUDA build runs where there is no NVIDIA driver.
+
+    A CUDA build of `_core` links `libcuda.so.1`, which a CPU-only node does not have, so `turbomace` cannot be
+    imported there at all: every test file that imports it fails to collect (93 errors on a BlueBEAR CPU node) and
+    the tests that import it inside the test fail (8 in `tests/bench`, #122). One clear line is more useful than
+    that. Other import errors (no build, a broken CPU build) are left to the tests, which report them.
+    """
+    try:
+        import turbomace._core  # noqa: F401
+    except ImportError as exc:
+        if "libcuda" in str(exc):
+            pytest.exit(f"this turbomace build needs the NVIDIA driver ({exc}); on a CPU node put the toolkit's stub "
+                        "on the library path (append $EBROOTCUDA/lib64/stubs to LD_LIBRARY_PATH; CUDA_STUB_DIR in "
+                        "scripts/cluster/relax_cpu.slurm), use a CPU build "
+                        "(TURBOMACE_CUDA=OFF) or run on a GPU node", returncode=pytest.ExitCode.USAGE_ERROR)
+
+
 @pytest.fixture(scope="session")
 def variant_cases():
     """Reuse expensive exports/oracles, returning isolated inputs to every caller.
