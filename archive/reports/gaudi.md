@@ -374,7 +374,13 @@ at 864 atoms). The sender sort must cover the real edges only: with the pads in,
 - MACE-MP-0-medium-class programs only: one radial op without element-dependent transforms,
   channel counts a multiple of 64, harmonics up to l = 3, no ZBL, density, embedding or
   attention ops.
-- The fp32 tables need the device memory for `[E, …]` buffers; nothing is tiled.
+- The fp32 tables need the device memory for `[E, …]` buffers; only R1's gradient buffers are tiled.
+  *Measured 11 November (issue #176, `memory_report`, named buffers only):* 10,976 atoms (856k edges)
+  17.2 GiB, 97,556 atoms (7.6M edges, 16 R1 tiles) 84.8 GiB of the card's 96 GB: layer-2 conv R 36.9 GiB
+  (5 KB per edge), P 14.8 GiB (2 KB per edge), gR0/gR1 4.1 GiB each, everything else under 5 GiB per owner.
+  At about 11.1 KB per edge the single-card limit is therefore near 105–110k atoms of this density, not
+  150k. Levers: R once per undirected pair (K3, #175: −18 GiB), P per R1 tile instead of graph-sized, R0
+  (no stored R) beyond that.
 
 **Next stages (towards G2 exit and G3):**
 1. The conv receiver passes (the layer-2 one is still about 35% of the device time). Checked 7
