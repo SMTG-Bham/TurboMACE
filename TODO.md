@@ -808,9 +808,9 @@ coefficients per edge.
         prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap with the next
         step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms); a whole-step CUDA
         graph for small systems (a 192-atom force call is 2.1 ms on an A100). Related: one centroid-based
-        neighbour list shared by all beads (#138), the Cayley free-ring step for larger timesteps (#139;
-        `free_ring="cayley"` done 11 November: stable where the exact step diverges, but the O-H timestep bias
-        remains; BCOCB and water RPMD left), ring-polymer contraction for dispersion and long-range terms (#137).
+        neighbour list shared by all beads (#138), ring-polymer contraction for dispersion and long-range terms
+        (#137). Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
+        water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
         with their effective sample size measured against system size (#136).
   - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the

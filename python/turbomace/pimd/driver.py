@@ -268,7 +268,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
-         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None):
+         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo"):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -347,6 +347,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         surface, or a point of a centroid free-energy profile by thermodynamic integration of
         ``centroid_forces``). The thermostat's ``heat`` and the conserved quantity then include the removed
         centroid kinetic energy. The configuration records the masks, so a restart refuses other ones.
+    splitting : str
+        Order of the parts of a step: ``"obabo"`` (default; O(dt/2) B(dt/2) A(dt) B(dt/2) O(dt/2)) or ``"bcocb"``
+        (B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with C the free ring-polymer step of ``free_ring`` over half a step;
+        Korol, Bou-Rabee and Miller 2019, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much smaller timestep
+        error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration); without a
+        thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
     constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
         A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
         one per structure), by RATTLE on the centroid. The centroid momentum along ``M^-1 grad xi`` is removed after
@@ -433,6 +439,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             if mk.shape != (len(at), 3):
                 raise ValueError(f"freeze_centroid[{i}] must have shape ({len(at)}, 3), got {mk.shape}")
             freeze[int(ids[i])] = mk
+    if splitting not in ("obabo", "bcocb"):
+        raise ValueError(f"splitting must be 'obabo' or 'bcocb', got {splitting!r}")
     cons = None
     if constrain_centroid is not None:
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
@@ -446,7 +454,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
-        free_ring=str(free_ring), initial_beads=None if initial_beads is None else array_digest(*q0),
+        free_ring=str(free_ring), splitting=str(splitting),
+        initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))})
@@ -610,9 +619,12 @@ class _Run:
             self.cv.torch_terms(st.q.mean(0), self.cv_base)  # device copies of its indices, before any graph capture
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
+        self.bcocb = self.config.splitting == "bcocb"
+        self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
+            if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
-            self.omega, st.masses, st.kt_atom(), self.P, 0.5 * self.dt)
+            self.omega, st.masses, st.kt_atom(), self.P, self.dt if self.bcocb else 0.5 * self.dt)
         self.half_inv_mass = 0.5 / st.masses
         self.graphs.clear()
         self.snap = None
@@ -653,8 +665,23 @@ class _Run:
         p.copy_(from_modes(self.C, Pm))
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
-        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1``."""
+        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
         n_t.add_(1)
+        if self.bcocb:
+            self._kick(q, p, F, Fb)
+            mg = None if self.cv is None else self._cv_project(q, p)
+            free_ring_step(self.C, q, p, self.coeff_half)
+            if mg is not None:
+                self._cv_shake(q, p, mg)
+            if self.ocoeff is not None:
+                self._o_fn(p, heat, 2 * n_t)
+            if self.fmask is not None:
+                p.sub_(self.fmask * p.mean(0))
+            mg = None if self.cv is None else self._cv_project(q, p)
+            free_ring_step(self.C, q, p, self.coeff_half)
+            if mg is not None:
+                self._cv_shake(q, p, mg)
+            return
         if self.ocoeff is not None:
             self._o_fn(p, heat, 2 * n_t)
         p.add_(F, alpha=self.h)
@@ -667,8 +694,21 @@ class _Run:
         if mg is not None:
             self._cv_shake(q, p, mg)
 
+    def _kick(self, q, p, F, Fb):
+        """B(dt/2), then no centroid momentum along frozen coordinates."""
+        p.add_(F, alpha=self.h)
+        if self.bias is not None:
+            p.add_(Fb[None], alpha=self.h)
+        if self.fmask is not None:
+            p.sub_(self.fmask * p.mean(0))
+
     def _post_fn(self, q, p, F, Fb, heat, n_t):
-        """B(dt/2) O(dt/2) of step ``n_t``."""
+        """B(dt/2) O(dt/2) of step ``n_t`` (BCOCB: B(dt/2))."""
+        if self.bcocb:
+            self._kick(q, p, F, Fb)
+            if self.cv is not None:
+                self._cv_project(q, p)
+            return
         p.add_(F, alpha=self.h)
         if self.bias is not None:
             p.add_(Fb[None], alpha=self.h)

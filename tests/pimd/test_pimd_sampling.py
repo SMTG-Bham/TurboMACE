@@ -483,6 +483,36 @@ def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
         np.testing.assert_array_equal(b.trajectory, a.trajectory)
 
 
+def test_bcocb_splitting(tmp_path):
+    """``splitting="bcocb"`` (#139): with the Cayley step it samples the exact finite-P energies of the harmonic trap
+    at 2 fs; without a thermostat it is the same velocity Verlet as OBABO, to rounding; centroid constraints hold
+    through its two half drifts; a restart refuses the other splitting."""
+    from turbomace.pimd import DistanceCV
+
+    T, m, P, W, n = 300.0, 1.008, 32, 8, 8
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=2.0, steps=2000, seed=3,
+               init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley", splitting="bcocb")
+    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0]
+    d = 100
+    assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert res[0].config["splitting"] == "bcocb"
+    kw = dict(beads=4, temperature=T, timestep=0.5, steps=40, seed=1, thermostat=None, init="free")
+    a = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="obabo", **kw)
+    b = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="bcocb", **kw)
+    np.testing.assert_allclose(a[1].beads, b[1].beads, atol=1e-12)  # two half drifts round differently
+    cv = DistanceCV([(0, 1)])
+    h = hydrogens(1, 2)[0]
+    c = pimd(h, HarmonicTrap(K_TRAP), beads=4, temperature=T, timestep=0.5, steps=100, seed=2, trajectory_interval=1,
+             splitting="bcocb", constrain_centroid=(cv, 0.4))
+    np.testing.assert_allclose(cv.value(c.trajectory), 0.4, atol=1e-9)
+    pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="splitting"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, splitting="bcocb")
+    with pytest.raises(ValueError, match="splitting"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, splitting="baoab")
+
+
 def test_cayley_step_samples_the_harmonic_trap(tmp_path):
     """With the Cayley free ring step, PILE samples the exact finite-P energies of the harmonic trap at a 1 fs
     timestep, and a restart refuses the other step (#139)."""

@@ -49,6 +49,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
+| `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -127,8 +128,24 @@ Cayley transform. That is still an exact rotation of the same oscillator, but by
 stays below a half turn for every mode, so the conserved quantity is unchanged and the splitting cannot resonate.
 For water (MACE-OFF23 small, P = 32, 300 K) the exact step diverges at 1.25 fs with PILE and at 1.0 fs at
 constant `H_P`, where the Cayley step stays stable, and its timestep bias is smaller at every timestep. That bias
-comes from the physical O-H stretch, though, and is still 9% in `K_cv` at 1.0 fs (`docs/accuracy.md`). So Cayley
-removes the instability, not the need to converge the timestep. The default stays `"exact"`.
+comes from the physical O-H stretch, though, and is still 9% in `K_cv` at 1.0 fs with the default splitting.
+
+`splitting="bcocb"` reorders a thermostatted step as B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with C the free
+ring-polymer step over half a step (BAOAB-like; Korol, Bou-Rabee and Miller 2019, Rosa-Raices et al. 2021). Its
+configurational averages carry much less timestep error. Water molecule, P = 32, Cayley step, `K_cv` against exact
+OBABO at 0.25 fs (`examples/pimd/cayley_bcocb_water.py`):
+
+| dt (fs) | OBABO | BCOCB |
+| --- | --- | --- |
+| 0.5 | +1.6% | -0.1% (within errors) |
+| 0.75 | +4.2% | +0.2% (within errors) |
+| 1.0 | +8.7% | +0.7% |
+| 1.25 (the exact step diverges) | +14.7% | +1.6% |
+
+So `free_ring="cayley", splitting="bcocb"` runs water at three times the timestep with no measurable bias, and at
+five times within 2%. Momentum-dependent estimators (the primitive kinetic energy) are better with OBABO, and RPMD
+and TRPMD dynamics do not depend on the splitting (no O step, or the internal modes only). The defaults stay
+`"exact"` and `"obabo"`, so existing runs are unchanged.
 
 ## Log fields
 

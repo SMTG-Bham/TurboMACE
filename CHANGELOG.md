@@ -981,6 +981,18 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
   the forces stayed finite the run failed in the neighbour list instead of marking the walker. The guide says to use
   `init="classical"` there; the example does.
 
+### Path-integral MD: BCOCB splitting and RPMD with the Cayley step (#139)
+
+- **`pimd(..., splitting="bcocb")`** (also through `rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`,
+  `umbrella`): B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with the free ring step over half steps and the O step over a
+  full one; recorded in the configuration (a restart refuses the other); centroid constraints project after each
+  half drift. The default stays `"obabo"`.
+- **Measured** (water molecule, MACE-OFF23 small, P = 32, 300 K, A100, `examples/pimd/cayley_bcocb_water.py`):
+  with the Cayley step, `K_cv` against exact OBABO at 0.25 fs is -0.1%, +0.2%, +0.7% and +1.6% at 0.5, 0.75, 1.0
+  and 1.25 fs (OBABO +1.6%, +4.2%, +8.7%, +14.7%): within errors where the exact step already drifts (0.75 fs) and
+  within 2% where it diverges (1.25 fs). RPMD centroid correlation functions with the Cayley step are within errors
+  of the exact step's at 0.25 and 0.5 fs. With the `free_ring="cayley"` of 17c8e1e, this closes #139.
+
 ### Path-integral MD: liquid-water qualification (#146)
 
 - **`examples/pimd/liquid_water.py`** and a "Liquid water" section of `docs/accuracy.md` (raw results in

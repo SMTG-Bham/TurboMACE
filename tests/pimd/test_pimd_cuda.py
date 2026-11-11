@@ -165,3 +165,19 @@ def test_cuda_centroid_constraint_in_graphs_and_restarts(synthetic, tmp_path):
         np.testing.assert_allclose(resumed.trajectory[-1], full.trajectory[-1], atol=1e-10)
         cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), steps=60, **kw)
         np.testing.assert_allclose(full.trajectory, cpu.trajectory, atol=1e-8)
+
+
+def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
+    """``splitting="bcocb"`` with the Cayley step inside the captured half steps and speculative chunks (#139):
+    fp64 CUDA follows the CPU engine."""
+    from ase.build import molecule
+
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=2, trajectory_interval=5, init="classical",
+              free_ring="cayley", splitting="bcocb")
+    mol = molecule("CH3OH")
+    gpu = pimd(mol, load(synthetic, device="cuda", precision="fp64"), **kw)
+    cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), **kw)
+    np.testing.assert_allclose(gpu.trajectory, cpu.trajectory, atol=1e-8)
+    np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
