@@ -1,8 +1,8 @@
 """Every synthetic architecture of tests/support/model_cases.py on the Gaudi card (#188).
 
-The variants are widened to 64 channels (the kernels work on 64-lane channel blocks; narrower models wait for
-#158). A variant that `check_program` accepts must match the fp64 CPU engine within the fp32 gates on the
-sample structures; a variant it rejects must stay in REJECTED, so one that starts to pass is noticed.
+Each variant runs at its own width (8 or 16 channels, zero-padded to 64 at load, #158) and widened to 64 channels.
+A variant that `check_program` accepts must match the fp64 CPU engine within the fp32 gates on the sample
+structures; a variant it rejects must stay in REJECTED, so one that starts to pass is noticed.
 """
 
 import os
@@ -31,28 +31,34 @@ FP32_FACTOR = 3.0
 REJECTED = {
     "att": "edge_mlp (attention)", "att_mixed": "edge_mlp (attention)", "embedding": "#162", "embedding_density": "#162",
 }
+# at their own width (gates are not padded: scalar and gate counts must be multiples of 64)
+REJECTED_NARROW = {"nonlinear": "gate of 16 scalars", "nonlinear_mixed": "gate of 16 scalars"}
 
 
 def _program(name, C=64):
+    """The variant's program, its channel counts set to C (None: the variant's own)."""
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     kw = dict(VARIANTS[name])
-    kw["hidden"] = re.sub(r"\d+x", f"{C}x", kw.get("hidden", "16x0e+16x1o"))
+    if C is not None:
+        kw["hidden"] = re.sub(r"\d+x", f"{C}x", kw.get("hidden", "16x0e+16x1o"))
     return export_model(make_model(**kw), head=(kw.get("heads") or [None])[0])
 
 
+@pytest.mark.parametrize("C", [None, 64], ids=["own_width", "C64"])
 @pytest.mark.parametrize("name", sorted(VARIANTS))
-def test_variant_on_card(name):
+def test_variant_on_card(name, C):
     import turbomace as tm
     from support.helpers import sample_structures
     from turbomace.gaudi.model import GaudiModel, check_program
 
-    prog = _program(name)
+    prog = _program(name, C)
     why = check_program(prog)
-    if name in REJECTED:
+    rejected = {**REJECTED, **(REJECTED_NARROW if C is None else {})}
+    if name in rejected:
         assert why, f"{name} is now accepted by check_program: test it and remove it from REJECTED"
-        pytest.skip(f"not supported yet ({REJECTED[name]}): {'; '.join(why)}")
+        pytest.skip(f"not supported yet ({rejected[name]}): {'; '.join(why)}")
     assert not why, why
     cpu, cpu32, g = tm.load(prog, device="cpu"), tm.load(prog, device="cpu", precision="fp32"), GaudiModel(prog)
     for at in sample_structures():
@@ -63,6 +69,40 @@ def test_variant_on_card(name):
         assert np.abs(r["forces"] - c["forces"]).max() <= tol_f
         if at.pbc.all():
             assert np.abs(r["stress"] - c["stress"]).max() <= max(TOL_E, FP32_FACTOR * np.abs(d["stress"] - c["stress"]).max())
+
+
+def _frames(n=6, seed=0):
+    """Benzene on a 4x4 graphene sheet, randomly displaced by 0.02 A per frame (one plan key, new geometry)."""
+    from ase.build import graphene, molecule
+
+    gr = graphene(a=2.46, vacuum=8.0) * (4, 4, 1)
+    gr.pbc = True
+    benz = molecule("C6H6")
+    benz.translate(gr.get_center_of_mass() - benz.get_center_of_mass() + [0, 0, 3.4])
+    base, rng, out = gr + benz, np.random.default_rng(seed), []
+    for _ in range(n):
+        a = base.copy()
+        a.positions += rng.normal(0, 0.02, a.positions.shape)
+        out.append(a)
+    return out
+
+
+@pytest.mark.parametrize("name", ["bias_readout_multihead", "density", "agnesi_zbl"])
+def test_plan_replay_new_geometry(name):
+    """Recorded, replayed and fused launch plans over frames of changing geometry: per-call host data (density
+    rows, host terms) must be refreshed in replay, and in-place kernels must survive fusion (the linear bias add
+    was dropped by fused plans; the density scale was frozen at the recorded call)."""
+    import turbomace as tm
+    from turbomace.gaudi.model import GaudiModel
+
+    prog = _program(name)
+    cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
+    assert g.plans and g.fuse_plans
+    for at in _frames():
+        r, c = g.compute(at), cpu.compute(at)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
 
 
 def test_mp_family_combination():
@@ -111,8 +151,55 @@ def test_mace_mh1_on_card():
     hbn = graphene(formula="BN", a=2.50, vacuum=8.0) * (4, 4, 1)
     hbn.pbc = True
     hbn.rattle(0.03, seed=2)
-    for at in (gr + benz, ni, hbn):
+    for at in (gr + benz, ni, hbn, *_frames()):  # the frames run through replayed and fused launch plans
         r, c = g.compute(at), cpu.compute(at)
         assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
         assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not os.path.exists(MH1), reason="no MACE-MH-1 export (TM_MH1_TMACE, turbomace-export with a head)")
+def test_mace_mh1_md_follows_cpu_engine():
+    """turbomace.md (NVE, 40 steps) with MACE-MH-1 on the card follows the fp64 CPU engine's trajectory."""
+    import turbomace as tm
+    from turbomace.gaudi.model import GaudiModel
+    from turbomace.md import NVE, md
+    from turbomace.program import Program
+
+    prog = Program.load(MH1)
+    at = _frames(1)[0]
+    runs = [md([at.copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=40, seed=3, log_interval=10)[0]
+            for m in (GaudiModel(prog), tm.load(prog, device="cpu"))]
+    assert not runs[0].failed and runs[0].steps == 40
+    assert np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
+    assert abs(runs[0].energy - runs[1].energy) < TOL_E * len(at)
+
+
+OFF23S = os.environ.get("TM_OFF23S_TMACE", os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "gaudi",
+                                                        "inv", "off23s.tmace"))
+
+
+@pytest.mark.skipif(not os.path.exists(OFF23S), reason="no MACE-OFF23 small export (TM_OFF23S_TMACE)")
+def test_mace_off23_small_on_card():
+    """MACE-OFF23 small (96 channels, run zero-padded to 128, #158) against the fp64 CPU engine on the water box,
+    organic molecules (periodic and not) and displaced water frames (replayed launch plans)."""
+    import turbomace as tm
+    from support.molecules import organic_molecules, water_box
+    from turbomace.gaudi.model import GaudiModel, check_program, pad_channels
+    from turbomace.program import Program
+
+    prog = Program.load(OFF23S)
+    assert pad_channels(prog) is not prog and not check_program(prog)
+    g, cpu = GaudiModel(prog), tm.load(prog, device="cpu")
+    water, rng = water_box(), np.random.default_rng(0)
+    frames = [water.copy() for _ in range(4)]
+    for a in frames:
+        a.positions += rng.normal(0, 0.02, a.positions.shape)
+    for at in (water, organic_molecules(), organic_molecules(pbc=False), *frames):
+        st = bool(at.pbc.all())
+        r, c = g.compute(at, stress=st), cpu.compute(at, stress=st)
+        assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
+        assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+        if st:
+            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E

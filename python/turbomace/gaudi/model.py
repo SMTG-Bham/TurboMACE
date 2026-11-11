@@ -539,15 +539,19 @@ class GaudiLinear:
     def forward_dev(self, xa: int) -> int:
         N = self.m.g["N"]
         out = self.buf.get("out", N * int(self.eoff_out[-1]) * 4)
+        biased = {bo for bo, _, _ in self.bias}
+        tgt = {}  # where the GEMMs of output block bo write: a temporary when a bias add follows (out of place)
+        for bo in range(len(self.out_l)):
+            dst = out + N * int(self.eoff_out[bo]) * 4
+            tgt[bo] = self.buf.get(f"pb{bo}", N * (2 * self.out_l[bo] + 1) * self.Co[bo] * 4) if bo in biased else dst
         for bo in range(len(self.out_l)):  # output blocks no path feeds are zero (e.g. 2e, 3o from 0e+1o inputs)
             if bo not in self.by_out:
                 Lz = N * (2 * self.out_l[bo] + 1) * self.Co[bo]
-                self.m.rt.launch(self.m.rt.node(self.k_zero, *gen_node.flat_space(Lz), [([Lz], "f32")], 0),
-                                 [out + N * int(self.eoff_out[bo]) * 4])
+                self.m.rt.launch(self.m.rt.node(self.k_zero, *gen_node.flat_space(Lz), [([Lz], "f32")], 0), [tgt[bo]])
         for bo, js in self.by_out.items():
             l, Co = self.out_l[bo], self.Co[bo]
             M = N * (2 * l + 1)
-            dst = out + N * int(self.eoff_out[bo]) * 4
+            dst = tgt[bo]
             parts = []
             for t, j in enumerate(js):
                 bi, _, W = self.paths[j]
@@ -559,8 +563,8 @@ class GaudiLinear:
         for bo, ba, kb in self.bias:
             R, Co = N * (2 * self.out_l[bo] + 1), self.Co[bo]
             sp, sc = gen_node.row_space(R)
-            self.m.rt.launch(self.m.rt.node(kb, sp, sc, [([Co, R], "f32"), ([Co], "f32")], 2),
-                             [out + N * int(self.eoff_out[bo]) * 4, ba])
+            self.m.rt.launch(self.m.rt.node(kb, sp, sc, [([Co, R], "f32"), ([Co], "f32"), ([Co, R], "f32")], 2),
+                             [tgt[bo], ba, out + N * int(self.eoff_out[bo]) * 4])
         return out
 
     def backward_dev(self, ga: int) -> int:
@@ -639,11 +643,174 @@ SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv
 SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
 
 
+def _up64(c: int) -> int:
+    return -(-c // 64) * 64
+
+
+def pad_channels(program: Program) -> Program:
+    """``program`` with the channel blocks of every conv and symmetric contraction zero-padded to a multiple of 64
+    (the kernels work on 64-lane blocks; #158), or ``program`` itself when nothing needs padding or a padded value
+    reaches an op this does not know how to pad (check_program then reports the channel count).
+
+    Exact: padded channels are zero wherever they are read. The padded values are the inputs and outputs of convs,
+    symcons, element-dependent linears and multi-block linears (GEMMs at row offsets need 128-byte aligned bases),
+    closed over the ops that pass channels through (add, act, node_div). Every op that writes a padded value
+    gets zero weights for the new channels (embed table columns, linear output columns and bias, symcon weights, the
+    radial MLP's last-layer columns for the conv's weights) and every op that reads one gets zero rows (linear and
+    elem_linear inputs), so nothing reaches the real channels. Activations of the padded zeros (act(0) may be
+    nonzero) only meet zero weights. The radial columns move: conv ``w_off``, edge_sum ``col``, the groups' ``col``
+    and ``ncol`` and ``n_out`` are remapped. The input program is not modified."""
+    import copy
+
+    ops = program.ops
+    irreps = {}  # node value -> its irreps, from the ops that write or read it
+    for op in ops:
+        if "irreps_out" in op.attrs:
+            irreps[op.output] = op.attrs["irreps_out"]
+        if "irreps_in" in op.attrs and op.inputs:
+            irreps.setdefault(op.inputs[0], op.attrs["irreps_in"])
+    P = set()
+    for op in ops:
+        # the kernels need 64-lane channel blocks; GEMMs that start at an offset into a value (per element rows,
+        # blocks after the first) need 128-byte aligned bases, which any width but a multiple of 32 breaks
+        if op.op in ("conv", "symcon", "elem_linear", "linear"):
+            for v in (op.inputs[0], op.output):
+                irr = irreps.get(v, [])
+                if any(m % 64 for m, _, _ in irr) and (op.op != "linear" or len(irr) > 1):
+                    P.add(v)
+    if not P:
+        return program
+    passthrough = {"add", "act", "node_div"}
+    changed = True
+    while changed:  # values that must share a layout with a padded one
+        changed = False
+        for op in ops:
+            if op.op in passthrough:
+                vals = [op.inputs[0]] + (list(op.inputs) if op.op == "add" else []) + [op.output]
+                if any(v in P for v in vals) and not all(v in P for v in vals):
+                    P.update(vals)
+                    changed = True
+            elif op.op in ("conv", "symcon") and (op.inputs[0] in P) != (op.output in P):
+                P.update((op.inputs[0], op.output))
+                changed = True
+    ok_read = {"linear", "elem_linear", "conv", "symcon", "add", "act", "node_div"}
+    ok_write = {"embed", "linear", "elem_linear", "conv", "symcon", "add", "act", "node_div"}
+    for op in ops:
+        if (op.output in P and op.op not in ok_write) or (op.op not in ok_read and any(x in P for x in op.inputs)):
+            return program
+    radial = [op for op in ops if op.op == "radial"]
+    if len(radial) != 1 or any(op.op not in ("conv", "edge_sum") for op in ops if radial[0].output in op.inputs):
+        return program
+
+    out = Program(meta=copy.deepcopy(program.meta), ops=[], tensors=dict(program.tensors))
+    out._counter = program._counter
+    T = out.tensors
+
+    def pad_irreps(irr):
+        return [[_up64(m), l, p] for m, l, p in irr]
+
+    def put(op2, role, arr):
+        name = f"{op2.params[role]}~pad"
+        T[name] = np.ascontiguousarray(arr)
+        op2.params[role] = name
+
+    def pad_axis(a, axis, widths_old, widths_new):
+        """a with its ``axis`` split into blocks of widths_old, each zero-padded to widths_new."""
+        a = np.asarray(a)
+        parts, at = [], 0
+        for wo, wn in zip(widths_old, widths_new):
+            blk = np.take(a, range(at, at + wo), axis=axis)
+            pw = [(0, 0)] * a.ndim
+            pw[axis] = (0, wn - wo)
+            parts.append(np.pad(blk, pw))
+            at += wo
+        return np.concatenate(parts, axis=axis)
+
+    # radial columns: each conv instruction's segment [w_off, w_off + C_in) becomes C_in padded wide
+    seg = {}  # old column offset -> (old width, new width)
+    for op in ops:
+        if op.op == "conv" and op.inputs[2] != radial[0].output:
+            if op.inputs[0] in P:
+                return program  # weights from another source (attention's edge_mlp)
+        elif op.op == "conv":
+            pad = op.inputs[0] in P
+            for ins in op.attrs["instructions"]:
+                c = op.attrs["irreps_in"][ins["in_block"]][0]
+                seg[ins["w_off"]] = (c, _up64(c) if pad else c)
+    rop = radial[0]
+    remap, new_groups, at = {}, [], 0
+    for grp in rop.attrs["groups"]:
+        col, ncol = grp["col"], grp["ncol"]
+        widths_old, widths_new, k = [], [], col
+        while k < col + ncol:
+            wo, wn = seg.get(k, (1, 1))
+            if k + wo > col + ncol:
+                return program
+            remap[k] = at + sum(widths_new)
+            widths_old.append(wo)
+            widths_new.append(wn)
+            k += wo
+        new_groups.append((grp, widths_old, widths_new, at))
+        at += sum(widths_new)
+    for op in ops:
+        op2 = copy.deepcopy(op)
+        a = op2.attrs
+        if op.op == "radial":
+            for gi, ((_, wo, wn, col), g2) in enumerate(zip(new_groups, a["groups"])):
+                if wo != wn:
+                    last = len(g2["acts"]) - 1
+                    ln_last = (g2.get("ln_eps") or [None] * (last + 1))[last]
+                    if ln_last is not None or str(g2.get("post") or "none") != "none":
+                        return program  # a layer norm or post-map over the columns would see the padding
+                    put(op2, f"g{gi}_w{last}", pad_axis(T[op.params[f"g{gi}_w{last}"]], 1, wo, wn))
+                    if f"g{gi}_b{last}" in op.params:
+                        put(op2, f"g{gi}_b{last}", pad_axis(T[op.params[f"g{gi}_b{last}"]], 0, wo, wn))
+                g2["col"], g2["ncol"] = col, sum(wn)
+            a["n_out"] = at
+        elif op.op == "conv":
+            if op.inputs[2] == radial[0].output:
+                for ins in a["instructions"]:
+                    ins["w_off"] = remap[ins["w_off"]]
+            if op.inputs[0] in P:
+                a["irreps_in"], a["irreps_out"] = pad_irreps(a["irreps_in"]), pad_irreps(a["irreps_out"])
+        elif op.op == "edge_sum":
+            a["col"] = remap[a["col"]]
+        elif op.op == "symcon" and op.inputs[0] in P:
+            a["irreps_in"], a["irreps_out"] = pad_irreps(a["irreps_in"]), pad_irreps(a["irreps_out"])
+            for b, _ in enumerate(a["blocks"]):
+                if f"w{b}" in op.params:
+                    w = np.asarray(T[op.params[f"w{b}"]])
+                    put(op2, f"w{b}", np.pad(w, [(0, 0)] * (w.ndim - 1) + [(0, _up64(w.shape[-1]) - w.shape[-1])]))
+        elif op.op == "embed" and op.output in P:
+            a["irreps_out"] = pad_irreps(a["irreps_out"])
+            t = np.asarray(T[op.params["table"]])
+            put(op2, "table", np.pad(t, [(0, 0), (0, _up64(t.shape[1]) - t.shape[1])]))
+        elif op.op in ("linear", "elem_linear") and (op.inputs[0] in P or op.output in P):
+            pin, pout = op.inputs[0] in P, op.output in P
+            irr_in, irr_out = a["irreps_in"], a["irreps_out"]
+            for k, (bi, bo) in enumerate(a["paths"]):
+                w = np.asarray(T[op.params[f"w{k}"]])
+                ci, co = irr_in[bi][0], irr_out[bo][0]
+                pw = [(0, 0)] * (w.ndim - 2) + [(0, _up64(ci) - ci if pin else 0), (0, _up64(co) - co if pout else 0)]
+                put(op2, f"w{k}", np.pad(w, pw))
+            if pout:
+                for bo in a.get("bias_blocks", []):
+                    bvec, co = np.asarray(T[op.params[f"b{bo}"]]), irr_out[bo][0]
+                    put(op2, f"b{bo}", np.pad(bvec, [(0, 0)] * (bvec.ndim - 1) + [(0, _up64(co) - co)]))
+            if pin:
+                a["irreps_in"] = pad_irreps(irr_in)
+            if pout:
+                a["irreps_out"] = pad_irreps(irr_out)
+        out.ops.append(op2)
+    return out
+
+
 def check_program(program) -> List[str]:
     """Reasons why GaudiModel cannot run ``program`` (an empty list when it can). GaudiModel raises
     NotImplementedError with them before it touches the card; bench/op_inventory.py prints them."""
     if not isinstance(program, Program):
         program = Program.load(program)
+    program = pad_channels(program)  # channel counts not a multiple of 64 run zero-padded (#158)
     why = []
     if program.meta.get("embedding"):
         why.append("joint embedding (charge, spin, ...)")
@@ -749,7 +916,7 @@ class GaudiModel:
         self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
         self.reuse_topology = True
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
-        self.program = program if isinstance(program, Program) else Program.load(program)
+        self.program = pad_channels(program if isinstance(program, Program) else Program.load(program))
         why = check_program(self.program)
         if why:
             raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))
@@ -1098,6 +1265,8 @@ class GaudiModel:
         b, rt = self.buf, self.rt
         E_real, E = E, out["vec"].shape[1]  # tensors see the padded count (see edge_bucket)
         self.g = {"N": N, "E": E, "E_real": E_real, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
+        if self.edge_sums:
+            self._node_div_host(out, N, E_real)  # needs self.g (row layout)
         # small uploads from pinned copies (queued on stream 0, so a step can be recorded), then the large ones
         self.dNchunks = self._put_async("nchunks", nchunks)
         self.dSpc = self._put_async("spc", species.astype(np.int32))
@@ -1683,25 +1852,40 @@ class GaudiModel:
             self.rt.launch(self.rt.node(self._row_scale_kernel(C), sp, sc,
                                         [([C, R], "f32"), ([R], "f32"), ([C, R], "f32")], 2), [x + off, sa + st * 4, dst + off])
 
+    def _node_div_host(self, out: dict, N: int, E: int) -> None:
+        """Host part of every node_div of this call: rho (sum over the node's edges of a radial column), den = a rho + b
+        and the per-row scale 1/den, written to the pinned buffer the device copy reads. It runs in _upload, which
+        replayed launch plans rerun (in dry mode) while _run does not, so a replayed copy sees this call's geometry."""
+        rcv = np.repeat(np.arange(N), np.diff(out["rptr"][: N + 1]))
+        self._nd_host = {}
+        for kind, op, _, _ in self.steps:
+            if kind != "node_div":
+                continue
+            name = op.inputs[0]
+            es = self.edge_sums[op.inputs[1]]
+            rv, _ = self._radial_col(es.attrs["col"], E) if E else (np.zeros(0), None)
+            rho = np.bincount(rcv[:E], rv, minlength=N)
+            den = op.attrs["a"] * rho + op.attrs["b"]
+            blocks, tot = self._row_blocks(name)
+            inv = (1.0 / den).astype(np.float32)
+            srow = self._pinned(f"put:nds:{op.output}", tot, np.float32)
+            srow[:] = 0.0
+            for (C, l), (st, R) in zip(self.bmeta[name], blocks):
+                srow[st: st + R] = np.repeat(inv, 2 * l + 1)
+            self._nd_host[op.output] = (den, srow)
+
     def _node_div_fwd(self, op, k, x: int) -> int:
-        """out = x / (a rho + b) per node, rho = sum over the node's edges of a radial column (edge_sum, host)."""
-        out, N, E = self._hg
+        """out = x / (a rho + b) per node, rho = sum over the node's edges of a radial column (edge_sum, host; the
+        row scale comes from _node_div_host)."""
+        N = self._hg[1]
         name = op.inputs[0]
         es = self.edge_sums[op.inputs[1]]
-        rcv = np.repeat(np.arange(N), np.diff(out["rptr"][: N + 1]))
-        rv, _ = self._radial_col(es.attrs["col"], E) if E else (np.zeros(0), None)
-        rho = np.bincount(rcv[:E], rv, minlength=N)
-        den = op.attrs["a"] * rho + op.attrs["b"]
         _, rownode = self._rows_of(name, N)
-        blocks, tot = self._row_blocks(name)
-        inv = (1.0 / den).astype(np.float32)
-        srow = np.zeros(tot, np.float32)
-        for (C, l), (st, R) in zip(self.bmeta[name], blocks):
-            srow[st: st + R] = np.repeat(inv, 2 * l + 1)
-        sa = self._put_async(f"nds:{op.output}", srow)
+        _, srow = self._nd_host[op.output]
+        sa = self._put_async(f"nds:{op.output}", srow)  # the same pinned buffer: a recorded copy of it
         dst = self.buf.get(f"v:{op.output}", self._size(name) * 4)
         self._row_scale(name, x, sa, dst)
-        self._nd[op.output] = [op, den, sa, x, len(srow), None, rownode, es.attrs["col"], None]
+        self._nd[op.output] = [op, None, sa, x, len(srow), None, rownode, es.attrs["col"], None]
         return dst
 
     def _node_div_bwd(self, op, k, g: int) -> int:
@@ -1752,7 +1936,9 @@ class GaudiModel:
         T = ([([self.g["nnch"] + 1], "i32"), ([ns, N], "f32")] + [([C, N * d], "f32") for C, d, _ in gated] * 2
              + [([ns, N], "f32"), ([ng, N], "f32"), ([ng, N], "f32"), ([ns + ng, N], "f32")]
              + [([C, N * d], "f32") for C, d, _ in gated])
-        self.rt.launch(self.rt.node(kb, [self.g["nnch"]], [N], T, 4 + 2 * len(gated)),
+        # inputs: nchunks, gos, go_k (K), x_k (K), ds, gv, dg; outputs: gs, gx_k (K). A wrong split matters once
+        # launch plans fuse the step into one graph (an input marked as written loses its producer)
+        self.rt.launch(self.rt.node(kb, [self.g["nnch"]], [N], T, 5 + 2 * len(gated)),
                        [self.dNchunks, gos, *gos_k, *xs, ds, gv, dg, gx + self._boff(name, 0) * 4, *gxs])
         return gx
 
@@ -1791,9 +1977,10 @@ class GaudiModel:
                     dEdr += f * dv
             if self.edge_sums and need_grad and (F is not None or W is not None):
                 self.rt.sync()
-                for name, (op, den, sa, x, R, C, rownode, col, rsum) in self._nd.items():
+                for name, (op, _, sa, x, R, C, rownode, col, rsum) in self._nd.items():
                     if rsum is None:
                         continue
+                    den = self._nd_host[name][0]  # this call's (the _nd entries may come from a recorded call)
                     rbuf, blocks = rsum
                     rows = np.concatenate([np.asarray(rbuf[st: st + Rb], np.float64) for st, Rb in blocks])
                     drho = op.attrs["a"] * (-np.bincount(rownode, rows, minlength=N) / den**2)

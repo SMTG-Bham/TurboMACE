@@ -1,7 +1,7 @@
 # Gaudi2 backend: port notes and measurements
 
 Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies, forces, stress and
-atomic energies of MACE-MP-0-medium-class models with the whole network on the card: geometry,
+atomic energies of MACE-MP-0 medium, MACE-MH-1 and MACE-OFF23 small with the whole network on the card: geometry,
 convs, symmetric contractions, linears, adds, activation, readout, dE/dvec, forces and virial. The
 host builds the neighbour list and evaluates the element-only values once per element (see "Energy
 and forces" below). `turbomace.load(..., device="hpu")` returns it ([user guide](../../docs/guide/gaudi.md)). This page also records
@@ -562,6 +562,40 @@ before recipes are destroyed); a cold cache costs the first call 292 ms instead 
 writes were inline. `Runtime.rcache_stats()` reports hits, misses and times. The key holds parameter values, not their
 meaning: bump the salt in `make_recipe` (`tmg-rcache-1`) whenever the glue library or `BenchParams`
 change, or clear the directory.
+
+**Model coverage (11 November, #187-#189, #158-#162).** The generators and `GaudiModel` now take the
+program features of MACE-MH-1 and MACE-OFF23: correlation orders 2-4 (`gen_symcon` reads the width from the
+block), hidden irreps up to l = 2, any number of layers, agnostic contractions (per-element copies of the
+shared weights), hidden widths below 64 (zero-padded), mixed multiplicities (blocks laid back to back),
+NonLinear gate blocks (`gen_node.generate_gate`), linear biases, element-pair radial functions (Agnesi and
+Soft transforms; one spline table per ordered element pair, stacked, each edge's row offset by its pair; R0
+path only), and on the host in float64 the density normalisation (rho per node; the device scales rows by
+1/(a rho + b) and returns per-row sums for dE/drho) and ZBL. All host terms meet in one dE/dr per edge.
+Channel counts that are not a multiple of 64 are zero-padded at load (`pad_channels`, exact: the CPU engine
+gives bitwise the same results on the padded program). Padding covers every value the kernels read in 64-lane
+blocks (conv and symcon inputs and outputs) and every value a GEMM addresses at an offset (per-element rows of an
+element-dependent linear, blocks after the first): Synapse rejects a tensor base that is not 128-byte aligned
+("Sections' validation failure"), so a 16-channel skip connection failed at its third element's rows (11 x 16 x 4
+bytes) while 96 channels happen to stay aligned. The test matrix (`tests/backends/gaudi/test_gaudi_variants.py`)
+runs every synthetic variant at its own width and at 64 channels against the fp64 CPU engine, with a gate of
+3x the CPU fp32 engine's error for random-weight models that are themselves float32-sensitive.
+
+MACE-MH-1 (omat_pbe): 2e-7 eV/atom and 3e-6 eV/Å; 404 atoms 8.1 ms, 1,812 atoms 30.1 ms, 7,212 atoms 117 ms
+per call (62k atom-steps/s, against 306k for MP-0 medium). The host terms are the rest of the gap: rho
+(about 22 ms at 7,212 atoms), the per-pair spline gathers and ZBL. MACE-OFF23 small (96 channels run as 128):
+4e-8 eV/atom and 4e-6 eV/Å.
+
+Two launch-plan rules came out of this:
+
+- Host work whose result a recorded command reads must run in `_upload`, which a replayed call reruns in
+  dry mode. `_run` (the forward pass) does not run on replay. The density scale 1/den was computed in the
+  node_div forward, so replayed calls copied the recorded call's scale. MH-1 forces were off by 4e-3 to
+  1e-2 eV/Å from the third call of a new geometry on, though correct when the same frame repeated
+  (`_node_div_host` now does it in `_upload`).
+- No kernel may update a tensor in place. The graph compiler sees an in-place tensor only as an input, and
+  fused plan segments drop the write. The linear bias add made results 0.66 eV/atom off from the fourth call
+  (the first fused one). It now writes a separate output. The same holds for the input/output split
+  (`n_in`) of every launch: the gate backward had declared one input as an output.
 
 **Speed-up ideas.** [gaudi-ideas.md](gaudi-ideas.md) ranks the next ideas (launch plans,
 device-resident MD with live-edge lists, one recipe per step, symmetric-contraction DAGs, pair
