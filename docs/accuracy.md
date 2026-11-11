@@ -90,6 +90,9 @@ exact results and against i-PI:
 | RPMD rate, symmetric Eckart barrier (H, V0 = 0.425 eV, a = 0.388 Å, crossover 283 K) | k_RPMD / k_exact = 0.97 at 600 K (P = 16) and 0.77 at 200 K (P = 48); exact / classical TST = 1.5 and 113; one bead gives classical TST |
 | RPMD QTST, bound reactant, double well (H, V0 = 0.25 eV, 300 K) | One bead: classical TST; P = 32: centroid barrier 0.175 eV (classical 0.25), k_QTST 15.6 +- 0.8 times classical TST |
 | Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
+| Cayley free ring step (#139), harmonic trap, P = 32, 1 fs | Exact finite-P potential and `K_cv` within 2.5%; the step keeps each mode's energy to 1e-12 |
+| Cayley vs exact free ring step, water (MACE-OFF23 small), P = 32, 300 K, PILE (tau 50 fs), 16 walkers x 2 ps, A100 | `K_cv` (eV): 0.3514 +- 0.0008 at 0.25 fs (exact step); exact / Cayley 0.3557 / 0.3537 at 0.5 fs, 0.3707 / 0.3661 at 0.75 fs, 0.3946 / 0.3814 at 1.0 fs; at 1.25 fs the exact step diverges, Cayley gives 0.4023 +- 0.0011 |
+| The same at constant `H_P`, 8 walkers x 500 fs | Drift of `H_P` (eV/ps per molecule), exact / Cayley: -0.014 / +0.0004 at 0.25 fs, -0.14 / +0.05 at 0.5 fs, +6.8 / +3.6 at 0.75 fs; at 1.0 fs the exact step diverges, Cayley drifts +16 |
 | i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |
 | i-PI 3.3.1, water, MACE-OFF23 small, P = 16, 300 K | K_cv 0.3288 +- 0.0008 eV (i-PI 0.3281 +- 0.0022; classical 3N kT/2 = 0.116), potential -2080.8612 +- 0.0012 eV (i-PI -2080.8608 +- 0.0028) |
 

@@ -48,6 +48,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `steps` | `1000` | Total steps (a restart continues up to this step) |
 | `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
+| `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -119,6 +120,14 @@ O(dt/2)  B(dt/2)  A(dt)  [forces]  B(dt/2)  O(dt/2)
 
 The free-ring step is exact, but the splitting still has resonances where `omega_k dt` approaches a multiple of
 pi. So check that results converge in the timestep as well as in `P`.
+
+`free_ring="cayley"` (Korol, Bou-Rabee and Miller 2019) replaces the exact rotation of each internal mode by its
+Cayley transform. That is still an exact rotation of the same oscillator, but by `2 atan(omega_k dt/2)`, which
+stays below a half turn for every mode, so the conserved quantity is unchanged and the splitting cannot resonate.
+For water (MACE-OFF23 small, P = 32, 300 K) the exact step diverges at 1.25 fs with PILE and at 1.0 fs at
+constant `H_P`, where the Cayley step stays stable, and its timestep bias is smaller at every timestep. That bias
+comes from the physical O-H stretch, though, and is still 9% in `K_cv` at 1.0 fs (`docs/accuracy.md`). So Cayley
+removes the instability, not the need to converge the timestep. The default stays `"exact"`.
 
 ## Log fields
 

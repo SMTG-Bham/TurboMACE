@@ -23,8 +23,10 @@ CONFIG_VERSION = 1
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
-          "cells", "pbc", "model", "bias", "beads_in_trajectory",  # the frame files' layout (#102)
-          "initial_beads", "freeze_centroid")  # digests of the starting paths and the frozen-coordinate masks (#144)
+          "cells", "pbc", "model", "bias",
+          "beads_in_trajectory",  # the frame files' layout (#102)
+          "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
+          "free_ring")  # the free ring-polymer step (#139)
 
 
 def array_digest(*arrays) -> str:
@@ -95,6 +97,7 @@ class PIMDConfig:
     checkpoint_interval: int = 0
     bias: Optional[dict] = None
     initial_beads: Optional[str] = None
+    free_ring: str = "exact"
     freeze_centroid: Optional[str] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"

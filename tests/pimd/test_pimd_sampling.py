@@ -469,3 +469,21 @@ def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
         np.testing.assert_array_equal(b.log, a.log)
         np.testing.assert_array_equal(b.trajectory, a.trajectory)
 
+
+def test_cayley_step_samples_the_harmonic_trap(tmp_path):
+    """With the Cayley free ring step, PILE samples the exact finite-P energies of the harmonic trap at a 1 fs
+    timestep, and a restart refuses the other step (#139)."""
+    T, m, P, W, n = 300.0, 1.008, 32, 8, 8
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=1.0, steps=3000, seed=3,
+               init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley")
+    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0]
+    d = 120
+    assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert res[0].config["free_ring"] == "cayley"
+    pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="free_ring"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, free_ring="cayley")
+    with pytest.raises(ValueError, match="free_ring"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=1, free_ring="trotter")
+

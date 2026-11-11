@@ -35,7 +35,8 @@ from .bias import CentroidBias
 from .forces import BeadForces
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
                     normals_tagged, seed_tag)
-from .normal_modes import free_ring_coefficients, free_ring_step, from_modes, to_modes, transform
+from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
+                           transform)
 from .state import RingPolymerState, resolve_masses
 from .thermostats import PILE, check_thermostat, mode_frequencies
 
@@ -154,7 +155,7 @@ class PIMDStats:
 
 
 def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats):
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring):
     from .._batching import _validate_batch_limits
     from .._validation import count, number
 
@@ -168,6 +169,8 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
     number("seed", seed, positive=False, integer=True, minimum=0, bool_error="an integer")
     if init not in ("classical", "free"):
         raise ValueError(f"init must be 'classical' or 'free', got {init!r}")
+    if free_ring not in FREE_RING_SCHEMES:
+        raise ValueError(f"free_ring must be one of {', '.join(map(repr, FREE_RING_SCHEMES))}, got {free_ring!r}")
     _validate_batch_limits(max_atoms=max_atoms)
     if checkpoint_dir is None and (checkpoint_interval or keep != 1):
         raise ValueError("checkpoint_interval and keep need checkpoint_dir")
@@ -225,6 +228,7 @@ def _check_inputs(items):
 
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
+         free_ring: str = "exact",
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
@@ -259,6 +263,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     init : str
         ``"classical"``: all beads on the input positions; ``"free"``: internal modes drawn from the free ring
         polymer at the walker's temperature.
+    free_ring : str
+        The free ring-polymer step: ``"exact"`` (default) or ``"cayley"``, the Cayley-modified step that stays
+        stable at timesteps where the exact one resonates with the highest internal modes (#139;
+        :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`).
     skin : float
         Verlet skin (Angstrom). The default is twice :func:`turbomace.md.md`'s: bead momenta have variance ``m P kB T``,
         so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
@@ -336,7 +344,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if not items:
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats)
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring)
     _check_inputs(items)
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
@@ -388,7 +396,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
-        initial_beads=None if initial_beads is None else array_digest(*q0),
+        free_ring=str(free_ring), initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
@@ -538,7 +546,7 @@ class _Run:
         self.fmask = None if self.freeze is None else torch.as_tensor(
             np.concatenate([self.freeze[int(i)] for i in st.walker_ids]).astype(np.float64), device=st.device)
         self.omega = mode_frequencies(self.P, st.temperature, st.walker)
-        self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt)
+        self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, 0.5 * self.dt)

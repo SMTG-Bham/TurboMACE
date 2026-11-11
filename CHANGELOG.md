@@ -6,6 +6,20 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ## Unreleased
 
+### Path-integral MD: Cayley-modified free ring-polymer step (#139, part)
+
+- **`pimd(free_ring="cayley")`** (also through `rpmd`, `rpmd_rate`, `isotope_free_energy` and `umbrella`) replaces
+  the exact rotation of each internal mode by its Cayley transform (Korol, Bou-Rabee and Miller 2019). For a
+  harmonic mode that is the exact rotation of the same oscillator by `2 atan(omega_k dt/2)` instead of
+  `omega_k dt`, so each mode keeps its energy, the conserved quantity is unchanged and the PILE O step needs no
+  change. The configuration records the step, and a restart refuses the other one. The default stays `"exact"`.
+- **Measured on water** (MACE-OFF23 small, P = 32, 300 K, A100; `docs/accuracy.md`): with PILE the exact step
+  diverges at 1.25 fs and at constant `H_P` at 1.0 fs, while the Cayley step stays stable. Its `K_cv` bias is
+  smaller at every timestep (at 1.0 fs, +8.5% against the exact step's +12.3%, relative to 0.25 fs).
+- **Left (#139):** at those timesteps the remaining bias comes from the physical O-H stretch, so the issue's
+  "static averages match small-timestep runs" is not met. Also left: the BCOCB ordering and RPMD correlation
+  functions for water with the Cayley step.
+
 ### Path-integral MD: restartable stage 4 drivers (#144)
 
 - **`isotope_free_energy`, `rpmd` and `rpmd_rate` take `run_dir`:** every stage checkpoints in its own

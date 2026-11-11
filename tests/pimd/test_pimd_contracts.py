@@ -1,5 +1,7 @@
 """Stage 0 contracts of the path-integral code (#58): units, normal modes, noise and the bead force adapter."""
 
+import math
+
 import numpy as np
 import pytest
 import torch
@@ -312,3 +314,27 @@ def test_top_level_namespace_is_the_user_api():
     for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
                  "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict"):
         assert name not in tp.__all__
+
+
+def test_cayley_free_ring_step_is_a_slower_rotation():
+    """The Cayley step rotates each internal mode by ``2 atan(omega dt/2)`` instead of ``omega dt``, so it keeps the
+    mode's energy, stays below a half turn however stiff the mode, and moves the centroid like the exact step (#139)."""
+    P, dt = 8, 0.7
+    omega = torch.as_tensor(np.outer(frequencies(P), [0.5, 30.0]))  # a soft and a very stiff ring
+    mass = torch.tensor([1.008, 2.014])
+    a, b, c = (x[..., 0] for x in free_ring_coefficients(omega, mass, dt, "cayley"))
+    th = 2 * torch.atan(omega * dt / 2)
+    w = torch.where(omega > 0, omega, torch.ones_like(omega))
+    torch.testing.assert_close(a, torch.cos(th), rtol=0, atol=1e-14)
+    torch.testing.assert_close(b, -mass * omega * torch.sin(th), rtol=0, atol=1e-12)
+    torch.testing.assert_close(c[1:], (torch.sin(th) / (mass * w))[1:], rtol=1e-13, atol=0)
+    torch.testing.assert_close(c[0], dt / mass, rtol=1e-15, atol=0)  # the centroid drifts as in the exact step
+    assert (th < math.pi).all()
+    Q, Pm = torch.rand(P, 2, dtype=torch.float64), torch.rand(P, 2, dtype=torch.float64)
+    e0 = Pm ** 2 / (2 * mass) + mass * omega ** 2 * Q ** 2 / 2
+    Pn, Qn = a * Pm + b * Q, c * Pm + a * Q
+    e1 = Pn ** 2 / (2 * mass) + mass * omega ** 2 * Qn ** 2 / 2
+    torch.testing.assert_close(e1[1:], e0[1:], rtol=1e-12, atol=0)
+    with pytest.raises(ValueError, match="free_ring"):
+        free_ring_coefficients(omega, mass, dt, "trotter")
+
