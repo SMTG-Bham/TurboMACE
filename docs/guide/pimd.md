@@ -229,6 +229,28 @@ c.position                              # <dq_c(0) dq_c(t)> (A^2), deviations fr
 - **Building blocks:** `pimd(..., initial_beads=...)` starts from given paths with fresh momenta, and
   `PIMDResult.centroid_momenta` records the centroid momenta at the trajectory frames, for other estimators.
 
+### Spectra
+
+`spectrum(times, correlation)` Fourier transforms a Kubo-transformed autocorrelation; the velocity autocorrelation
+gives the power spectrum (vibrational density of states):
+
+```python
+from turbomace.pimd import rpmd, spectrum
+
+c = rpmd(atoms, model, beads=32, temperature=300, trajectories=64, steps=4000, timestep=0.25, method="trpmd")
+nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x fs
+```
+
+- **Transform:** `I(w) = 2 int_0^t_max C(t) W(t) cos(w t) dt` with a Hann window `W` (`window="none"` for none), so
+  the area `int_0^inf I dw / pi` is `C(0)` (`kB T / m` for the velocity), whatever the window. The resolution is about
+  `1 / t_max`, set by `max_lag` and the trajectory length; `padding` only refines the grid.
+- **Line shape:** with `temperature`, the Kubo-transformed spectrum is multiplied by
+  `beta hbar w / (1 - exp(-beta hbar w))`, which gives the standard quantum line shape.
+- **TRPMD for spectra:** RPMD's internal modes resonate with the centroid motion and add spurious peaks near the
+  ring-polymer frequencies; TRPMD's internal-mode friction removes them at the cost of some broadening (Rossi,
+  Ceriotti and Manolopoulos 2014). Neither method gets the full quantum red shift of high-frequency stretches.
+- **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140, #141).
+
 ## RPMD rate constants
 
 `rpmd_rate` gives `k = k_QTST kappa` (Craig and Manolopoulos 2005) along one Cartesian component of one atom's
@@ -544,6 +566,8 @@ The tests check the following (see {doc}`../accuracy`):
   mean force is the exact force, `kappa = 1`). For a hydrogen atom on the symmetric Eckart barrier of Craig and
   Manolopoulos (2005) (`slow` tests), RPMD is within 10% of the exact quantum rate at 600 K, above the 283 K
   crossover, and within 40% at 200 K, where tunnelling raises the exact rate about 110-fold over classical TST.
+  The power spectrum of a TRPMD harmonic trap has its line at the trap frequency (within half the resolution) and
+  the area `kB T / m` (10%); `spectrum` of an exact cosine keeps the area to 0.2% with either window.
   `freeze_centroid` keeps frozen coordinates fixed to 1e-12, with the exact harmonic mean force `-k x0`.
   `constrain_centroid` with a `CartesianCV` reproduces `freeze_centroid` to rounding, and with a bond-distance
   difference keeps `xi` to 1e-9 and `d xi / dt` to 1e-12. Along `DistanceCV` in harmonic traps (centroids exactly

@@ -31,7 +31,9 @@ import numpy as np
 
 from .. import units
 
-__all__ = ["RPMDCorrelation", "autocorrelation", "rpmd"]
+__all__ = ["RPMDCorrelation", "autocorrelation", "rpmd", "spectrum"]
+
+C_CM_PER_FS = 2.99792458e-5  # speed of light, cm/fs
 
 
 def autocorrelation(series, max_lag: int):
@@ -46,6 +48,64 @@ def autocorrelation(series, max_lag: int):
     f = np.fft.rfft(a, n=size, axis=0)
     acf = np.fft.irfft(f * np.conj(f), n=size, axis=0)[: max_lag + 1].mean(1)
     return acf / (nf - np.arange(max_lag + 1))
+
+
+def spectrum(times, correlation, temperature=None, window: str = "hann", padding: int = 4):
+    """Spectrum of a Kubo-transformed autocorrelation, such as :attr:`RPMDCorrelation.velocity` (#141).
+
+    ``I(w) = int C(t) W(t) exp(-i w t) dt`` over ``-t_max .. t_max`` for an even ``C``, that is
+    ``2 int_0^t_max C(t) W(t) cos(w t) dt`` (trapezoid rule), with the window ``W`` falling from 1 at ``t = 0`` to 0
+    at ``t_max``. Because ``W(0) = 1``, ``int_0^inf I(w) dw / pi = C(0)`` for any window: the area is kept and only the
+    line width (resolution about ``2 pi / t_max``) depends on the window and the length of the correlation. The
+    velocity autocorrelation gives the power spectrum (vibrational density of states).
+
+    Parameters
+    ----------
+    times : array_like
+        Uniform lag times from 0 (fs), as :attr:`RPMDCorrelation.times`.
+    correlation : array_like
+        ``C(t)`` at ``times`` ``[lags, ...]``; trailing axes are transformed independently.
+    temperature : float, optional
+        K. With it, the Kubo-transformed spectrum is converted to the standard quantum line shape by the factor
+        ``beta hbar w / (1 - exp(-beta hbar w))`` (1 at ``w = 0``).
+    window : str
+        ``"hann"`` (``cos^2(pi t / (2 t_max))``) or ``"none"``.
+    padding : int
+        Zero padding, as a multiple of the correlation's length (a finer frequency grid, not a better resolution).
+
+    Returns
+    -------
+    wavenumbers, intensity : numpy.ndarray
+        Frequencies ``w / (2 pi c)`` from 0 (cm^-1), and ``I`` in the correlation's units times fs.
+    """
+    t = np.asarray(times, dtype=np.float64)
+    c = np.asarray(correlation, dtype=np.float64)
+    if t.ndim != 1 or len(t) < 2 or c.shape[:1] != t.shape or t[0] != 0.0:
+        raise ValueError("times must be uniform lags from 0 and correlation must have one row per lag")
+    dt = t[1] - t[0]
+    if not dt > 0 or not np.allclose(np.diff(t), dt, rtol=1e-9, atol=0.0):
+        raise ValueError("times must be uniformly spaced and increasing")
+    if window not in ("hann", "none"):
+        raise ValueError(f"window must be 'hann' or 'none', got {window!r}")
+    if int(padding) < 1:
+        raise ValueError("padding must be at least 1")
+    n = len(t)
+    w = np.cos(0.5 * np.pi * t / t[-1]) ** 2 if window == "hann" else np.ones(n)
+    cw = (c.reshape(n, -1) * w[:, None])
+    cw[-1] *= 0.5  # trapezoid end weight (the c[0] weight is in the even extension below)
+    size = int(padding) * 2 * n
+    even = np.zeros((size, cw.shape[1]))
+    even[:n] = cw
+    even[size - n + 1:] = cw[:0:-1]  # c(-t) = c(t)
+    spec = np.fft.rfft(even, axis=0).real * dt  # sum_k c_k w_k cos(2 pi j k / size) over the even extension
+    omega = 2 * np.pi * np.fft.rfftfreq(size, d=dt)  # rad/fs
+    if temperature is not None:
+        x = (units.hbar / units.fs) * omega / (units.kB * float(temperature))  # beta hbar omega
+        factor = np.ones_like(x)
+        nz = x > 0
+        factor[nz] = x[nz] / -np.expm1(-x[nz])
+        spec = spec * factor[:, None]
+    return omega / (2 * np.pi * C_CM_PER_FS), spec.reshape((len(omega),) + c.shape[1:])
 
 
 @dataclass

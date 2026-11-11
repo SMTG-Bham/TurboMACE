@@ -962,6 +962,16 @@ in one job (61205476), structure steps per second, mean of two runs (GPU utilisa
 - Tried and not kept: pipelining the relaxation step (engine call queued before the status is read, undone when a
   rebuild was due). Correct, but slower with a variable cell, where 29% of the steps ask for a rebuild; see TODO.
 
+### Path-integral MD: power spectra from RPMD and TRPMD correlations (#141, part)
+
+- **`turbomace.pimd.spectrum(times, correlation, temperature=None, window="hann")`:** the windowed cosine transform
+  of a Kubo-transformed autocorrelation such as `RPMDCorrelation.velocity` (the power spectrum), in cm^-1, with the
+  area `int I dw / pi = C(0)` kept for any window and, with `temperature`, the quantum line-shape factor
+  `beta hbar w / (1 - exp(-beta hbar w))`.
+- **Tested:** an exact cosine (line within one grid step, area to 0.2%, the line-shape factor) and a TRPMD harmonic
+  trap (line at the trap frequency, area `kB T / m`). The guide covers TRPMD against RPMD for spectra.
+- **Left (#141):** the water O-H stretch against published TRPMD spectra, and infrared spectra (need #140).
+
 ### Path-integral MD: RPMD rates along general collective variables (#66)
 
 - **`CartesianCV` and `DistanceCV`** (`turbomace.pimd`): collective variables of the centroid, the same atoms in every

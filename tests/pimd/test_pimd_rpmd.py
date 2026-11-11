@@ -163,3 +163,48 @@ def test_rpmd_resumes_from_its_run_directory(tmp_path, crash):
     with pytest.raises(ValueError, match="other seed"):
         rpmd(atoms_at_origin(2), HarmonicTrap(K_TRAP), run_dir=tmp_path, checkpoint_interval=5, **dict(kw, seed=2))
 
+
+
+def test_spectrum_of_a_cosine_has_its_line_and_area():
+    """``spectrum`` of ``C(t) = c0 cos(w t)`` (#141): the line is at ``w`` within one grid step, its area
+    ``int I dw / pi`` is ``c0`` for both windows, the quantum factor is ``beta hbar w / (1 - exp(-beta hbar w))`` at
+    the line and 1 at zero frequency, and trailing axes transform independently."""
+    from turbomace.pimd import spectrum
+
+    w = np.sqrt(K_TRAP / MH) * units.fs  # 1/fs, a period of 64 fs
+    t = np.arange(4001) * 0.5
+    c = 3.0 * np.cos(w * t)
+    for window in ("hann", "none"):
+        nu, spec = spectrum(t, c, window=window)
+        dnu = nu[1] - nu[0]
+        line = w / (2 * np.pi * 2.99792458e-5)  # cm^-1
+        assert abs(nu[np.argmax(spec)] - line) <= dnu
+        assert np.trapezoid(spec, 2 * np.pi * 2.99792458e-5 * nu) / np.pi == pytest.approx(3.0, rel=2e-3)
+    nu, spec = spectrum(t, c)
+    _, spec_q = spectrum(t, c, temperature=T)
+    j = np.argmax(spec)
+    x = units.hbar / units.fs * 2 * np.pi * 2.99792458e-5 * nu[j] / (units.kB * T)
+    assert spec_q[j] / spec[j] == pytest.approx(x / (1 - np.exp(-x)))
+    assert spec_q[0] == spec[0]
+    _, both = spectrum(t, np.stack([c, 2 * c], axis=1))
+    np.testing.assert_allclose(both[:, 1], 2 * both[:, 0])
+    for bad in (dict(times=t[1:], correlation=c[1:]), dict(times=t, correlation=c[:-1]),
+                dict(times=t, correlation=c, window="gauss"), dict(times=t ** 1.01, correlation=c)):
+        with pytest.raises(ValueError):
+            spectrum(**bad)
+
+
+def test_trpmd_power_spectrum_of_a_harmonic_trap():
+    """The TRPMD centroid velocity autocorrelation of a harmonic trap gives a power spectrum with its line at the
+    trap frequency (within the window's resolution) and the area ``kB T / m`` (#141)."""
+    from turbomace.pimd import spectrum
+
+    w = np.sqrt(K_TRAP / MH) * units.fs
+    r = rpmd(atoms_at_origin(), HarmonicTrap(K_TRAP), beads=8, temperature=T, trajectories=32, steps=800,
+             timestep=0.5, method="trpmd", sample_interval=2, equilibration=1000, seed=4)
+    nu, spec = spectrum(r.times, r.velocity)
+    line = w / (2 * np.pi * 2.99792458e-5)
+    resolution = 1.0 / (2.99792458e-5 * r.times[-1])  # cm^-1, about 1/t_max
+    assert abs(nu[np.argmax(spec)] - line) < 0.5 * resolution
+    area = np.trapezoid(spec, 2 * np.pi * 2.99792458e-5 * nu) / np.pi
+    assert area == pytest.approx(units.kB * T / MH * units.fs ** 2, rel=0.1)
