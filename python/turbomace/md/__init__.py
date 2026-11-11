@@ -4,7 +4,7 @@
 step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermostats (:class:`Langevin`,
 :class:`Bussi`, :class:`Berendsen`, :class:`Andersen`, :class:`GJF`, :class:`NoseHooverChain`,
 :class:`MelchionnaThermostat`) and barostats (:class:`CRescale`, :class:`BerendsenBarostat`, :class:`LangevinPiston`,
-:class:`Melchionna`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
+:class:`Melchionna`, :class:`MonteCarloBarostat`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
 :func:`turbomace.md.driver.md`,
 :mod:`turbomace.md.component` (how to add a method) and the MD guide (``docs/guide/md.md``).
 """
@@ -17,6 +17,7 @@ from .contour import Contour, ContourExploration
 from .driver import LOG_DTYPE, MDFrame, MDResult, MDStats, md
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .melchionna import Melchionna, MelchionnaThermostat
+from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
 from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
@@ -33,5 +34,5 @@ __all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "C
            "ContourExploration", "Ensemble",
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF",
            "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
-           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat", "VECLangevin",
+           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat", "VECLangevin",
            "checkpoint_ensemble", "ensemble_from_dict", "md"]

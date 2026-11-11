@@ -236,6 +236,13 @@ class _Batch(MDState):
         self.cell.copy_(cell)
         self.volume = volume
 
+    def trial_energy(self, pos, cell):
+        return self._trial(self, pos, cell)  # set by the driver (_run)
+
+    def request_forces(self, which):
+        pend = getattr(self, "forces_pending", None)
+        self.forces_pending = which if pend is None else pend | which
+
     def save_comp_state(self, j):
         """Host copies of system ``j``'s rows of the components' state."""
         out = []
@@ -477,6 +484,8 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     stepper = MDStepper(cfg["ensemble"])
     varies_cell, needs_virial = stepper.varies_cell, stepper.needs_virial
     stateful = any(tag != "step" for c in cfg["ensemble"].components for tag in c.state_tags.values())
+    # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
+    evaluates = any(getattr(c, "evaluates", False) for c in cfg["ensemble"].components)
     steps = cfg["steps"]
     log_every, traj_every = cfg["log_interval"], cfg["traj_interval"]
     f64 = torch.float64
@@ -519,6 +528,25 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     def bound_of(b):
         """The skin rule's bound at the current positions (0-d tensor, no sync)."""
         return skin_bound(b.pos, b.cell, b.nl["ref"], r_list, fixed_cell=not varies_cell)
+
+    def trial(b, pos, cell):
+        """Potential energy of every system at trial positions and cells (``state.trial_energy``, #117): no forces,
+        no virial. The batch's list serves when the trial geometry is within its skin (a scaled cell moves the bound
+        by the strain term); otherwise the batch's list is rebuilt at the trial geometry (one sync for the decision). It
+        replaces the list rather than being a list for the trial alone: on CUDA the engine owns one graph, and a
+        temporary one would leave the batch's list unprepared. A rejected move then meets the usual skin test."""
+        ok = cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=False) < cfg["skin"])
+        if not ok:
+            b.nl = None
+            b.nl = build_graph(tm, pos, cell, b.pbc, b.system, b.S, r_list)
+            stats.rebuilds += 1
+        nl = b.nl
+        kw = _dispersion_inputs(tm, charges, cell, b.pbc, b.items)
+        edges, graph_kw = graph_inputs(tm, nl, b.species, b.system32, cell, b.S)
+        kw.update(graph_kw)
+        res = tm.compute_torch(pos.contiguous(), b.species, b.system32, *edges, b.S, nl["version"], forces=False,
+                               virial=False, **kw)
+        return res["energy"]
 
     def record(b):
         """Queue a log row (and run the callback) for the current step."""
@@ -615,6 +643,12 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
     def finish_step(b, nxt, log_now):
         """Second half kick and post-step components, counters, log row and trajectory frame of step ``nxt``."""
         stepper.after_forces(b)
+        pend = getattr(b, "forces_pending", None)
+        if pend is not None:  # a component moved some systems (an accepted Monte-Carlo volume move): new forces
+            b.forces_pending = None
+            if bool(pend.any()):
+                rebuild = cfg["skin"] <= 0 or not bool(bound_of(b) < cfg["skin"])
+                evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial))
         b.step = nxt
         stats.steps += 1
         stats.atom_steps += b.n_atoms
@@ -648,6 +682,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
 
     while queue:
         b = _Batch(_admit(queue, budget, max_systems), dev, tm.species_of, cfg)
+        b._trial = trial
         stats.batches += 1
         stats.batch_atoms.append(b.n_atoms)
         gen = torch.Generator(device=dev)
@@ -681,7 +716,7 @@ def _run(items, tm, dev, kind, cfg, max_atoms, max_systems, structures, results,
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and cfg["skin"] > 0 and b.constraints is None
+        speculate = sync_max > 1 and cfg["skin"] > 0 and b.constraints is None and not evaluates
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
