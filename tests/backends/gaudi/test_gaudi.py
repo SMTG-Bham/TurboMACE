@@ -655,3 +655,37 @@ def test_dispersion_on_host_matches_cpu_engine(kind):
     runs = [md([(gr + benz).copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=10, seed=3,
                log_interval=5)[0] for m in (g, cpu)]
     assert not runs[0].failed and np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
+
+
+def test_torch_op_energy_gradient(model):
+    """turbomace.torch_op.energy with the Gaudi model (#155): per-system energies and dE/dpositions through autograd
+    on CPU tensors match the fp64 CPU engine, for a batch of two structures; a torch optimiser step lowers the
+    energy."""
+    import torch
+    import turbomace as tm
+    from turbomace.neighbors import build_graph
+    from turbomace.torch_op import energy
+
+    at, _ = atoms_of("mp0_ops_108")
+    second = at.copy()
+    second.rattle(0.03, seed=5)
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    g, cells, pbcs = build_graph([at, second], model.r_max, model.species_of)
+    t = lambda v, dt: torch.as_tensor(np.ascontiguousarray(v), dtype=dt)  # noqa: E731
+    idx = [t(v, torch.int32) for v in (g.species, g.system, g.sender, g.receiver)]
+    grads = []
+    for m in (model, cpu):
+        pos = t(g.positions, torch.float64).requires_grad_(True)
+        e = energy(m, pos, *idx, t(g.shifts, torch.float64), 2)
+        grad, = torch.autograd.grad(e.sum(), pos)
+        grads.append((e.detach().numpy(), grad.numpy()))
+    (eg, gg), (ec, gc) = grads
+    assert np.abs(eg - ec).max() < TOL_E * len(at)
+    assert np.abs(gg - gc).max() < TOL_F
+    pos = t(g.positions, torch.float64).requires_grad_(True)
+    opt = torch.optim.SGD([pos], lr=1e-3)
+    e0 = energy(model, pos, *idx, t(g.shifts, torch.float64), 2).sum()
+    e0.backward()
+    opt.step()
+    e1 = energy(model, pos.detach(), *idx, t(g.shifts, torch.float64), 2).sum()
+    assert float(e1) < float(e0)
