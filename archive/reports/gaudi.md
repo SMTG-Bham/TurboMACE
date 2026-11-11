@@ -4,7 +4,7 @@ Status: **in development**. `turbomace.gaudi.GaudiModel` computes energies, forc
 atomic energies of MACE-MP-0-medium-class models with the whole network on the card: geometry,
 convs, symmetric contractions, linears, adds, activation, readout, dE/dvec, forces and virial. The
 host builds the neighbour list and evaluates the element-only values once per element (see "Energy
-and forces" below). It is not yet a `device=` option of `turbomace.load`. This page also records
+and forces" below). `turbomace.load(..., device="hpu")` returns it ([user guide](../../docs/guide/gaudi.md)). This page also records
 the environment, the de-risking experiments (E0–E4) and the decisions they drive. Every number here
 is from physical Gaudi2 hardware unless marked otherwise.
 
@@ -29,7 +29,7 @@ slopes vanish, so they contribute nothing. The summation order within a receiver
 the single-structure path, which changes results at float32 rounding level (2e-6 eV on 4222 eV).
 
 Inside a Gaudi allocation, after `source scripts/cluster/sol_gaudi_env.sh` and
-`bash bench/gaudi/build.sh`. Tests: `python -m pytest tests/test_gaudi.py` (marker `gaudi`;
+`bash bench/gaudi/build.sh`. Tests: `python -m pytest tests/backends/gaudi/test_gaudi.py` (marker `gaudi`;
 skipped without a card, the runtime or the fixtures).
 
 **What runs where.**
@@ -142,7 +142,7 @@ of the day the same node gave 3.2 ms, 8.1 ms, 68.7 ms and 0.565 s). Under this l
 of small systems vary by about 10% between runs (864 atoms: 6.3–7.2 ms), so compare variants by A/B
 within one process (alternate them call by call and take medians), as for the sender upload below.
 
-The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`PERF_NOTES.md`): 4.86 ms at 1,080 atoms, a
+The A100 figures are MACE-OMAT-0 medium on SrTiO3 (`archive/PERF_NOTES-2026-10.md`): 4.86 ms at 1,080 atoms, a
 batched-relaxation fit of 3 ms + 3.75 µs/atom, and 2.57 µs/atom for one 400k-atom structure.
 **The Gaudi step is about 1.2–1.85× slower than the A100 at 10k–100k atoms** and about 1.6× at
 864 atoms (20–35× on 6 November). The A100 figures are estimates from a different model and
@@ -920,7 +920,7 @@ rule), and as the reference.
 
 **Target:** MACE-MP-0 medium, one Gaudi2 card, fp32, energy + forces + stress, **300k atom-steps/s
 at 100k atoms** (A100 class; the A100 runs MACE-OMAT-0 medium at 200–245k atom-steps/s fp32,
-`PERF_NOTES.md`).
+`archive/PERF_NOTES-2026-10.md`).
 
 **Projection from the measured kernels** (conv kernels only). The neighbour count matters as much
 as the kernels: within MP-0's 6 Å cutoff the fcc Cu/Ni/Al fixtures have **78 edges per atom**, so

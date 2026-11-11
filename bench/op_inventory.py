@@ -92,13 +92,16 @@ def inventory(program: Program) -> Dict[str, Any]:
         rec["params"] = shapes
         ops.append(rec)
     kinds = Counter(o["op"] for o in ops)
+    from turbomace.gaudi.model import check_program  # the checks GaudiModel runs at load
+
+    reasons = check_program(program)
     support = {k: ("supported" if k in GAUDI_SUPPORTED else f"planned ({GAUDI_PLANNED[k]})"
                    if k in GAUDI_PLANNED else "unsupported") for k in sorted(kinds)}
     return {"meta": {k: program.meta[k] for k in ("model_class", "r_max", "sh_lmax", "num_interactions", "heads")
                      if k in program.meta},
             "n_elements": len(program.meta.get("atomic_numbers", [])),
-            "ops": ops, "kinds": dict(kinds), "gaudi": support,
-            "gaudi_ready": all(v == "supported" for v in support.values())}
+            "ops": ops, "kinds": dict(kinds), "gaudi": support, "gaudi_reasons": reasons,
+            "gaudi_ready": not reasons}
 
 
 def _print(inv: Dict[str, Any]) -> None:
@@ -123,6 +126,8 @@ def _print(inv: Dict[str, Any]) -> None:
                       f"post {g['post']} R1 {'yes' if g['R1_eligible'] else 'no'}")
     print("gaudi:", ", ".join(f"{k}={v}" for k, v in inv["gaudi"].items()),
           "-> ready" if inv["gaudi_ready"] else "-> NOT ready")
+    for r in inv["gaudi_reasons"]:
+        print("  not supported:", r)
 
 
 def main(argv=None) -> int:

@@ -274,6 +274,13 @@ coefficients per edge.
 - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
+## Gaudi2 backend (branch `gaudi2`, in development)
+Tracked on GitHub: roadmap #150, one issue per item #151-#179 (merge, packaging, `bench.suite`, front ends,
+API parity, several cards, model coverage, qualification, the cross-process reproducibility bug, a
+same-model CUDA comparison, MD on the card, launch/recipe costs and the large-system kernels). Design notes
+and measurements: `archive/reports/gaudi.md`; ranked ideas: `archive/reports/gaudi-ideas.md`; user guide:
+`docs/guide/gaudi.md`.
+
 ## Features and scope
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`

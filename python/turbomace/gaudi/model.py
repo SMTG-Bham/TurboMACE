@@ -568,6 +568,53 @@ def _irreps(op):
     return [(mul, l) for mul, l, _ in a["irreps_out"]]
 
 
+# op kinds GaudiModel runs (on the card, or on the host once per element set for element-only values)
+SUPPORTED_OPS = {"embed", "linear", "elem_linear", "add", "act", "radial", "conv", "symcon", "energy"}
+SUPPORTED_ACTS = {"silu", "sigmoid", "tanh", "identity", "none", None}
+
+
+def check_program(program) -> List[str]:
+    """Reasons why GaudiModel cannot run ``program`` (an empty list when it can). GaudiModel raises
+    NotImplementedError with them before it touches the card; bench/op_inventory.py prints them."""
+    if not isinstance(program, Program):
+        program = Program.load(program)
+    why = []
+    if program.meta.get("embedding"):
+        why.append("joint embedding (charge, spin, ...)")
+    if int(program.meta.get("sh_lmax", 0)) > 3:
+        why.append(f"harmonics above l = 3 (sh_lmax {program.meta['sh_lmax']})")
+    kinds = sorted({op.op for op in program.ops} - SUPPORTED_OPS)
+    if kinds:
+        why.append("op kinds " + ", ".join(kinds))
+    radial = [op for op in program.ops if op.op == "radial"]
+    if len(radial) != 1:
+        why.append(f"{len(radial)} radial ops (exactly one is supported)")
+    for op in radial:
+        a = op.attrs
+        if a["transform"]["type"] != "none":
+            why.append(f"radial distance transform {a['transform']['type']} (element-pair radial functions)")
+        if any(g.get("pair_inputs") for g in a["groups"]):
+            why.append("radial groups with element-pair inputs")
+    species = set()
+    for op in program.ops:
+        if op.op in _SPECIES_OPS and all(x in species for x in op.inputs):
+            species.add(op.output)
+    for op in program.ops:
+        if op.output in species:
+            continue  # evaluated on the host once per element set
+        if op.op in ("linear", "elem_linear") and op.attrs.get("bias_blocks"):
+            why.append(f"{op.output}: linear with bias")
+        if op.op == "act" and op.attrs.get("fn") not in SUPPORTED_ACTS:
+            why.append(f"{op.output}: activation {op.attrs.get('fn')}")
+        if op.op in ("conv", "symcon"):
+            muls = {mul for mul, _, _ in op.attrs["irreps_in"]} | {mul for mul, _, _ in op.attrs["irreps_out"]}
+            if len(muls) > 1 and op.op == "symcon":
+                why.append(f"{op.output}: symmetric-contraction blocks of several multiplicities {sorted(muls)}")
+            if any(m % 64 for m in muls):
+                why.append(f"{op.output}: {op.op} channel count {sorted(muls)} is not a multiple of 64")
+    return list(dict.fromkeys(why))
+
+
 class GaudiModel:
     """Energy, forces and stress of a TurboMACE program on one Gaudi2 card (see the module docstring).
 
@@ -627,9 +674,9 @@ class GaudiModel:
         self.reuse_topology = True
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
         self.program = program if isinstance(program, Program) else Program.load(program)
-        if self.program.meta.get("embedding"):
-            raise NotImplementedError("models with a joint embedding (charge, spin, ...) are not supported "
-                                      "by the Gaudi backend yet")
+        why = check_program(self.program)
+        if why:
+            raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))
         self.rt = rt = runtime()
         self._z2idx = np.full(119, -1, dtype=np.int32)
         for i, z in enumerate(self.program.meta["atomic_numbers"]):

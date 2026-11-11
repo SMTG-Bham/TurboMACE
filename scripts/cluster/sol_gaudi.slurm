@@ -8,7 +8,7 @@
 #   e1py   E1 last check: the Synapse route inside Python with torch loaded (bench/gaudi/e1_python.py)
 #   e3     conv forward and backward kernels: float64 checks on a 2k-atom graph, then timings at
 #          10k atoms x 60 neighbours for both radial paths (JSON lines)
-#   ef     energy and forces with turbomace.gaudi (tests/test_gaudi.py against the CPU fixtures)
+#   ef     energy and forces with turbomace.gaudi (tests/backends/gaudi/test_gaudi.py against the CPU fixtures)
 #   e4     radial path R0 against R1 including the matrix-engine GEMMs and their overlap, and R1's
 #          hidden-layer spline kernels (JSON lines)
 # Results go to build/gaudi/results/<stage>-<job>.json[l], with the job, node, card module id and SDK
@@ -73,7 +73,7 @@ fi
 
 if stage ef; then
     echo "=== energy and forces (turbomace.gaudi)"
-    run python -m pytest -q -W ignore -p no:cacheprovider tests/test_gaudi.py -rs
+    run python -m pytest -q -W ignore -p no:cacheprovider tests/backends/gaudi/test_gaudi.py -rs
 fi
 
 if stage e3; then
