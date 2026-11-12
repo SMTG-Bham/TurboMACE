@@ -7,6 +7,78 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv backward: instruction-level receiver kernel (`cpu-287-recv-kernel`, #287)
+
+The receiver pass of the CPU convolution's backward ran one `recv_group` call per output component of every
+instruction. Each call reloaded the instruction's weights and loaded and stored its dE/dweights block, which
+was zeroed per edge first. `recv_block` (`cpp/src/cpu/conv_host.hpp`) now does an instruction in a few blocks:
+- The pairs (M, m1) of an instruction are grouped by "hub": the output component or the input component,
+  whichever the instruction has fewer of. A hub costs 2 + 2 x (its pairs) multiplications per vector, so an
+  l = 0 input with 7 output components is one hub with 7 partners: 16 multiplications instead of 28.
+- A block is 1-10 hubs with the same number of partners (at most 8 partners and 10 pairs). Inside it the channel
+  chunk is the outer loop and the hubs the inner one: the weights are loaded once per chunk, dE/dweights stays
+  in a register across the hubs and is stored once. The first block of an instruction stores instead of adding,
+  and the per-edge zero fill is gone when the instructions write every weight column exactly once.
+- Each row is loaded once into a register for its two uses. GCC had folded the load into both instructions, so
+  the old loops did 4 + 2 NP loads for 2 + 2 NP multiplications per vector.
+- MACE-OMAT-0 medium, counted from its instruction tables: 19 kernel calls per edge instead of 56, 232
+  multiplications per vector position instead of 296, 140 row loads instead of 408.
+- Register use, read from the generated code of every block shape in both precisions (GCC 13.3, job 61595662):
+  in the `v3` build (16 vector registers) and the `v4` build the shapes MACE-OMAT-0 uses keep every accumulator,
+  the weights and dE/dweights in registers through the channel loop. With 10 accumulators `v3` reads the
+  broadcast pair coefficients from the stack as memory operands of the multiplications and reloads two
+  pointers per chunk. The widest shapes (7-10 hubs of one partner, 5 hubs of two) also store one or two vectors
+  per chunk. The baseline x86-64 build (a 32-byte vector is two SSE registers) spills in every loop, as it did
+  in the old kernels.
+
+`TM_CONV_RECV=0` restores the per-component kernels and the zero fill (`TM_CONV_SIMD=0` selects them too).
+Results agree to rounding, not bit for bit: the pairs are grouped by another component and summed in another
+order. Over ten model cases (the seven of the new test and three more: spline and exact radial, attention
+weights, 5-32 channels, l up to 4; fused and asymmetric lists; ISA builds auto (v4), base and v3; 1 and 4
+threads) node energies, forces and virials differ by at most 7.3e-16 in fp64 and 3.1e-7 in fp32, relative to the
+larger of 1 and the largest value (job 61596151). The result does not depend on the thread count.
+
+Ice Lake Xeon 8360Y, exclusive node, one socket pinned, MACE-OMAT-0 medium on SrTiO3, graph-only energy, forces
+and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of the round medians in ms (job
+61595507; "old kernels" is `TM_CONV_RECV=0` of the same build):
+
+| precision | atoms | threads | main | new | change | old kernels, same build |
+|---|---|---|---|---|---|---|
+| fp32 | 40 | 1 | 25.98 | 23.90 | -8.0% | 26.09 |
+| fp32 | 40 | 16 | 2.887 | 2.624 | -9.1% | 2.719 |
+| fp32 | 320 | 1 | 221.4 | 200.0 | -9.7% | 224.6 |
+| fp32 | 320 | 16 | 16.43 | 15.00 | -8.7% | 16.47 |
+| fp32 | 1080 | 1 | 748.1 | 678.1 | -9.4% | 759.7 |
+| fp32 | 1080 | 16 | 52.24 | 47.23 | -9.6% | 52.31 |
+| fp64 | 40 | 1 | 45.94 | 41.09 | -10.6% | 45.03 |
+| fp64 | 40 | 16 | 4.633 | 4.242 | -8.4% | 4.587 |
+| fp64 | 320 | 1 | 396.2 | 352.5 | -11.0% | 394.7 |
+| fp64 | 320 | 16 | 29.50 | 25.71 | -12.8% | 29.29 |
+| fp64 | 1080 | 1 | 1369.0 | 1220.6 | -10.8% | 1363.1 |
+| fp64 | 1080 | 16 | 96.18 | 83.21 | -13.5% | 95.16 |
+
+- Spread of the three round medians: at most 1.5% in every 320- and 1080-atom cell of main and of the new kernel,
+  except fp64 on one thread (main 8%, from one slow round of 423 and 1457 ms; new 3%); 0.4-14% at 40 atoms. Round
+  by round the fp64 one-thread change is -10.8 to -16.2% against main and -8.9 to -13.0% against the old kernels
+  of the same build.
+- Per-op profile (`TM_PROFILE=1`, one run each): the convolution's backward at 1080 atoms 805.5 -> 641.7 ms in
+  fp64 and 472.5 -> 377.7 ms in fp32 on one thread (-20%), 54.4 -> 42.4 ms (-22%) and 29.2 -> 24.4 ms (-16%) on
+  16. Its forward (fp64, one thread: 345.1 -> 344.8 ms) and the other ops are within their single-run variation.
+  Peak RSS is unchanged (16 threads: fp64 1014 -> 1019 MiB, fp32 717 -> 708 MiB).
+- Atom-steps/s at 1080 atoms on 16 threads: fp32 20.7k -> 22.9k, fp64 11.2k -> 13.0k.
+- The other ISA builds, new against `TM_CONV_RECV=0` in the same job and rounds: `v3` -7.7 to -11.9% at 320 and
+  1080 atoms (fp32 -7.7 to -10.6%, fp64 -11.4 to -11.9%) and -2.0 to -10.7% at 40; baseline x86-64 -1.9 to -3.8%
+  at every size.
+- Not measured: 135 and 10985 atoms, 4 and 8 threads, `bench.suite`, any CPU other than Ice Lake, other models.
+- Tests: `tests/backends/test_kernel_conv_fuse.py` compares the two kernels under the ISA builds auto/base/v3,
+  fp64 and fp32, 1 and 4 threads, on fused and asymmetric lists (channel counts with and without a scalar tail,
+  attention weights, the exact radial path, l = 4), and checks every block shape against a long-double reference
+  (`tests/native/conv_recv_block_test.cpp`, compiled with the flags of each ISA build): 23 passed (job 61598110).
+  The conv-related tests of `tests/backends/cpu` under the default ISA, `TM_ISA=base` and `TM_ISA=v3`: 148 passed
+  each (job 61595460). `tests/qualification/test_q1_parity.py` under the same three: 73 passed, 2 skipped each
+  (job 61595461). The CUDA static library, whose host code includes the header, compiles (job 61597519, no GPU
+  run). The whole suite and the Metal build were not run.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

@@ -20,6 +20,45 @@
 #include "ops_common.hpp"
 #include "simd.hpp"
 
+namespace turbomace::simd {
+// Helpers of the instruction-level receiver kernel (recv_block, #287).
+// Broadcast from a vector initialiser: one broadcast instruction (splat's element loop compiles to a chain of
+// inserts, five shuffles per value).
+template <class T>
+__attribute__((always_inline)) inline typename Vec<T>::v bcast(T x) {
+#if TM_SIMD_BYTES == 32
+  if constexpr (sizeof(T) == 4) {
+    typename Vec<T>::v r = {x, x, x, x, x, x, x, x};
+    return r;
+  } else {
+    typename Vec<T>::v r = {x, x, x, x};
+    return r;
+  }
+#else
+  return splat<T>(x);
+#endif
+}
+// hsum (same pairwise tree over the lanes), always inlined: the kernels call it once per pair
+template <class T>
+__attribute__((always_inline)) inline T hsum_inl(typename Vec<T>::v x) {
+  constexpr int W = Vec<T>::W;
+  T t[W];
+  for (int i = 0; i < W; ++i) t[i] = x[i];
+  for (int n = W / 2; n >= 1; n /= 2)
+    for (int i = 0; i < n; ++i) t[i] += t[i + n];
+  return t[0];
+}
+// Keep a loaded vector in a register (GCC, x86 with AVX; elsewhere a no-op): the compiler otherwise folds the
+// load into each use as a memory operand, two loads for a row that is read twice per chunk.
+template <class Vv>
+__attribute__((always_inline)) inline Vv in_reg(Vv x) {
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__AVX__)
+  __asm__("" : "+v"(x));
+#endif
+  return x;
+}
+}  // namespace turbomace::simd
+
 namespace turbomace {
 TM_PREC_BEGIN
 
@@ -177,6 +216,139 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
     for (int i = 0; i < NP; ++i) r[i] += wg * h[i][u];
   }
   for (int i = 0; i < NP; ++i) gt[i] = r[i];
+}
+
+// Instruction-level receiver kernel (#287). TM_CONV_RECV=0: one recv_group call per output component and a zero
+// fill of dE/dweights per edge, as before (A/B; results differ at rounding level).
+inline bool conv_recv() {
+  static const bool v = !env_flag_zero("TM_CONV_RECV");
+  return v;
+}
+
+// Complete unrolling of the constant loops of recv_block. GCC 13 unrolls a constant loop that is not inside
+// another loop only after the pass that turns the kernel's small arrays into registers; left alone it zeroed
+// and reloaded the accumulators through the stack. GCC only: nvcc's front end warns about the pragma, and the
+// other compilers keep their own heuristics.
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_CONV_UNROLL _Pragma("GCC unroll 16")
+#else
+#define TM_CONV_UNROLL
+#endif
+
+// One block of an instruction's receiver work. The pairs (M, m1) of an instruction are grouped by "hub": the
+// output component M (its dE/dout row) or the input component m1 (its feature row), whichever the instruction
+// has fewer of; the rows of the other side are the hub's "partners". A block is NH hubs with NP partners each:
+//   gw   += sum_h x[h] * sum_i t[h,i] * y[h,i]     dE/dweights
+//   r[k]  = sum_u wb * x[h] * y[h,i]               dE/dT of pair k = (h, i)
+// Per hub and vector that is 2 + 2 NP multiplications, so fewer hubs mean less arithmetic: an l = 0 input with
+// 7 output components is one hub with 7 partners (16 instead of 28). The channel chunk (one vector) is the outer
+// loop and the hubs the inner one: the weights are loaded once per chunk, dE/dweights stays in a register across
+// the hubs and is stored once (ST: the block is the first writer of its columns, so it is not read either), and
+// each row is loaded once into a register for its two uses. Blocks of up to 3 pairs keep two accumulator chains
+// per dot product (the FMA latency would bind one chain); larger ones keep one, at most kRecvMaxPairs = 10
+// accumulators, which with the 5 working registers fit the 16 vector registers of x86-64-v3 (the broadcast
+// coefficients then are memory operands). hub, part: element offsets of the rows from xb, yb; pid: pair ids.
+template <int NH, int NP, bool ST>
+void recv_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
+                const real* T, const real* __restrict wb, real* __restrict gwb, real* gt, int64_t Cn) {
+  using V = simd::Vec<real>;
+  typedef typename V::v vec;
+  constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
+  const real* x[NH];
+  const real* y[NK];
+  real ts[NK];
+  vec tv[NK], d[NK][NC];
+  TM_CONV_UNROLL
+  for (int h = 0; h < NH; ++h) x[h] = xb + hub[h];
+  TM_CONV_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    y[k] = yb + part[k];
+    ts[k] = T[pid[k]];
+    tv[k] = simd::bcast<real>(ts[k]);
+    TM_CONV_UNROLL
+    for (int c = 0; c < NC; ++c) d[k][c] = simd::zero<real>();
+  }
+  // whole vectors, in steps of NC: vector c of a step goes to accumulator chain c (the last step may be short)
+  const int64_t nv = Cn & ~int64_t(W - 1);
+  for (int64_t u = 0; u < nv; u += NC * W) {
+    TM_CONV_UNROLL
+    for (int c = 0; c < NC; ++c) {
+      const int64_t o = u + c * W;
+      if (o >= nv) break;
+      const vec wv = simd::load(wb + o);
+      vec gw = ST ? simd::zero<real>() : simd::load(gwb + o);
+      TM_CONV_UNROLL
+      for (int h = 0; h < NH; ++h) {
+        const vec xv = simd::in_reg(simd::load(x[h] + o));
+        const vec wx = wv * xv;
+        vec yv = simd::in_reg(simd::load(y[h * NP] + o));
+        vec s = tv[h * NP] * yv;
+        d[h * NP][c] += wx * yv;
+        TM_CONV_UNROLL
+        for (int i = 1; i < NP; ++i) {
+          const int k = h * NP + i;
+          yv = simd::in_reg(simd::load(y[k] + o));
+          s += tv[k] * yv;
+          d[k][c] += wx * yv;
+        }
+        gw += xv * s;
+      }
+      simd::store(gwb + o, gw);
+    }
+  }
+  real r[NK];
+  TM_CONV_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    vec dk = d[k][0];
+    TM_CONV_UNROLL
+    for (int c = 1; c < NC; ++c) dk += d[k][c];  // the chains added lane by lane, then one horizontal sum
+    r[k] = simd::hsum_inl<real>(dk);
+  }
+  const int tail = int(Cn & (W - 1));  // the channels after the last whole vector
+  for (int q = 0; q < tail; ++q) {
+    const int64_t u = nv + q;
+    const real wv = wb[u];
+    real gw = ST ? real(0) : gwb[u];
+    TM_CONV_UNROLL
+    for (int h = 0; h < NH; ++h) {
+      const real xv = x[h][u], wx = wv * xv;
+      real s = ts[h * NP] * y[h * NP][u];
+      r[h * NP] += wx * y[h * NP][u];
+      TM_CONV_UNROLL
+      for (int i = 1; i < NP; ++i) {
+        const int k = h * NP + i;
+        s += ts[k] * y[k][u];
+        r[k] += wx * y[k][u];
+      }
+      gw += xv * s;
+    }
+    gwb[u] = gw;
+  }
+  TM_CONV_UNROLL
+  for (int k = 0; k < NK; ++k) gt[pid[k]] = r[k];
+}
+#undef TM_CONV_UNROLL
+
+using RecvFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
+                        const real*, real*, real*, int64_t);
+constexpr int kRecvMaxPairs = 10;    // pairs (accumulators) of a block
+constexpr int kRecvMaxPartners = 8;  // partners of one hub in a block
+// the kernel of an (nh, np) block: every shape with nh * np <= kRecvMaxPairs and np <= kRecvMaxPartners
+template <bool ST>
+inline RecvFn recv_block_fn(int nh, int np) {
+  switch (nh * 16 + np) {
+#define TM_RECV_SHAPE(H, P) \
+  case H * 16 + P: return &recv_block<H, P, ST>;
+    TM_RECV_SHAPE(1, 1) TM_RECV_SHAPE(2, 1) TM_RECV_SHAPE(3, 1) TM_RECV_SHAPE(4, 1) TM_RECV_SHAPE(5, 1)
+    TM_RECV_SHAPE(6, 1) TM_RECV_SHAPE(7, 1) TM_RECV_SHAPE(8, 1) TM_RECV_SHAPE(9, 1) TM_RECV_SHAPE(10, 1)
+    TM_RECV_SHAPE(1, 2) TM_RECV_SHAPE(2, 2) TM_RECV_SHAPE(3, 2) TM_RECV_SHAPE(4, 2) TM_RECV_SHAPE(5, 2)
+    TM_RECV_SHAPE(1, 3) TM_RECV_SHAPE(2, 3) TM_RECV_SHAPE(3, 3)
+    TM_RECV_SHAPE(1, 4) TM_RECV_SHAPE(2, 4)
+    TM_RECV_SHAPE(1, 5) TM_RECV_SHAPE(2, 5)
+    TM_RECV_SHAPE(1, 6) TM_RECV_SHAPE(1, 7) TM_RECV_SHAPE(1, 8)
+#undef TM_RECV_SHAPE
+    default: return nullptr;
+  }
 }
 
 struct Instr {
@@ -344,6 +516,104 @@ struct ConvOp : Op {
         hit[size_t(c)] = 1;
       }
     for (char h : hit) w_cover = w_cover && h;
+    plan_recv();
+  }
+
+  // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
+  struct RecvBlock {
+    RecvFn fn;
+    int32_t hub_off, pair_off;  // into rb_hub; into rb_part and rb_pid
+    bool by_m1;                 // hubs are input components (partners: output components), else the reverse
+  };
+  std::vector<RecvBlock> rblk;
+  std::vector<int32_t> rb_ptr;  // blocks of instruction k: [rb_ptr[k], rb_ptr[k + 1])
+  // hub rows; partner row and pair id of each (hub, partner). Rows are element offsets (component * C).
+  std::vector<int32_t> rb_hub, rb_part, rb_pid;
+  bool recv_ok = false;     // every block has a kernel
+  bool recv_store = false;  // the first block of each instruction stores dE/dweights: no zero fill per edge
+
+  void plan_recv() {
+    // dE/dweights needs no zero fill when the instructions write every column exactly once
+    recv_store = w_cover;
+    for (const auto& I : ins) recv_store = recv_store && !I.pM.empty();
+    recv_ok = true;
+    rblk.clear();
+    rb_hub.clear();
+    rb_part.clear();
+    rb_pid.clear();
+    rb_ptr.assign(1, 0);
+    struct Hub {
+      int32_t row;
+      std::vector<int32_t> part, pid;
+    };
+    for (const auto& I : ins) {
+      // hubs: the side with fewer components (a tie keeps the output components, the order of recv_group)
+      int n_m1 = 0;
+      for (int m = 0; m < I.d1; ++m) n_m1 += I.mm_ptr[m + 1] > I.mm_ptr[m] ? 1 : 0;
+      const int n_M = int(I.grp_M.size());
+      const bool by_m1 = n_m1 < n_M;
+      recv_ok = recv_ok && int64_t(std::max(I.d1, I.d2)) * C <= INT32_MAX;
+      // a hub with more than kRecvMaxPartners partners is split into equal pieces
+      std::vector<Hub> hubs;
+      auto add_hub = [&](int32_t row, const std::vector<int32_t>& part, const std::vector<int32_t>& pid) {
+        const int n = int(part.size()), pieces = (n + kRecvMaxPartners - 1) / kRecvMaxPartners;
+        for (int q = 0; q < pieces; ++q) {
+          const int a = n * q / pieces, b = n * (q + 1) / pieces;
+          Hub piece;
+          piece.row = row;
+          piece.part.assign(part.begin() + a, part.begin() + b);
+          piece.pid.assign(pid.begin() + a, pid.begin() + b);
+          hubs.push_back(std::move(piece));
+        }
+      };
+      if (by_m1) {
+        for (int m = 0; m < I.d1; ++m) {
+          std::vector<int32_t> part, pid;
+          for (int q = I.mm_ptr[m]; q < I.mm_ptr[m + 1]; ++q) {
+            pid.push_back(I.mm_pairs[q]);
+            part.push_back(I.pM[I.mm_pairs[q]]);
+          }
+          if (!pid.empty()) add_hub(m, part, pid);
+        }
+      } else {
+        for (int gi = 0; gi < n_M; ++gi) {
+          std::vector<int32_t> part, pid;
+          for (int p = I.grp_p[gi]; p < I.grp_p[gi + 1]; ++p) {
+            pid.push_back(p);
+            part.push_back(I.pm1[p]);
+          }
+          add_hub(I.grp_M[gi], part, pid);
+        }
+      }
+      // blocks: runs of hubs with the same number of partners, split evenly into blocks of at most
+      // kRecvMaxPairs pairs
+      bool first = true;
+      for (size_t a = 0; a < hubs.size();) {
+        const int np = int(hubs[a].part.size());
+        size_t b = a;
+        while (b < hubs.size() && int(hubs[b].part.size()) == np) ++b;
+        const int run = int(b - a), per = std::max(1, kRecvMaxPairs / np), nb = (run + per - 1) / per;
+        for (int q = 0; q < nb; ++q) {
+          const size_t h0 = a + size_t(run * q / nb), h1 = a + size_t(run * (q + 1) / nb);
+          const int nh = int(h1 - h0);
+          RecvBlock B;
+          B.fn = recv_store && first ? recv_block_fn<true>(nh, np) : recv_block_fn<false>(nh, np);
+          first = false;
+          B.hub_off = int32_t(rb_hub.size());
+          B.pair_off = int32_t(rb_part.size());
+          B.by_m1 = by_m1;
+          for (size_t h = h0; h < h1; ++h) {
+            rb_hub.push_back(int32_t(hubs[h].row * C));
+            for (int32_t row : hubs[h].part) rb_part.push_back(int32_t(row * C));
+            rb_pid.insert(rb_pid.end(), hubs[h].pid.begin(), hubs[h].pid.end());
+          }
+          recv_ok = recv_ok && B.fn != nullptr;
+          rblk.push_back(B);
+        }
+        a = b;
+      }
+      rb_ptr.push_back(int32_t(rblk.size()));
+    }
   }
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
   // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
@@ -541,6 +811,14 @@ struct ConvOp : Op {
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const bool simd_on = conv_simd();
+    // instruction-level receiver kernel (TM_CONV_SIMD=0 keeps the kernels before the explicit-SIMD change)
+    const bool recv_ins = simd_on && conv_recv() && recv_ok;
+    const bool gw_zero = !(recv_ins && recv_store);
+    const RecvBlock* const rbk = rblk.data();
+    const int32_t* const rbp = rb_ptr.data();
+    const int32_t* const rbh = rb_hub.data();
+    const int32_t* const rbq = rb_part.data();
+    const int32_t* const rbi = rb_pid.data();
     const int64_t idim = ir_in.dim;
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
@@ -562,7 +840,7 @@ struct ConvOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         R.get(g, e, w.p, dw.p);
-        gw.zero(size_t(wncol));
+        if (gw_zero) gw.zero(size_t(wncol));
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -577,7 +855,13 @@ struct ConvOp : Op {
           real* T = Tb.p + t_off[ii];
           real* gt = gT.p + t_off[ii];
           pair_T(I, Y, T);
-          const int ng = int(I.grp_M.size());
+          if (recv_ins)
+            for (int32_t bi = rbp[ii]; bi < rbp[ii + 1]; ++bi) {
+              const RecvBlock& B = rbk[bi];
+              B.fn(B.by_m1 ? hb : gob, B.by_m1 ? gob : hb, rbh + B.hub_off, rbq + B.pair_off, rbi + B.pair_off, T,
+                   wb, gwb, gt, Cn);
+            }
+          const int ng = recv_ins ? 0 : int(I.grp_M.size());
           for (int gi = 0; gi < ng; ++gi) {
             const real* __restrict go = gob + int64_t(I.grp_M[gi]) * Cn;
             const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;

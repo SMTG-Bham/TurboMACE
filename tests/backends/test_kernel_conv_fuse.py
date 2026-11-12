@@ -7,6 +7,9 @@ order: results must agree with the reference switch to rounding, and an asymmetr
 """
 
 
+import shutil
+import subprocess
+
 import numpy as np
 import pytest
 
@@ -83,6 +86,113 @@ def test_cpu_conv_simd_matches_previous_kernels(tmp_path, precision, isa):
         _close(_run(tmp_path, SIMD_NAMES, "cpu", precision, env), ref, precision)
         ref = _run(tmp_path, ["residual"], "cpu", precision, dict(env, TM_CONV_SIMD="0"), drop=True)
         _close(_run(tmp_path, ["residual"], "cpu", precision, env, drop=True), ref, precision)
+
+
+RECV_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+precision, drop = sys.argv[2], int(sys.argv[3])
+out = {}
+for name, model_kw, load_kw in CASES:
+    tm = load(export_model(make_model(**model_kw)), device="cpu", precision=precision, **load_kw)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    if drop:  # remove one edge: the list is no longer symmetric
+        keep = np.ones(len(g.sender), bool)
+        keep[len(keep) // 3] = False
+        g.sender, g.receiver, g.shifts = g.sender[keep], g.receiver[keep], g.shifts[keep]
+    for k, v in tm.compute_graph(g, node_energy=True, forces=True, virial=True).items():
+        out[f"{name}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+# (name, make_model arguments, load arguments). Channel counts: 16 and 8 (whole vectors in both precisions),
+# 12 (fp32: one vector and a scalar tail; fp64: an odd number of vectors), 5 (fp32: scalar tail only; fp64: one
+# vector and a tail). "att": materialised weights (the gradient is stored per edge); radial="exact": the radial
+# network instead of the spline tables; max_ell=4: a hub with 9 partners, split in two.
+RECV_CASES = [
+    ("residual", {}, {}),
+    ("hidden_l2", dict(hidden="8x0e+8x1o+8x2e", max_ell=2), {}),
+    ("att", dict(VARIANTS["att"]), {}),
+    ("c12", dict(hidden="12x0e+12x1o"), {}),
+    ("c5_l2", dict(hidden="5x0e+5x1o+5x2e", max_ell=2, correlation=2), {}),
+    ("lmax4", dict(hidden="8x0e+8x1o", max_ell=4, correlation=2), {}),
+    ("exact", {}, dict(radial="exact")),
+]
+RECV_CASES_DROP = [RECV_CASES[0], RECV_CASES[3], RECV_CASES[2]]
+
+
+def _run_recv(tmp_path, cases, precision, env_extra, drop=False):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"recv_{precision}_{tag}_{int(drop)}.npz"
+    env = python_env()
+    env.update(env_extra)
+    run_python(RECV_SCRIPT.replace("CASES", repr(cases)), path, precision, int(drop), cwd=ROOT, env=env,
+               timeout=1800)
+    return dict(np.load(path))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, precision, isa):
+    """TM_CONV_RECV (default on, #287): the instruction-level receiver kernel (blocks of hubs, dE/dweights in a
+    register, no zero fill per edge) against one recv_group call per output component (TM_CONV_RECV=0). The
+    pairs are grouped and summed in another order, so results agree to rounding, not bit for bit. Each ISA module
+    (an unsupported one falls back to base), one and four threads, the fused sender pass and an asymmetric list
+    (separate sender pass); channel counts with and without a scalar tail, materialised weights and the exact
+    radial path."""
+    by_threads = {}
+    for threads in ("1", "4"):
+        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
+        ref = _run_recv(tmp_path, RECV_CASES, precision, dict(env, TM_CONV_RECV="0"))
+        got = _run_recv(tmp_path, RECV_CASES, precision, env)
+        _close(got, ref, precision)
+        ref = _run_recv(tmp_path, RECV_CASES_DROP, precision, dict(env, TM_CONV_RECV="0"), drop=True)
+        _close(_run_recv(tmp_path, RECV_CASES_DROP, precision, env, drop=True), ref, precision)
+        by_threads[threads] = got
+    for k in by_threads["1"]:  # the new kernel does not depend on the thread count
+        assert np.array_equal(by_threads["1"][k], by_threads["4"][k]), k
+
+
+ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
+             "v4": ["-march=x86-64-v4", "-mprefer-vector-width=256"]}
+ISA_CPU = {"base": set(), "v3": {"avx2", "fma", "bmi2"}, "v4": {"avx512f", "avx512bw", "avx512dq", "avx512vl"}}
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
+    """Every recv_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; with and without the first-writer
+    store) against a long-double reference, for channel counts with whole vectors, an odd vector and a scalar
+    tail: the model tests above reach only the shapes of their own instructions. Compiled with the flags of each
+    ISA build; a build this CPU or compiler does not support is skipped."""
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("a C++ compiler is required")
+    if isa != "base":
+        try:
+            with open("/proc/cpuinfo") as f:
+                cpu = set(next(line for line in f if line.startswith("flags")).split())
+        except (OSError, StopIteration):
+            pytest.skip("no x86 CPU flags to check")
+        if not ISA_CPU[isa] <= cpu:
+            pytest.skip(f"this CPU does not run x86-64-{isa} code")
+    exe = tmp_path / "conv_recv_block_test"
+    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa],
+               *(["-DTM_CPU_F32"] if precision == "fp32" else []),
+               f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
+               str(ROOT / "tests/native/conv_recv_block_test.cpp"), "-o", str(exe)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
+        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
+    assert build.returncode == 0, build.stdout + build.stderr
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "25 shapes, 0 failures" in result.stdout, result.stdout
 
 
 def test_cpu_asymmetric_graph_falls_back(tmp_path):
