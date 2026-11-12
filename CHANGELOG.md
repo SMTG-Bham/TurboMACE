@@ -4,6 +4,25 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Graphs beyond 2^31 edges on CUDA (`cuda-int64-112`, #112)
+
+- **Counts-only graphs past the int32 edge range.** Large `compute()` calls and MD/relax batches from 2^21 atoms use the
+  counts-only graph, whose tiles regenerate their edges. Three things capped it at 2^31 edges, and all three are fixed:
+  - `build_graph_counts_device` summed the degrees in an int32 scan. It now uses int64.
+  - The lazily built tile sender lists stored each edge's global id as int32. They now hold the id within the tile,
+    and the view carries one base (`GView::send_base`). Every sender-side consumer adds it back: the conv sender
+    kernels (generic and NVRTC), the gH sums and their receiver blocks, the attention edge MLP and the tile forces.
+    The same edges are read, so results are the same bit for bit (`TM_TILE_LOCAL_IDS=0` restores global ids).
+  - Python's `prepare_graph_counts` and `compute_torch` refused more than 2^31 edges.
+- **Clear errors where int32 ids remain.** Graphs given as edge arrays, and the lists that hold global edge ids (sender
+  transpose, per-system edge lists, kept tile lists, receiver chunks), raise a clear error beyond 2^31 edges instead of
+  wrapping. `compute()` picks the counts-only graph by itself there.
+- **Tested** (A100-80; jobs 61499820, and the slow tests in `tests/backends/cuda/test_cuda_int64_edges.py`): a synthetic
+  carbon model with a 10 A cutoff on a rattled 64-atom diamond cell replicated to 3.24M atoms (~2.4e9 edges). Every
+  replica atom's energy and force equal the small cell's to rounding in fp32 and fp64 (20 s per test). MD of the same
+  system (skin list ~2.8e9 edges) runs. The tile-local ids are bit-identical to global ids in fresh processes,
+  including the gH receiver blocks, and the tiling, gH, owned-graph and memory suites pass (83 tests).
+
 ### CPU planner and historical trajectory regression checks (#198 prerequisites)
 
 - The CPU NonLinear gate now reduces its density gradient independently of

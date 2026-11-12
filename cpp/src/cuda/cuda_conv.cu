@@ -265,7 +265,7 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
 __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int32_t* __restrict__ snodes,
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
-                                const int32_t* __restrict__ send_edges,
+                                const int32_t* __restrict__ send_edges, int64_t sbase,
                                 const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
                                 const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -279,7 +279,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
   for (int64_t k = u; k < c.in_dim; k += B) acc[k] = 0;
   int par = 0;
   for (int64_t q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
-    const int64_t e = send_edges[q0];
+    const int64_t e = sbase + send_edges[q0];
     const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -318,7 +318,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
 __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t* __restrict__ snodes,
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
-                                const int32_t* __restrict__ send_edges,
+                                const int32_t* __restrict__ send_edges, int64_t sbase,
                                 const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
                                 const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -338,7 +338,7 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
   for (int i = 0; i < nci; ++i) acc[i * 32 + lane] = 0;
   int par = 0;
   for (int64_t q0 = send_ptr[b_] + wid; q0 < send_ptr[b_ + 1]; q0 += 4) {
-    const int64_t e = send_edges[q0];
+    const int64_t e = sbase + send_edges[q0];
     const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -921,7 +921,7 @@ using turbomace::cuda_detail::csr_row;
     const int* __restrict__ send_edges, const int* __restrict__ rcv, const long long* __restrict__ vrow,
     const int* __restrict__ species,
     const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH,
-    const int* __restrict__ skip, const int* __restrict__ lq, const fp2* __restrict__ lt) {
+    const int* __restrict__ skip, const int* __restrict__ lq, const fp2* __restrict__ lt, long long sbase) {
   if (skip && *skip) return;  // the fused receiver pass formed dE/dH (#23 residual)
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -937,7 +937,7 @@ using turbomace::cuda_detail::csr_row;
 #pragma unroll
     for (int k = 0; k < NCI; ++k) acc[cc][k] = 0;
   for (long long q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
-    const long long e = send_edges[q0];
+    const long long e = sbase + send_edges[q0];
     const long long n = rcv ? (long long)rcv[e] : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -1391,6 +1391,7 @@ using turbomace::cuda_detail::csr_row;
       const int64_t* sptr;
       const int32_t* se;
       int64_t e0;
+      int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids, #112)
     };
     std::vector<GhBlock> ghb;
     bool gh = E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r');
@@ -1399,19 +1400,19 @@ using turbomace::cuda_detail::csr_row;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
       if (whole && !E.chunks.empty() && rp) {
         for (const auto& ch : E.chunks)
-          ghb.push_back({ch.n0, ch.n1, ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0});
+          ghb.push_back({ch.n0, ch.n1, ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0, 0});
       } else if (!whole && E.gh_chunk > 0 && E.active_tile_rows > 0 && rp && E.gv.N > E.gh_chunk) {
         // a tile in receiver blocks of gh_chunk rows: the block lists come from the tile's own (kept lists: its slice
         // of the global array, lazy: local)
         const int64_t n0 = E.gv.n0, n1 = n0 + E.gv.N;
         const int32_t* sed = E.gv.send_edges32.p + (E.lazy_lists ? 0 : E.row_ptr_h[size_t(n0)]);
         std::vector<CudaEngineImpl::GhSub> subs;
-        E.gh_sub_build(n0, n1, sed, E.gh_chunk, subs);
+        E.gh_sub_build(n0, n1, sed, E.gh_chunk, subs, E.gv.send_base);
         for (const auto& s : subs)
           ghb.push_back({s.n0 - n0, s.n1 - n0, s.ns, E.gs_snodes.p + s.snode_off, E.gs_sptr.p + s.sptr_off,
-                         E.gs_sedges.p, 0});
+                         E.gs_sedges.p, 0, E.gv.send_base});
       } else {
-        ghb.push_back({0, E.gv.N, E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0});
+        ghb.push_back({0, E.gv.N, E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0, E.gv.send_base});
       }
       for (auto& b : ghb) {
         int64_t ne = -1;
@@ -1430,7 +1431,7 @@ using turbomace::cuda_detail::csr_row;
       const int V = sizeof(fp) == 4 ? (Ci % 4 == 0 ? 4 : 1) : (Ci % 2 == 0 ? 2 : 1);
       if (b.ns <= 0) return;
       const dim3 grid(unsigned(b.ns), unsigned((ghW / V + tpb - 1) / tpb));
-      fp* const base = E.gh_edge.p - b.e0 * ghW;
+      fp* const base = E.gh_edge.p - (b.e0 - b.sb) * ghW;  // (row of id q: q + sb - e0)
 #define TM_GHSUM(VV)                                                                                          \
   k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, base, c.ic_off, c.ic_d, \
                                                 c.ic_m, Hv.grad.p)
@@ -1513,8 +1514,9 @@ using turbomace::cuda_detail::csr_row;
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
       const void* a_skip = fz ? symf.p : nullptr;  // the fused receiver pass did this (if the graph is symmetric)
       const void* a_lq = loc.first; const void* a_lt = loc.second;
+      long long sb = E.gv.send_base;  // (#112: tile-local ids of lazy lists)
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &ws, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
-                      &a_GH, &a_skip, &a_lq, &a_lt};
+                      &a_GH, &a_skip, &a_lq, &a_lt, &sb};
       const int slabs = int((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
       const std::vector<CUfunction> kss = fz ? std::vector<CUfunction>{ks} : pass_kernels(E, 's', ks);
       auto launch = [&] {
@@ -1530,6 +1532,7 @@ using turbomace::cuda_detail::csr_row;
           a_sn = E.c_snodes.p + ch.snode_off;
           a_sptr = E.c_sptr.p + ch.sptr_off;
           a_se = E.c_sedges.p;
+          sb = 0;  // (the chunks' lists hold global ids)
           launch();
         }
       } else {
@@ -1538,12 +1541,12 @@ using turbomace::cuda_detail::csr_row;
     } else if (Hv.needs_grad) {
       if (E.gv.n_snd < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.gv.n_snd * c.slabs), 128, sh_send(), E.stream>>>(
-            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
+            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base,
             E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
             Hv.grad.p);
       else
         k_conv_bwd_send_blk<<<unsigned(E.gv.n_snd), threads, sh_send_blk(), E.stream>>>(
-            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
+            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base,
             E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
             Hv.grad.p);
     }
