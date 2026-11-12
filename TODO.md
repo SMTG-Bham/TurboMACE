@@ -444,7 +444,9 @@ this section; the finished parts are in `CHANGELOG.md`.
   sum. Tiled calls whose tile rows do not fit run each tile in receiver blocks (done, `room-fp64`: per-block
   sender lists inside a tile; 1M atoms fp64 5.25 -> 4.47 s); near the capacity limit (fallback or grown tiles) it
   stays off by design. Open: the block lists are rebuilt for every layer and tile (a radix pass and one host sync, not
-  measured separately); keeping them for the second layer of a tile was not tried. The reverse-edge fused
+  measured separately); keeping them for the second layer of a tile was not tried. Lazy sender lists and
+  these sub-block lists currently require direct gradient execution: CUDA graph capture would need retained
+  topology metadata and persistent upload buffers instead of in-pipeline host synchronization. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);

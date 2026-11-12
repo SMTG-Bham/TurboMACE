@@ -8,6 +8,14 @@ Can HIP add D3/D4? MI210-qualified #215 enables an explicit host correction via 
 
 ## Choosing settings
 
+### Why does CUDA report that graph replay needs host synchronization?
+
+Lazy tile sender lists, per-tile receiver blocks and host-offload statistics under `TM_DEBUG` read
+metadata back during tiled gradient evaluation. CUDA forbids that synchronization inside a captured
+graph. TurboMACE runs these schedules directly and warns once, including when `TM_GRAPH=1`.
+The selected memory plan and numerical work are retained. Ordinary stored-list tiles and energy-only
+calls can still replay; `TM_GRAPH=0` explicitly selects direct execution without this warning.
+
 ### Can I run on AMD GPUs or native Windows?
 
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and

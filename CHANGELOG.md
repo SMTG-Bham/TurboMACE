@@ -7,6 +7,14 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CUDA graph replay with tiled host work
+
+- Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
+  attempt CUDA graph capture around host synchronization. Host-offload debug statistics receive the same
+  guard. These schedules execute directly with a once-per-model notice and retain their memory plan.
+- Ordinary stored-list tiles, untiled receiver chunks and energy-only calls remain eligible for replay.
+  Explicit `TM_GRAPH=0` stays silent; `TM_GRAPH=1` respects capture compatibility.
+
 ### LAMMPS: `ghbuf` keyword for the per-edge gradient rows (#121)
 
 - `pair_style turbomace ... ghbuf auto|no|yes` chooses whether the CUDA engine forms the

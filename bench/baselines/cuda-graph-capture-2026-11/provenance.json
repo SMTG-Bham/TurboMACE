@@ -1,0 +1,46 @@
+{
+  "baseline_commit": "ac3f1345c474e8de7e94ed32dc30a2f21962157c",
+  "compiler": "GCC 13.3.0 / CUDA 12.6.0",
+  "build": {
+    "type": "Release",
+    "cuda_architectures": [
+      80
+    ],
+    "native": false,
+    "cpu_isa_variants": false
+  },
+  "baseline_extension_sha256": "8c1f7a4a9b2a9618e3e03feec437446ea15b48259db59f6e519d047de989ced6",
+  "fixed_extension_sha256": "caebd11dbd33bd0efbbcd6ef77274ebfeb660962532cfcf30f72a6bc4916c3d9",
+  "initial_hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "gpu_uuid": "ed884bd8-b4a6-0a05-3ff1-ea2e7bb7ca43",
+    "gpu_total_bytes": 42405855232,
+    "torch": "2.7.1",
+    "cuda": "12.6"
+  },
+  "recheck_hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "gpu_uuid": "b5d22ce6-edb0-6ff4-1abe-593d363c15bd",
+    "gpu_total_bytes": 42405855232,
+    "torch": "2.7.1",
+    "cuda": "12.6"
+  },
+  "fixture": {
+    "atoms": 1080,
+    "structure": "rattled fcc carbon supercell 5x6x9; a=4.5; species H/C/O",
+    "species_seed": 17,
+    "rattle_seed": 31,
+    "model_seed": 71,
+    "hidden": "16x0e+16x1o",
+    "max_ell": 3,
+    "correlation": 3,
+    "neighbor_skin": 0.5,
+    "tile_rows": 128,
+    "subblock_rows": 48
+  },
+  "notes": [
+    "Initial stored-list measurements exceeded 3%; the longer recheck is retained separately and passes.",
+    "Lazy/subblock baseline uses TM_GRAPH=0 because its capture path crashes. The fixed TM_GRAPH=1 path correctly runs directly.",
+    "Native-inclusive peak device usage is sampled during preparation and warm-up. Profiles are separate from timed runs."
+  ]
+}
