@@ -179,6 +179,11 @@ struct DGraph {
   // TM_GRAPH_SCRATCH): no cudaMalloc/cudaFree per build
   DBuf<char> scr[10];
   DBuf<int64_t> scr_elem;
+  // prepare_graph (#118): edge_perm's buffer kept between device builds of graphs up to kScratchEdges edges (g.edge_perm
+  // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
+  // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
+  DBuf<int32_t> edge_perm_keep;
+  int shift_width = -1;
   cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
 };
 
@@ -578,6 +583,7 @@ struct CudaEngineImpl {
     loc_t = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
+    g.edge_perm_keep = DBuf<int32_t>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})
       *b = DBuf<int32_t>();
@@ -935,7 +941,8 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 
 // cuda_graph.cu: the device graph build and the lazily added graph arrays, used by compute (cuda_engine.cu)
 bool build_graph_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                        const int32_t* system, const int32_t* sender, const int32_t* receiver);
+                        const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                        const int32_t* shifts = nullptr);  // shifts: also record their width (g.shift_width, #118)
 bool build_graph_counts_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                                const int32_t* system, const int64_t* counts);
 void tile_receiver(TM_NS::CudaEngineImpl& E, const TM_NS::CudaEngineImpl::Tile& t);
