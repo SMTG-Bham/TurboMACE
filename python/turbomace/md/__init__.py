@@ -16,6 +16,7 @@ from .component import Stage
 from .contour import Contour, ContourExploration
 from .driver import LOG_DTYPE, MD, MDFrame, MDResult, MDStats
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
+from .hmr import repartition_masses
 from .melchionna import Melchionna, MelchionnaThermostat
 from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
@@ -35,4 +36,4 @@ __all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "C
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF",
            "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
            "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat", "VECLangevin",
-           "checkpoint_ensemble", "ensemble_from_dict", "MD"]
+           "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]

@@ -7,6 +7,15 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### MD: rigid bonds to hydrogen and hydrogen mass repartitioning (#42)
+
+- `turbomace.constraints.hydrogen_bonds(atoms, scale=1.2)`: the (heavy atom, hydrogen) pairs for
+  `FixBondLengths` (nearest non-hydrogen within `scale` times the covalent radii, minimum image).
+- `turbomace.md.repartition_masses(atoms, hydrogen_mass=3.024)`: a copy with heavier hydrogens, the mass taken from
+  their heavy atoms (total unchanged); works with `MD(...).run` and `domains=`.
+- Water with MACE-OFF23 small (216 molecules, fp64): 2 and 5 fs with both are stable (NVE drift -0.0007 and +0.0009
+  meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). Documented in `docs/guide/constraints.md`.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

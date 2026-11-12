@@ -106,6 +106,38 @@ print(np.linalg.norm(pos[1] - pos[0]), np.linalg.norm(water.positions[1] - water
 The temperature and the thermostats count `3n` minus the constrained degrees of freedom (minus 3 more when
 `fix_com=True` and no constraint anchors the structure).
 
+### Larger time steps: rigid X-H bonds and heavier hydrogens
+
+The fastest motions in organic and biological systems are the bonds to hydrogen. Constraining them and moving
+mass from each heavy atom onto its hydrogens (hydrogen mass repartitioning: Feenstra, Hess and Berendsen 1999;
+Hopkins et al. 2015) lets the time step grow from 0.5 fs to 2-5 fs:
+
+```python
+from turbomace.constraints import FixBondLengths, hydrogen_bonds
+from turbomace.md import MD, NVT, Bussi, repartition_masses
+
+system = repartition_masses(water_box, hydrogen_mass=3.024)  # a copy; total mass unchanged
+rigid = FixBondLengths(hydrogen_bonds(system))                 # every X-H bond
+r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).run(system, temperature=300, steps=25000)
+```
+
+- `hydrogen_bonds(atoms, scale=1.2)` pairs each hydrogen with its nearest non-hydrogen atom within `scale` times the
+  sum of the covalent radii (minimum image across periodic boundaries); H2 and isolated hydrogens get none.
+- `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
+  `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
+  set is respected) and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and
+  `domains=` both take the structure's masses.
+- Static properties do not depend on the masses; dynamical ones (diffusion, spectra) do.
+
+Measured on water (216 molecules, MACE-OFF23 small, fp64, one A100, 2 ps per run; #42):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.008 | 307.9 +- 10.4 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid O-H | -0.0007 | 309.8 +- 12.0 |
+| 5 fs | heavier H + rigid O-H | +0.0009 | 304.7 +- 10.4 |
+
 ### Hold a dihedral during a relaxation
 
 ```python
