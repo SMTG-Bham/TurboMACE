@@ -757,6 +757,12 @@ coefficients per edge.
   thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
   lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
   After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
+- Serial O(N + E) passes (#299, job 61592692, SrTiO3 1080-98415 atoms, 16 and 64 threads): the host graph build is
+  parallel (`TM_PARALLEL_GRAPH`, CHANGELOG). Left serial because each is under 1% of a `compute()` call even at 64
+  threads: the finite check of positions (<0.03%), the copy of `r` (<0.4%), the energy sum and per-atom energy
+  scatter (<0.1%; a chunked energy sum would also change its rounding), `prepare_graph`'s image-shift min/max
+  scan (<0.4%), the halo key and `halo_map` (O(N)). The zero-filling `resize` of the edge geometry costs nothing on
+  repeated calls (same size). Still serial in the parallel build: the node sort below 32768 atoms (<0.1 ms).
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),

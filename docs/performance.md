@@ -157,7 +157,7 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
-| Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job | |
+| Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`) | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
