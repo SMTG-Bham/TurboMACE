@@ -800,6 +800,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
+  // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
+  m["radial_exact_held"] = rex_held(E);
+  m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
   m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)
@@ -1092,9 +1095,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.prepared = true;
   }
   for (auto& op : E.ops) op->poll_jit(E, N);
-  if (const int64_t rex = rex_need(E, Ne); rex > 0) {
-    // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge, and
-    // tiling cannot reduce that: say so up front instead of failing inside its forward (#23)
+  // (per-view weights, TM_REX_VIEW #113: a call whose untiled plan does not fit tiles, and its tiles hold the weights
+  // of their own edges; the tile chooser then reports what does not fit)
+  const bool rex_tiles = rex_view_on() && (E.auto_tile || E.tile_rows > 0);
+  if (const int64_t rex = rex_tiles ? 0 : rex_need(E, Ne); rex > 0) {
+    // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge in an
+    // untiled call: say so up front instead of failing inside its forward (#23)
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
     const double room = double(free_b) + double(rex_held(E));
@@ -1103,7 +1109,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       snprintf(buf, sizeof buf,
                "CUDA out of memory: the exact radial MLP (radial=\"exact\", or the fallback when the spline tables "
                "exceed spline_mem_budget) keeps the radial weights of every edge on the GPU, %.1f KB per edge: "
-               "%.2f GiB for %lld edges, with %.2f GiB available. Tiling cannot reduce this. Let the spline "
+               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "
+               "off. Let the spline "
                "tables fit (raise spline_tol or spline_mem_budget with model.engine.set_options, or use fewer "
                "distinct elements), or use a smaller system or more GPUs.",
                double(rex - rex_need(E, 0)) / double(std::max<int64_t>(Ne, 1)) / 1024.0, double(rex) / 1073741824.0,

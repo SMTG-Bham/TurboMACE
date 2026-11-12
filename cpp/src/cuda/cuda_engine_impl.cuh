@@ -794,9 +794,9 @@ struct CudaEngineImpl {
   void h_tile(const Tile& t, int tid, int k);  // fetch this tile's sender rows, bind them for the conv
   void h_end(int k);                 // after that block (TM_DEBUG: rows fetched)
   bool choose_offload(int64_t N, int64_t Ne, bool grads, int64_t rows);
-  // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op whatever the tiling, plus one shared
-  // forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total, rex_held(E) what
-  // is allocated now
+  // exact radial MLP (#23): Wm/dWm are graph-sized per exact radial op in untiled calls (tiled: per view, Vm/dVm, #113),
+  // plus one shared forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total
+  // untiled (rex_view_need per tile), rex_held(E) what is allocated now
   DBuf<fp> rex_scratch;
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
@@ -912,9 +912,20 @@ struct CudaRadial {
   DBuf<int32_t> pair_table;
   DBuf<double2> pseg;  // RadialOp::pseg_rec
   DSpline sp{};
-  // exact radial MLP (#23): radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out]
+  // exact radial MLP (#23): radial="exact", or the spline tables over budget. Wm/dWm are [E, n_out] (untiled calls)
   bool exact = false;
   DBuf<fp> Wm, dWm;
+  // Per-view weights (TM_REX_VIEW, #113): in a tiled call the radial op materialises nothing; each consumer (conv,
+  // edge_sum) asks rex_view for the groups covering its columns over the edges of the current view (a tile), held
+  // in Vm/dVm [view edges, v_c1 - v_c0]. The weights depend only on the geometry, so a request for the view, columns
+  // and call (stamp, advanced by the radial op's forward) already held is not recomputed (the replay of a tile right
+  // before its backward, the receiver and sender passes). span: the widest column range a consumer asks for
+  // (planner estimates); owner: the CRadial op
+  bool lazy = false;
+  bool view_full = true;  // this plan has a consumer outside every tiled segment
+  DBuf<fp> Vm, dVm;
+  int64_t stamp = 0, v_stamp = -1, v_e0 = -1, v_ne = -1, v_c0 = -1, v_c1 = -1, span = 0;
+  COp* owner = nullptr;
   explicit CudaRadial(const Params& p) : host(p) {}
 };
 inline const DSpline& spline_of(CudaEngineImpl& E, int id) {
@@ -934,6 +945,14 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
 int64_t rex_held(const CudaEngineImpl& E);
+// per-view exact radial weights (TM_REX_VIEW, #113): on (env); planned bytes for `edges` tile edges,
+// using `Ne` for providers with an untiled consumer (plan sets view_full); the weights of
+// columns [c0, c1) (widened to whole groups) for the edges of E.gv, indexed by the global edge id and the absolute
+// column as the materialised Wm; rex_register records a consumer's range (prepare)
+bool rex_view_on();
+int64_t rex_view_need(const CudaEngineImpl& E, int64_t Ne, int64_t edges);
+cuda_detail::DeviceWeights<fp> rex_view(CudaEngineImpl& E, CudaRadial& R, int64_t c0, int64_t c1);
+void rex_register(CudaRadial& R, int64_t c0, int64_t c1);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
 // (CConv::gw_full, the Att block), else -1
 int conv_gw_full_input(const COp& op);

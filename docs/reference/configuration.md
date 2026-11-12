@@ -70,9 +70,16 @@ Set these on `model.engine` after loading; they persist for that model.
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
-| `memory_report()` | CUDA, CPU | | Memory in use by category. |
+| `memory_report()` | CUDA, CPU | | Memory in use by category; CUDA also reports held and planned exact-radial bytes (below). |
 | `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
 | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
+
+CUDA `memory_report()` includes `radial_exact_held`: the capacities of the exact-radial weight buffers and
+shared forward scratch. It overlaps `op_workspaces` and `radial_exact_scratch`; do not add it to those categories.
+`radial_exact_planned` is the raw byte requirement of the current plan, using its actual largest tile and
+full-graph weights for any untiled consumers. Held bytes can exceed planned bytes because buffers keep capacity
+and allocation headroom. Switching back to splines releases the per-view weights before table upload; the
+shared scratch remains allocated.
 
 ## Warnings and fallbacks
 
@@ -83,7 +90,7 @@ the messages so far.
 | Where | Condition | What happens |
 | --- | --- | --- |
 | CPU | Spline tables over the memory budget | The exact radial network is used (about 1.6x slower for MACE-OMAT-0 medium; very large systems more). |
-| CUDA | Spline tables over the memory budget | The exact radial network on the GPU (about 2x slower). It stores data per edge, which limits the system size; a system that cannot fit fails at once with an out-of-memory error that names the remedies. |
+| CUDA | Spline tables over the memory budget | The exact radial network on the GPU (about 2x slower). Tiled convolutions and density sums compute per-tile weights; untiled consumers, including some layers of partially tiled attention models, still need graph-sized weights and can limit system size. The planner accounts for both. With receiver tiling off (`tile_rows = 0` and `auto_tile = False`, or `TM_REX_VIEW=0`) a system that cannot fit fails at once with an out-of-memory error that names the remedies. |
 | Metal | Spline tables over the memory budget | `RuntimeError`: raise `spline_mem_budget` or `spline_tol`. |
 | CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
 | Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
@@ -178,6 +185,7 @@ Set these before starting Python (they are read once per process).
 | `TM_CONV_SIMD=0` | CPU: the previous kernels of the convolution's backward pass (auto-vectorised sender loops), for comparisons. Results agree to rounding; the default is 3-4% faster per call in fp64 (320-1080 atoms, 1 and 16 threads) and only 1-2% in fp32 on MACE-OMAT-0 medium. |
 | `TM_LIN_TASKS=0` | CPU, more than one thread: run linear and element-dependent linear layers as one GEMM call per path and element, each split over the threads by rows only from 128 rows, after zero-filling the output on one thread (the earlier rule; for comparisons). Default: every (output block, element, row chunk of at least 16 rows) of a layer is a task in one dynamically scheduled loop, so 40-320 atom systems use every thread; the same results to rounding (bit for bit on SrTiO3 40 and 320 atoms with OpenBLAS 0.3.27 at 1 and 16 threads, the last fp32 bits differ at 135 and 1080 atoms; another BLAS or version may also round the row chunks differently; results stay deterministic at a fixed thread count; MACE-OMAT-0 medium, SrTiO3, 16 Ice Lake cores: 22-24% faster per call at 40 and 135 atoms, 9% at 320, 4-5% at 1080, 3% at 10985). One thread always takes the earlier loop. |
 | `TM_REX_MB=n` | CPU, exact radial network: largest per-edge weight store in MB (default a quarter of the physical memory); above it a slower path that stores nothing is used. |
+| `TM_REX_VIEW=0` | CUDA, exact radial network: keep the weights of every edge in tiled calls too (as before #113). By default each convolution or density sum computes only its required weight groups for its current view. Tiled consumers use tile edges; untiled consumers still use every graph edge, including in partially tiled attention models. The planner budgets both. A tile's weights are recomputed in the backward pass unless still cached. |
 | `TM_SYMCON_TASKS=n` | CPU symmetric contraction: below `n` nodes per thread (default 8) the depth-first walk runs over (node, channel chunk) tasks instead of whole nodes, and every symcon node loop sizes its dynamic chunk from the node count (about four chunks per thread, at most 16 nodes). `0` restores the previous schedule (whole nodes, 16 per chunk, so 40 atoms kept 3 of 16 threads busy); a value that is not a whole non-negative number keeps the default. Same results bit for bit. MACE-OMAT-0 medium, 40 atoms, 16 threads: 11% (fp32) and 18% (fp64) faster per call. |
 | `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |

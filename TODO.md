@@ -440,8 +440,11 @@ this section; the finished parts are in `CHANGELOG.md`.
 - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels;
 - the stored-monomial symcon kernels for L=0-only outputs (MACE-OFF23 small: walk symcon 0.17 vs 0.12 ms,
   +1.3% of the call; #23 corr follow-up);
-- CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
-  materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
+- CUDA exact radial (#23 follow-up, #113): tiled consumers now compute weights per tile (`TM_REX_VIEW`).
+  Untiled consumers, including layers of partially tiled attention models, still need graph-sized weights;
+  the planner accounts for that limit. Untiled calls still materialise weights once. Fusing the last
+  radial layer into the conv `_wm` kernels (no per-edge weights at all) remains open, worth it only if the exact
+  path's speed matters (a per-edge GEMV of the last hidden layer in every conv pass).
 - the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);

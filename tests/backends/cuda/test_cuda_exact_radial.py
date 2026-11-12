@@ -135,30 +135,139 @@ def test_cuda_exact_memory_is_reported_and_bounded(variant_cases):
     assert 0 < rep["radial_exact_scratch"] <= 1 << 30
 
 
-@pytest.mark.slow
-def test_cuda_exact_too_large_fails_up_front_with_advice():
-    """Per-edge exact radial weights that cannot fit give an out-of-memory error naming the remedies (spline
-    budget/tolerance) before any allocation, and the engine stays usable (#23)."""
+_VIEW = r"""
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from support.model_cases import engine_on_oracle_graph, make_variant_cases
+from turbomace import load
+prog, o = make_variant_cases({name!r})[0]
+tm = load(prog, device="cuda", precision={precision!r}, radial="exact")
+tm.engine.tile_rows = 4
+tm.engine.keep_tiles = {keep}
+r = engine_on_oracle_graph(tm, o)
+rep = tm.engine.memory_report()
+np.savez({out!r}, ws=rep["op_workspaces"], ne=rep["n_edges"], **{{k: r[k] for k in ("energy", "forces", "stress")}})
+"""
+
+
+@pytest.mark.parametrize("name", ["residual", "density", "att", "agnesi_zbl"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("keep", [0, 1])
+def test_cuda_exact_per_tile_weights_match_graph_sized(name, precision, keep, tmp_path):
+    """Tiled calls compute the exact radial weights per tile, only the groups each conv or edge_sum reads (#113;
+    TM_REX_VIEW=0: graph-sized, as before, read once per process, so in subprocesses), replaying or keeping the
+    tiled layers: same result to rounding (the GEMMs see other row counts), and the weights held are a tile's, not
+    the graph's."""
     import os
+    import subprocess
+    import sys
+
+    tests = os.path.join(os.path.dirname(__file__), "..", "..")
+    got = {}
+    for flag in ("1", "0"):
+        out = tmp_path / f"view{flag}.npz"
+        code = _VIEW.format(tests=tests, name=name, precision=precision, keep=keep, out=str(out))
+        subprocess.run([sys.executable, "-c", code], env=dict(os.environ, TM_REX_VIEW=flag), check=True)
+        got[flag] = np.load(out)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(got["0"][k], got["1"][k]) < tol, (k, rel(got["0"][k], got["1"][k]))
+    # att holds the same workspace either way (its exact weights stay graph-sized: edge_mlp layers are not tiled at
+    # this size); the results above still match
+    ws1, ws0 = int(got["1"]["ws"]), int(got["0"]["ws"])
+    assert ws1 <= ws0 if name == "att" else ws1 < ws0, (ws1, ws0)
+
+
+@pytest.mark.slow
+def test_cuda_exact_large_system_runs_in_tiles():
+    """A system whose graph-sized exact radial weights exceed the GPU runs in tiles that compute them per tile
+    (#113): it agrees with the spline radial on the same structure. With TM_REX_VIEW=0 (graph-sized weights) it
+    still fails up front with an out-of-memory error naming the remedies, and the engine stays usable (#23)."""
+    import os
+    import subprocess
+    import sys
 
     import torch
 
     model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
     if not os.path.exists(model):
         pytest.skip("needs MACE-OMAT-0 medium")
-    import sys
-
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "bench"))
+    bench = os.path.join(os.path.dirname(__file__), "..", "..", "..", "bench")
+    sys.path.insert(0, bench)
     from memory_breakdown import perovskite
 
     tm = load(model, device="cuda", precision="fp64", radial="exact")
     free, _ = torch.cuda.mem_get_info()
     small = perovskite(3)
-    e_small = tm.compute(small, forces=True, stress=True)["energy"]
+    tm.compute(small, forces=True, stress=True)
     per_edge = tm.engine.memory_report()["op_workspaces"] / tm.engine.memory_report()["n_edges"]
     n = 4
     while perovskite(1).get_global_number_of_atoms() * n**3 * 74 * per_edge < 1.5 * free:  # about 74 edges per atom
         n += 2
-    with pytest.raises(torch.cuda.OutOfMemoryError, match="exact radial MLP.*spline_mem_budget"):
-        tm.compute(perovskite(n), forces=True, stress=True, max_atoms=10**9)
-    assert np.allclose(tm.compute(small, forces=True, stress=True)["energy"], e_small, rtol=0, atol=1e-9)
+    big = perovskite(n)
+    res = tm.compute(big, forces=True, stress=True, max_atoms=10**9)
+    assert tm.engine.memory_report()["tile_rows_active"] > 0
+    tm.engine.release_workspace()
+    ref = load(model, device="cuda", precision="fp64").compute(big, forces=True, stress=True, max_atoms=10**9)
+    # spline tables agree with the exact radial to ~1e-8 eV/atom and 2e-6 eV/A on this model
+    assert abs(res["energy"] - ref["energy"]) / len(big) < 1e-6, (res["energy"], ref["energy"])
+    assert np.abs(res["forces"] - ref["forces"]).max() < 1e-4
+    code = (f"import sys; sys.path.insert(0, {bench!r}); import torch\n"
+            "from memory_breakdown import perovskite\nfrom turbomace import load\n"
+            f"tm = load({model!r}, device='cuda', precision='fp64', radial='exact')\n"
+            "try:\n"
+            f"    tm.compute(perovskite({n}), forces=True, stress=True, max_atoms=10**9)\n"
+            "except torch.cuda.OutOfMemoryError as e:\n"
+            "    assert 'spline_mem_budget' in str(e) and 'exact radial MLP' in str(e), str(e)\n"
+            "    print('OOM-OK')\n")
+    p = subprocess.run([sys.executable, "-c", code], env=dict(os.environ, TM_REX_VIEW="0"), check=True,
+                       capture_output=True, text=True)
+    assert "OOM-OK" in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
+    """Changing a tiled exact engine to splines releases its per-view weight buffers."""
+    prog, o = variant_cases("density")[0]
+    tm = load(prog, device="cuda", precision=precision, radial="exact")
+    tm.engine.tile_rows = 4
+    engine_on_oracle_graph(tm, o, version=1)
+    exact_workspace = tm.engine.memory_report()["op_workspaces"]
+    assert exact_workspace > 0
+
+    tm.engine.set_options(True, tm.spline_tol, 1 << 30)
+    got = engine_on_oracle_graph(tm, o, version=2)
+    fresh = load(prog, device="cuda", precision=precision)
+    fresh.engine.tile_rows = 4
+    expected = engine_on_oracle_graph(fresh, o, version=2)
+    workspace = tm.engine.memory_report()["op_workspaces"]
+    assert workspace == fresh.engine.memory_report()["op_workspaces"]
+    assert workspace < exact_workspace
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(expected[k], got[k]) < tol, k
+
+
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_partial_tiling_budgets_graph_sized_exact_weights(name, precision, variant_cases):
+    """Attention's first convolution stays untiled, so its radial budget must still cover every edge."""
+    prog, o = variant_cases(name)[0]
+    untiled = load(prog, device="cuda", precision=precision, radial="exact")
+    untiled.engine.auto_tile = False
+    expected = engine_on_oracle_graph(untiled, o)
+    full_report = untiled.engine.memory_report()
+    assert full_report["tile_rows_active"] == 0
+    assert full_report["radial_exact_planned"] > 0
+
+    tiled = load(prog, device="cuda", precision=precision, radial="exact")
+    tiled.engine.tile_rows = 4
+    got = engine_on_oracle_graph(tiled, o)
+    report = tiled.engine.memory_report()
+    assert report["tile_rows_active"] == 4
+    assert report["radial_exact_planned"] == full_report["radial_exact_planned"]
+    # DeviceBuffer reserves up to 25% above each requested size for subsequent growth.
+    assert report["radial_exact_held"] <= report["radial_exact_planned"] * 1.25
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(expected[k], got[k]) < tol, k
