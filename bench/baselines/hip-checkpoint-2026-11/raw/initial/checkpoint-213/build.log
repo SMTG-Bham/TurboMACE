@@ -1,0 +1,61 @@
+Using pip 23.2.1 from /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/pip (python 3.11)
+Obtaining file:///mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout
+  Checking if build backend supports build_editable: started
+  Running command Checking if build backend supports build_editable
+  Checking if build backend supports build_editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Running command Preparing editable metadata (pyproject.toml)
+  *** scikit-build-core 1.1.2 using CMake 4.4.4 (metadata_editable)
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: turbomace
+  Building editable for turbomace (pyproject.toml): started
+  Running command Building editable for turbomace (pyproject.toml)
+  *** scikit-build-core 1.1.2 using CMake 4.4.4 (editable)
+  *** Configuring CMake...
+  loading initial cache file build/hip-archer2-gnu/CMakeInit.txt
+  -- turbomace: OpenMP enabled
+  -- turbomace: HIP spline preparation uses the GNU host OpenMP runtime
+  -- turbomace: experimental generic HIP inference enabled (gfx90a); qualified targets are listed in docs/accuracy.md
+  -- Configuring done (4.7s)
+  -- Generating done (0.0s)
+  -- Build files have been written to: /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu
+  *** Building project with Ninja...
+  [0/2] Re-checking globbed directories...
+  [1/3] Building CXX object CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o
+  [2/3] Linking CXX shared module _hip.cpython-311-x86_64-linux-gnu.so
+  *** Installing project into wheel...
+  -- Install configuration: "Release"
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/_hip.cpython-311-x86_64-linux-gnu.so
+  -- Set non-toolchain portion of runtime path of "/tmp/tmpuc_lyev1/wheel/platlib/turbomace/_hip.cpython-311-x86_64-linux-gnu.so" to ""
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/_core.cpython-311-x86_64-linux-gnu.so
+  -- Set non-toolchain portion of runtime path of "/tmp/tmpuc_lyev1/wheel/platlib/turbomace/_core.cpython-311-x86_64-linux-gnu.so" to ""
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/LICENSE
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/THIRD_PARTY_NOTICES.md
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/UPSTREAM.json
+  -- Up-to-date: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/simple-dftd3-COPYING.LESSER
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/simple-dftd3-COPYING
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/dftd4-COPYING
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/dftd4-COPYING.LESSER
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/multicharge-LICENSE
+  -- Installing: /tmp/tmpuc_lyev1/wheel/platlib/turbomace/licenses/dispersion/mctc-lib-LICENSE
+  *** Making editable...
+  *** Created turbomace-0.1.0-cp311-cp311-linux_x86_64.whl
+  Building editable for turbomace (pyproject.toml): finished with status 'done'
+  Created wheel for turbomace: filename=turbomace-0.1.0-cp311-cp311-linux_x86_64.whl size=2853548 sha256=38357abd26c75efe0d47dae6c946e626791c4102b5340e166c29b5ed80aa9aa9
+  Stored in directory: /tmp/pip-ephem-wheel-cache-y6c3ts6g/wheels/69/be/30/494d469b405cd260905fef3fb3fc5734faeffe542b76e12ece
+Successfully built turbomace
+Installing collected packages: turbomace
+  Attempting uninstall: turbomace
+    Found existing installation: turbomace 0.1.0
+    Uninstalling turbomace-0.1.0:
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/bin/turbomace-export
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/__pycache__/_editable_skbc_turbomace.cpython-311.pyc
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/_editable_skbc_turbomace.pth
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/_editable_skbc_turbomace.py
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/turbomace-0.1.0.dist-info/
+      Removing file or directory /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/turbomace/
+      Successfully uninstalled turbomace-0.1.0
+  changing mode of /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/bin/turbomace-export to 755
+Successfully installed turbomace-0.1.0
+CANDIDATE_BUILD_ONLY_COMPLETE; QUALIFICATION_HELD_FOR_FINAL_SOURCE

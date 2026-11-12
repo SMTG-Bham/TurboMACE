@@ -1,0 +1,6 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+TRACE_HIP_PROVIDER /mnt/lustre/a2fs-work4/work/y07/shared/python/core/pytorch/2.9.1-gpu/python/3.11.7/lib/python3.11/site-packages/torch/lib/libamdhip64.so
+ROOMY_TRACE_COMPLETE fp64 spline 4

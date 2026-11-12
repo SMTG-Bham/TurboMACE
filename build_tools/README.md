@@ -180,8 +180,19 @@ selects the block-based convolution sender to avoid divergent warp barriers.
 Generated inputs are hashed in `hip-generated/source-manifest.json`. Both feature
 precisions retain float64 geometry/outputs and reuse host spline preparation.
 Type-independent graph/parameter definitions moved unchanged to `common/graph.cpp`.
-No existing numerical kernel is changed. Tiling/checkpointing/offload are disabled
-and their setters are not exposed. Resident/distributed workflows are rejected.
+No existing numerical kernel is changed. Tiling/offload remain disabled and their
+setters are not exposed. Interaction-layer checkpoint controls are opt-in (#213):
+`checkpointing=False`, `auto_checkpoint=0` remain the HIP defaults; `-1` opts into
+memory-based selection and `1` forces it for gradient calls. `checkpoint_active`
+reports the selected mode. Host-wrapper setters and getters restore the caller's
+HIP device, and workspace release refreshes cached automatic decisions. The generic
+port retains canonical backward-read declarations and pure replay scheduling; density
+forward fusion is disabled during replay. The
+[MI210 checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) passes native24,
+default warm124, pressure4 and profile8 checks; enabled replay cost and arena/total-owned savings
+are explicit. Pressure recovery is qualified for typed allocation failures with calibrated bounds
+and a 512 MiB runtime reserve, not an HSA process abort at near-zero free memory.
+Resident/distributed workflows remain rejected.
 
 On a Linux development system with an AMD HIP-Clang SDK, hipBLAS and hipCUB installed,
 use an explicit target list. This general recipe must be adapted to the installed

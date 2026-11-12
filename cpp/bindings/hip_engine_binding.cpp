@@ -25,6 +25,9 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       }, nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
       .def_prop_ro("spline_error", [](Engine& e) { return e.native->spline_error(); })
       .def_prop_ro("notices", [](Engine& e) { return e.native->notices(); })
+      .def_prop_rw("checkpointing", &Engine::checkpointing, &Engine::set_checkpointing)
+      .def_prop_rw("auto_checkpoint", &Engine::auto_checkpoint, &Engine::set_auto_checkpoint)
+      .def_prop_ro("checkpoint_active", &Engine::checkpoint_active)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
       .def("compute", [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,

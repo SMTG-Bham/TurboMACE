@@ -15,6 +15,10 @@ engine changes also need the same-hardware 3% comparison before acceptance.
 
 - [ ] Resolve the [trained-model accuracy findings](archive/reports/hip-foundation-2026-11.md) (#202)
       without weakening the existing limits; OFF23-small selected cases pass, MP-0/OMAT remain incomplete.
+- [x] Qualify opt-in HIP checkpointing (#213) on MI210: native24, default warm124, calibrated pressure4
+      and profile8 pass. Arena/total-owned savings and replay cost are archived separately; controls
+      remain off by default. Near-zero-memory HSA abort remains outside typed-OOM recovery.
+
 - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
 - [ ] Extend the [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)

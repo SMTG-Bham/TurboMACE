@@ -30,7 +30,20 @@ struct BoundaryNative {
   uintptr_t input = 0;
   int64_t input_size = -1;
   int compute_calls = 0;
+  bool checkpoint = false;
+  int checkpoint_mode = 0, checkpoint_sets = 0;
   BoundaryNative(int, int, int, double, int) {}
+  void set_checkpointing(bool enabled) { assert(hip_test::current_device == 0); checkpoint = enabled; }
+  bool checkpointing() const { assert(hip_test::current_device == 0); return checkpoint; }
+  void set_auto_checkpoint(int mode) {
+    assert(hip_test::current_device == 0);
+    if (mode < -1 || mode > 1) throw std::invalid_argument("invalid checkpoint mode");
+    checkpoint_mode = mode;
+    ++checkpoint_sets;
+  }
+  int auto_checkpoint() const { assert(hip_test::current_device == 0); return checkpoint_mode; }
+  bool checkpoint_active() const { assert(hip_test::current_device == 0); return checkpoint; }
+  void release_workspace() { assert(hip_test::current_device == 0); }
   void set_input_ptr(int, uintptr_t pointer, int64_t size, bool) { input = pointer; input_size = size; }
   void add_op(const std::string&, std::vector<int>, int, const turbomace::Params&) {}
   void check_geometry() {}
@@ -57,6 +70,21 @@ int main() {
   {
     HostEngine<BoundaryNative> engine(5, 1, 1, 4.0, 0);
     assert(hip_test::current_device == 1);
+    assert(!engine.checkpointing() && engine.auto_checkpoint() == 0 && !engine.checkpoint_active());
+    assert(hip_test::current_device == 1);
+    engine.set_checkpointing(true);
+    assert(engine.checkpointing() && engine.checkpoint_active());
+    assert(hip_test::current_device == 1);
+    for (int mode : {-1, 0, 1}) {
+      engine.set_auto_checkpoint(mode);
+      assert(engine.auto_checkpoint() == mode && hip_test::current_device == 1);
+      const int before = engine.native->checkpoint_sets;
+      engine.release_workspace();
+      assert(engine.native->checkpoint_sets == before + (mode == -1 ? 1 : 0));
+      assert(hip_test::current_device == 1);
+    }
+    try { engine.set_auto_checkpoint(2); assert(false); } catch (const std::invalid_argument&) {}
+    assert(hip_test::current_device == 1 && engine.auto_checkpoint() == 1);
     const double input[] = {1, 2};
     engine.set_input(3, input, 2, false);
     assert(engine.native->input != 0 && engine.native->input_size == 2);

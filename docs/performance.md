@@ -54,6 +54,20 @@ The [CPU extraction report](../bench/baselines/cpu-host-tables-2026-11/REPORT.md
 retain the initial exact-fp64 outlier and interleaved recheck; this is CPU preservation evidence,
 separate from the integrated HIP results above. Radeon execution remains unqualified.
 
+HIP interaction-layer checkpointing is available explicitly through
+`model.engine.checkpointing=True`, or by opting into `auto_checkpoint=-1` for memory-based
+selection. Both remain off by default on HIP. It reduces retained node intermediates by
+replaying their producers before backward; graph and radial buffers are unchanged. Measure
+`node_arena_used` and fresh allocated capacities after `release_workspace()`, alongside owned
+device peak, host RSS and 30+ warmed wall-time calls. AMD savings and recomputation cost are
+recorded in the [MI210 checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md):
+10.881–13.104% replay overhead, 36.066% arena reduction, but only 3.518–3.535% total-owned savings
+in exact mode or 27.554–28.238% in spline mode. Exact radial buffers retain most of the footprint.
+This opt-in cost exceeds 3% and is justified by measured memory reduction and calibrated automatic
+success where the off path raises typed OOM; the independent default-off warm124 gate passes.
+Host RSS is a same-process lifetime peak, not independent off/on host allocation measurement.
+The 512 MiB-reserve pressure cases do not qualify recovery from a process-aborting HSA exhaustion.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual

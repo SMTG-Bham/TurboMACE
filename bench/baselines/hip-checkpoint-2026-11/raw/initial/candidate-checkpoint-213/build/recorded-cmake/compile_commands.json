@@ -1,0 +1,482 @@
+[
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "cmake_object_order_depends_target_nanobind-static",
+    "output": "cmake_object_order_depends_target__core"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/bindings/module.cpp.o -MF CMakeFiles/_core.dir/cpp/bindings/module.cpp.o.d -o CMakeFiles/_core.dir/cpp/bindings/module.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/module.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/module.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/bindings/module.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/bindings/engine_f32_binding.cpp.o -MF CMakeFiles/_core.dir/cpp/bindings/engine_f32_binding.cpp.o.d -o CMakeFiles/_core.dir/cpp/bindings/engine_f32_binding.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/engine_f32_binding.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/engine_f32_binding.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/bindings/engine_f32_binding.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/common/engine.cpp.o -MF CMakeFiles/_core.dir/cpp/src/common/engine.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/common/engine.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/engine.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/engine.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/common/engine.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/common/engine_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/common/engine_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/common/engine_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/engine_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/engine_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/common/engine_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/common/graph.cpp.o -MF CMakeFiles/_core.dir/cpp/src/common/graph.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/common/graph.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/graph.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/graph.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/common/graph.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/common/neighbors.cpp.o -MF CMakeFiles/_core.dir/cpp/src/common/neighbors.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/common/neighbors.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/neighbors.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/neighbors.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/common/neighbors.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/common/tmace_reader.cpp.o -MF CMakeFiles/_core.dir/cpp/src/common/tmace_reader.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/common/tmace_reader.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/tmace_reader.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/tmace_reader.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/common/tmace_reader.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/blas.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/blas.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/blas.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/blas.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/blas.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/blas.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/conv.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/conv.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/conv.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/conv.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/conv.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/conv.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/conv_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/conv_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/conv_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/conv_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/conv_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/conv_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/edge_mlp.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/edge_mlp.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/edge_mlp_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/edge_mlp_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/ops_basic.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/ops_basic.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/ops_basic.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/ops_basic.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/ops_basic.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/ops_basic.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/ops_basic_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/ops_basic_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/ops_basic_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/ops_basic_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/ops_basic_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/ops_basic_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/radial.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/radial.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/radial.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/radial.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/radial_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/radial_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/radial_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/radial_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/symcon.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/symcon.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/symcon.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/symcon.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/symcon.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/symcon.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTURBOMACE_OPENMP -D_core_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -O3 -Wall -Wno-unknown-pragmas -ffunction-sections -fdata-sections -fopenmp -MD -MT CMakeFiles/_core.dir/cpp/src/cpu/symcon_f32.cpp.o -MF CMakeFiles/_core.dir/cpp/src/cpu/symcon_f32.cpp.o.d -o CMakeFiles/_core.dir/cpp/src/cpu/symcon_f32.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/symcon_f32.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/symcon_f32.cpp",
+    "output": "CMakeFiles/_core.dir/cpp/src/cpu/symcon_f32.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": ": && /opt/cray/pe/gcc-native/14/bin/g++ -fPIC -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG  -shared -Wl,-s -Wl,--gc-sections -Wl,--dependency-file=CMakeFiles/_core.dir/link.d  -o _core.cpython-311-x86_64-linux-gnu.so CMakeFiles/_core.dir/cpp/bindings/module.cpp.o CMakeFiles/_core.dir/cpp/bindings/engine_f32_binding.cpp.o CMakeFiles/_core.dir/cpp/src/common/engine.cpp.o CMakeFiles/_core.dir/cpp/src/common/engine_f32.cpp.o CMakeFiles/_core.dir/cpp/src/common/graph.cpp.o CMakeFiles/_core.dir/cpp/src/common/neighbors.cpp.o CMakeFiles/_core.dir/cpp/src/common/tmace_reader.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/blas.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/conv.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/conv_f32.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/edge_mlp_f32.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/ops_basic.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/ops_basic_f32.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/radial.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/radial_f32.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/radial_prepare_f32.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/symcon.cpp.o CMakeFiles/_core.dir/cpp/src/cpu/symcon_f32.cpp.o  -Wl,-rpath,/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/lib:  libnanobind-static.a  /opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/lib/libsci_gnu_mp.so  /usr/lib64/gcc/x86_64-suse-linux/14/libgomp.so  /usr/lib64/libpthread.a && :",
+    "file": "CMakeFiles/_core.dir/cpp/bindings/module.cpp.o",
+    "output": "_core.cpython-311-x86_64-linux-gnu.so"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": ".",
+    "output": "cmake_object_order_depends_target_nanobind-static"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/ext/robin_map/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -fno-strict-aliasing -mtls-dialect=gnu2 -fno-stack-protector -MD -MT CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp.o -MF CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp.o.d -o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp.o -c /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp",
+    "file": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp",
+    "output": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": ": && /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -E rm -f libnanobind-static.a && /usr/bin/ar qc libnanobind-static.a  CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_func.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_type.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_enum.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_ndarray.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_static_property.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_datetime.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/common.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/error.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/trampoline.cpp.o CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/implicit.cpp.o && /usr/bin/ranlib libnanobind-static.a && :",
+    "file": "CMakeFiles/nanobind-static.dir/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/src/nb_internals.cpp.o",
+    "output": "libnanobind-static.a"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": ".",
+    "output": "cmake_object_order_depends_target_turbomace_hip_host_tables"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DTM_RADIAL_TABLE_OPENMP -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -O3 -fopenmp -MD -MT CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o -MF CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o.d -o CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/radial_prepare.cpp",
+    "output": "CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o",
+    "output": "turbomace_hip_host_tables"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "cmake_object_order_depends_target_turbomace_hip_host_tables",
+    "output": "cmake_object_order_depends_target_turbomace_hip"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_engine.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_engine.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_engine_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_engine_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_plan.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_plan.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_plan_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_plan_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_graph.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_graph.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_graph_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_graph_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_offload.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_offload.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_offload_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_offload_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_node_ops.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_node_ops.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_node_ops_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_node_ops_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_radial.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_radial.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_radial_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_radial_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_conv.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_conv.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_conv_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_conv_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_symcon.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_symcon.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_symcon_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated/hip_symcon_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -isystem /opt/rocm-6.3.4/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fopenmp -MD -MT CMakeFiles/turbomace_hip.dir/cpp/src/common/graph.cpp.o -MF CMakeFiles/turbomace_hip.dir/cpp/src/common/graph.cpp.o.d -o CMakeFiles/turbomace_hip.dir/cpp/src/common/graph.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/graph.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/common/graph.cpp",
+    "output": "CMakeFiles/turbomace_hip.dir/cpp/src/common/graph.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -isystem /opt/rocm-6.3.4/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fopenmp -MD -MT CMakeFiles/turbomace_hip.dir/cpp/src/cpu/blas.cpp.o -MF CMakeFiles/turbomace_hip.dir/cpp/src/cpu/blas.cpp.o.d -o CMakeFiles/turbomace_hip.dir/cpp/src/cpu/blas.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/blas.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cpu/blas.cpp",
+    "output": "CMakeFiles/turbomace_hip.dir/cpp/src/cpu/blas.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_runtime.hip.o -MF CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_runtime.hip.o.d -o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_runtime.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_runtime.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_runtime.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_runtime.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision.hip.o -MF CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision.hip.o.d -o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_precision.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_precision.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/rocm-6.3.4/bin/amdclang++  -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D__HIP_ROCclr__=1 -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/cuda -O3 -DNDEBUG -std=gnu++20 --offload-arch=gfx90a -fPIC -fvisibility=hidden -O3 -MD -MT CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision_f32.hip.o -MF CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision_f32.hip.o.d -o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision_f32.hip.o -x hip -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_precision_f32.hip",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/src/hip/hip_precision_f32.hip",
+    "output": "CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision_f32.hip.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": ": && /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -E rm -f libturbomace_hip.a && /usr/bin/ar qc libturbomace_hip.a  CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_engine_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_plan_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_graph_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_offload_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_node_ops_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_radial_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_conv_f32.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon.hip.o CMakeFiles/turbomace_hip.dir/hip-generated/hip_symcon_f32.hip.o CMakeFiles/turbomace_hip.dir/cpp/src/common/graph.cpp.o CMakeFiles/turbomace_hip.dir/cpp/src/cpu/blas.cpp.o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_runtime.hip.o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision.hip.o CMakeFiles/turbomace_hip.dir/cpp/src/hip/hip_precision_f32.hip.o && /usr/bin/ranlib libturbomace_hip.a && :",
+    "file": "CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o",
+    "output": "libturbomace_hip.a"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "cmake_object_order_depends_target_nanobind-static",
+    "output": "cmake_object_order_depends_target__hip"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_DOMAIN=turbomace_hip -DTM_HIP_TARGETS=\\\"gfx90a\\\" -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D_hip_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /opt/rocm-6.3.4/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -ffunction-sections -fdata-sections -MD -MT CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o -MF CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o.d -o CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/hip_binding.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/hip_binding.cpp",
+    "output": "CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/opt/cray/pe/gcc-native/14/bin/g++ -DNB_DOMAIN=turbomace_hip -DTM_HIP_TARGETS=\\\"gfx90a\\\" -DUSE_PROF_API=1 -D__HIP_PLATFORM_AMD__=1 -D_hip_EXPORTS -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/hip-generated -I/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/include -I/opt/cray/pe/python/3.11.7/include/python3.11 -I/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/nanobind/include -isystem /opt/rocm-6.3.4/include -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fno-stack-protector -Os -ffunction-sections -fdata-sections -MD -MT CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o -MF CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o.d -o CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o -c /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/hip_engine_binding.cpp",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/cpp/bindings/hip_engine_binding.cpp",
+    "output": "CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": ": && /opt/cray/pe/gcc-native/14/bin/g++ -fPIC -I/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/include -O3 -DNDEBUG  -shared -Wl,-s -Wl,--gc-sections -Wl,--dependency-file=CMakeFiles/_hip.dir/link.d  -o _hip.cpython-311-x86_64-linux-gnu.so CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o CMakeFiles/_hip.dir/cpp/bindings/hip_engine_binding.cpp.o -L/opt/rocm-6.3.4/lib -Wl,-rpath,/opt/rocm-6.3.4/lib:/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/lib:  libnanobind-static.a  libturbomace_hip.a  /opt/rocm-6.3.4/lib/libhipblas.so.2.3.60304  /opt/rocm-6.3.4/lib/libamdhip64.so.6.3.60304  /opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64/lib/libsci_gnu_mp.so  /usr/lib64/gcc/x86_64-suse-linux/14/libgomp.so  /usr/lib64/libpthread.a  /opt/rocm-6.3.4/lib/libamdhip64.so.6.3.60304  -lamdhip64 && :",
+    "file": "CMakeFiles/_hip.dir/cpp/bindings/hip_binding.cpp.o",
+    "output": "_hip.cpython-311-x86_64-linux-gnu.so"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/edit_cache.util",
+    "output": "edit_cache"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/rebuild_cache.util",
+    "output": "rebuild_cache"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "cd /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu && /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -P cmake_install.cmake",
+    "file": "all",
+    "output": "CMakeFiles/install.util"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/install.util",
+    "output": "install"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "cd /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu && /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -DCMAKE_INSTALL_LOCAL_ONLY=1 -P cmake_install.cmake",
+    "file": "all",
+    "output": "CMakeFiles/install/local.util"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/install/local.util",
+    "output": "install/local"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "cd /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu && /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -DCMAKE_INSTALL_DO_STRIP=1 -P cmake_install.cmake",
+    "file": "all",
+    "output": "CMakeFiles/install/strip.util"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "CMakeFiles/install/strip.util",
+    "output": "install/strip"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "_core.cpython-311-x86_64-linux-gnu.so",
+    "output": "_core"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "_hip.cpython-311-x86_64-linux-gnu.so",
+    "output": "_hip"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "libnanobind-static.a",
+    "output": "nanobind-static"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "libturbomace_hip.a",
+    "output": "turbomace_hip"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "",
+    "file": "_core.cpython-311-x86_64-linux-gnu.so",
+    "output": "all"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake -P /work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/CMakeFiles/VerifyGlobs.cmake",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/CMakeFiles/VerifyGlobs.cmake_force",
+    "output": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/CMakeFiles/cmake.verify_globs"
+  },
+  {
+    "directory": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "command": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/cmake/data/bin/cmake --regenerate-during-build -S/work/e05/e05/ogs353/turbomace-hip-20261111/checkout -B/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu",
+    "file": "/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/build/hip-archer2-gnu/CMakeFiles/cmake.verify_globs",
+    "output": "build.ninja"
+  }
+]

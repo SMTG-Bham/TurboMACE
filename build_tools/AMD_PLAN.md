@@ -403,3 +403,13 @@ host-RSS cost is +286.234 MiB / 11.687% for OMAT fp32 at 16 threads, alongside a
 first call; owned GPU peaks match. The measured host-memory tradeoff and phased cold ordering are
 explicit. Actual ARCHER table bytes are identical, without claiming universal cross-compiler identity.
 Runtime audits use the actual Torch-bundled GNU libgomp preload and recorded LibSci; Radeon remains open.
+
+### HIP interaction-layer checkpointing (#213)
+
+Two unchanged host-boundary production files and three tests follow accepted #210. Defaults remain
+`checkpointing=False`, `auto_checkpoint=0`. The [MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
+records native24, default warm124, calibrated pressure4 and profile8 passes. Enabled replay costs
+10.881–13.104%; 36.066% arena savings yield 3.518–3.535% total-owned savings in exact mode or
+27.554–28.238% in spline mode. The measured opt-in memory/cost tradeoff is explicit. A 512 MiB
+runtime reserve and traced post-OOM rebuild bounds qualify typed allocation recovery; the retained
+near-zero-free-memory HSA abort remains outside Python recovery. Radeon and #202 findings stay open.

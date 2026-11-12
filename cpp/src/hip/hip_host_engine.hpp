@@ -50,6 +50,26 @@ class HostEngine {
     DeviceGuard guard(device);
     native->set_present_elements(elements);
   }
+  void set_checkpointing(bool enabled) {
+    DeviceGuard guard(device);
+    native->set_checkpointing(enabled);
+  }
+  bool checkpointing() const {
+    DeviceGuard guard(device);
+    return native->checkpointing();
+  }
+  void set_auto_checkpoint(int mode) {
+    DeviceGuard guard(device);
+    native->set_auto_checkpoint(mode);
+  }
+  int auto_checkpoint() const {
+    DeviceGuard guard(device);
+    return native->auto_checkpoint();
+  }
+  bool checkpoint_active() const {
+    DeviceGuard guard(device);
+    return native->checkpoint_active();
+  }
   void set_input(int id, const double* data, size_t size, bool per_system) {
     check_value_id(id);
     if (size > size_t(std::numeric_limits<int64_t>::max()))
@@ -67,6 +87,9 @@ class HostEngine {
   void release_workspace() {
     DeviceGuard guard(device);
     native->release_workspace();
+    // The automatic chooser caches fixed-size calls. Releasing workspace after
+    // an allocation failure must reconsider changed external memory pressure.
+    if (native->auto_checkpoint() == -1) native->set_auto_checkpoint(-1);
     // Keep input allocations: cached per-system embeddings are not re-sent by Python.
     pos.release(); shifts.release(); energy.release(); forces.release(); virial.release(); node_energy.release();
     species.release(); system.release(); sender.release(); receiver.release();

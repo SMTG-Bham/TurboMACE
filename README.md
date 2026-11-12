@@ -29,6 +29,9 @@ HIP spline preparation uses the C++ host compiler's OpenMP runtime, including GN
 `OMP_NUM_THREADS` controls its host thread count when OpenMP is enabled. The
 [MI210 table-preparation report](bench/baselines/hip-host-tables-2026-11/REPORT.md) passes a fresh
 124-case 3% warm gate and records cold setup gains with an explicit host-memory tradeoff.
+HIP also supports opt-in interaction-layer checkpointing. The
+[MI210 qualification](bench/baselines/hip-checkpoint-2026-11/REPORT.md) records its replay cost,
+arena versus total-owned memory savings and calibrated typed-OOM recovery limits; defaults stay off.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
 The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
 and 12 per-op profiles for subsequent regression comparisons.

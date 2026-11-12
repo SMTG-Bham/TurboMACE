@@ -1,0 +1,1500 @@
+{
+  "modes": [
+    {
+      "atoms": 110592,
+      "capacity_preflight": {
+        "actual_atoms": 110592,
+        "available_bytes": 68625104896,
+        "conservative_estimate_bytes": 51811480681,
+        "reference_atoms": 17576,
+        "reference_native_owned_peak": 5637803896,
+        "total_bytes": 68702699520
+      },
+      "checkpoint_memory": {
+        "cell_list": 0,
+        "conv_gh_edge": 0,
+        "conv_gh_room": 0,
+        "conv_gh_sub": 0,
+        "conv_spline_loc": 0,
+        "device_total": 68702699520,
+        "device_used": 34480324608,
+        "edge_geometry": 168571480,
+        "edge_values": 341959288,
+        "graph": 65180788,
+        "graph_counts_only": 0,
+        "graph_replay_staging": 0,
+        "graph_shifts": 0,
+        "host staging device buffers": 105174016,
+        "host_offload_cache": 0,
+        "host_offload_pinned": 0,
+        "n_edges": 2408164,
+        "n_nodes": 110592,
+        "node_arena_used": 2208301056,
+        "node_forces": 0,
+        "node_values": 2208301056,
+        "op_workspaces": 30516254208,
+        "outputs": 1111684,
+        "radial_exact_scratch": 754959412,
+        "regen_active": 0,
+        "tile_arena": 0,
+        "tile_edges": 0,
+        "tile_host_keep_pinned": 0,
+        "tile_host_keep_tiles": 0,
+        "tile_lists": 0,
+        "tile_rows_active": 0,
+        "value 0 sph": 317877648,
+        "value 1 r": 24081640,
+        "value 10 linear": 226492416,
+        "value 11 add": 226492416,
+        "value 12 elem_linear": 226492416,
+        "value 13 linear": 226492416,
+        "value 14 conv": 2264924160,
+        "value 15 linear": 905969664,
+        "value 16 symcon": 226492416,
+        "value 17 linear": 226492416,
+        "value 18 add": 226492416,
+        "value 19 elem_linear": 56623104,
+        "value 2 energy": 884736,
+        "value 20 linear": 226492416,
+        "value 21 conv": 2264924160,
+        "value 22 linear": 905969664,
+        "value 23 symcon": 56623104,
+        "value 24 linear": 56623104,
+        "value 25 add": 56623104,
+        "value 26 linear": 884736,
+        "value 27 linear": 884736,
+        "value 28 linear": 7077888,
+        "value 29 act": 7077888,
+        "value 3 embed": 28311552,
+        "value 30 linear": 884736,
+        "value 5 elem_linear": 113246208,
+        "value 6 linear": 28311552,
+        "value 7 conv": 905969664,
+        "value 8 linear": 905969664,
+        "value 9 symcon": 226492416
+      },
+      "checkpoint_recovery_trace": {
+        "arena_bytes": 2208301056,
+        "conservative_prefix_bytes": 108003328,
+        "full_peak_bytes": 2316304384,
+        "initial_free_bytes": 36538679296,
+        "pre_arena_peak_bytes": 106954752
+      },
+      "external_owned_after_cleanup": 0,
+      "in_progress": {
+        "memory": {
+          "free_bytes": 34222374912,
+          "native_owned": {
+            "current_bytes": 34164413896,
+            "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+            "failed_frees": "remain counted until process exit",
+            "peak_bytes": 35410122184,
+            "scope": "process-wide DeviceBuffer allocated capacity per device"
+          },
+          "total_bytes": 68702699520
+        },
+        "stage": "complete",
+        "time_ns": 1794446995028541215
+      },
+      "journal": [
+        {
+          "memory": {
+            "free_bytes": 68625104896,
+            "native_owned": {
+              "current_bytes": 0,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 0,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "capacity-preflight-passed",
+          "time_ns": 1794446987579248811
+        },
+        {
+          "memory": {
+            "free_bytes": 68432166912,
+            "native_owned": {
+              "current_bytes": 963572,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 963572,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "off/initial-roomy",
+          "time_ns": 1794446989102662124
+        },
+        {
+          "memory": {
+            "free_bytes": 36537630720,
+            "native_owned": {
+              "current_bytes": 31850938824,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "off/cached-before",
+          "time_ns": 1794446990377919684
+        },
+        {
+          "memory": {
+            "free_bytes": 32976666624,
+            "native_owned": {
+              "current_bytes": 35410122184,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "off/cached-after",
+          "time_ns": 1794446991927062690
+        },
+        {
+          "external_owned_bytes": 0,
+          "memory": {
+            "free_bytes": 36537630720,
+            "native_owned": {
+              "current_bytes": 31850938824,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "pressure_events": [],
+          "stage": "off-only/hold-free",
+          "time_ns": 1794446992077458878
+        },
+        {
+          "external_owned_bytes": 35860250624,
+          "memory": {
+            "free_bytes": 676331520,
+            "native_owned": {
+              "current_bytes": 31850938824,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "pressure_events": [
+            {
+              "after_free_bytes": 676331520,
+              "allocation_attempts": [
+                {
+                  "after_free_bytes": 36000759808,
+                  "before_free_bytes": 36537630720,
+                  "free_samples_bytes": [
+                    36000759808
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 35463888896,
+                  "before_free_bytes": 36000759808,
+                  "free_samples_bytes": [
+                    35463888896
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 34927017984,
+                  "before_free_bytes": 35463888896,
+                  "free_samples_bytes": [
+                    34927017984
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 34390147072,
+                  "before_free_bytes": 34927017984,
+                  "free_samples_bytes": [
+                    34390147072
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 33853276160,
+                  "before_free_bytes": 34390147072,
+                  "free_samples_bytes": [
+                    33853276160
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 33316405248,
+                  "before_free_bytes": 33853276160,
+                  "free_samples_bytes": [
+                    33316405248
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 32779534336,
+                  "before_free_bytes": 33316405248,
+                  "free_samples_bytes": [
+                    32779534336
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 32242663424,
+                  "before_free_bytes": 32779534336,
+                  "free_samples_bytes": [
+                    32242663424
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 31705792512,
+                  "before_free_bytes": 32242663424,
+                  "free_samples_bytes": [
+                    31705792512
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 31168921600,
+                  "before_free_bytes": 31705792512,
+                  "free_samples_bytes": [
+                    31168921600
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 30632050688,
+                  "before_free_bytes": 31168921600,
+                  "free_samples_bytes": [
+                    30632050688
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 30095179776,
+                  "before_free_bytes": 30632050688,
+                  "free_samples_bytes": [
+                    30095179776
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 29558308864,
+                  "before_free_bytes": 30095179776,
+                  "free_samples_bytes": [
+                    29558308864
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 29021437952,
+                  "before_free_bytes": 29558308864,
+                  "free_samples_bytes": [
+                    29021437952
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 28484567040,
+                  "before_free_bytes": 29021437952,
+                  "free_samples_bytes": [
+                    28484567040
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 27947696128,
+                  "before_free_bytes": 28484567040,
+                  "free_samples_bytes": [
+                    27947696128
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 27410825216,
+                  "before_free_bytes": 27947696128,
+                  "free_samples_bytes": [
+                    27410825216
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 26873954304,
+                  "before_free_bytes": 27410825216,
+                  "free_samples_bytes": [
+                    26873954304
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 26337083392,
+                  "before_free_bytes": 26873954304,
+                  "free_samples_bytes": [
+                    26337083392
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 25800212480,
+                  "before_free_bytes": 26337083392,
+                  "free_samples_bytes": [
+                    25800212480
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 25263341568,
+                  "before_free_bytes": 25800212480,
+                  "free_samples_bytes": [
+                    25263341568
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 24726470656,
+                  "before_free_bytes": 25263341568,
+                  "free_samples_bytes": [
+                    24726470656
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 24189599744,
+                  "before_free_bytes": 24726470656,
+                  "free_samples_bytes": [
+                    24189599744
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 23652728832,
+                  "before_free_bytes": 24189599744,
+                  "free_samples_bytes": [
+                    23652728832
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 23115857920,
+                  "before_free_bytes": 23652728832,
+                  "free_samples_bytes": [
+                    23115857920
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 22578987008,
+                  "before_free_bytes": 23115857920,
+                  "free_samples_bytes": [
+                    22578987008
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 22042116096,
+                  "before_free_bytes": 22578987008,
+                  "free_samples_bytes": [
+                    22042116096
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 21505245184,
+                  "before_free_bytes": 22042116096,
+                  "free_samples_bytes": [
+                    21505245184
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 20968374272,
+                  "before_free_bytes": 21505245184,
+                  "free_samples_bytes": [
+                    20968374272
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 20431503360,
+                  "before_free_bytes": 20968374272,
+                  "free_samples_bytes": [
+                    20431503360
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 19894632448,
+                  "before_free_bytes": 20431503360,
+                  "free_samples_bytes": [
+                    19894632448
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 19357761536,
+                  "before_free_bytes": 19894632448,
+                  "free_samples_bytes": [
+                    19357761536
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 18820890624,
+                  "before_free_bytes": 19357761536,
+                  "free_samples_bytes": [
+                    18820890624
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 18284019712,
+                  "before_free_bytes": 18820890624,
+                  "free_samples_bytes": [
+                    18284019712
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 17747148800,
+                  "before_free_bytes": 18284019712,
+                  "free_samples_bytes": [
+                    17747148800
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 17210277888,
+                  "before_free_bytes": 17747148800,
+                  "free_samples_bytes": [
+                    17210277888
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 16673406976,
+                  "before_free_bytes": 17210277888,
+                  "free_samples_bytes": [
+                    16673406976
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 16136536064,
+                  "before_free_bytes": 16673406976,
+                  "free_samples_bytes": [
+                    16136536064
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 15599665152,
+                  "before_free_bytes": 16136536064,
+                  "free_samples_bytes": [
+                    15599665152
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 15062794240,
+                  "before_free_bytes": 15599665152,
+                  "free_samples_bytes": [
+                    15062794240
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 14525923328,
+                  "before_free_bytes": 15062794240,
+                  "free_samples_bytes": [
+                    14525923328
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 13989052416,
+                  "before_free_bytes": 14525923328,
+                  "free_samples_bytes": [
+                    13989052416
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 13452181504,
+                  "before_free_bytes": 13989052416,
+                  "free_samples_bytes": [
+                    13452181504
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 12915310592,
+                  "before_free_bytes": 13452181504,
+                  "free_samples_bytes": [
+                    12915310592
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 12378439680,
+                  "before_free_bytes": 12915310592,
+                  "free_samples_bytes": [
+                    12378439680
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 11841568768,
+                  "before_free_bytes": 12378439680,
+                  "free_samples_bytes": [
+                    11841568768
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 11304697856,
+                  "before_free_bytes": 11841568768,
+                  "free_samples_bytes": [
+                    11304697856
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 10767826944,
+                  "before_free_bytes": 11304697856,
+                  "free_samples_bytes": [
+                    10767826944
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 10230956032,
+                  "before_free_bytes": 10767826944,
+                  "free_samples_bytes": [
+                    10230956032
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 9694085120,
+                  "before_free_bytes": 10230956032,
+                  "free_samples_bytes": [
+                    9694085120
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 9157214208,
+                  "before_free_bytes": 9694085120,
+                  "free_samples_bytes": [
+                    9157214208
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 8620343296,
+                  "before_free_bytes": 9157214208,
+                  "free_samples_bytes": [
+                    8620343296
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 8083472384,
+                  "before_free_bytes": 8620343296,
+                  "free_samples_bytes": [
+                    8083472384
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 7546601472,
+                  "before_free_bytes": 8083472384,
+                  "free_samples_bytes": [
+                    7546601472
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 7009730560,
+                  "before_free_bytes": 7546601472,
+                  "free_samples_bytes": [
+                    7009730560
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 6472859648,
+                  "before_free_bytes": 7009730560,
+                  "free_samples_bytes": [
+                    6472859648
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 5935988736,
+                  "before_free_bytes": 6472859648,
+                  "free_samples_bytes": [
+                    5935988736
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 5399117824,
+                  "before_free_bytes": 5935988736,
+                  "free_samples_bytes": [
+                    5399117824
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 4862246912,
+                  "before_free_bytes": 5399117824,
+                  "free_samples_bytes": [
+                    4862246912
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 4325376000,
+                  "before_free_bytes": 4862246912,
+                  "free_samples_bytes": [
+                    4325376000
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 3788505088,
+                  "before_free_bytes": 4325376000,
+                  "free_samples_bytes": [
+                    3788505088
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 3251634176,
+                  "before_free_bytes": 3788505088,
+                  "free_samples_bytes": [
+                    3251634176
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 2714763264,
+                  "before_free_bytes": 3251634176,
+                  "free_samples_bytes": [
+                    2714763264
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 2177892352,
+                  "before_free_bytes": 2714763264,
+                  "free_samples_bytes": [
+                    2177892352
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 1641021440,
+                  "before_free_bytes": 2177892352,
+                  "free_samples_bytes": [
+                    1641021440
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 1104150528,
+                  "before_free_bytes": 1641021440,
+                  "free_samples_bytes": [
+                    1104150528
+                  ],
+                  "requested_bytes": 536870912,
+                  "status": "allocated"
+                },
+                {
+                  "after_free_bytes": 676331520,
+                  "before_free_bytes": 1104150528,
+                  "free_samples_bytes": [
+                    676331520
+                  ],
+                  "requested_bytes": 426770432,
+                  "status": "allocated"
+                }
+              ],
+              "before_free_bytes": 36537630720,
+              "external_limit_bytes": 36000759808,
+              "external_owned_bytes": 35860250624,
+              "requested_free_bytes": 677380096,
+              "status": "passed",
+              "target_free_bytes": 677380096,
+              "target_tolerance_bytes": 33869004,
+              "total_bytes": 68702699520
+            }
+          ],
+          "stage": "off-only/compute",
+          "time_ns": 1794446992393513963
+        },
+        {
+          "memory": {
+            "free_bytes": 36538679296,
+            "native_owned": {
+              "current_bytes": 31850938824,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "checkpoint/same-aborted-engine-before",
+          "time_ns": 1794446992788757220
+        },
+        {
+          "memory": {
+            "free_bytes": 34222374912,
+            "native_owned": {
+              "current_bytes": 34164413896,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "checkpoint/same-aborted-engine-after",
+          "time_ns": 1794446994430158470
+        },
+        {
+          "memory": {
+            "free_bytes": 34222374912,
+            "native_owned": {
+              "current_bytes": 34164413896,
+              "exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding",
+              "failed_frees": "remain counted until process exit",
+              "peak_bytes": 35410122184,
+              "scope": "process-wide DeviceBuffer allocated capacity per device"
+            },
+            "total_bytes": 68702699520
+          },
+          "stage": "complete",
+          "time_ns": 1794446995028541215
+        }
+      ],
+      "off_trace": {
+        "arena_bytes": 3454009344,
+        "conservative_prefix_bytes": 106954752,
+        "full_peak_bytes": 3560964096,
+        "initial_free_bytes": 36537630720,
+        "pre_arena_peak_bytes": 106954752
+      },
+      "precision": "fp32",
+      "pressure_events": [
+        {
+          "after_free_bytes": 676331520,
+          "allocation_attempts": [
+            {
+              "after_free_bytes": 36000759808,
+              "before_free_bytes": 36537630720,
+              "free_samples_bytes": [
+                36000759808
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 35463888896,
+              "before_free_bytes": 36000759808,
+              "free_samples_bytes": [
+                35463888896
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 34927017984,
+              "before_free_bytes": 35463888896,
+              "free_samples_bytes": [
+                34927017984
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 34390147072,
+              "before_free_bytes": 34927017984,
+              "free_samples_bytes": [
+                34390147072
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 33853276160,
+              "before_free_bytes": 34390147072,
+              "free_samples_bytes": [
+                33853276160
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 33316405248,
+              "before_free_bytes": 33853276160,
+              "free_samples_bytes": [
+                33316405248
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 32779534336,
+              "before_free_bytes": 33316405248,
+              "free_samples_bytes": [
+                32779534336
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 32242663424,
+              "before_free_bytes": 32779534336,
+              "free_samples_bytes": [
+                32242663424
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 31705792512,
+              "before_free_bytes": 32242663424,
+              "free_samples_bytes": [
+                31705792512
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 31168921600,
+              "before_free_bytes": 31705792512,
+              "free_samples_bytes": [
+                31168921600
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 30632050688,
+              "before_free_bytes": 31168921600,
+              "free_samples_bytes": [
+                30632050688
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 30095179776,
+              "before_free_bytes": 30632050688,
+              "free_samples_bytes": [
+                30095179776
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 29558308864,
+              "before_free_bytes": 30095179776,
+              "free_samples_bytes": [
+                29558308864
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 29021437952,
+              "before_free_bytes": 29558308864,
+              "free_samples_bytes": [
+                29021437952
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 28484567040,
+              "before_free_bytes": 29021437952,
+              "free_samples_bytes": [
+                28484567040
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 27947696128,
+              "before_free_bytes": 28484567040,
+              "free_samples_bytes": [
+                27947696128
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 27410825216,
+              "before_free_bytes": 27947696128,
+              "free_samples_bytes": [
+                27410825216
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 26873954304,
+              "before_free_bytes": 27410825216,
+              "free_samples_bytes": [
+                26873954304
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 26337083392,
+              "before_free_bytes": 26873954304,
+              "free_samples_bytes": [
+                26337083392
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 25800212480,
+              "before_free_bytes": 26337083392,
+              "free_samples_bytes": [
+                25800212480
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 25263341568,
+              "before_free_bytes": 25800212480,
+              "free_samples_bytes": [
+                25263341568
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 24726470656,
+              "before_free_bytes": 25263341568,
+              "free_samples_bytes": [
+                24726470656
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 24189599744,
+              "before_free_bytes": 24726470656,
+              "free_samples_bytes": [
+                24189599744
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 23652728832,
+              "before_free_bytes": 24189599744,
+              "free_samples_bytes": [
+                23652728832
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 23115857920,
+              "before_free_bytes": 23652728832,
+              "free_samples_bytes": [
+                23115857920
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 22578987008,
+              "before_free_bytes": 23115857920,
+              "free_samples_bytes": [
+                22578987008
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 22042116096,
+              "before_free_bytes": 22578987008,
+              "free_samples_bytes": [
+                22042116096
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 21505245184,
+              "before_free_bytes": 22042116096,
+              "free_samples_bytes": [
+                21505245184
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 20968374272,
+              "before_free_bytes": 21505245184,
+              "free_samples_bytes": [
+                20968374272
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 20431503360,
+              "before_free_bytes": 20968374272,
+              "free_samples_bytes": [
+                20431503360
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 19894632448,
+              "before_free_bytes": 20431503360,
+              "free_samples_bytes": [
+                19894632448
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 19357761536,
+              "before_free_bytes": 19894632448,
+              "free_samples_bytes": [
+                19357761536
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 18820890624,
+              "before_free_bytes": 19357761536,
+              "free_samples_bytes": [
+                18820890624
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 18284019712,
+              "before_free_bytes": 18820890624,
+              "free_samples_bytes": [
+                18284019712
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 17747148800,
+              "before_free_bytes": 18284019712,
+              "free_samples_bytes": [
+                17747148800
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 17210277888,
+              "before_free_bytes": 17747148800,
+              "free_samples_bytes": [
+                17210277888
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 16673406976,
+              "before_free_bytes": 17210277888,
+              "free_samples_bytes": [
+                16673406976
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 16136536064,
+              "before_free_bytes": 16673406976,
+              "free_samples_bytes": [
+                16136536064
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 15599665152,
+              "before_free_bytes": 16136536064,
+              "free_samples_bytes": [
+                15599665152
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 15062794240,
+              "before_free_bytes": 15599665152,
+              "free_samples_bytes": [
+                15062794240
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 14525923328,
+              "before_free_bytes": 15062794240,
+              "free_samples_bytes": [
+                14525923328
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 13989052416,
+              "before_free_bytes": 14525923328,
+              "free_samples_bytes": [
+                13989052416
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 13452181504,
+              "before_free_bytes": 13989052416,
+              "free_samples_bytes": [
+                13452181504
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 12915310592,
+              "before_free_bytes": 13452181504,
+              "free_samples_bytes": [
+                12915310592
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 12378439680,
+              "before_free_bytes": 12915310592,
+              "free_samples_bytes": [
+                12378439680
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 11841568768,
+              "before_free_bytes": 12378439680,
+              "free_samples_bytes": [
+                11841568768
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 11304697856,
+              "before_free_bytes": 11841568768,
+              "free_samples_bytes": [
+                11304697856
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 10767826944,
+              "before_free_bytes": 11304697856,
+              "free_samples_bytes": [
+                10767826944
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 10230956032,
+              "before_free_bytes": 10767826944,
+              "free_samples_bytes": [
+                10230956032
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 9694085120,
+              "before_free_bytes": 10230956032,
+              "free_samples_bytes": [
+                9694085120
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 9157214208,
+              "before_free_bytes": 9694085120,
+              "free_samples_bytes": [
+                9157214208
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 8620343296,
+              "before_free_bytes": 9157214208,
+              "free_samples_bytes": [
+                8620343296
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 8083472384,
+              "before_free_bytes": 8620343296,
+              "free_samples_bytes": [
+                8083472384
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 7546601472,
+              "before_free_bytes": 8083472384,
+              "free_samples_bytes": [
+                7546601472
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 7009730560,
+              "before_free_bytes": 7546601472,
+              "free_samples_bytes": [
+                7009730560
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 6472859648,
+              "before_free_bytes": 7009730560,
+              "free_samples_bytes": [
+                6472859648
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 5935988736,
+              "before_free_bytes": 6472859648,
+              "free_samples_bytes": [
+                5935988736
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 5399117824,
+              "before_free_bytes": 5935988736,
+              "free_samples_bytes": [
+                5399117824
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 4862246912,
+              "before_free_bytes": 5399117824,
+              "free_samples_bytes": [
+                4862246912
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 4325376000,
+              "before_free_bytes": 4862246912,
+              "free_samples_bytes": [
+                4325376000
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 3788505088,
+              "before_free_bytes": 4325376000,
+              "free_samples_bytes": [
+                3788505088
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 3251634176,
+              "before_free_bytes": 3788505088,
+              "free_samples_bytes": [
+                3251634176
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 2714763264,
+              "before_free_bytes": 3251634176,
+              "free_samples_bytes": [
+                2714763264
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 2177892352,
+              "before_free_bytes": 2714763264,
+              "free_samples_bytes": [
+                2177892352
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 1641021440,
+              "before_free_bytes": 2177892352,
+              "free_samples_bytes": [
+                1641021440
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 1104150528,
+              "before_free_bytes": 1641021440,
+              "free_samples_bytes": [
+                1104150528
+              ],
+              "requested_bytes": 536870912,
+              "status": "allocated"
+            },
+            {
+              "after_free_bytes": 676331520,
+              "before_free_bytes": 1104150528,
+              "free_samples_bytes": [
+                676331520
+              ],
+              "requested_bytes": 426770432,
+              "status": "allocated"
+            }
+          ],
+          "before_free_bytes": 36537630720,
+          "external_limit_bytes": 36000759808,
+          "external_owned_bytes": 35860250624,
+          "requested_free_bytes": 677380096,
+          "status": "passed",
+          "target_free_bytes": 677380096,
+          "target_tolerance_bytes": 33869004,
+          "total_bytes": 68702699520
+        }
+      ],
+      "radial": "exact",
+      "safe_off_window": {
+        "arena_bytes": 3454009344,
+        "prefix_bytes": 106954752,
+        "reserve_bytes": 536870912,
+        "target_bytes": 677380096,
+        "tolerance_bytes": 33869004
+      },
+      "status": "passed",
+      "typed_off_oom": {
+        "message": "HIP error from hipMalloc: out of memory",
+        "type": "OutOfMemoryError"
+      }
+    }
+  ],
+  "purpose": "safe off-only OOM then same-engine roomy checkpoint recovery calibration; no timing claim",
+  "status": "passed"
+}

@@ -1,0 +1,13 @@
+{
+  "off_prefix": 111149056,
+  "checkpoint_prefix": 112197632,
+  "checkpoint_recovery_peak": 2320498688,
+  "reserve": 536870912,
+  "off_target": 2890924032,
+  "off_arena": 3454009344,
+  "checkpoint_target": 682622976,
+  "checkpoint_arena": 2208301056,
+  "actual_atoms": 110592,
+  "calibration_sha256": "bb55ab444503cb7cd74f89b81a2b5e3f9681e15f9b9cff1e940e0e22f1872139",
+  "rounding": "ceilMiB plus4MiB conservative trace padding"
+}

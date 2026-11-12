@@ -1,0 +1,96 @@
+{
+  "branch": "codex/amd-checkpoint",
+  "tests": [
+    {
+      "new": false,
+      "sha256": "0e65c232d8768f243490b6020dcaefdbd3c436bb6fd56aafb97385cecf5e3de0",
+      "path": "tests/native/hip_host_engine_test.cpp"
+    },
+    {
+      "new": false,
+      "sha256": "0beb7f32324f1887bfc4ce97f2ccbfeae5acdd61ed2dfcfc77e3c8d0da2cf6a2",
+      "path": "tests/native/test_hip_transpile.py"
+    },
+    {
+      "new": true,
+      "sha256": "23bc827253cd3d9cb528d48d29dcc304e978e71dbd2fd6f37631eb2cb501a8ff",
+      "path": "tests/backends/hip/test_hip_checkpoint.py"
+    }
+  ],
+  "patch_base": "0678b21",
+  "conflicts": [
+    "No shared production paths with #210 five-file change; inspect canonical helpers before integration",
+    "HIP capability docs currently say no checkpointing and must change narrowly; tiling/JIT/resident support remain rejected",
+    "Untracked AGENTS.md local notes must never be committed"
+  ],
+  "issue": 213,
+  "worktree": "D:/TurboMACE/wt/amd-checkpoint",
+  "local_evidence": {
+    "limits": "No AMD execution or timing claim from mock/offline checks",
+    "host_contract": "10 passed in 6.42s; build/checkpoint/host-tests.log and XML",
+    "hip_artifact_sha256": "dce6e6a79b6b68f2421db7251648bb709964ddc26ebfcba841e425fd597c9d19",
+    "functional_scope": "DeviceGuard-wrapped checkpointing/auto_checkpoint controls; canonical replay scheduler; release_workspace resets cached auto decision; defaults false/0 unchanged",
+    "offline_build": "gfx90a compile/link pass, no GPU execution; build/checkpoint/build-report.json"
+  },
+  "status": "Final four calibrated pressure cases, native24, default124 and profile8 passed raw verification; root final review pending",
+  "pending_acceptance": [
+    "Native AMD parity/determinism both precisions exact/spline, forced checkpoint on/off and auto modes",
+    "Actual external pressure triggers automatic replay; typed OOM when forced mode cannot fit; cleanup and same-model recovery",
+    "Actual arena/node-value/owned-device peaks and process RSS",
+    "Automatic decision refresh after release_workspace/free-memory changes",
+    "Controlled 30+ warmed timing/profile results, wall time, atom-steps/s and memory with the 3% gate",
+    "CPU/CUDA behavior remains unchanged; #202 trained accuracy and Radeon remain separate"
+  ],
+  "helpers": [
+    {
+      "sha256": "2b9360524b44af8ed0df0d8f94a1a6dfd16ff6f5f88ca68209881b64478e3639",
+      "path": "build/checkpoint/qualify_checkpoint.py"
+    },
+    {
+      "sha256": "b629830369dcac0de89c046bf6424f17e7fff58b4531f2c5d5c9876a0201fc73",
+      "path": "build/checkpoint/test_pressure_lifecycle.py"
+    }
+  ],
+  "apply_order": [
+    "Preserve accepted #210 source, binaries, provenance and unmodified performance baseline",
+    "Copy production/test files unchanged only after confirming target paths still match expected base",
+    "Merge ten docs with current #219/#235/#236/#210 support and qualification scopes; update AMD_PLAN/local AGENTS if required",
+    "Copy qualification helpers to ignored build area; preserve final #219 pressure helper safety floor and typed-OOM handling",
+    "Compile and run native checkpoint tests, forced/automatic replay memory-pressure recovery and controlled same-device timings/profiles",
+    "Finalize report/docs and request root acceptance review before commit/push ending #213"
+  ],
+  "production": [
+    {
+      "sha256": "25447c38916beef7583bba78b7dbe2c6bd7802a6236df8c773c52792a6f269db",
+      "path": "cpp/bindings/hip_engine_binding.cpp"
+    },
+    {
+      "sha256": "5f85553ffce02305bfdbcf1c7bc22bb4cabdff2d79aff0227e7b3a68a698bd0f",
+      "path": "cpp/src/hip/hip_host_engine.hpp"
+    }
+  ],
+  "integration_target": "Qualified #210 candidate after hardware acceptance; preserve #219/#235/#236 and #210 source/docs",
+  "common_docs": [
+    "CHANGELOG.md",
+    "README.md",
+    "TODO.md",
+    "bench/README.md",
+    "build_tools/README.md",
+    "docs/accuracy.md",
+    "docs/faq.md",
+    "docs/guide/compute.md",
+    "docs/performance.md",
+    "docs/reference/configuration.md"
+  ],
+  "helper_recovery_coverage_fix": {
+    "previous_helper_sha256": "205eae63cb99c1fd5e961d0d5aafbca40f2581723e89c616d84474b7ddd29738",
+    "scope": "Same-model pressured-to-roomy automatic choice, with auto_checkpoint=-1 unchanged; release_workspace is the only choice invalidation between computations. Preserve pressure lifecycle fix.",
+    "test_result": "2 passed in 1.00s",
+    "test_command": "WSL scanlon existing venv: python -m pytest -q -W ignore build/checkpoint/test_pressure_lifecycle.py",
+    "production_changed": false
+  },
+  "qualified_baseline_commit": "3e5eb2fb59a69a8f7da5ca3dd9d2cfd036130bc5",
+  "remote_candidate_source_sha256": "7b634c504c533d30a8a9c2d486c4899ad0f55136e1d22fcd0b86359942655f1c",
+  "final_helper_sha256": "aef777dd5a4534d5f1c777c6585987f6db3caa8e97f7d2efb6e6c3f31d6809b2",
+  "pressure_source_manifest_sha256": "bd326240e075fc0202c85b424b48c58ac77a5d39465be34964434a43181c8f71"
+}

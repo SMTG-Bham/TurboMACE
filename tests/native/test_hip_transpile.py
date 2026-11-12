@@ -56,3 +56,20 @@ def test_structural_source_changes_require_port_review(translator):
                                "// relocated NVIDIA linear kernel section")
     with pytest.raises(ValueError, match="anchors changed"):
         translator.adapt("cuda_node_ops.cu", changed)
+
+
+def test_generic_port_preserves_checkpoint_backward_reads_and_replay(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    # These declarations control which layer intermediates the planner must
+    # keep or reproduce. Check the generic selection, not only factory names.
+    for stage in ("conv", "symcon", "node_ops", "radial"):
+        source = (ROOT / f"cpp/src/cuda/cuda_{stage}.cu").read_text()
+        target = (tmp_path / f"hip_{stage}.hip").read_text()
+        reads = lambda text: re.findall(r"void bwd_reads\([^)]*\) const override\s*\{[^}]*\}", text)
+        assert reads(source) and reads(source) == reads(target), stage
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    radial = (tmp_path / "hip_radial.hip").read_text()
+    assert "E.ckpt_mode = 0" in engine  # no automatic change to the existing default
+    assert "for (int j : E.replay_before[size_t(i)])" in engine
+    assert "rop.forward(E)" in engine
+    assert "if (!vb.nb || E.checkpoint ||" in radial  # density forward fusion must not hide a replayed read

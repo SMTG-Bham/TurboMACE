@@ -19,3 +19,7 @@ bench/baselines/hip-host-tables-2026-11/source/*.patch binary
 # Raw tool transcripts retain their original trailing spaces and final blank lines.
 bench/baselines/hip-host-tables-2026-11/**/*.log whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol
 bench/baselines/hip-host-tables-2026-11/raw/**/*.txt whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol
+bench/baselines/hip-checkpoint-2026-11/** -text whitespace=cr-at-eol
+bench/baselines/hip-checkpoint-2026-11/source/*.patch binary
+bench/baselines/hip-checkpoint-2026-11/**/*.log whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol
+bench/baselines/hip-checkpoint-2026-11/raw/**/*.txt whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol

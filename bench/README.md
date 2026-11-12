@@ -119,6 +119,18 @@ be summed. Host peak RSS is also recorded. Missing or inconsistent owned-allocat
 host RSS make HIP reports ineligible for comparison. Full device-memory qualification still
 requires hardware measurements with those exclusions accounted for.
 
+For HIP checkpointing (#213), compare explicit `engine.checkpointing=False/True` and
+`auto_checkpoint=0/1` with the same graph, outputs and model. The production HIP default remains
+off. Call `release_workspace()` between memory measurements so grow-only buffers do not hide
+the smaller checkpoint arena; retain `node_arena_used`, allocated `node_values`, native owned
+peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a separate run,
+then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
+recovery require a separately controlled memory-pressure run. The
+[MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
+pressure4 and profile8 passes. Opt-in replay costs 10.881–13.104%; arena savings of 36.066% yield
+only 3.518–3.535% total-owned savings in exact mode and 27.554–28.238% in spline mode. Its typed-OOM
+qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
+
 ## Combined MACE and dispersion
 
 With a CUDA build containing dispersion, measure the complete resident-input

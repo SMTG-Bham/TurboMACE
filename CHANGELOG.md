@@ -4,6 +4,22 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Opt-in HIP interaction-layer checkpoint controls (#213)
+
+- Expose `checkpointing`, `auto_checkpoint` and read-only `checkpoint_active` through
+  the HIP host boundary, preserving the existing default-off behavior and restoring
+  the caller's current HIP device. Workspace release refreshes automatic memory decisions.
+- Reuse the canonical checkpoint scheduler and backward-read declarations without
+  changing CUDA kernels or enabling HIP JIT, graph replay or receiver tiling.
+- MI210 replay qualification passes 24 native tests, all four calibrated pressure/recovery cases and
+  eight profile workers. The separate default-off 124-case warm 3% gate passes. Measured replay
+  costs 10.881–13.104%; its 36.066% arena reduction yields 3.518–3.535% total-owned savings in exact
+  mode and 27.554–28.238% in spline mode. This is an explicit opt-in memory/performance tradeoff.
+- Pressure qualification retains a 512 MiB reserve and proves typed OOM, same-allocation automatic
+  success, same-model decision refresh and recovery. An earlier zero-free-memory HSA process abort
+  remains a limitation; universal exhaustion recovery is not claimed. See the
+  [archived report](bench/baselines/hip-checkpoint-2026-11/REPORT.md).
+
 ### HIP host spline preparation (#210)
 
 - Moved host spline construction into a non-inline C++ translation unit. GNU HIP

@@ -1,0 +1,42 @@
+{
+  "issue": 213,
+  "source": "D:/TurboMACE/wt/amd-checkpoint",
+  "target": "remote checkout after qualified #210",
+  "files": [
+    {
+      "path": "cpp/bindings/hip_engine_binding.cpp",
+      "sha256": "25447c38916beef7583bba78b7dbe2c6bd7802a6236df8c773c52792a6f269db",
+      "expected_base_sha256": "378d4e0eccd424ee4acb570209ed5ca3281eac89eecf67df4e827659f9a93ad0"
+    },
+    {
+      "path": "cpp/src/hip/hip_host_engine.hpp",
+      "sha256": "5f85553ffce02305bfdbcf1c7bc22bb4cabdff2d79aff0227e7b3a68a698bd0f",
+      "expected_base_sha256": "3f2f4b3df2dc4568400deb965e597202b360b587b0f311e443aa05349ef2f05b"
+    },
+    {
+      "path": "tests/native/hip_host_engine_test.cpp",
+      "sha256": "0e65c232d8768f243490b6020dcaefdbd3c436bb6fd56aafb97385cecf5e3de0",
+      "expected_base_sha256": "a361e3b27999f6ef8aa6a42ede528d10be2405bdb9ac1cb7216b47db6dad9570"
+    },
+    {
+      "path": "tests/native/test_hip_transpile.py",
+      "sha256": "0beb7f32324f1887bfc4ce97f2ccbfeae5acdd61ed2dfcfc77e3c8d0da2cf6a2",
+      "expected_base_sha256": "5214c0c17a50ad6f7a25d342dc13b66d4c5e35a8dd2526b77af1d0ae33b2e2e4"
+    },
+    {
+      "path": "tests/backends/hip/test_hip_checkpoint.py",
+      "sha256": "23bc827253cd3d9cb528d48d29dcc304e978e71dbd2fd6f37631eb2cb501a8ff",
+      "expected_base_sha256": null
+    },
+    {
+      "path": "build/checkpoint/qualify_checkpoint.py",
+      "sha256": "2b9360524b44af8ed0df0d8f94a1a6dfd16ff6f5f88ca68209881b64478e3639",
+      "expected_base_sha256": null
+    },
+    {
+      "path": "build/checkpoint/test_pressure_lifecycle.py",
+      "sha256": "b629830369dcac0de89c046bf6424f17e7fff58b4531f2c5d5c9876a0201fc73",
+      "expected_base_sha256": null
+    }
+  ]
+}

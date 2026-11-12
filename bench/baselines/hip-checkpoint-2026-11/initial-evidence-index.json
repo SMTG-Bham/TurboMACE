@@ -1,0 +1,647 @@
+{
+  "schema_version": 1,
+  "transport_sha256": "c16311874d877212cb2a3046ecf4e82838718f066bb340445f71a901eddc4627",
+  "files": [
+    {
+      "sha256": "90be494a6a03e393787c4513ac3e922db4c7d046cde3bcc1cbb013b2fb99d937",
+      "archive": "raw/initial/candidate-checkpoint-213/build/snapshot-manifest.json",
+      "bytes": 30476
+    },
+    {
+      "sha256": "239f10f10ca5f42471af8e88f71766877327e61979cb1c8a925aeb889a5a287c",
+      "archive": "raw/initial/candidate-checkpoint-213/build/provenance/1367fad3524fa86b81b92f84529deb7afe2a6aa56998ac5eb295dfff50993b39.json",
+      "bytes": 4779
+    },
+    {
+      "sha256": "fc59f337cd279e6490c20b6f568585944991b878377ffee6534620182fe3351a",
+      "archive": "raw/initial/candidate-checkpoint-213/build/provenance/42733e42aad11e9bc86cb37aa4034374fae0e7ff4aebdb88f109c95074aaac2b.json",
+      "bytes": 4779
+    },
+    {
+      "sha256": "a294bb73d45d6127b2c0e978411acdf69ed2a1de6d0080108a264b1395679dcd",
+      "archive": "raw/initial/candidate-checkpoint-213/build/recorded-cmake/CMakeCache.txt",
+      "bytes": 24079
+    },
+    {
+      "sha256": "1f109ac2a749cb9cf6cbec8972ab001bdfd2cf2060faed894c71ef31510f4c7e",
+      "archive": "raw/initial/candidate-checkpoint-213/build/recorded-cmake/compile_commands.json",
+      "bytes": 80127
+    },
+    {
+      "sha256": "aa15a425c04c5824daaee08bfb1b5e6f469088eff186516766e736df7f4f42f9",
+      "archive": "raw/initial/candidate-host-tables-210/build/snapshot-manifest.json",
+      "bytes": 29867
+    },
+    {
+      "sha256": "5e0f2b4de201df39f3f3b224331352385c525223f3458dd06297a0f7159c11c1",
+      "archive": "raw/initial/checkpoint-213/analyze_roomy.py",
+      "bytes": 2222
+    },
+    {
+      "sha256": "4d97000b3b974d4756980e18974796e122c48cac77dba2669248e78cdd6de405",
+      "archive": "raw/initial/checkpoint-213/applied-source-manifest.json",
+      "bytes": 30046
+    },
+    {
+      "sha256": "e6366aea8a56e4d2d8385dd1612bbbf3737f9638dc1cfc8ef31c66d282c31e15",
+      "archive": "raw/initial/checkpoint-213/apply.log",
+      "bytes": 77
+    },
+    {
+      "sha256": "1558f2451c0bb421d6b459a9fec8b41cbd15e592517a4a760a0c47640c4e3f90",
+      "archive": "raw/initial/checkpoint-213/apply.py",
+      "bytes": 1287
+    },
+    {
+      "sha256": "3ccc356c542fc4dc23630f3b1f3b115ef304bec9dc34d0845916663c22c943f9",
+      "archive": "raw/initial/checkpoint-213/build-native-launch.log",
+      "bytes": 466
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/build-native.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "7792ed6f4462aba91993204c215f625a8ee9c9fe787ff9c5579f4e91cf3b4961",
+      "archive": "raw/initial/checkpoint-213/build.log",
+      "bytes": 5029
+    },
+    {
+      "sha256": "36f841f8e1fe321c84793e2c6b7c3915581a7d7c3f17f61c3fc448b9b6123973",
+      "archive": "raw/initial/checkpoint-213/calibrate_after_oom.py",
+      "bytes": 5340
+    },
+    {
+      "sha256": "de85341f7097762744537a6c25eaa3e35a5102582d4e99d2b508c6887c829ecf",
+      "archive": "raw/initial/checkpoint-213/calibrate_final.py",
+      "bytes": 6056
+    },
+    {
+      "sha256": "eb4956c2ac8eb157f3fb51ca97181c22ae4eb3cdbbd73d5b7de18bf77834432e",
+      "archive": "raw/initial/checkpoint-213/final-calibration-launch.log",
+      "bytes": 604
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/final-calibration.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+      "archive": "raw/initial/checkpoint-213/health.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "b031e5f769fa077d0aa076c88843f39604c1dc90390541d905853a1f724c857f",
+      "archive": "raw/initial/checkpoint-213/health.log",
+      "bytes": 2263
+    },
+    {
+      "sha256": "837a31087eb5ebf45be2a1eb97aa7288542ab8e50c4eff481c52d996ad3429d6",
+      "archive": "raw/initial/checkpoint-213/health.sh",
+      "bytes": 389
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/health2.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "d17202a9f81bf2681998c7f3a3665cb53d64dc2370d01b0d9fd9ab07b656b860",
+      "archive": "raw/initial/checkpoint-213/health2.log",
+      "bytes": 876
+    },
+    {
+      "sha256": "704fc5168e06869811dbccc700d724636fb02a71324c9463554c72fed75568cb",
+      "archive": "raw/initial/checkpoint-213/health2.py",
+      "bytes": 779
+    },
+    {
+      "sha256": "2a23cd9a7e3cb9ac88fe2309fd9358ed434a4cca0a60b74b4f8e5e88791d9dda",
+      "archive": "raw/initial/checkpoint-213/hip_alloc_trace-r1.cpp",
+      "bytes": 2430
+    },
+    {
+      "sha256": "a26cfca61fd85a78a2daaad32ba64883a03049be98c902c2cd12a44e4fb9fbe6",
+      "archive": "raw/initial/checkpoint-213/hip_alloc_trace.cpp",
+      "bytes": 3081
+    },
+    {
+      "sha256": "fa2e7b826525dad55a2d9cd6db4132563b248e50fb88be898800331e1b74bbc4",
+      "archive": "raw/initial/checkpoint-213/journal-r2.tar.gz",
+      "bytes": 7438
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/mixed-compare.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "e53125800f7d6f427cb2947b47c97b5ac6ef967e8ee25d4faa386d322683435d",
+      "archive": "raw/initial/checkpoint-213/mixed-compare.json",
+      "bytes": 2915
+    },
+    {
+      "sha256": "74b20b6cb67353d730e8ee067e1a67249c49c867242cc0fc11d9fcb52b107671",
+      "archive": "raw/initial/checkpoint-213/mixed-compare.log",
+      "bytes": 2915
+    },
+    {
+      "sha256": "8442f3d4cea808ccb33efb7a67c6d6c0a190014544d3d1415d176f27e824ea4e",
+      "archive": "raw/initial/checkpoint-213/native-finished.txt",
+      "bytes": 32
+    },
+    {
+      "sha256": "e4e9186fd735726ddb1cce0213433285dbebbc0728fbe79896fe64cfa9c6db65",
+      "archive": "raw/initial/checkpoint-213/native24.log",
+      "bytes": 111
+    },
+    {
+      "sha256": "14c9a14b0fcff88490f1abd2c4787f1a57ea413eac782618e7f6b5670784b717",
+      "archive": "raw/initial/checkpoint-213/new-native.json",
+      "bytes": 823
+    },
+    {
+      "sha256": "387b6131784fd8af1a861f5eb91731d65a0f6376832208fc4396687a715b6fa0",
+      "archive": "raw/initial/checkpoint-213/postcalib-fp64-launch.log",
+      "bytes": 541
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/postcalib-fp64.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "9b88f6318ae86f52135db94f30965dae3893b108b1a77eeeebce11153aaf8554",
+      "archive": "raw/initial/checkpoint-213/preservation.log",
+      "bytes": 3249
+    },
+    {
+      "sha256": "959a9ad845d5bb6b75911d860f4b6ffcc30da50068abfa3e153800c386bc794b",
+      "archive": "raw/initial/checkpoint-213/preserve.py",
+      "bytes": 2418
+    },
+    {
+      "sha256": "90be494a6a03e393787c4513ac3e922db4c7d046cde3bcc1cbb013b2fb99d937",
+      "archive": "raw/initial/checkpoint-213/preserved-manifest.json",
+      "bytes": 30476
+    },
+    {
+      "sha256": "6f6eac0fe29f3ce1672a6b6648022bdfb17c0789df801eae23336f899b91f55e",
+      "archive": "raw/initial/checkpoint-213/pressure-start.txt",
+      "bytes": 32
+    },
+    {
+      "sha256": "fe4b8ff0acf754db6255255542a93d818edc7d04c20616f4dfce7e152a831f00",
+      "archive": "raw/initial/checkpoint-213/pressure-warm-launch.log",
+      "bytes": 857
+    },
+    {
+      "sha256": "e726b440cc164001999e718b51780d80314709efe06e7857282377be9111127b",
+      "archive": "raw/initial/checkpoint-213/pressure-warm.exit",
+      "bytes": 4
+    },
+    {
+      "sha256": "a562e6ee67adf14de6ef2e16df5f9a9433cdf867ee7ddd0ba33c49a581c879e8",
+      "archive": "raw/initial/checkpoint-213/pressure.log",
+      "bytes": 8852
+    },
+    {
+      "sha256": "2481a6f63ef73c0e3597b19978a73675d5e1bcb823a0881c95f7b32da3fda149",
+      "archive": "raw/initial/checkpoint-213/provenance.log",
+      "bytes": 392
+    },
+    {
+      "sha256": "3481639dcb9fb2013a977ea582018a2858d1d8e74eb39e9c643a7d1c3a53f72e",
+      "archive": "raw/initial/checkpoint-213/rocm-before.json",
+      "bytes": 713
+    },
+    {
+      "sha256": "c7cf970d8df42216972ed46d01735b1039a98b8353454219dc8e6ff05dec6223",
+      "archive": "raw/initial/checkpoint-213/roomy_trace-r2.py",
+      "bytes": 2778
+    },
+    {
+      "sha256": "ddf609fea12fe774134db2d70f3332af4b79231744091de47b6965964e37295b",
+      "archive": "raw/initial/checkpoint-213/roomy_trace-r3.py",
+      "bytes": 3025
+    },
+    {
+      "sha256": "c7cf970d8df42216972ed46d01735b1039a98b8353454219dc8e6ff05dec6223",
+      "archive": "raw/initial/checkpoint-213/roomy_trace.py",
+      "bytes": 2778
+    },
+    {
+      "sha256": "9dd49cc8ce4f43b39431c6362bddfe43249586b139c8ba630a7cc9ae5ec8bc28",
+      "archive": "raw/initial/checkpoint-213/roomy-trace-summary.json",
+      "bytes": 12911
+    },
+    {
+      "sha256": "0c05b1c15a84755d76cbf0a44d4faaca6cac537362db2eeba1b6e16880ddb30b",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-launch.log",
+      "bytes": 560
+    },
+    {
+      "sha256": "c6799b0deaa3db180c237ae06b376f06cb64f4e72bdf986624aa40d3168c7267",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r2-launch.log",
+      "bytes": 558
+    },
+    {
+      "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r2.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "90687a1f2eccb225e209073005632e202a2699b9974bc80a9e34d2204ae261fe",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3-launch.log",
+      "bytes": 532
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "743c7850cccfba5e53a9002663ec1ddd1079315a98bdbfdde10e6044f56abefe",
+      "archive": "raw/initial/checkpoint-213/roomy-traces.exit",
+      "bytes": 4
+    },
+    {
+      "sha256": "80fe557c7bf197ea57f9f856eeed703a2bdf867c0072eb36548ccc2db68d2ab5",
+      "archive": "raw/initial/checkpoint-213/run_build_native.sh",
+      "bytes": 1015
+    },
+    {
+      "sha256": "22016e8fcd88a736a7deca3dede5484269348de63c3b8f484269b7fc83729236",
+      "archive": "raw/initial/checkpoint-213/run_final_calibration.sh",
+      "bytes": 658
+    },
+    {
+      "sha256": "901d67cc07ed2b6c62f2413369c32c8bc289a2923d476b6e992c0a19cb109be7",
+      "archive": "raw/initial/checkpoint-213/run_final_pressure.sh",
+      "bytes": 448
+    },
+    {
+      "sha256": "a5da81b36c51dadf4b915fb64f6ff09627b6a11852ccb82af3427cff77d8645f",
+      "archive": "raw/initial/checkpoint-213/run_postcalib_fp64.sh",
+      "bytes": 538
+    },
+    {
+      "sha256": "26f8b03f6210a4cbec8659b9c7428aa98dd590a55e57455021642632bd6da4cd",
+      "archive": "raw/initial/checkpoint-213/run_pressure_warm.sh",
+      "bytes": 1638
+    },
+    {
+      "sha256": "1abec49950c73f9ec896fc93a955fd17fcc1fdd53fc8750b3298b9f5dd5f8c52",
+      "archive": "raw/initial/checkpoint-213/run_roomy_traces-r1.sh",
+      "bytes": 545
+    },
+    {
+      "sha256": "2e1da66cee9036f9f8f0e04199f1a6294ddb51abd7a72738123dc422beae7003",
+      "archive": "raw/initial/checkpoint-213/run_roomy_traces-r3.sh",
+      "bytes": 551
+    },
+    {
+      "sha256": "53e8d4a72cb4dfb8bf5cc4f0fc7185c8a81a9f1e5aacc3684d634e15709631d3",
+      "archive": "raw/initial/checkpoint-213/run_roomy_traces.sh",
+      "bytes": 551
+    },
+    {
+      "sha256": "dc55c9ab5bf443417df3ed0215ad44e8901d9d1452faa3076b924100a14cb08a",
+      "archive": "raw/initial/checkpoint-213/run_verified_case.py",
+      "bytes": 2778
+    },
+    {
+      "sha256": "dbf16f74588fdd8fe4b2b5d9e1251808d6e138d0535da4ad927f27975f221c1f",
+      "archive": "raw/initial/checkpoint-213/run_warm_only.sh",
+      "bytes": 1331
+    },
+    {
+      "sha256": "1bab95b68f4285ec1135bd63752aa9d7ee86508ea3430c866fcafd20f804f004",
+      "archive": "raw/initial/checkpoint-213/source.tar.gz",
+      "bytes": 13915
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/standard-compare.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "64382f9f7c9698c99184ed6bb5710e49dda3273a17863fccba06315306814125",
+      "archive": "raw/initial/checkpoint-213/standard-compare.json",
+      "bytes": 39467
+    },
+    {
+      "sha256": "a0737dd0d3f6611657c811926b86e1a4d02e3adee356e0504a1bbb0de0f56cff",
+      "archive": "raw/initial/checkpoint-213/standard-compare.log",
+      "bytes": 39467
+    },
+    {
+      "sha256": "6729754c579af239d282b9de471a7807fed387702350bcadfce796ebc5fa501d",
+      "archive": "raw/initial/checkpoint-213/start.txt",
+      "bytes": 32
+    },
+    {
+      "sha256": "78935a963ce266030adc09e353a1c1a42a5e047f9ef8e944f8e8abde27b7d93e",
+      "archive": "raw/initial/checkpoint-213/tracer-build-r2.log",
+      "bytes": 289
+    },
+    {
+      "sha256": "677c8d2d3c3cbad03bee688f0aef0af3de08bfe277fd8c0514f9345801d90280",
+      "archive": "raw/initial/checkpoint-213/tracer-build.log",
+      "bytes": 527
+    },
+    {
+      "sha256": "21b644251866b276230fca3522f7861d711408f7cd52e9ea92c1c8914712572e",
+      "archive": "raw/initial/checkpoint-213/warm-only-launch.log",
+      "bytes": 715
+    },
+    {
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "archive": "raw/initial/checkpoint-213/warm-only.exit",
+      "bytes": 2
+    },
+    {
+      "sha256": "5e2fbc15a7c79145c46eff0225b6c81d2d5e44e80a471600ab914930cc8156f0",
+      "archive": "raw/initial/checkpoint-213/delta/build/checkpoint/hardware-delta-manifest.json",
+      "bytes": 1691
+    },
+    {
+      "sha256": "2b9360524b44af8ed0df0d8f94a1a6dfd16ff6f5f88ca68209881b64478e3639",
+      "archive": "raw/initial/checkpoint-213/delta/build/checkpoint/qualify_checkpoint.py",
+      "bytes": 11188
+    },
+    {
+      "sha256": "b629830369dcac0de89c046bf6424f17e7fff58b4531f2c5d5c9876a0201fc73",
+      "archive": "raw/initial/checkpoint-213/delta/build/checkpoint/test_pressure_lifecycle.py",
+      "bytes": 6661
+    },
+    {
+      "sha256": "25447c38916beef7583bba78b7dbe2c6bd7802a6236df8c773c52792a6f269db",
+      "archive": "raw/initial/checkpoint-213/delta/cpp/bindings/hip_engine_binding.cpp",
+      "bytes": 4692
+    },
+    {
+      "sha256": "5f85553ffce02305bfdbcf1c7bc22bb4cabdff2d79aff0227e7b3a68a698bd0f",
+      "archive": "raw/initial/checkpoint-213/delta/cpp/src/hip/hip_host_engine.hpp",
+      "bytes": 7663
+    },
+    {
+      "sha256": "23bc827253cd3d9cb528d48d29dcc304e978e71dbd2fd6f37631eb2cb501a8ff",
+      "archive": "raw/initial/checkpoint-213/delta/tests/backends/hip/test_hip_checkpoint.py",
+      "bytes": 6184
+    },
+    {
+      "sha256": "0e65c232d8768f243490b6020dcaefdbd3c436bb6fd56aafb97385cecf5e3de0",
+      "archive": "raw/initial/checkpoint-213/delta/tests/native/hip_host_engine_test.cpp",
+      "bytes": 6752
+    },
+    {
+      "sha256": "0beb7f32324f1887bfc4ce97f2ccbfeae5acdd61ed2dfcfc77e3c8d0da2cf6a2",
+      "archive": "raw/initial/checkpoint-213/delta/tests/native/test_hip_transpile.py",
+      "bytes": 3745
+    },
+    {
+      "sha256": "74c0920d57c9431d37819a7c75dc49a68ecb48f75ced648b77af9b50ed42a21c",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-exact/alloc.jsonl",
+      "bytes": 111055
+    },
+    {
+      "sha256": "2d47eeb5fa31ff6c15867158d15452ab368115f5d0dcef333120bb9250297618",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-exact/run.log",
+      "bytes": 1285
+    },
+    {
+      "sha256": "defda814f2bd8c61db60b155cc36332f3a8b7d078ac02894c6d2b53ca7af5845",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-exact/result/calibration.json",
+      "bytes": 51726
+    },
+    {
+      "sha256": "c9c5c259ce52ebbf67d2d16b9e9d744417651e18ae7a8ae71c4f92cc8beed3a9",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-spline/alloc.jsonl",
+      "bytes": 106872
+    },
+    {
+      "sha256": "c5b5218543126d85d45e5d98ba96c5ae49457edfd6fe058d9af1258c7bcfd285",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-spline/run.log",
+      "bytes": 2149
+    },
+    {
+      "sha256": "bb55ab444503cb7cd74f89b81a2b5e3f9681e15f9b9cff1e940e0e22f1872139",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp32-spline/result/calibration.json",
+      "bytes": 87061
+    },
+    {
+      "sha256": "698eda005a8b3be76a111707ebe00d9a09b294c7ee78359285ccae1d76a8f756",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-exact/alloc.jsonl",
+      "bytes": 111047
+    },
+    {
+      "sha256": "01ff122859e03b8a0f6f990c266766fb3ef6841ab2596f0bd13417d008daf584",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-exact/run.log",
+      "bytes": 1281
+    },
+    {
+      "sha256": "2c01df2805fb2d56492b645784c94983ab8490d842b6004ea11f5e6e0cac96fd",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-exact/result/calibration.json",
+      "bytes": 52322
+    },
+    {
+      "sha256": "aff49ac783699555ff469c58fda4ef0cc4ccedec261d63b0cebfffe1eae725ba",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-spline/alloc.jsonl",
+      "bytes": 106862
+    },
+    {
+      "sha256": "605bc2541066c71d1d277185a9a670553de15abf366dbaa2bb52f2bf3b560bc8",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-spline/run.log",
+      "bytes": 1281
+    },
+    {
+      "sha256": "4fc148316bc86afdebab566fb46fec9fe7b64b8b8c7aa1a2b6e69326193dc157",
+      "archive": "raw/initial/checkpoint-213/final-calibration/fp64-spline/result/calibration.json",
+      "bytes": 87051
+    },
+    {
+      "sha256": "aef777dd5a4534d5f1c777c6585987f6db3caa8e97f7d2efb6e6c3f31d6809b2",
+      "archive": "raw/initial/checkpoint-213/journal-r2-stage/build/checkpoint/qualify_checkpoint.py",
+      "bytes": 17861
+    },
+    {
+      "sha256": "cc15805d35d87badf39d5e212bc67c2eb4fef42c1ddd5f2ccadc7ab7ee1bdb00",
+      "archive": "raw/initial/checkpoint-213/journal-r2-stage/build/checkpoint/test_pressure_lifecycle.py",
+      "bytes": 8556
+    },
+    {
+      "sha256": "1fa94c7862ce28cafe60f471155b095337963a4a2d0fcb1049b81cbec5ae74f5",
+      "archive": "raw/initial/checkpoint-213/new-warm/end.txt",
+      "bytes": 32
+    },
+    {
+      "sha256": "c5f790d3dcd8ae6e4e349990f5e37a0103c266792d1c5fef8455782d4fd5f3bc",
+      "archive": "raw/initial/checkpoint-213/new-warm/mixed.json",
+      "bytes": 207028
+    },
+    {
+      "sha256": "30b8023a5ecbbc7bff56ed3b311fa74c85164086e7a14e1bfd93b1825add3715",
+      "archive": "raw/initial/checkpoint-213/new-warm/mixed.log",
+      "bytes": 368
+    },
+    {
+      "sha256": "68e221196987cfd28aa7031d7e934ac40664e7f910a1aaebd457a76fbc974269",
+      "archive": "raw/initial/checkpoint-213/new-warm/rocm-after.json",
+      "bytes": 713
+    },
+    {
+      "sha256": "1e343d4f61ec8cddd1ae49bca61ba02c595954b71ba3444706460048741142e0",
+      "archive": "raw/initial/checkpoint-213/new-warm/rocm-before.json",
+      "bytes": 713
+    },
+    {
+      "sha256": "6c0e4f4fe3d453a17ece266c881874336303d402fc3f57531b5833feadc8aa6a",
+      "archive": "raw/initial/checkpoint-213/new-warm/runtime-audit.json",
+      "bytes": 2960
+    },
+    {
+      "sha256": "4783ebe08a8904f3a719ffff700352d2f5605b20f28e4001f148a4e84eb76be6",
+      "archive": "raw/initial/checkpoint-213/new-warm/standard.json",
+      "bytes": 2775148
+    },
+    {
+      "sha256": "c9e3bff0bc53241ad10781abda77587211d3cc1847625ce50cce946bb10d9a7d",
+      "archive": "raw/initial/checkpoint-213/new-warm/standard.log",
+      "bytes": 5244
+    },
+    {
+      "sha256": "c21068b0022aaf2130093bba48994cbe7173de42eab870fe4b8cba52ff01d38d",
+      "archive": "raw/initial/checkpoint-213/new-warm/start.txt",
+      "bytes": 32
+    },
+    {
+      "sha256": "31796821564a8e0815fa9874906a866e71aaf0556e0e5f0a1fc615e93d1cf2cc",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-exact/alloc.jsonl",
+      "bytes": 110903
+    },
+    {
+      "sha256": "c16c73331222a4c6312eb8e568330e53bfce8bb42349d9ef3b0f6debfe21db18",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-exact/run.log",
+      "bytes": 1279
+    },
+    {
+      "sha256": "583f203306924f28bc61b0485366d74b63ac72b79df1042457ac7e02dd6631fd",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-exact/result/calibration.json",
+      "bytes": 75796
+    },
+    {
+      "sha256": "c0d71f43b1a4440b5f84768babbbbc152793187585047f919b4d4b9453bc4557",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-spline/alloc.jsonl",
+      "bytes": 106720
+    },
+    {
+      "sha256": "602c05a51a28dfc466f7a3320fb68a30447ca35ccd58dcdc7e142b81300d7d47",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-spline/run.log",
+      "bytes": 1279
+    },
+    {
+      "sha256": "49780e1f981888b32bf49480a525ea6bc573372bcb62e3c901e2108a52d136b4",
+      "archive": "raw/initial/checkpoint-213/post-oom-calibration/fp64-spline/result/calibration.json",
+      "bytes": 86141
+    },
+    {
+      "sha256": "2ef41f1cad50792d2053a2b37c483c8c89e6111db4ff719809cad6783e629f7e",
+      "archive": "raw/initial/checkpoint-213/pressure/checkpoint.json",
+      "bytes": 2214514
+    },
+    {
+      "sha256": "ed4d4333f0d1a5e2b81fbc77c893281590bf4fc676cd35e4cd7d2008efb393d8",
+      "archive": "raw/initial/checkpoint-213/roomy-traces/fp64-exact/alloc.jsonl",
+      "bytes": 107
+    },
+    {
+      "sha256": "b58612a1112856291e25b21c8792e37b0aa48db82725764b59fa19e00ed310e4",
+      "archive": "raw/initial/checkpoint-213/roomy-traces/fp64-exact/run.log",
+      "bytes": 300
+    },
+    {
+      "sha256": "6395677c087d9b8cef04bdbdf22407fe6ae190f326a94a8cf2a5cc3864735194",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r2/fp64-exact/alloc.jsonl",
+      "bytes": 205656
+    },
+    {
+      "sha256": "4435eb68537a16a0e80849d0b7eef815f1a4cab5f7508dfb07f99b9a11b5cedd",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r2/fp64-exact/run.log",
+      "bytes": 1314
+    },
+    {
+      "sha256": "f67c451c31f05586c6d51574356d438d8d3b746ec190276e1e078bc077091171",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-exact/alloc.jsonl",
+      "bytes": 205626
+    },
+    {
+      "sha256": "7d6e0d5c11287335261765089b53461bb54066e8b3ec6d705b482e57bdea3594",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-exact/run.log",
+      "bytes": 442
+    },
+    {
+      "sha256": "ec5655ee2dc298a171db7674d426a2f23a36fc22566e50a0397283e2e92f625e",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-exact/result/roomy.json",
+      "bytes": 13839
+    },
+    {
+      "sha256": "b3ebe7c71e6aa8dbcffe09c9a317279904c1ef85c9871cc4692ef0c027c20881",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-spline/alloc.jsonl",
+      "bytes": 197264
+    },
+    {
+      "sha256": "8b5cf8044dbc99757941b20b64fe9e0e61253b26a5a026be45de48436b8157c7",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-spline/run.log",
+      "bytes": 1121
+    },
+    {
+      "sha256": "a0a76b5a27dbd8e098c38cbc21bc1a40aa350d427f377d141c89d84988ba7b82",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp32-spline/result/roomy.json",
+      "bytes": 13764
+    },
+    {
+      "sha256": "be7d0dd9972330882664659a6a2f4dce6e57d2208ea3622222e527b25c69dad6",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-exact/alloc.jsonl",
+      "bytes": 205656
+    },
+    {
+      "sha256": "9b707163918d827a4c73906e59e2119a71012ff96b0e2fb5cb093690b02e5e69",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-exact/run.log",
+      "bytes": 442
+    },
+    {
+      "sha256": "bdcbfd343321bab3e9e5899f116fe767b7bc9fc4ff8e18c4f8aa78cef2a2b19a",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-exact/result/roomy.json",
+      "bytes": 13881
+    },
+    {
+      "sha256": "cb3ee75514896aeb5727e31fe709e5cb50e5e0509b14cc3384e89fb671c19946",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-spline/alloc.jsonl",
+      "bytes": 197290
+    },
+    {
+      "sha256": "611ca1c35c39d03273f50deb9c3e1b88a7936a39fa230b00cb0f61cf0d7c05aa",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-spline/run.log",
+      "bytes": 443
+    },
+    {
+      "sha256": "403003944de5e29f6595565adc354fca9c16c04c7ebdc4ee98ea22fd31580774",
+      "archive": "raw/initial/checkpoint-213/roomy-traces-r3/fp64-spline/result/roomy.json",
+      "bytes": 13802
+    },
+    {
+      "sha256": "884fa8a66dfff29100da298502e2bc6d6e5ca070630f3ad65a06112fe3b278aa",
+      "archive": "raw/initial/host-tables-210/new-warm/mixed.json",
+      "bytes": 206682
+    },
+    {
+      "sha256": "92363dbe30f8a77c6610e43569575fb270e124ee609f4cb58487f24b9bd83c7a",
+      "archive": "raw/initial/host-tables-210/new-warm/standard.json",
+      "bytes": 2775138
+    }
+  ],
+  "scope": "initial raw #213 evidence; all failed/successful attempts retained separately"
+}

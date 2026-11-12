@@ -31,8 +31,9 @@ older foundation-only extensions raise `NotImplementedError`. There is no CPU/CU
 The build option/environment variable `TURBOMACE_HIP=ON` defaults to `OFF` and requires Linux,
 ROCm/hipBLAS/hipCUB and explicit `CMAKE_HIP_ARCHITECTURES`. Host arrays and CPU tensors with explicit
 Cartesian-shift graphs are supported; resident tensors and prepared/image graphs are rejected.
-HIP currently uses eager, untiled execution without checkpointing, JIT, TF32 or graph replay.
-CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
+HIP uses eager, untiled execution without JIT, TF32 or graph replay. Checkpointing is opt-in;
+its HIP default remains off. MI210 qualification covers the recorded 512 MiB-reserve typed-OOM windows; extreme-exhaustion HSA abort is outside recovery.
+Other CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
 `TM_PLAN`/`TM_PROFILE` apply. See {doc}`../getting-started/installation`.
 HIP spline-table construction uses the C++ host compiler's OpenMP runtime when
 `TURBOMACE_OPENMP=ON` and OpenMP is found, including GNU hosts. `OMP_NUM_THREADS`
@@ -89,11 +90,14 @@ Set these on `model.engine` after loading; they persist for that model.
 | `tf32` | CUDA fp32 | `False` | TF32 tensor cores for dense layers: faster, about 1e-3 relative error. |
 | `checkpointing` | CUDA | `False` | Recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower, identical results. |
 | `auto_checkpoint` | CUDA | `-1` (automatic) | Checkpoint (as `checkpointing`) a call that runs untiled, e.g. with `auto_tile = False`, when its plan does not fit in device memory; `0` never, `1` always. Identical results to `checkpointing`; `checkpoint_active` says what the last call did. |
+| `checkpointing` | HIP | `False` | Recompute interaction-layer internals for backward. Explicit `True` takes precedence over `auto_checkpoint`. No replay is needed for energy-only calls. MI210 measured costs/savings and calibrated typed-OOM recovery are recorded in the checkpoint qualification report; no universal exhaustion recovery is claimed. |
+| `auto_checkpoint` | HIP | `0` (off) | `-1`: select checkpointing when the untiled memory estimate does not fit; `0`: do not select it automatically; `1`: always select it when forces/virials are requested. Fixed-size decisions are cached; resetting this property or releasing workspace refreshes them after external allocations change. `TM_AUTO_CKPT` does not change the HIP default. |
+| `checkpoint_active` | HIP | read only | Checkpoint mode selected by the most recent native call. With explicit `checkpointing=True`, this remains true on energy-only calls even though they need no backward replay. |
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
 | `memory_report()` | CUDA, CPU, HIP | | Memory in use by category. HIP categories overlap; use `_hip.memory_stats(device)` for owned device totals and peaks. |
-| `release_workspace()` | CUDA, CPU, HIP | | Free the per-call buffers until the next call. |
+| `release_workspace()` | CUDA, CPU, HIP | | Free the per-call buffers until the next call. HIP also refreshes automatic checkpoint selection; cached model inputs remain owned by the engine. |
 | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
 
 ## Warnings and fallbacks

@@ -1,0 +1,8 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+TRACE_HIP_PROVIDER /mnt/lustre/a2fs-work4/work/y07/shared/python/core/pytorch/2.9.1-gpu/python/3.11.7/lib/python3.11/site-packages/torch/lib/libamdhip64.so
+/work/e05/e05/ogs353/turbomace-hip-20261111/checkpoint-213/roomy_trace-r3.py:17: TurboMACEWarning: radial spline stored-table sampled error 6.52e-08 exceeds spline_tol 1e-10 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  model.engine.release_workspace(); model.engine.checkpointing=checkpoint; model.engine.auto_checkpoint=0; _hip.reset_peak_memory_stats(0); mark(label+'/'+phase+'/before-compute'); out=model.compute_graph(graph,node_energy=True); assert all(np.isfinite(v).all() for v in out.values())
+ROOMY_TRACE_COMPLETE fp32 spline 4

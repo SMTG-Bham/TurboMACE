@@ -1,0 +1,931 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+PROFILE_ITERATION warmup 0
+mark 2212438.342 compute: begin
+mark 2212438.366 compute: graph built
+mark 2212438.366 compute: prepare ops begin
+mark 2212438.370 compute: prepare ops end
+hip geom                         1.880 ms
+hip fwd embed                    0.428 ms
+hip fwd radial                 128.300 ms
+hip fwd elem_linear              1.005 ms  (3 x)
+hip fwd linear                  15.313 ms  (13 x)
+hip fwd conv                   191.944 ms  (3 x)
+hip fwd symcon                  56.889 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.179 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.859 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.253 ms  (3 x)
+hip bwd symcon                 189.705 ms  (3 x)
+hip bwd conv                   467.371 ms  (3 x)
+hip   conv recv pass           341.429 ms  (3 x)
+hip   conv send pass           125.709 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.292 ms
+hip TOTAL              1551.833 ms  (device sum; host graph build 27.861 ms)
+hip host: graph 24.367 choose 3.140 tiles 0.001 plan 0.224 ms
+PROFILE_ITERATION warmup 1
+mark 2212439.457 compute: begin
+mark 2212439.457 compute: graph built
+hip geom                         0.481 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.611 ms
+hip fwd elem_linear              1.024 ms  (3 x)
+hip fwd linear                  15.268 ms  (13 x)
+hip fwd conv                   191.924 ms  (3 x)
+hip fwd symcon                  56.741 ms  (3 x)
+hip fwd add                      0.602 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.179 ms
+hip bwd init                     0.141 ms
+hip bwd energy                   0.018 ms
+hip bwd linear                  26.934 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 189.187 ms  (3 x)
+hip bwd conv                   467.515 ms  (3 x)
+hip   conv recv pass           341.445 ms  (3 x)
+hip   conv send pass           125.836 ms  (2 x)
+hip bwd elem_linear              1.447 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.275 ms
+hip TOTAL              1494.003 ms  (device sum; host graph build 0.012 ms)
+hip host: graph 0.000 choose 0.009 tiles 0.001 plan 0.001 ms
+PROFILE_ITERATION warmup 2
+mark 2212440.488 compute: begin
+mark 2212440.488 compute: graph built
+hip geom                         0.474 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.287 ms
+hip fwd elem_linear              1.021 ms  (3 x)
+hip fwd linear                  15.457 ms  (13 x)
+hip fwd conv                   192.021 ms  (3 x)
+hip fwd symcon                  56.743 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.145 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.759 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.250 ms  (3 x)
+hip bwd symcon                 189.227 ms  (3 x)
+hip bwd conv                   467.632 ms  (3 x)
+hip   conv recv pass           341.597 ms  (3 x)
+hip   conv send pass           125.802 ms  (2 x)
+hip bwd elem_linear              1.444 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.288 ms
+hip TOTAL              1494.060 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 3
+mark 2212441.518 compute: begin
+mark 2212441.518 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.228 ms
+hip fwd elem_linear              0.990 ms  (3 x)
+hip fwd linear                  15.353 ms  (13 x)
+hip fwd conv                   191.958 ms  (3 x)
+hip fwd symcon                  56.688 ms  (3 x)
+hip fwd add                      0.597 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.174 ms
+hip bwd init                     0.142 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.831 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.255 ms  (3 x)
+hip bwd symcon                 188.987 ms  (3 x)
+hip bwd conv                   467.627 ms  (3 x)
+hip   conv recv pass           341.627 ms  (3 x)
+hip   conv send pass           125.770 ms  (2 x)
+hip bwd elem_linear              1.446 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.316 ms
+hip TOTAL              1493.600 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 4
+mark 2212442.547 compute: begin
+mark 2212442.548 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.354 ms
+hip fwd elem_linear              1.007 ms  (3 x)
+hip fwd linear                  15.324 ms  (13 x)
+hip fwd conv                   192.036 ms  (3 x)
+hip fwd symcon                  56.707 ms  (3 x)
+hip fwd add                      0.602 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.174 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.828 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.253 ms  (3 x)
+hip bwd symcon                 189.393 ms  (3 x)
+hip bwd conv                   467.644 ms  (3 x)
+hip   conv recv pass           341.636 ms  (3 x)
+hip   conv send pass           125.772 ms  (2 x)
+hip bwd elem_linear              1.436 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.228 ms
+hip TOTAL              1494.152 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 5
+mark 2212443.578 compute: begin
+mark 2212443.578 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.454 ms
+hip fwd elem_linear              1.008 ms  (3 x)
+hip fwd linear                  15.446 ms  (13 x)
+hip fwd conv                   192.024 ms  (3 x)
+hip fwd symcon                  56.721 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.173 ms
+hip bwd init                     0.143 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.937 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 188.835 ms  (3 x)
+hip bwd conv                   467.552 ms  (3 x)
+hip   conv recv pass           341.572 ms  (3 x)
+hip   conv send pass           125.750 ms  (2 x)
+hip bwd elem_linear              1.441 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.304 ms
+hip TOTAL              1493.823 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.006 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 6
+mark 2212444.607 compute: begin
+mark 2212444.607 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.213 ms
+hip fwd elem_linear              0.990 ms  (3 x)
+hip fwd linear                  15.380 ms  (13 x)
+hip fwd conv                   191.980 ms  (3 x)
+hip fwd symcon                  56.764 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.147 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  27.049 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 188.950 ms  (3 x)
+hip bwd conv                   467.426 ms  (3 x)
+hip   conv recv pass           341.402 ms  (3 x)
+hip   conv send pass           125.786 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.310 ms
+hip TOTAL              1493.482 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 7
+mark 2212445.637 compute: begin
+mark 2212445.637 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.568 ms
+hip fwd elem_linear              0.997 ms  (3 x)
+hip fwd linear                  15.496 ms  (13 x)
+hip fwd conv                   192.006 ms  (3 x)
+hip fwd symcon                  56.760 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.748 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 189.172 ms  (3 x)
+hip bwd conv                   467.634 ms  (3 x)
+hip   conv recv pass           341.513 ms  (3 x)
+hip   conv send pass           125.891 ms  (2 x)
+hip bwd elem_linear              1.444 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.292 ms
+hip TOTAL              1494.312 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 8
+mark 2212446.668 compute: begin
+mark 2212446.668 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.519 ms
+hip fwd elem_linear              0.977 ms  (3 x)
+hip fwd linear                  15.412 ms  (13 x)
+hip fwd conv                   191.971 ms  (3 x)
+hip fwd symcon                  56.777 ms  (3 x)
+hip fwd add                      0.603 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.178 ms
+hip bwd init                     0.143 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.786 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.256 ms  (3 x)
+hip bwd symcon                 189.052 ms  (3 x)
+hip bwd conv                   467.532 ms  (3 x)
+hip   conv recv pass           341.623 ms  (3 x)
+hip   conv send pass           125.678 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.246 ms
+hip TOTAL              1493.806 ms  (device sum; host graph build 0.008 ms)
+hip host: graph 0.000 choose 0.006 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 9
+mark 2212447.698 compute: begin
+mark 2212447.698 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.688 ms
+hip fwd elem_linear              1.002 ms  (3 x)
+hip fwd linear                  15.333 ms  (13 x)
+hip fwd conv                   191.990 ms  (3 x)
+hip fwd symcon                  56.779 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.896 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.260 ms  (3 x)
+hip bwd symcon                 189.153 ms  (3 x)
+hip bwd conv                   467.556 ms  (3 x)
+hip   conv recv pass           341.508 ms  (3 x)
+hip   conv send pass           125.813 ms  (2 x)
+hip bwd elem_linear              1.444 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.307 ms
+hip TOTAL              1494.264 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 10
+mark 2212448.728 compute: begin
+mark 2212448.728 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.463 ms
+hip fwd elem_linear              1.012 ms  (3 x)
+hip fwd linear                  15.547 ms  (13 x)
+hip fwd conv                   191.964 ms  (3 x)
+hip fwd symcon                  56.704 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.145 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.716 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.259 ms  (3 x)
+hip bwd symcon                 189.210 ms  (3 x)
+hip bwd conv                   467.688 ms  (3 x)
+hip   conv recv pass           341.645 ms  (3 x)
+hip   conv send pass           125.811 ms  (2 x)
+hip bwd elem_linear              1.442 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.256 ms
+hip TOTAL              1494.253 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 11
+mark 2212449.758 compute: begin
+mark 2212449.758 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.543 ms
+hip fwd elem_linear              1.021 ms  (3 x)
+hip fwd linear                  15.482 ms  (13 x)
+hip fwd conv                   191.956 ms  (3 x)
+hip fwd symcon                  56.652 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.178 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.893 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.257 ms  (3 x)
+hip bwd symcon                 189.445 ms  (3 x)
+hip bwd conv                   467.416 ms  (3 x)
+hip   conv recv pass           341.460 ms  (3 x)
+hip   conv send pass           125.723 ms  (2 x)
+hip bwd elem_linear              1.445 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.352 ms
+hip TOTAL              1494.185 ms  (device sum; host graph build 0.012 ms)
+hip host: graph 0.000 choose 0.009 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 12
+mark 2212450.789 compute: begin
+mark 2212450.789 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.492 ms
+hip fwd elem_linear              1.018 ms  (3 x)
+hip fwd linear                  15.376 ms  (13 x)
+hip fwd conv                   192.024 ms  (3 x)
+hip fwd symcon                  56.725 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.792 ms  (12 x)
+hip bwd act                      0.032 ms
+hip bwd add                      1.250 ms  (3 x)
+hip bwd symcon                 188.699 ms  (3 x)
+hip bwd conv                   467.425 ms  (3 x)
+hip   conv recv pass           341.427 ms  (3 x)
+hip   conv send pass           125.766 ms  (2 x)
+hip bwd elem_linear              1.442 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.318 ms
+hip TOTAL              1493.290 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 13
+mark 2212451.818 compute: begin
+mark 2212451.818 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.590 ms
+hip fwd elem_linear              1.005 ms  (3 x)
+hip fwd linear                  15.448 ms  (13 x)
+hip fwd conv                   191.939 ms  (3 x)
+hip fwd symcon                  56.714 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.174 ms
+hip bwd init                     0.145 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.841 ms  (12 x)
+hip bwd act                      0.032 ms
+hip bwd add                      1.259 ms  (3 x)
+hip bwd symcon                 188.853 ms  (3 x)
+hip bwd conv                   467.305 ms  (3 x)
+hip   conv recv pass           341.402 ms  (3 x)
+hip   conv send pass           125.669 ms  (2 x)
+hip bwd elem_linear              1.445 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.301 ms
+hip TOTAL              1493.306 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 14
+mark 2212452.848 compute: begin
+mark 2212452.848 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.588 ms
+hip fwd elem_linear              1.030 ms  (3 x)
+hip fwd linear                  15.577 ms  (13 x)
+hip fwd conv                   192.000 ms  (3 x)
+hip fwd symcon                  56.723 ms  (3 x)
+hip fwd add                      0.598 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.655 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.257 ms  (3 x)
+hip bwd symcon                 188.404 ms  (3 x)
+hip bwd conv                   467.415 ms  (3 x)
+hip   conv recv pass           341.446 ms  (3 x)
+hip   conv send pass           125.736 ms  (2 x)
+hip bwd elem_linear              1.443 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.276 ms
+hip TOTAL              1493.085 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 15
+mark 2212453.877 compute: begin
+mark 2212453.877 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.358 ms
+hip fwd elem_linear              1.043 ms  (3 x)
+hip fwd linear                  15.436 ms  (13 x)
+hip fwd conv                   191.985 ms  (3 x)
+hip fwd symcon                  56.737 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.145 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.734 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 189.498 ms  (3 x)
+hip bwd conv                   467.476 ms  (3 x)
+hip   conv recv pass           341.494 ms  (3 x)
+hip   conv send pass           125.749 ms  (2 x)
+hip bwd elem_linear              1.448 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.309 ms
+hip TOTAL              1494.059 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 16
+mark 2212454.907 compute: begin
+mark 2212454.907 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.611 ms
+hip fwd elem_linear              1.005 ms  (3 x)
+hip fwd linear                  15.315 ms  (13 x)
+hip fwd conv                   191.909 ms  (3 x)
+hip fwd symcon                  56.767 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.175 ms
+hip bwd init                     0.149 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.779 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 189.181 ms  (3 x)
+hip bwd conv                   467.546 ms  (3 x)
+hip   conv recv pass           341.481 ms  (3 x)
+hip   conv send pass           125.834 ms  (2 x)
+hip bwd elem_linear              1.437 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.318 ms
+hip TOTAL              1493.977 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 17
+mark 2212455.938 compute: begin
+mark 2212455.938 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.445 ms
+hip fwd elem_linear              0.990 ms  (3 x)
+hip fwd linear                  15.563 ms  (13 x)
+hip fwd conv                   191.991 ms  (3 x)
+hip fwd symcon                  56.787 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.174 ms
+hip bwd init                     0.141 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.775 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.255 ms  (3 x)
+hip bwd symcon                 188.936 ms  (3 x)
+hip bwd conv                   467.291 ms  (3 x)
+hip   conv recv pass           341.392 ms  (3 x)
+hip   conv send pass           125.667 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.288 ms
+hip TOTAL              1493.350 ms  (device sum; host graph build 0.008 ms)
+hip host: graph 0.000 choose 0.006 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 18
+mark 2212456.967 compute: begin
+mark 2212456.967 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.343 ms
+hip fwd elem_linear              1.020 ms  (3 x)
+hip fwd linear                  15.378 ms  (13 x)
+hip fwd conv                   191.953 ms  (3 x)
+hip fwd symcon                  56.705 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.172 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.818 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.256 ms  (3 x)
+hip bwd symcon                 189.070 ms  (3 x)
+hip bwd conv                   467.647 ms  (3 x)
+hip   conv recv pass           341.487 ms  (3 x)
+hip   conv send pass           125.925 ms  (2 x)
+hip bwd elem_linear              1.435 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.347 ms
+hip TOTAL              1493.917 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 19
+mark 2212457.997 compute: begin
+mark 2212457.997 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.243 ms
+hip fwd elem_linear              1.000 ms  (3 x)
+hip fwd linear                  15.397 ms  (13 x)
+hip fwd conv                   191.971 ms  (3 x)
+hip fwd symcon                  56.739 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.143 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.802 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.259 ms  (3 x)
+hip bwd symcon                 188.906 ms  (3 x)
+hip bwd conv                   467.444 ms  (3 x)
+hip   conv recv pass           341.494 ms  (3 x)
+hip   conv send pass           125.718 ms  (2 x)
+hip bwd elem_linear              1.447 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.271 ms
+hip TOTAL              1493.227 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.001 ms
+PROFILE_ITERATION measured 20
+mark 2212459.027 compute: begin
+mark 2212459.027 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.520 ms
+hip fwd elem_linear              1.027 ms  (3 x)
+hip fwd linear                  15.366 ms  (13 x)
+hip fwd conv                   191.976 ms  (3 x)
+hip fwd symcon                  56.772 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.180 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.746 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.255 ms  (3 x)
+hip bwd symcon                 188.758 ms  (3 x)
+hip bwd conv                   467.425 ms  (3 x)
+hip   conv recv pass           341.507 ms  (3 x)
+hip   conv send pass           125.687 ms  (2 x)
+hip bwd elem_linear              1.446 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.250 ms
+hip TOTAL              1493.274 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 21
+mark 2212460.056 compute: begin
+mark 2212460.056 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.535 ms
+hip fwd elem_linear              1.007 ms  (3 x)
+hip fwd linear                  15.318 ms  (13 x)
+hip fwd conv                   191.966 ms  (3 x)
+hip fwd symcon                  56.748 ms  (3 x)
+hip fwd add                      0.598 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.149 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.943 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 188.845 ms  (3 x)
+hip bwd conv                   467.464 ms  (3 x)
+hip   conv recv pass           341.520 ms  (3 x)
+hip   conv send pass           125.713 ms  (2 x)
+hip bwd elem_linear              1.444 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.288 ms
+hip TOTAL              1493.583 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 22
+mark 2212461.086 compute: begin
+mark 2212461.086 compute: graph built
+hip geom                         0.474 ms
+hip fwd embed                    0.046 ms
+hip fwd radial                  72.511 ms
+hip fwd elem_linear              0.989 ms  (3 x)
+hip fwd linear                  15.436 ms  (13 x)
+hip fwd conv                   191.954 ms  (3 x)
+hip fwd symcon                  56.699 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.147 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.837 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 188.927 ms  (3 x)
+hip bwd conv                   467.585 ms  (3 x)
+hip   conv recv pass           341.646 ms  (3 x)
+hip   conv send pass           125.706 ms  (2 x)
+hip bwd elem_linear              1.439 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.244 ms
+hip TOTAL              1493.764 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 23
+mark 2212462.116 compute: begin
+mark 2212462.116 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.364 ms
+hip fwd elem_linear              0.989 ms  (3 x)
+hip fwd linear                  15.334 ms  (13 x)
+hip fwd conv                   191.980 ms  (3 x)
+hip fwd symcon                  56.776 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.143 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.690 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.259 ms  (3 x)
+hip bwd symcon                 189.203 ms  (3 x)
+hip bwd conv                   467.542 ms  (3 x)
+hip   conv recv pass           341.550 ms  (3 x)
+hip   conv send pass           125.762 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.306 ms
+hip TOTAL              1493.727 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.001 ms
+PROFILE_ITERATION measured 24
+mark 2212463.146 compute: begin
+mark 2212463.146 compute: graph built
+hip geom                         0.474 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.426 ms
+hip fwd elem_linear              0.987 ms  (3 x)
+hip fwd linear                  15.453 ms  (13 x)
+hip fwd conv                   192.004 ms  (3 x)
+hip fwd symcon                  56.762 ms  (3 x)
+hip fwd add                      0.601 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.172 ms
+hip bwd init                     0.147 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.713 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.250 ms  (3 x)
+hip bwd symcon                 189.040 ms  (3 x)
+hip bwd conv                   467.630 ms  (3 x)
+hip   conv recv pass           341.477 ms  (3 x)
+hip   conv send pass           125.920 ms  (2 x)
+hip bwd elem_linear              1.443 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.295 ms
+hip TOTAL              1493.931 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 25
+mark 2212464.176 compute: begin
+mark 2212464.176 compute: graph built
+hip geom                         0.479 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.197 ms
+hip fwd elem_linear              0.989 ms  (3 x)
+hip fwd linear                  15.368 ms  (13 x)
+hip fwd conv                   192.015 ms  (3 x)
+hip fwd symcon                  56.756 ms  (3 x)
+hip fwd add                      0.596 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.178 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.774 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 189.420 ms  (3 x)
+hip bwd conv                   467.535 ms  (3 x)
+hip   conv recv pass           341.437 ms  (3 x)
+hip   conv send pass           125.862 ms  (2 x)
+hip bwd elem_linear              1.447 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.238 ms
+hip TOTAL              1493.825 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.009 tiles 0.001 plan 0.001 ms
+PROFILE_ITERATION measured 26
+mark 2212465.206 compute: begin
+mark 2212465.206 compute: graph built
+hip geom                         0.478 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.575 ms
+hip fwd elem_linear              0.980 ms  (3 x)
+hip fwd linear                  15.373 ms  (13 x)
+hip fwd conv                   192.017 ms  (3 x)
+hip fwd symcon                  56.744 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.148 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.878 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 188.943 ms  (3 x)
+hip bwd conv                   467.514 ms  (3 x)
+hip   conv recv pass           341.525 ms  (3 x)
+hip   conv send pass           125.756 ms  (2 x)
+hip bwd elem_linear              1.441 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.289 ms
+hip TOTAL              1493.829 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 27
+mark 2212466.236 compute: begin
+mark 2212466.236 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.607 ms
+hip fwd elem_linear              1.012 ms  (3 x)
+hip fwd linear                  15.386 ms  (13 x)
+hip fwd conv                   191.978 ms  (3 x)
+hip fwd symcon                  56.688 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.149 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.753 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.253 ms  (3 x)
+hip bwd symcon                 188.999 ms  (3 x)
+hip bwd conv                   467.586 ms  (3 x)
+hip   conv recv pass           341.496 ms  (3 x)
+hip   conv send pass           125.859 ms  (2 x)
+hip bwd elem_linear              1.441 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.263 ms
+hip TOTAL              1493.860 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 28
+mark 2212467.266 compute: begin
+mark 2212467.266 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.343 ms
+hip fwd elem_linear              1.028 ms  (3 x)
+hip fwd linear                  15.327 ms  (13 x)
+hip fwd conv                   192.041 ms  (3 x)
+hip fwd symcon                  56.786 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.176 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.552 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 188.968 ms  (3 x)
+hip bwd conv                   467.525 ms  (3 x)
+hip   conv recv pass           341.429 ms  (3 x)
+hip   conv send pass           125.865 ms  (2 x)
+hip bwd elem_linear              1.446 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.344 ms
+hip TOTAL              1493.440 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 29
+mark 2212468.295 compute: begin
+mark 2212468.295 compute: graph built
+hip geom                         0.476 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.461 ms
+hip fwd elem_linear              1.042 ms  (3 x)
+hip fwd linear                  15.346 ms  (13 x)
+hip fwd conv                   191.984 ms  (3 x)
+hip fwd symcon                  56.801 ms  (3 x)
+hip fwd add                      0.598 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.173 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.020 ms
+hip bwd linear                  26.978 ms  (12 x)
+hip bwd act                      0.030 ms
+hip bwd add                      1.256 ms  (3 x)
+hip bwd symcon                 188.963 ms  (3 x)
+hip bwd conv                   467.362 ms  (3 x)
+hip   conv recv pass           341.455 ms  (3 x)
+hip   conv send pass           125.675 ms  (2 x)
+hip bwd elem_linear              1.440 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.272 ms
+hip TOTAL              1493.565 ms  (device sum; host graph build 0.009 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 30
+mark 2212469.325 compute: begin
+mark 2212469.325 compute: graph built
+hip geom                         0.475 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.423 ms
+hip fwd elem_linear              1.063 ms  (3 x)
+hip fwd linear                  15.456 ms  (13 x)
+hip fwd conv                   192.027 ms  (3 x)
+hip fwd symcon                  56.701 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.020 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.145 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.817 ms  (12 x)
+hip bwd act                      0.032 ms
+hip bwd add                      1.253 ms  (3 x)
+hip bwd symcon                 189.268 ms  (3 x)
+hip bwd conv                   467.643 ms  (3 x)
+hip   conv recv pass           341.519 ms  (3 x)
+hip   conv send pass           125.888 ms  (2 x)
+hip bwd elem_linear              1.445 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.249 ms
+hip TOTAL              1494.287 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.001 plan 0.000 ms
+PROFILE_ITERATION measured 31
+mark 2212470.355 compute: begin
+mark 2212470.355 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.047 ms
+hip fwd radial                  72.441 ms
+hip fwd elem_linear              1.039 ms  (3 x)
+hip fwd linear                  15.503 ms  (13 x)
+hip fwd conv                   191.969 ms  (3 x)
+hip fwd symcon                  56.757 ms  (3 x)
+hip fwd add                      0.599 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.017 ms
+hip sys_energy                   0.177 ms
+hip bwd init                     0.146 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.916 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.254 ms  (3 x)
+hip bwd symcon                 189.382 ms  (3 x)
+hip bwd conv                   467.486 ms  (3 x)
+hip   conv recv pass           341.553 ms  (3 x)
+hip   conv send pass           125.699 ms  (2 x)
+hip bwd elem_linear              1.436 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.290 ms
+hip TOTAL              1494.261 ms  (device sum; host graph build 0.010 ms)
+hip host: graph 0.000 choose 0.007 tiles 0.002 plan 0.000 ms
+PROFILE_ITERATION measured 32
+mark 2212471.386 compute: begin
+mark 2212471.386 compute: graph built
+hip geom                         0.477 ms
+hip fwd embed                    0.048 ms
+hip fwd radial                  72.618 ms
+hip fwd elem_linear              0.968 ms  (3 x)
+hip fwd linear                  15.394 ms  (13 x)
+hip fwd conv                   191.961 ms  (3 x)
+hip fwd symcon                  56.704 ms  (3 x)
+hip fwd add                      0.600 ms  (3 x)
+hip fwd act                      0.019 ms
+hip fwd energy                   0.016 ms
+hip sys_energy                   0.174 ms
+hip bwd init                     0.144 ms
+hip bwd energy                   0.019 ms
+hip bwd linear                  26.801 ms  (12 x)
+hip bwd act                      0.031 ms
+hip bwd add                      1.252 ms  (3 x)
+hip bwd symcon                 188.982 ms  (3 x)
+hip bwd conv                   467.612 ms  (3 x)
+hip   conv recv pass           341.623 ms  (3 x)
+hip   conv send pass           125.755 ms  (2 x)
+hip bwd elem_linear              1.443 ms  (2 x)
+hip bwd radial                   0.005 ms
+hip bwd final                    1.298 ms
+hip TOTAL              1493.945 ms  (device sum; host graph build 0.011 ms)
+hip host: graph 0.000 choose 0.008 tiles 0.002 plan 0.000 ms
+CHECKPOINT_PROFILE_PASS fp64-exact False

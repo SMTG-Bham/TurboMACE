@@ -12,6 +12,15 @@ force/stress checks, deterministic repeats/workspace release and empty/invalid g
 acceptance tolerances were unchanged. This run does not qualify trained foundation models on HIP,
 Radeon/wave32 execution or performance.
 
+HIP checkpoint controls (#213) pass 24 MI210 native tests, covering all synthetic variants/heads,
+both precisions/radial modes, optional outputs, exact repeats and release/recompute. Four calibrated
+pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
+exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
+workers retain exact off/on output hashes. The
+[checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
+the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
+zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
+
 Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The script requires a working
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.

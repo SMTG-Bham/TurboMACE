@@ -10,6 +10,13 @@ suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon
 remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% timing gate. Resident tensors, GPU neighbour search, MD/relax, torch-sim, dispersion,
 multi-GPU and domain decomposition are explicitly rejected for now.
+HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
+`auto_checkpoint=-1` for memory-based selection); its default remains off. Its
+[MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
+total-owned memory savings and calibrated pressure recovery separately from initial inference.
+Typed allocation failures can be handled by the caller; a ROCm/HSA process abort under extreme
+exhaustion cannot. Controlled checkpoint pressure tests retain a 512 MiB reserve and do not
+establish universal out-of-memory recovery.
 CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
 Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
 not qualify AMD execution. See {doc}`getting-started/installation`.

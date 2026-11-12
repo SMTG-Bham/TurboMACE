@@ -1,0 +1,94 @@
+{
+  "quantitative": {
+    "rows": [
+      {
+        "case": "fp32-exact",
+        "atoms": 110592,
+        "cost_fraction": 0.13104154379613098,
+        "off": {
+          "arena_bytes": 3454009344,
+          "node_values_bytes": 3454009344,
+          "total_owned_peak_bytes": 35410122184,
+          "process_peak_rss_bytes": 2359627776,
+          "median_seconds": 1.0824235238,
+          "atoms_per_second": 102170.72852569874
+        },
+        "on": {
+          "arena_bytes": 2208301056,
+          "node_values_bytes": 2208301056,
+          "total_owned_peak_bytes": 34164413896,
+          "process_peak_rss_bytes": 2359627776,
+          "median_seconds": 1.2242659734,
+          "atoms_per_second": 90333.31188064202
+        }
+      },
+      {
+        "case": "fp32-spline",
+        "atoms": 110592,
+        "cost_fraction": 0.12940429945900478,
+        "off": {
+          "arena_bytes": 3454009344,
+          "node_values_bytes": 3454009344,
+          "total_owned_peak_bytes": 4411481860,
+          "process_peak_rss_bytes": 3129290752,
+          "median_seconds": 1.027236821,
+          "atoms_per_second": 107659.6922337152
+        },
+        "on": {
+          "arena_bytes": 2208301056,
+          "node_values_bytes": 2208301056,
+          "total_owned_peak_bytes": 3165773572,
+          "process_peak_rss_bytes": 3129290752,
+          "median_seconds": 1.1601656822000002,
+          "atoms_per_second": 95324.31591174676
+        }
+      },
+      {
+        "case": "fp64-exact",
+        "atoms": 54872,
+        "cost_fraction": 0.10881285423456521,
+        "off": {
+          "arena_bytes": 3427524608,
+          "node_values_bytes": 3427524608,
+          "total_owned_peak_bytes": 34965373676,
+          "process_peak_rss_bytes": 2171777024,
+          "median_seconds": 1.0277689156,
+          "atoms_per_second": 53389.43333187533
+        },
+        "on": {
+          "arena_bytes": 2191368192,
+          "node_values_bytes": 2191368192,
+          "total_owned_peak_bytes": 33729217260,
+          "process_peak_rss_bytes": 2171777024,
+          "median_seconds": 1.1396033848,
+          "atoms_per_second": 48150.08513653197
+        }
+      },
+      {
+        "case": "fp64-spline",
+        "atoms": 54872,
+        "cost_fraction": 0.11565792452629853,
+        "off": {
+          "arena_bytes": 3427524608,
+          "node_values_bytes": 3427524608,
+          "total_owned_peak_bytes": 4486342760,
+          "process_peak_rss_bytes": 3215839232,
+          "median_seconds": 0.9860138254,
+          "atoms_per_second": 55650.335306140216
+        },
+        "on": {
+          "arena_bytes": 2191368192,
+          "node_values_bytes": 2191368192,
+          "total_owned_peak_bytes": 3250186344,
+          "process_peak_rss_bytes": 3215839232,
+          "median_seconds": 1.1000541380000002,
+          "atoms_per_second": 49881.181393274295
+        }
+      }
+    ],
+    "scope": "arena/nodevalues and process DeviceBuffer-owned peaks; not total physical VRAM. RSS is cumulative process peak."
+  },
+  "reservation_release_log": "Thu 12 Nov 2026 01:59:43 AM UTC\nAll #213 GPU gates and8profiles passed; evidence archives SHA-recorded on RDS; root authorized release\n15889323 COMPLETING nid200004 2026-11-12T01:59:43\n",
+  "remaining_task_jobs": "",
+  "loopback_server_stopped": true
+}

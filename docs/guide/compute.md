@@ -35,7 +35,36 @@ with exact or spline radial evaluation. They stage arrays into native HIP buffer
 built on the host. Default ASE evaluation uses this path. CPU tensors with Cartesian shifts can also
 use `compute_torch`; resident GPU tensors, prepared/image graphs and output reuse are rejected.
 Synthetic-model numerical qualification passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4).
-Radeon/wave32 execution and performance acceptance remain pending; see {doc}`../accuracy`.
+Controlled MI210 host-workflow/table comparisons pass their scoped 3% gates; Radeon/wave32
+remains unqualified. See {doc}`../accuracy` and {doc}`../performance`.
+
+HIP interaction-layer checkpointing is opt-in:
+
+```python
+model.engine.checkpointing = True   # recompute layer intermediates during backward
+# Or select it automatically when the untiled memory estimate does not fit:
+model.engine.checkpointing = False
+model.engine.auto_checkpoint = -1
+result = model.compute(atoms)
+print(model.engine.checkpoint_active)
+```
+
+The HIP defaults remain `checkpointing=False` and `auto_checkpoint=0`. Set the latter to `1`
+to force checkpointing for calls requesting forces or virials. Explicit checkpointing takes
+precedence; energy-only calls have no backward intermediates to replay. Replay requires
+the normal arena planner (`TM_PLAN=0` disables checkpoint replay). Automatic decisions
+are cached for an unchanged graph size; setting `auto_checkpoint` again or calling
+`release_workspace()` refreshes the decision after external memory use changes. This trades
+recomputation for a smaller live node arena, while graph and exact-radial buffers still need
+device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
+records 10.881–13.104% opt-in replay overhead. Its 36.066% arena saving corresponds to 3.518–3.535%
+total-owned savings in exact mode and 27.554–28.238% in spline mode for the measured synthetic cases;
+these are not whole-device VRAM savings. The separate default-off 124-case warm 3% gate passes.
+
+Checkpoint recovery applies when HIP returns a typed allocation failure. Extreme device-memory
+exhaustion can instead abort the ROCm/HSA process, which Python cannot catch or recover. The #213
+pressure qualification uses measured allocation traces and a 512 MiB free-memory reserve; it does
+not establish recovery at near-zero free memory or under arbitrary external allocation changes.
 
 ### Devices
 

@@ -1,0 +1,24 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+fp64 exact final calibration done
+fp64 spline final calibration done
+fp32 exact final calibration done
+fp32 spline final calibration done

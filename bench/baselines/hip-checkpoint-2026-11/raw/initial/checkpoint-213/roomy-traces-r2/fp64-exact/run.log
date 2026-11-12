@@ -1,0 +1,12 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+TRACE_HIP_PROVIDER /mnt/lustre/a2fs-work4/work/y07/shared/python/core/pytorch/2.9.1-gpu/python/3.11.7/lib/python3.11/site-packages/torch/lib/libamdhip64.so
+Traceback (most recent call last):
+  File "/work/e05/e05/ogs353/turbomace-hip-20261111/checkpoint-213/roomy_trace-r2.py", line 23, in <module>
+    import sys; sys.path.insert(0,str(R)); import cold_ab; result['runtime']=cold_ab.audit_runtime(R/'candidate-checkpoint-213/python',1); result['script_sha256']=cold_ab.sha(__file__); result['program_sha256']=cold_ab.sha(R/'checkpoint-213/pressure/checkpoint.tmace')
+                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py", line 111, in audit_runtime
+    raise RuntimeError(f'mixed source/binary import: {name}: {path}')
+RuntimeError: mixed source/binary import: turbomace._graph_version: /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/candidate-checkpoint-213/python/turbomace/_graph_version.py
