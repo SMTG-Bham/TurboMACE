@@ -168,7 +168,12 @@ class DistributedAtoms:
         mine = []  # per part, the rows this rank owns
         for q in range(len(wanted)):
             p = torch.as_tensor(np.ascontiguousarray(cat["positions"][q]), dtype=torch.float64, device=dev)
-            mine.append(grid.owner(torch.remainder(p @ cinv, 1.0)) == rank)
+            if same:  # this rank's own part: exactly the atoms it owned when it saved. Owned atoms may sit up to
+                # half a skin outside the domain between rebuilds; filtering them by position here dropped them,
+                # since no other rank reads this part (a resumed run then lost atoms). The next rebuild migrates them.
+                mine.append(torch.ones(p.shape[0], dtype=torch.bool, device=dev))
+            else:
+                mine.append(grid.owner(torch.remainder(p @ cinv, 1.0)) == rank)
         res = {k: (torch.cat([torch.as_tensor(np.ascontiguousarray(v), device=dev)[m] for v, m in zip(cat[k], mine)])
                    if cat[k] else None) for k in cls._FIELDS}
         if res["image"] is None:

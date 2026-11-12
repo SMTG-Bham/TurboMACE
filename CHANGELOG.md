@@ -7,6 +7,15 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Domains: a checkpoint restored on the same grid keeps every atom
+
+- `DistributedAtoms.load` on the grid a checkpoint was written with reads only the rank's own part, and it kept only
+  the rows whose position lay in the rank's domain. Owned atoms may sit up to half a skin outside their domain
+  between rebuilds, so such atoms were dropped (no other rank reads that part): a resumed `MD(..., domains=)` run lost
+  atoms and its final gather failed with a CUDA device-side assert (found while testing #127 ramps across a
+  restart; 1 of 375 water atoms on 2 ranks). It now keeps the whole part; the next rebuild migrates the atoms. Loads
+  on another grid already read every overlapping part and are unchanged.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
