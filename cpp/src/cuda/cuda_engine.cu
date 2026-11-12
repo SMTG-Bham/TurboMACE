@@ -611,6 +611,15 @@ void TM_ENGINE::set_host_offload(int mode) {
 }
 int TM_ENGINE::host_offload() const { return impl->h_mode; }
 bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
+void TM_ENGINE::set_conv_ghbuf(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
+  impl->gh_mode = mode;
+  impl->gh_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::conv_ghbuf() const { return impl->gh_mode; }
+bool TM_ENGINE::conv_ghbuf_active() const { return impl->gh_active; }
 void TM_ENGINE::set_tile_rows(int64_t rows) {
   impl->require_usable();
   if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");
@@ -1703,7 +1712,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_INPUT_GRAPH");
     return !(v && v[0] == '0');
   }();
-  if (!graphs_on || (!E.inputs.empty() && !input_graphs) || prof.on || N == 0) {
+  const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0;
+  // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
+  // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
+  // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled
+  // receiver chunks and energy-only calls can still replay.
+  const bool host_sync_schedule = E.active_tile_rows > 0 && (need_forces || need_virial) &&
+      (E.lazy_lists || (E.gh_active && E.gh_chunk > 0) || (!E.h_list.empty() && env_flag("TM_DEBUG")));
+  if (graph_eligible && host_sync_schedule) {
+    E.notify("CUDA graph replay is unavailable for this tiled schedule because it needs host synchronization "
+             "(lazy tile lists, per-tile receiver blocks or host-offload debug statistics); "
+             "running directly with the same memory plan");
+    E.drop_graph();  // a later compatible schedule must capture its own pipeline
+  }
+  if (!graph_eligible || host_sync_schedule) {
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
     return;

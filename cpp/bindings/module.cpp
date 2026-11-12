@@ -58,6 +58,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("host_offload", &Engine::host_offload, &Engine::set_host_offload)
       .def_prop_rw("reserve_external", &Engine::reserve_external, &Engine::set_reserve_external)
       .def_prop_ro("host_offload_active", &Engine::host_offload_active)
+      .def_prop_rw("conv_ghbuf", &Engine::conv_ghbuf, &Engine::set_conv_ghbuf)
+      .def_prop_ro("conv_ghbuf_active", &Engine::conv_ghbuf_active)
       .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
       .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)

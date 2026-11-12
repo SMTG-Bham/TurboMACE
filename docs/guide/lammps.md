@@ -84,11 +84,19 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
 | `device` | `auto`, `cuda`, `cpu` | `auto` | `auto` uses a GPU if the process sees one, otherwise the CPU |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
+| `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads; a few ranks with several
 threads each is usually faster than one thread per rank.
+
+On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom
+(`TM_CONV_GHBUF` in [configuration](../reference/configuration.md)). It is the fastest path, and `ghbuf auto`
+uses it whenever it fits on the GPU, but it holds 2 KiB per edge in fp32 (4 KiB in fp64) on MACE-OMAT-0 medium.
+On SrTiO3 with 40,000 atoms on one A100 the GPU peak was 13.1 GB with it and 5.0 GB with `ghbuf no`, which ran
+at 4.05e5 instead of 4.74e5 atom-steps/s (15% slower). Use `ghbuf no` when the GPU is shared or you want the
+largest system per GPU; `yes` uses the rows even when the automatic rule would not. The CPU ignores it.
 
 ### What is computed
 

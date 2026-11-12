@@ -34,8 +34,9 @@ def _model(tmp_path, kind="residual"):
     return path
 
 
-def _check_single_point(tmp_path, variant, precision, model, ranks=(1, 2)):
+def _check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more=""):
     PLUGIN, RUN, extra = lammps_variant(variant)
+    extra = f"{extra} {more}".strip()
     from ase.io import write
     from turbomace import load
 
@@ -77,6 +78,14 @@ run 0
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lammps_matches_turbomace(tmp_path, precision, variant):
     _check_single_point(tmp_path, variant, precision, _model(tmp_path))
+
+
+@pytest.mark.parametrize("ghbuf", ["no", "yes"])
+@pytest.mark.parametrize("variant", ["staged", "kk_staged", "cpu"])
+def test_lammps_ghbuf_keyword(tmp_path, variant, ghbuf):
+    """`ghbuf no|yes` (#121) turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way
+    (rounding); the CPU engines accept it and ignore it."""
+    _check_single_point(tmp_path, variant, "fp64", _model(tmp_path), more=f"ghbuf {ghbuf}")
 
 
 @pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])

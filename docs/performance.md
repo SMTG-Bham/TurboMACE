@@ -173,6 +173,10 @@ Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA gra
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
 structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
 about 60 atoms per call.
+Tiled gradient schedules that build sender lists or receiver sub-blocks during execution require host
+synchronization and run directly, with a notice, even when `TM_GRAPH=1`. Host-offload statistics under
+`TM_DEBUG` have the same restriction. Stored-list tiles, untiled receiver chunks and energy-only calls remain
+eligible for replay. The direct path retains the selected memory plan and numerical work.
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
@@ -312,3 +316,11 @@ python -m bench.suite run --config bench/configs/cpu.json --model /path/to/model
 `python -m bench.compare_serial` and `python -m bench.compare_batched` compare TurboMACE with mace-torch
 (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
 result sets.
+
+The [CUDA capture compatibility check](../bench/baselines/cuda-graph-capture-2026-11/initial.json) compares
+8 residual/attention cases at 1080 atoms on an A100, with bit-identical outputs and unchanged sampled peak
+GPU memory. Two short stored-list runs exceeded 3%; the retained
+[longer recheck](../bench/baselines/cuda-graph-capture-2026-11/recheck.json) uses 100 warm-up and 400 measured
+calls per process in ABBA order and changes wall time by +0.02% (residual fp32) and -0.004% (attention fp64).
+The other six initial cases remain within the 3% slowdown gate. Lazy-list and receiver-subblock cases
+compare the fix's direct fallback against `TM_GRAPH=0`, because baseline capture fails for those schedules.
