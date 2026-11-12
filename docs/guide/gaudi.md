@@ -99,8 +99,11 @@ atom-steps/s).
   on the host in float64 (the CPU engine's native code) and adds it to the card's results, in `compute`, the
   ASE calculator and the MD/relax drivers. It is slow at large sizes: 236 ms per call at 6,912 atoms on 18
   cores, against 33 ms for MP-0 medium on the card.
-- One card per process. No per-atom virials yet. `memory_report()` lists the device buffers and
-  `release_workspace()` frees the workspaces.
+- One card per process. `memory_report()` lists the device buffers and `release_workspace()` frees the
+  workspaces.
+- Not planned for the card on its own: per-atom virials (no TurboMACE engine returns them through the public
+  API; add them for every engine at once) and `radial="exact"` (both radial paths read spline tables, which agree
+  with the exact radial MLP to 4e-8 eV/atom and 9e-7 eV/Å on the G0 fixtures).
 - Size: MACE-MP-0 medium fits up to roughly 250k atoms of a dense solid on one 96 GB card (195k atoms:
   71 GiB, 1.06 s per step). A structure that does not fit raises `turbomace.gaudi.runtime.GaudiOutOfMemory`
   (a `MemoryError`); the model stays usable, and the batched drivers retry with smaller batches.
