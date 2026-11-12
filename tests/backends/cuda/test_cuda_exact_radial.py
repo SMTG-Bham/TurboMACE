@@ -223,3 +223,51 @@ def test_cuda_exact_large_system_runs_in_tiles():
     p = subprocess.run([sys.executable, "-c", code], env=dict(os.environ, TM_REX_VIEW="0"), check=True,
                        capture_output=True, text=True)
     assert "OOM-OK" in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
+    """Changing a tiled exact engine to splines releases its per-view weight buffers."""
+    prog, o = variant_cases("density")[0]
+    tm = load(prog, device="cuda", precision=precision, radial="exact")
+    tm.engine.tile_rows = 4
+    engine_on_oracle_graph(tm, o, version=1)
+    exact_workspace = tm.engine.memory_report()["op_workspaces"]
+    assert exact_workspace > 0
+
+    tm.engine.set_options(True, tm.spline_tol, 1 << 30)
+    got = engine_on_oracle_graph(tm, o, version=2)
+    fresh = load(prog, device="cuda", precision=precision)
+    fresh.engine.tile_rows = 4
+    expected = engine_on_oracle_graph(fresh, o, version=2)
+    workspace = tm.engine.memory_report()["op_workspaces"]
+    assert workspace == fresh.engine.memory_report()["op_workspaces"]
+    assert workspace < exact_workspace
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(expected[k], got[k]) < tol, k
+
+
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_partial_tiling_budgets_graph_sized_exact_weights(name, precision, variant_cases):
+    """Attention's first convolution stays untiled, so its radial budget must still cover every edge."""
+    prog, o = variant_cases(name)[0]
+    untiled = load(prog, device="cuda", precision=precision, radial="exact")
+    untiled.engine.auto_tile = False
+    expected = engine_on_oracle_graph(untiled, o)
+    full_report = untiled.engine.memory_report()
+    assert full_report["tile_rows_active"] == 0
+    assert full_report["radial_exact_planned"] > 0
+
+    tiled = load(prog, device="cuda", precision=precision, radial="exact")
+    tiled.engine.tile_rows = 4
+    got = engine_on_oracle_graph(tiled, o)
+    report = tiled.engine.memory_report()
+    assert report["tile_rows_active"] == 4
+    assert report["radial_exact_planned"] == full_report["radial_exact_planned"]
+    # DeviceBuffer reserves up to 25% above each requested size for subsequent growth.
+    assert report["radial_exact_held"] <= report["radial_exact_planned"] * 1.25
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    for k in ("energy", "forces", "stress"):
+        assert rel(expected[k], got[k]) < tol, k

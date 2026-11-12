@@ -910,6 +910,7 @@ struct CudaRadial {
   // before its backward, the receiver and sender passes). span: the widest column range a consumer asks for
   // (planner estimates); owner: the CRadial op
   bool lazy = false;
+  bool view_full = true;  // this plan has a consumer outside every tiled segment
   DBuf<fp> Vm, dVm;
   int64_t stamp = 0, v_stamp = -1, v_e0 = -1, v_ne = -1, v_c0 = -1, v_c1 = -1, span = 0;
   COp* owner = nullptr;
@@ -932,11 +933,12 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
 int64_t rex_held(const CudaEngineImpl& E);
-// per-view exact radial weights (TM_REX_VIEW, #113): on (env); planned bytes for `edges` view edges; the weights of
+// per-view exact radial weights (TM_REX_VIEW, #113): on (env); planned bytes for `edges` tile edges,
+// using `Ne` for providers with an untiled consumer (plan sets view_full); the weights of
 // columns [c0, c1) (widened to whole groups) for the edges of E.gv, indexed by the global edge id and the absolute
 // column as the materialised Wm; rex_register records a consumer's range (prepare)
 bool rex_view_on();
-int64_t rex_view_need(const CudaEngineImpl& E, int64_t edges);
+int64_t rex_view_need(const CudaEngineImpl& E, int64_t Ne, int64_t edges);
 cuda_detail::DeviceWeights<fp> rex_view(CudaEngineImpl& E, CudaRadial& R, int64_t c0, int64_t c1);
 void rex_register(CudaRadial& R, int64_t c0, int64_t c1);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient

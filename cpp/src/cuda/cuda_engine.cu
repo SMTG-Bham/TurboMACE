@@ -796,6 +796,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
+  // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
+  m["radial_exact_held"] = rex_held(E);
+  m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
   m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)

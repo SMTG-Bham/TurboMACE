@@ -189,9 +189,16 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
   elements in one structure grow them. Over budget, CPU and CUDA fall back to `radial="exact"` with a warning
-  (slower; on CUDA it also limits the system size), and Metal raises an error. Raise `spline_tol` or the
-  budget, or use fewer distinct elements.
-- `model.engine.memory_report()` lists device memory by category.
+  (slower), and Metal raises an error. On CUDA, tiled convolutions and density sums compute radial weights
+  per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
+  for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
+  budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before
+  uploading the tables, while retaining the shared radial scratch.
+- `model.engine.memory_report()` lists device memory by category. On CUDA, `radial_exact_held` includes exact
+  weight-buffer capacities and shared scratch; `radial_exact_planned` reports the current plan's raw byte
+  requirement, with actual maximum tile edges and full-graph needs for untiled consumers. Held bytes can be
+  higher due to retained capacity and allocation headroom. These diagnostics overlap `op_workspaces` and
+  `radial_exact_scratch`, so do not add them to the category totals.
 - Beyond one GPU, use {doc}`guide/large-systems`.
 
 `torch.cuda.max_memory_allocated` does not see TurboMACE's memory, which is allocated outside torch's

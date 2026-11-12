@@ -10,8 +10,19 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   weights and dW/dr of every edge before the call (14 KB per edge fp32, 28 KB fp64 on MACE-OMAT-0 medium), so
   systems past about 30k (fp64) or 60k (fp32) atoms ran out of GPU memory however the call was tiled. In a tiled
   call the radial op now materialises nothing; each conv and edge_sum computes the radial groups covering its
-  own columns for the edges of the current tile (`rex_view`, cached per tile and forward pass) and the planner
-  can tile geometry too. Untiled calls are unchanged. `TM_REX_VIEW=0` restores the graph-sized weights (A/B).
+  own columns for the edges of its current view (`rex_view`, cached per view and forward pass). Tiled consumers
+  use tile edges; consumers outside tiled segments, including some attention layers, still need graph-sized
+  weights. The planner accounts for both and can tile geometry when all its consumers tile. Untiled calls are
+  unchanged. `TM_REX_VIEW=0` restores the graph-sized weights (A/B).
+- Switching from tiled exact evaluation back to splines releases the per-view weights before uploading the
+  tables; the shared radial scratch remains allocated. CUDA `memory_report()` exposes `radial_exact_held`
+  (allocated weight buffers plus shared scratch) and `radial_exact_planned` (raw bytes required by the current
+  plan). These diagnostics overlap the existing memory categories and must not be added to them.
+- Budgeting and spline-transition checks: 36 selected GPU cases pass on an A100 40 GB, including fp32/fp64
+  attention with partial tiling and the disabled-planner/per-view switches. On eight 1,728-atom synthetic
+  workloads, interleaved before/after timings differ by less than 1% and energies, forces and virials are
+  bit-identical. Switching density models back to splines releases 8.48 MiB (fp32) / 16.96 MiB (fp64) of
+  per-view weights that were previously retained; the shared scratch is unchanged.
 - A100, OMAT-0 medium, SrTiO3 98,415 atoms (7.3M edges; graph-sized weights would need 103 GB fp32, 205 GB
   fp64): fp32 815 ms per call (spline 206 ms), fp64 1.35 s (spline 417 ms), 36-37 GB in use; energy within
   6e-9 (fp32) and 6e-10 (fp64) eV/atom of the spline result. Before: out of memory. 1,080 and 10,985 atoms

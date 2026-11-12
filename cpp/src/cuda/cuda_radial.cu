@@ -731,6 +731,10 @@ struct CRadial : COp {
     }
     R.Wm = DBuf<fp>();
     R.dWm = DBuf<fp>();
+    R.Vm = DBuf<fp>();
+    R.dVm = DBuf<fp>();
+    R.lazy = false;
+    R.v_stamp = -1;
     {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes, below)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
@@ -1362,17 +1366,19 @@ bool rex_view_on() {
   static const bool on = [] { const char* v = std::getenv("TM_REX_VIEW"); return !(v && std::string(v) == "0"); }();
   return on;
 }
-// a tiled call: per exact radial op, the widest consumer's columns for `edges` view edges, plus the forward scratch
-int64_t rex_view_need(const CudaEngineImpl& E, int64_t edges) {
-  int64_t per_edge = 0, scratch = 0;
+// Per provider, budget the widest consumer over its largest view; untiled consumers retain graph-sized weights.
+int64_t rex_view_need(const CudaEngineImpl& E, int64_t Ne, int64_t edges) {
+  if (!rex_view_on() || E.tsegs.empty()) return rex_need(E, Ne);
+  int64_t weights = 0, scratch = 0;
   for (const auto& op : E.ops)
     if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
       const int64_t mw = CRadial::scratch_width(p->R.host);
-      per_edge += 2 * (p->R.span ? p->R.span : p->R.host.n_out);
-      const int64_t ch = std::min(edges, CRadial::chunk_edges(mw));
+      const int64_t view_edges = p->R.view_full ? Ne : edges;
+      weights += 2 * view_edges * (p->R.span ? p->R.span : p->R.host.n_out);
+      const int64_t ch = std::min(view_edges, CRadial::chunk_edges(mw));
       scratch = std::max(scratch, 4 * ch * mw + (CRadial::direct_on() ? 2 * ch * p->R.host.n_basis : 0));
     }
-  return (edges * per_edge + scratch) * int64_t(sizeof(fp));
+  return (weights + scratch) * int64_t(sizeof(fp));
 }
 WSrc rex_view(CudaEngineImpl& E, CudaRadial& R, int64_t c0, int64_t c1) {
   return static_cast<CRadial*>(R.owner)->view(E, c0, c1);

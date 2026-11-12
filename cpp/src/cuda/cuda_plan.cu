@@ -104,6 +104,14 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       for (int i = a; i <= b; ++i) tseg_of[size_t(i)] = int(tsegs.size());
       tsegs.push_back(std::move(ts));
     }
+  // A partially tiled program (for example, attention with edge_mlp between convolutions) can still
+  // request a full-graph radial view. Record that per provider before estimating this candidate plan.
+  for (DValue& v : values)
+    if (auto* r = static_cast<CudaRadial*>(v.provider)) r->view_full = false;
+  for (int i = 0; i < n_ops; ++i)
+    if (tseg_of[size_t(i)] < 0)
+      for (int v : ops[size_t(i)]->in)
+        if (auto* r = static_cast<CudaRadial*>(values[size_t(v)].provider)) r->view_full = true;
   auto is_local = [&](int i, int v) {  // value v is tile-local in the tiled segment of op i
     const int t = tseg_of[size_t(i)];
     if (t < 0) return false;
@@ -1174,7 +1182,7 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   // whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
          (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
-         (rex_view_on() ? rex_view_need(*this, tile_edges) : rex_need(*this, Ne)) + conv_loc_bytes(*this, tile_edges) +
+         (rex_view_on() ? rex_view_need(*this, Ne, tile_edges) : rex_need(*this, Ne)) + conv_loc_bytes(*this, tile_edges) +
          h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 
