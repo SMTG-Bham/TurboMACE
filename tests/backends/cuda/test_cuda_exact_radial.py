@@ -143,9 +143,9 @@ def test_cuda_exact_too_large_fails_up_front_with_advice():
 
     import torch
 
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     import sys
 
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "bench"))
