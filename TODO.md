@@ -738,6 +738,7 @@ coefficients per edge.
   N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
   threads; a fixed 1 was 1-3.5% slower on a 10k-atom water box, hence the clamp);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- `compute(atoms)` host copies (#310, done, `TM_NL_IMAGES=0` for A/B): int32 indices and image indices kept from the native list to the engine; bit-identical, build_graph 0.30 -> 0.22 (40 atoms) to 74 -> 48 ms (10985), call -1 to -3% at 16 threads (job 61592695).
 - symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
   CHANGELOG). ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /

@@ -169,7 +169,9 @@ class Graph:
         Receiver atom of each edge, shape ``(E,)``, int32. The edge vector is
         ``positions[receiver] - positions[sender] + shifts``.
     shifts : numpy.ndarray
-        Cartesian periodic-image shift vector of each edge, shape ``(E, 3)``, in Angstrom.
+        Cartesian periodic-image shift vector of each edge, shape ``(E, 3)``, in Angstrom. On the CPU
+        engine ``compute_graph(..., cells=...)`` also accepts an integer array of image indices
+        (``build_graph(..., images=True)``); the engine then forms ``n . cell`` itself.
     n_systems : int
         Number of systems in the batch.
     version : int, optional
@@ -1005,12 +1007,26 @@ class TurboMACE:
         F = np.empty((N, 3)) if forces else None
         W = np.empty((S, 3, 3)) if virial else None
         NE = np.empty(N) if node_energy else None
-        self.engine.compute(
-            _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
-            np.ascontiguousarray(g.system, dtype=np.int32),
-            np.ascontiguousarray(g.sender, dtype=np.int32),
-            np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
-            S, g.version, forces, virial, out["energy"], F, W, NE)
+        sh = np.asarray(g.shifts)
+        if sh.dtype.kind in "iu":
+            # integer image indices (``build_graph(..., images=True)``): the engine forms ``n . cell``
+            if cells is None:
+                raise ValueError("a graph with integer image shifts needs cells=")
+            self.engine.compute(
+                _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
+                np.ascontiguousarray(g.system, dtype=np.int32),
+                np.ascontiguousarray(g.sender, dtype=np.int32),
+                np.ascontiguousarray(g.receiver, dtype=np.int32),
+                np.ascontiguousarray(sh, dtype=np.int32).reshape(-1, 3),
+                S, g.version, forces, virial, out["energy"], F, W, NE,
+                cells=np.ascontiguousarray(np.asarray(cells, dtype=np.float64).reshape(-1, 3, 3)))
+        else:
+            self.engine.compute(
+                _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
+                np.ascontiguousarray(g.system, dtype=np.int32),
+                np.ascontiguousarray(g.sender, dtype=np.int32),
+                np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
+                S, g.version, forces, virial, out["energy"], F, W, NE)
         if self.dispersion is not None:
             self._add_host_dispersion(_f64(g.positions), g.species, g.system, S, int(g.version), cells, pbc,
                                       atomic_numbers, total_charges, out["energy"], F, W, NE)
@@ -1151,7 +1167,9 @@ class TurboMACE:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
-        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+        # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
+        images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
+        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
