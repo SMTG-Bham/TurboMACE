@@ -1,4 +1,17 @@
 # Performance
+
+HIP #218 avoids four redundant topology H2D submissions on stable host graph generations, while preserving per-call positions/shifts and output readback. Copy-count reductions alone are not a speed claim: the [MI210 report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) records whole-compute/ASE wall time, atom-steps/s, native peak/RSS and the unchanged124-case 3% gate. Observed ASE median falls1.555%, but the unaffected negative-version compute control also falls2.706%; the original timing magnitude is not isolated. Minimal candidate-before-baseline confirmation also lowers graph/ASE medians2.135%/1.878%. Both orders use the same small synthetic fixture; no universal percentage is claimed. Pinned staging and further batching remain separate alternatives until profiling justifies them.
+
+Resident `torch_op.energy` requests energy and forces during forward, saves its own force output,
+then performs a Torch gather/multiply in backward. Compare forward-plus-backward with direct resident
+energy/force inference on the same graph; include Torch-owned saved outputs separately from native
+capacity. It introduces no new native kernel or implicit host staging; first/new topology may block.
+The four MI210 wrapper comparisons pass the unchanged 3% cutoff (-0.256% to +0.199%);
+see the [cost and ownership scope](../bench/baselines/hip-autograd-2026-11/REPORT.md).
+
+HIP multi-GPU inference (#246, MI210-qualified) partitions independent structures by atom count and executes each device in a separate thread. Matched trained fp64 spline runs on two MI210 GPUs scale 1.800x for eight 128-atom structures and 2.066x for 32; the [report](../bench/baselines/hip-multigpu-2026-11/REPORT.md) gives wall time, throughput, memory and cold diagnostics. Scaling requires enough work per device; thread scheduling and host neighbor construction can dominate small batches. Report whole-call wall time, atom-steps/s and both per-device and summed native peak memory; do not equate the sum with total process VRAM.
+
+Dynamic LibSci HIP cold table builds serialize batched host MLP evaluations across engines and OpenMP workers. Measure this first-call cost separately from cached-table throughput; the lock is outside ordinary GPU computation. Compare one and two devices with identical source, runtime and BLAS settings.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

@@ -1,4 +1,9 @@
 | `TM_ENERGY_FUSE=0` | CUDA: the node-energy op (`CEnergy`) as one forward kernel (`k_energy_fwd`: the scaled readouts' sum, `k_energy_final` and the further `k_energy_add` terms per node) and one backward kernel (`k_energy_bwd`: every input's `y += a x`) instead of memset + one `k_axpy` per input + `k_energy_final` + `k_energy_add`s and one `k_axpy` per input (9 launches of 1.4-1.8 us at 64 atoms); same per-element arithmetic, bit-identical. OMAT-0 medium A100 call: Si 64 fp32 -1.3%, SrTiO3 135 -0.7%; the synthetic 1000-atom bench model -1.0%. The residual add's backward stays two `k_axpy`: fusing it made the NVRTC symcon kernels 8-36% slower at 1000 atoms fp32 (+4.5% per call, cause not found). `0` the separate launches (A/B, round small-md-2; the integers 1 and 2 select the forward or the backward half only) |
+
+HIP host-array `version` is also the ownership key for topology uploads (#218): nonnegative versions promise unchanged species/system/sender/receiver values at fixed dimensions, while negative versions always rebuild. This adds no option or environment variable. Positions/shifts remain per-call values; errors/release/resident or prepared entry force restaging. MI210 correctness/direct-copy and strict124 checks pass; whole-call graph/ASE medians are lower in both measured orders, with the scope recorded in the report.
+
+HIP `MultiGPU.load(..., devices=["hip:0", "hip:1"])` selects independent host-inference devices (#246, qualified on MI210). Default discovery uses PyTorch-visible devices, including ROCm; explicit HIP devices do not require Torch. Mixed HIP/CUDA models are rejected. No new environment setting is introduced.
+HIP automatically serializes cold batched host spline evaluations only when the resolved `cblas_dgemm` library is dynamic LibSci. This introduces no option or environment setting; cached-table GPU calls remain parallel. Static/unknown providers retain the existing path.
 MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
@@ -41,6 +46,9 @@ experimental resident `cuda:N` tensors, reusable outputs, caller streams and pre
 behind `resident_api_version=1`, `has_resident`, `has_caller_streams`, `has_prepared_graph` gates.
 These new capabilities await GPU qualification; older extensions reject them explicitly.
 Resident calls require ROCm PyTorch and matching native/runtime major/minor; see {doc}`../guide/compute`.
+`torch_op.energy` also uses this resident route for first-order position derivatives. Geometry and
+forces remain float64 in both feature precisions; the returned energy/position gradient follow the
+position tensor's dtype. Shifts/cells/charges are fixed inputs; higher derivatives are rejected.
 HIP uses eager, untiled execution without JIT, TF32 or graph replay. Checkpointing is opt-in;
 its HIP default remains off. MI210 qualification covers the recorded 512 MiB-reserve typed-OOM windows; extreme-exhaustion HSA abort is outside recovery.
 Other CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and

@@ -1,5 +1,15 @@
 # TurboMACE
 
+HIP host-array topology upload reuse (#218) passes MI210 correctness, direct-copy and strict124 regression checks; minimal reversed-order warmed graph/ASE confirmation also passes. Nonnegative graph versions retain the existing immutable-topology contract; geometry and requested outputs remain synchronous per call. Observed graph/ASE medians in both orders and their scope limitations are recorded in the [report](bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+
+`turbomace.torch_op.energy` uses resident ROCm inference for first-order position gradients;
+weighted batched energies are supported. Model weights, cell/charge gradients and higher derivatives
+remain unsupported. See [autograd and resident tensors](docs/guide/compute.md).
+
+HIP independent-batch inference can use `MultiGPU.load(..., devices=["hip:0", "hip:1"])` (#246; qualified on MI210). Matched trained fp64 spline batches scale 1.800x/2.066x on two MI210 GPUs; see the [MI210 multi-GPU report](bench/baselines/hip-multigpu-2026-11/REPORT.md). HIP MD and relaxation remain unsupported.
+
+HIP cold spline preparation serializes batched host MLP evaluations when the resolved BLAS provider is dynamic LibSci, covering concurrent engines and host OpenMP workers. Cached-table GPU calls remain parallel.
+
 HIP on MI210 supports explicit `engine.tile_rows`, `keep_tiles` and `lazy_tile_lists` (#214/#228/#230); automatic receiver tiling stays disabled. See [compute options](docs/guide/compute.md).
 
 On MI210 (#215), explicit `Dispersion(...)` on a HIP host-array model adds existing float64 host D3(BJ)/D4 after HIP result readback. MACE remains on HIP; dispersion is host work, not resident GPU dispersion. See [dispersion](docs/guide/dispersion.md).

@@ -1,5 +1,14 @@
 # TODO: what is still needed to publish TurboMACE
 
+- [x] Qualify #218 owned topology-upload reuse on MI210: lifecycle/copy and strict124 checks pass; graph/ASE medians improve in both phased orders. Retain the original negative-version control limitation and small-fixture scope; no universal percentage speedup is claimed.
+
+- #251: resident ROCm first-order energy VJPs qualified on MI210 in all four precision/radial modes,
+  including weighted batches, independent finite differences and saved-force/caller-stream lifetime.
+  Host contracts and measured wrapper cost gates pass; see the autograd qualification report.
+
+- [x] Qualify #246 independent HIP multi-GPU inference on MI210: two-device parity, unequal/empty shards, feature/output routing, failure recovery, and matched scaling/memory. MD/relaxation remain separate issues.
+- [x] Validate the LibSci-specific HIP cold-table guard with genuinely cold trained parallel engines and four effective host OpenMP threads per worker; record bounded cold diagnostics and matched one/two-GPU warm scaling. Static/unknown BLAS providers remain outside runtime provider detection.
+
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 
 MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
@@ -10,6 +19,14 @@ several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the perfor
 notebook up to early November 2026.
 
 ## AMD engine (#198, initial implementation #125)
+
+Next active group: [host-array and ASE transfer overhead #218](https://github.com/SMTG-Bham/TurboMACE/issues/218),
+starting from the qualified PR #271 squash. Reuse owned topology uploads only for an unchanged
+nonnegative graph version and matching counts; always upload positions and Cartesian shifts.
+Invalidate cached uploads on errors, workspace release and resident/prepared transitions, and
+publish reuse only after successful synchronous completion. Validate version/count changes,
+geometry/features/outputs and failure recovery, then retain the change only with measured
+whole-compute/ASE benefit, copy counts and host/device memory on the reserved MI210 hardware.
 
 The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
 tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
