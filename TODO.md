@@ -761,6 +761,16 @@ coefficients per edge.
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
   removing table reads (saved 5-12%).
+- Tried and not kept (#309, under the 3% bar): engine-owned image shifts on the ASE calculator's CPU path (on a skin
+  rebuild `prepare_graph` takes the int32 image indices, other calls pass only positions and cell; `compute_graph`
+  accepted a graph without edge arrays). Bit-identical to `S @ cell` from numpy in every case probed (SrTiO3 40 atoms
+  cubic and sheared, synthetic triclinic cells, fp32/fp64, `TM_ISA` base/v3/default; job 61593845); targeted tests
+  passed (job 61592001). Exclusive Ice Lake 8360Y node, MACE-OMAT-0 medium, SrTiO3, energy + forces + stress, job
+  61592157: host overhead of the ASE call over the engine call on the same skin list (ase minus graphskin, 16
+  threads, fp32) 0.80 -> 0.76 ms at 40 atoms, 0.80 -> 0.72 at 135, 1.66 -> 0.91 at 1080, 4.3 -> 0.6 at 10985
+  (fp64 1080: 1.5 -> 0.8, 10985: 4.5 -> 1.2), i.e. at most 1.4% of the call (1080 atoms fp32 t16, 54.5 -> 54.0 ms);
+  at 40-135 atoms within noise. The ASE-scope gap at small sizes is not the shift path: 135 atoms fp32 t16 ASE 8.3
+  ms against 7.8 ms for the engine call alone. Patch: `scratch/2026-11/cpu-wave1/cpu-309-ase-images/owned-graph-309.patch`.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
