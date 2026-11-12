@@ -24,7 +24,9 @@ relaxed = relax(structures, model, fmax=0.02, cell=NoCell())
 
 The batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:
 positions, velocities and the integrator stay in host memory, and each step sends the neighbour graph to
-the card (only edges inside r_max; the grouping is reused until the skin list is rebuilt).
+the card (only edges inside r_max; the grouping is reused until the skin list is rebuilt). With torch-sim,
+wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
+run follows the CPU engine's to 1e-5 Å.
 
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot
@@ -91,8 +93,7 @@ atom-steps/s).
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
 - Not yet: attention blocks, polar models, element-dependent linears with a bias. Element-pair radials run on
-  the R0 path only (no factorised hidden layers). The torch-sim wrapper accepts the model but has not been run
-  on a card yet.
+  the R0 path only (no factorised hidden layers).
 - D3(BJ)/D4 dispersion: `tm.load(path, device="hpu", precision="fp32", dispersion=tm.Dispersion(model="d3",
   method="pbe"))` (or `GaudiModel(program, dispersion=...)`) evaluates it
   on the host in float64 (the CPU engine's native code) and adds it to the card's results, in `compute`, the

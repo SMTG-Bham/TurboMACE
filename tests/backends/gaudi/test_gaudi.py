@@ -691,3 +691,36 @@ def test_torch_op_energy_gradient(model):
     e1 = energy(model, pos.detach(), *idx, t(g.shifts, torch.float64), 2).sum()
     assert float(e1) < float(e0)
 
+
+def test_torchsim_model_matches_cpu_engine(model):
+    """torch-sim with the Gaudi model (#155): TorchSimModel on host tensors gives the CPU engine's energies, forces
+    and stress for a batch of two cells while the Verlet skin is reused, and a short torch-sim NVE run (seeded) follows
+    the CPU engine's trajectory."""
+    ts = pytest.importorskip("torch_sim")
+    import torch
+    import turbomace as tm
+    from turbomace.torchsim import TorchSimModel
+
+    at, _ = atoms_of("mp0_ops_108")
+    second = at.copy()
+    second.rattle(0.03, seed=5)
+    cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
+    ours, ref = TorchSimModel(model, skin=0.5), TorchSimModel(cpu, skin=0.5)
+    state = ts.io.atoms_to_state([at, second], device=torch.device("cpu"), dtype=torch.float64)
+    rng = np.random.default_rng(0)
+    versions = set()
+    for _ in range(4):
+        a, b = ours(state), ref(state)
+        assert torch.abs(a["energy"] - b["energy"]).max() < TOL_E * len(at)
+        assert torch.abs(a["forces"] - b["forces"]).max() < TOL_F
+        assert torch.abs(a["stress"] - b["stress"]).max() < TOL_E
+        versions.add(ours._cache["version"])
+        state.positions = state.positions + 0.01 * torch.from_numpy(rng.normal(size=(state.n_atoms, 3)))
+    assert len(versions) < 4  # the skin list was reused
+    finals = []
+    for m in (ours, ref):
+        torch.manual_seed(7)
+        st = ts.io.atoms_to_state([at], device=torch.device("cpu"), dtype=torch.float64)
+        finals.append(ts.integrate(st, m, integrator=ts.Integrator.nve, n_steps=20, temperature=300.0,
+                                   timestep=0.001).positions)
+    assert torch.abs(finals[0] - finals[1]).max() < 1e-5
