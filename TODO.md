@@ -761,6 +761,24 @@ coefficients per edge.
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
   removing table reads (saved 5-12%).
+- Compiler flags, link-time optimisation, PGO, other compilers (#313; SrTiO3, OMAT-0 medium, graph-only energy +
+  forces + virial, Ice Lake 8360Y, exclusive node, one socket pinned, three interleaved rounds against the
+  unchanged build; jobs 61591617, 61595978, 61602897). Bit identity was checked on energy, forces and virial at 40,
+  320 and 1080 atoms for all three ISA modules, fp32 and fp64, 1 and 16 threads. Nothing became a default.
+  `-fno-math-errno`: bit-identical, no measurable change (within +-0.7% at 320 and 1080 atoms; two identical
+  builds differ by up to +-0.6% there). `-fno-trapping-math`: not bit-identical (fp32 `v3`/`v4` forces change at
+  3e-10), no change in time. Link-time optimisation (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, per module):
+  bit-identical, no measurable change (-0.4 to +0.8%, the 40-atom and fp64 base outliers are run-to-run noise).
+  PGO (GCC `-fprofile-generate -fprofile-update=atomic`, trained on 40/320/1080 atoms in every module, then
+  `-fprofile-use -fprofile-partial-training`): bit-identical, but fp32 gains only above 300 atoms (-6% at 1 thread,
+  -2 to -3% at 16) and fp64 -1.4% at 1 thread and nothing at 16; at 135 atoms (not in the training set) fp64 was
+  +7% slower, so no recipe is documented. GCC 14.3 (`GCCcore` 14.3.0 of the 2025b tree) instead of 13.3: 4-11%
+  faster in 15 of 16 cases (fp32 and fp64, 1 and 16 threads, 40-1080 atoms), but `v3` and `v4` are not bit-identical
+  (fp64 1e-15, fp32 forces 6e-7; `base` is identical), so it stays an option for a later accuracy decision. Clang 18.1.8
+  and 20.1.8 need a one-line change in `tmace_reader.cpp` to compile (recursive `std::vector<std::pair<std::string, J>>`
+  with `J` incomplete); their one-thread times are -7% to +4% against GCC 13 and the results are not bit-identical in
+  any module; their 16-thread numbers are not valid (this build ran without OpenMP). Not measured: PGO with GCC 14,
+  Clang with the LLVM OpenMP runtime, other CPUs.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
