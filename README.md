@@ -10,6 +10,9 @@ without mace-torch at run time. You use it from Python, ASE, torch-sim, PyTorch 
 batched relaxation, molecular dynamics and global search that run many structures at once on one or many
 GPUs.
 
+CUDA graph replay respects each schedule's host-synchronization requirements; see
+[replay eligibility and notices](docs/reference/configuration.md#warnings-and-fallbacks).
+
 ## Install
 
 ```bash

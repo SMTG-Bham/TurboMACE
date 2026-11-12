@@ -315,3 +315,9 @@ The full list is in {doc}`../reference/configuration`.
 On CUDA, a structure too large for the GPU is evaluated in tiles of atoms automatically, which allows
 millions of atoms on one GPU at some cost in speed. For structures larger than one GPU can hold, see
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
+
+Tiled force and stress calls that build lazy sender lists or receiver sub-blocks during execution need
+host synchronization. They run directly instead of replaying a CUDA graph, including with `TM_GRAPH=1`,
+and issue one notice per model. Host-offload statistics under `TM_DEBUG` have the same restriction.
+The selected memory plan and numerical work are retained; stored-list tiles and energy-only calls remain
+eligible for replay.

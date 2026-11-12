@@ -53,6 +53,13 @@ correctness results for MP-0, OMAT and OFF23 small, including unresolved strict 
 `python scripts/hip/qualify_foundation.py --checkpoint /path/to/trusted.model --checkpoint-sha256 <sha256> --device hip:0 --output <new-directory>`.
 This run is independent of timing and fails on missing native hardware, oracle dependencies or accuracy.
 
+## CUDA graph-capture changes
+
+Record the actual replay eligibility when comparing CUDA schedules. Lazy tile sender lists, per-tile
+receiver blocks and host-offload debug statistics require direct execution for gradient calls. Compare
+those repaired schedules against `TM_GRAPH=0` on the baseline; retain ordinary replay cases as the
+performance regression gate. `TM_PROFILE=1` disables replay, so keep profiles separate from wall timings.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run

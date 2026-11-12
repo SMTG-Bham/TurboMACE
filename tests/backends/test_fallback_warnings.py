@@ -1,5 +1,6 @@
 """Fallbacks and missed accuracy targets produce notices once per distinct message."""
 
+import re
 import warnings
 
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 
 from support.helpers import make_model, mace_oracle, sample_structures
 from support.model_cases import engine_on_oracle_graph
+from support.process_helpers import python_env, run_python
 from turbomace import TurboMACEWarning, load
 from turbomace.export.mace_export import export_model
 
@@ -152,3 +154,112 @@ def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
         tm = load(prog, device="metal", precision="fp32", spline_tol=1e-6)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []
+
+
+_CUDA_HOST_SYNC_CAPTURE = r"""
+import os
+import sys
+import warnings
+from dataclasses import replace
+
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import TurboMACEWarning, load, next_graph_version
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+precision, graph_mode = sys.argv[1:]
+program = export_model(make_model())
+reference = load(program, device="cuda", precision=precision)
+reference.engine.conv_ghbuf = 0
+reference.engine.host_offload = 0
+candidate = load(program, device="cuda", precision=precision)
+candidate.engine.tile_rows = 8
+candidate.engine.keep_tiles = 0
+candidate.engine.tile_geometry = 1
+candidate.engine.host_offload = 0
+
+graph, _, _ = build_graph(sample_structures(), candidate.r_max + 1.0, candidate.species_of)
+graph.version = next_graph_version()
+positions, shifts = graph.positions.copy(), graph.shifts.copy()
+distances = np.linalg.norm(positions[graph.receiver] - positions[graph.sender] + shifts, axis=1)
+assert np.any((0.97 * distances < candidate.r_max) != (1.03 * distances < candidate.r_max))
+tol = 1e-11 if precision == "fp64" else 2e-5
+
+# Start with GHBUF on so its specialised kernels are available when the setting changes later.
+# The subblock-only case is independent of lazy sender lists; host offload with TM_DEBUG
+# also reads device statistics on the host and must execute directly.
+cases = [
+    ("safe-before", 0, 1, None, 0, True),
+    ("lazy-ghoff", 1, 0, None, 0, True),
+    ("lazy-ghon", 1, 1, None, 0, True),
+    ("subblocks", 0, 1, "3", 0, True),
+    ("lazy-subblocks", 1, 1, "3", 0, True),
+    ("offload-debug", 0, 0, None, 1, True),
+    ("safe-after", 0, 1, None, 0, True),
+    ("energy-only", 1, 1, None, 0, False),
+]
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always", TurboMACEWarning)
+    for label, lazy, ghbuf, sub, offload, gradients in cases:
+        print("CAPTURE_CASE_BEGIN " + label, file=sys.stderr, flush=True)
+        candidate.engine.lazy_tile_lists = lazy
+        candidate.engine.conv_ghbuf = ghbuf
+        candidate.engine.host_offload = offload
+        if sub is None:
+            os.environ.pop("TM_CONV_GHBUF_SUB", None)
+        else:
+            os.environ["TM_CONV_GHBUF_SUB"] = sub
+        first = None
+        for call, scale in enumerate((0.97, 1.03, 0.97)):
+            graph.positions[:] = positions * scale
+            graph.shifts[:] = shifts * scale
+            # Changing the reference's version every call prevents its graph from capturing.
+            direct_graph = replace(graph, version=next_graph_version())
+            expected = reference.compute_graph(direct_graph, forces=gradients, virial=gradients, node_energy=True)
+            actual = candidate.compute_graph(graph, forces=gradients, virial=gradients, node_energy=True)
+            for key in expected:
+                error = np.abs(actual[key] - expected[key]).max()
+                assert error <= tol * max(1.0, float(np.abs(expected[key]).max())), (
+                    label, call, precision, key, error)
+            if first is None:
+                first = actual
+            elif call == 2:
+                for key in actual:
+                    assert np.array_equal(actual[key], first[key]), (label, precision, key)
+            report = candidate.engine.memory_report()
+            assert candidate.engine.tile_lists_lazy == bool(lazy and gradients), label
+            assert candidate.engine.host_offload_active == bool(offload), label
+            if sub:
+                assert report["conv_gh_sub"] > 0, label
+            if gradients and ghbuf:
+                assert report["conv_gh_edge"] > 0, label
+        print("CAPTURE_CASE_END " + label, file=sys.stderr, flush=True)
+
+    notices = [str(w.message) for w in caught if "CUDA graph replay" in str(w.message)]
+    assert len(notices) == (0 if graph_mode == "0" else 1), notices
+    if notices:
+        assert "host synchronization" in notices[0], notices
+    recorded = [notice for notice in candidate.notices if "CUDA graph replay" in notice]
+    assert recorded == notices, (recorded, notices)
+"""
+
+
+@pytest.mark.cuda
+@pytest.mark.usefixtures("cuda_device")
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+@pytest.mark.parametrize("graph_mode", ["auto", "1", "0"])
+def test_cuda_graph_capture_respects_host_synchronization(precision, graph_mode):
+    """Moving geometry on one graph stays correct; unsupported schedules warn once and safe ones still capture."""
+    env = python_env({"TM_DEBUG": "1", "TM_JIT": "1", "TM_TILE_HOST": "0", "TM_GRAPH_MAX": "1280"},
+                     remove=("TM_GRAPH", "TM_PROFILE", "TM_CONV_GHBUF", "TM_CONV_GHBUF_SUB",
+                             "TM_PLAN", "TM_CONV_FUSE", "TM_CONV_SPLIT", "TM_TILE_KEEP"))
+    if graph_mode != "auto":
+        env["TM_GRAPH"] = graph_mode
+    result = run_python(_CUDA_HOST_SYNC_CAPTURE, precision, graph_mode, env=env, options=("-W", "ignore"))
+    safe = {"safe-before", "safe-after", "energy-only"}
+    sections = re.findall(r"CAPTURE_CASE_BEGIN ([\w-]+)\n(.*?)CAPTURE_CASE_END \1", result.stderr, re.S)
+    assert len(sections) == 8, result.stderr
+    for label, log in sections:
+        captured = "cuda graph: instantiated" in log or "cuda graph: updated in place" in log
+        assert captured == (graph_mode != "0" and label in safe), (graph_mode, precision, label, log)
