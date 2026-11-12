@@ -128,8 +128,10 @@ __global__ void k_own_shifts_packed(int64_t n, const int32_t* __restrict__ edge_
   if (e >= n) return;
   const int64_t ue = edge_perm[e];
   const int32_t a = src[3 * ue], b = src[3 * ue + 1], c = src[3 * ue + 2];
-  if (a < -1 || a > 1 || b < -1 || b > 1 || c < -1 || c > 1) atomicOr(wide, 1);
-  else o[e] = uint8_t((a + 1) * 9 + (b + 1) * 3 + (c + 1));
+  if (a < -1 || a > 1 || b < -1 || b > 1 || c < -1 || c > 1) {
+    if (wide) atomicOr(wide, 1);  // (null: the width is known from the graph check, #118)
+  } else
+    o[e] = uint8_t((a + 1) * 9 + (b + 1) * 3 + (c + 1));
 }
 
 // engine-owned image indices in internal edge order (#32); flags an index that does not fit int8
@@ -141,8 +143,10 @@ __global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, c
   for (int k = 0; k < 3; ++k) {
     const int32_t v = src[3 * ue + k];
     if (o32) o32[3 * e + k] = v;
-    else if (v < -127 || v > 127) atomicOr(wide, 1);
-    else o8[3 * e + k] = int8_t(v);
+    else if (v < -127 || v > 127) {
+      if (wide) atomicOr(wide, 1);
+    } else
+      o8[3 * e + k] = int8_t(v);
   }
 }
 
@@ -785,8 +789,8 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                    bytes(E.rg_tmp);
   m["graph"] = bytes(g.species) + bytes(g.system) + bytes(g.sender) + bytes(g.receiver) +
                bytes(g.send_edges32) + bytes(g.row_ptr) + bytes(g.send_ptr) + bytes(g.node_perm) +
-               bytes(g.edge_perm) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) + bytes(g.sys_nodes) +
-               bytes(g.sys_edges);
+               bytes(g.edge_perm) + bytes(g.edge_perm_keep) + bytes(g.sys_node_ptr) + bytes(g.sys_edge_ptr) +
+               bytes(g.sys_nodes) + bytes(g.sys_edges);
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(E.g_vec);
   m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_cells) + bytes(E.st_en) + bytes(E.st_fo) +
@@ -882,6 +886,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.stale_graph();
+  g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = false;
   // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
   // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
@@ -892,6 +897,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }();
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all
+  // a graph from the caller's edge arrays is sorted with int32 edge ids (edge_perm, transposes); beyond 2^31 edges
+  // only the counts-only graph (tiles regenerate their edges with tile-local ids) is possible (#112)
+  if (rebuild && !counts_build && Ne > int64_t(std::numeric_limits<int32_t>::max()))
+    throw std::invalid_argument("a graph given as edge arrays must have fewer than 2^31 edges (" + std::to_string(Ne) +
+                                "); larger graphs need the counts-only graph (prepare_graph_counts)");
   if (rebuild && !counts_build && Ne >= device_graph_edges) {
     // The device build needs about 20 bytes per edge of scratch (sort keys, values, CUB temporaries). The
     // node arena and the tile buffers are not used during a rebuild and are sized again by the plan, so give
@@ -912,7 +922,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   } else if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                reinterpret_cast<const int32_t*>(system), reinterpret_cast<const int32_t*>(sender),
-                               reinterpret_cast<const int32_t*>(receiver));
+                               reinterpret_cast<const int32_t*>(receiver),
+                               E.graph_only ? reinterpret_cast<const int32_t*>(shifts) : nullptr);
   if (built) {
     g.N = N;
     g.E = Ne;
@@ -994,7 +1005,44 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
-    if (rebuild && shifts && Ne) {
+    // TM_GRAPH_PREP=0: read the width flag after packing (one more synchronisation) and free edge_perm every rebuild
+    static const bool fast_prep = [] {
+      const char* v = std::getenv("TM_GRAPH_PREP");
+      return !(v && v[0] == '0');
+    }();
+    const int w = fast_prep ? g.shift_width : -1;
+    g.shift_width = -1;
+    if (rebuild && shifts && Ne && w >= 0) {
+      // #118: the device build's check already read the indices' width with its flags, so the packing needs no flag,
+      // no synchronisation and no allocation of its own (same kernels and bits as below)
+      if (w == 0) {
+        g.ish32 = DBuf<int32_t>();
+        g.ish8 = DBuf<int8_t>();
+        g.ishp.ensure(size_t(Ne));
+        k_own_shifts_packed<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.edge_perm.p, (const int32_t*)shifts,
+                                                                    g.ishp.p, nullptr);
+      } else {
+        g.ishp = DBuf<uint8_t>();
+        if (w == 1) {
+          g.ish32 = DBuf<int32_t>();
+          g.ish8.ensure(size_t(3 * Ne));
+        } else {
+          g.ish8 = DBuf<int8_t>();
+          g.ish32.ensure(size_t(3 * Ne));
+        }
+        k_own_shifts<<<nblocks(Ne, 256), 256, 0, E.stream>>>(Ne, g.edge_perm.p, (const int32_t*)shifts,
+                                                             w == 1 ? g.ish8.p : nullptr, w == 2 ? g.ish32.p : nullptr,
+                                                             nullptr);
+      }
+      CK(cudaGetLastError());
+      // edge_perm must be empty from here on (k_geom would read the caller's shifts through it); a small graph's buffer
+      // is kept for the next build instead of freed (cudaFree waits for the device)
+      if (Ne <= (int64_t(1) << 19) && !g.edge_perm_keep.p)
+        g.edge_perm_keep = std::move(g.edge_perm);  // (a swap with the empty keep: edge_perm is now empty)
+      else
+        g.edge_perm = DBuf<int32_t>();
+      g.internal_shifts = true;
+    } else if (rebuild && shifts && Ne) {
       DBuf<int> wide;
       wide.ensure(1);
       CK(cudaMemsetAsync(wide.p, 0, sizeof(int), E.stream));
@@ -1540,7 +1588,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                                                                                     E.tile_w.p, E.vir_acc.p);
           if (E.gv.n_snd)
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
-                E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0, E.tile_dvec.p, f_acc, f_perm);
+                E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_dvec.p, f_acc,
+                f_perm);  // (row of id q: q + send_base - e0, #112)
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY);

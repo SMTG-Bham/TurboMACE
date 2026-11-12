@@ -120,6 +120,14 @@ you. See {doc}`guide/export`.
 
 ## Performance
 
+### Are results bit-identical across machines?
+
+Repeatability is checked within one numerical environment. Different compilers,
+instruction sets or math libraries can change the last floating-point bits.
+CPU planner/overwrite comparisons remain exact; historical trajectory recordings
+allow only documented FP64 roundoff while checking discrete results and current
+repeated runs exactly. See {doc}`accuracy`.
+
 ### Why is the first call slow?
 
 The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model

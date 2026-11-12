@@ -30,6 +30,41 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   replayed tiles. The tile's weights are recomputed per pass, so exact stays 3-4x slower than splines at this
   size (fusing the MLP into the conv remains open in `TODO.md`).
 
+### Graphs beyond 2^31 edges on CUDA (`cuda-int64-112`, #112)
+
+- **Counts-only graphs past the int32 edge range.** Large `compute()` calls and MD/relax batches from 2^21 atoms use the
+  counts-only graph, whose tiles regenerate their edges. Three things capped it at 2^31 edges, and all three are fixed:
+  - `build_graph_counts_device` summed the degrees in an int32 scan. It now uses int64.
+  - The lazily built tile sender lists stored each edge's global id as int32. They now hold the id within the tile,
+    and the view carries one base (`GView::send_base`). Every sender-side consumer adds it back: the conv sender
+    kernels (generic and NVRTC), the gH sums and their receiver blocks, the attention edge MLP and the tile forces.
+    The same edges are read, so results are the same bit for bit (`TM_TILE_LOCAL_IDS=0` restores global ids).
+  - Python's `prepare_graph_counts` and `compute_torch` refused more than 2^31 edges.
+- **Clear errors where int32 ids remain.** Graphs given as edge arrays, and the lists that hold global edge ids (sender
+  transpose, per-system edge lists, kept tile lists, receiver chunks), raise a clear error beyond 2^31 edges instead of
+  wrapping. `compute()` picks the counts-only graph by itself there.
+- **Tested** (A100-80; jobs 61499820, and the slow tests in `tests/backends/cuda/test_cuda_int64_edges.py`): a synthetic
+  carbon model with a 10 A cutoff on a rattled 64-atom diamond cell replicated to 3.24M atoms (~2.4e9 edges). Every
+  replica atom's energy and force equal the small cell's to rounding in fp32 and fp64 (20 s per test). MD of the same
+  system (skin list ~2.8e9 edges) runs. The tile-local ids are bit-identical to global ids in fresh processes,
+  including the gH receiver blocks, and the tiling, gH, owned-graph and memory suites pass (83 tests).
+
+### CPU planner and historical trajectory regression checks (#198 prerequisites)
+
+- The CPU NonLinear gate now reduces its density gradient independently of
+  conditional gradient stores. GCC previously selected different floating-point
+  contraction paths for first-writer overwrite and accumulation; the planner
+  comparisons remain bit-exact in both precisions, with fusion still enabled.
+- Historical MD/relaxation tests pin the recorded cluster's atom identities instead
+  of relying on NumPy's unstable equal-distance sort. Replaying the original
+  implementations in the current environment reproduces all 987 arrays exactly.
+  Saved floating recordings permit only documented FP64 roundoff, while discrete
+  results, repeated runs and speculative-chunk equivalence remain exact. No
+  reference archive or engine accuracy target was changed.
+- Linux CPU validation passed 2629 tests, with 46 skips and no failures, including
+  all 26 formerly failing cases. Four NonLinear performance comparisons passed
+  the 3% gate; raw reports and limits are in `bench/baselines/cpu-nl-gate-2026-11/`.
+
 ### ASE-backed phonons and vibrations (`phonons-vibrations-46`, #46)
 
 - `Vibrations(model, ...).run(structures)` and `Phonons(model, ...).run(structures)` follow the reusable,
@@ -86,6 +121,40 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Initial MI210 graph-scope measurements for a 512-atom synthetic residual model passed accuracy and
   bitwise-repeat checks in all four precision/radial combinations; see `docs/performance.md`. The shared
   allocation measurements do not satisfy the controlled 3% regression gate, which remains open.
+### Cheaper neighbour-list rebuilds in batched relaxation and MD on CUDA (`cuda-nl-118`, #118)
+
+- **Fused search for driver batches (`TM_NL_TRUSTED`).** The relax and MD drivers build the system index themselves,
+  so `_driver_graph.build_graph` passes `trusted_system=True` like `compute()`: batches of up to 4096 atoms take the fused
+  search (4 launches and one synchronisation instead of ~30 launches and two). Same edges bit for bit.
+- **Skin reference on the host (`TM_SKIN_HOST`).** `build_graph` copies the cells and periodic flags to the host once
+  (one transfer), takes their determinants and inverses once with stacked LAPACK calls (`_host_cell_lin`) and shares
+  them with the search (`lin=`, the same per-matrix values, so the same edges) and the skin reference, which used to
+  take them on the GPU (~37 small launches and a synchronisation). The inverses round differently from
+  `torch.linalg.inv_ex`, so the skin bound can differ at rounding level; every run measured kept its rebuild counts and
+  results bit for bit. Fixed-cell MD keeps its cached reference and is unchanged.
+- **`prepare_graph` without its own synchronisation (`TM_GRAPH_PREP`).** On graphs built on the GPU the graph check,
+  which already synchronises, also reads the width of the image indices (`k_graph_check(..., sh)`,
+  `DGraph::shift_width`), so packing them needs no flag, synchronisation or allocation; `edge_perm`'s buffer is kept
+  for the next build of graphs up to 2^19 edges (`DGraph::edge_perm_keep`) instead of freed (`cudaFree` waits for the
+  device). 0.30-0.38 to 0.18-0.19 ms per rebuild. Bit-identical.
+- **Measured** (job 61493056, A100-80, MACE-OMAT-0 medium, one node, old = all three switches 0, interleaved, median of
+  three; relaxations of 256 mixed 2-40-atom structures, fmax 0.05, 500 steps, `refill="eager"`; MD of 64 such
+  structures, 600 steps, 600 K, 1 fs). Rebuild host window (`build_graph` + `prepare_graph`) 1.73-1.97 to 1.16-1.34 ms.
+
+  | Run | old (ms) | new (ms) | |
+  |---|---|---|---|
+  | fp32 FIRE + ExpCell | 2867 | 2734 | -4.6% |
+  | fp32 L-BFGS, NoCell | 1948 | 1872 | -3.9% |
+  | fp64 FIRE + ExpCell | 4056 | 3942 | -2.8% |
+  | fp64 L-BFGS, NoCell | 2596 | 2493 | -4.0% |
+  | fp32 NVT Langevin | 2091 | 2070 | -1.0% |
+  | fp32 NPT C-rescale | 2080 | 2018 | -3.0% |
+  | fp64 NPT C-rescale | 3417 | 3358 | -1.7% |
+
+  Energies, step counts and rebuild counts are identical in every run. Tests: `test_driver_rebuild_host_reference_and_trusted_search`,
+  `test_owned_graph_packing_modes_device_build` (memcheck clean). Not reached: #118's window below 1 ms (left: the
+  search's numpy table build and launches 0.62 ms, skin reference 0.22, `build_graph`'s own copies 0.32,
+  `prepare_graph` 0.19), and 3% on fixed-cell NVT MD, whose rebuilds were already cached.
 
 ### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
 

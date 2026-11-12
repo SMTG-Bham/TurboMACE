@@ -477,14 +477,14 @@ __global__ void k_mlp_gact_last(int64_t E, int w, int fn, fp cst, fp r_max, int 
   }
 }
 // gA[n] += sum over edges sent by n; gB[n] += sum over edges received by n
-__global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges,
-                             const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {
+__global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges, int64_t sbase,
+                             const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {  // sbase: #112
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= N * H) return;
   const int64_t n = i / H, k = i % H;
   if (gA) {
     fp a = 0;
-    for (int64_t q = send_ptr[n]; q < send_ptr[n + 1]; ++q) a += G[int64_t(send_edges[q]) * H + k];
+    for (int64_t q = send_ptr[n]; q < send_ptr[n + 1]; ++q) a += G[(sbase + send_edges[q]) * H + k];
     gA[i] += a;
   }
   if (gB) {
@@ -1281,7 +1281,7 @@ struct CEdgeMlp : COp {
     DValue& Bv = E.val(in[2]);
     if (N && (Av.needs_grad || Bv.needs_grad))
       k_mlp_gnodes<<<nblocks(N * width[0], 256), 256, 0, E.stream>>>(
-          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.row_ptr.p, g,
+          N, width[0], E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base, E.gv.row_ptr.p, g,
           Av.needs_grad ? Av.grad.p : nullptr, Bv.needs_grad ? Bv.grad.p : nullptr);
   }
   void forward(CudaEngineImpl& E) override {

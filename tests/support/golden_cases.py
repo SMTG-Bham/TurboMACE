@@ -22,6 +22,27 @@ RELAX_CASES = {name: dict(fmax=1e-6, steps=25, refill="eager") for name in (
     "abc_fire_cell", "lbfgs_cell", "bfgs_cell", "lbfgs_cell_pressure", "fire_cell_kwargs")}
 
 
+def assert_record_matches(got, ref, name, *, exact=False):
+    """Compare recorded trajectories portably, or same-environment runs exactly.
+
+    Historical FP64 recordings admit only 1e-12 absolute/relative roundoff from
+    platform math libraries. Keys, shapes, dtypes and discrete values stay exact;
+    ``exact=True`` also requires identical floating values (including NaN masks).
+    See ``tests/fixtures/ensembles_golden/README.md`` for the replay evidence.
+    """
+    keys = sorted(k for k in ref if k.startswith(name + "."))
+    assert keys and sorted(got) == keys
+    for key in keys:
+        actual, expected = np.asarray(got[key]), np.asarray(ref[key])
+        assert actual.shape == expected.shape, key
+        assert actual.dtype == expected.dtype, key
+        if exact or not np.issubdtype(expected.dtype, np.floating):
+            assert np.array_equal(actual, expected, equal_nan=True), key
+        else:
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12,
+                                       equal_nan=True, err_msg=key)
+
+
 def md_structures():
     """Two periodic argon cells with thermal velocities and one without velocities (Maxwell-Boltzmann draw)."""
     out = []
@@ -49,7 +70,10 @@ def relax_structures(cell=True):
         out.append(a)
     if not cell:
         pos = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2)).positions
-        pos = pos[np.argsort(np.linalg.norm(pos - pos.mean(0), axis=1))[:13]]
+        # Atom identities/order used to record the fixtures. Equal FCC radii make
+        # the old argsort(...)[:13] depend on NumPy's unstable sort implementation;
+        # reordering also assigns the seeded rattle to different atoms.
+        pos = pos[[28, 7, 10, 17, 21, 25, 15, 14, 12, 23, 26, 24, 20]]
         c = Atoms("Ar13", positions=pos, cell=np.eye(3) * 30, pbc=False)
         c.rattle(0.05, seed=1)
         out.append(c)

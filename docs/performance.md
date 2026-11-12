@@ -106,6 +106,7 @@ On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebr
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
 The neighbour-list rebuilds of `turbomace.relax` (a variable cell cannot reuse the search's host preparation) got 3 ms cheaper at ~100 systems per batch (`TM_NL_PREP`, identical edges): 256 structures with a variable cell relax 2-6% faster (FIRE fp32 6128 to 6479 structure steps per second, L-BFGS 2977 to 3100).
+A rebuild's host window then fell from 1.7-2.0 to 1.2-1.3 ms (#118: the drivers' batches take the fused search, the skin reference uses the search's host inverses, and `prepare_graph` lost its own synchronisation; identical results): 256 structures relax 2.8-4.6% faster (FIRE with a variable cell, L-BFGS at a fixed cell, fp32 and fp64), NPT MD of 64 small cells 1.7-3.0% faster, fixed-cell NVT 1.0%.
 Refills of `turbomace.relax` got cheaper and deterministic (`TM_REFILL_FAST`, `TM_REFILL_RULE`; A100, 256 mixed structures with a variable cell, interleaved A/B, median of three runs): the refill path alone (identical results bit for bit) is 1.9-2.9% faster at one batch and 3.9-6.4% faster when a 1200-atom budget makes the queue refill (FIRE and L-BFGS, fp32 and fp64), the modelled `refill="auto"` rule (same batches in every run; refills 95 -> 21 in FIRE, 81 -> 18 in L-BFGS) adds up to 5% (one batch) and 10% (budget), the two together are +1.7 to +5.6% and +4.1 to +11.3% on structure steps per second. The automatic atom budget of `relax`, `md` and `compute()` was 13.5k atoms in both precisions (the model had no `precision` attribute, and the constants were 12x and 5x the measured working set of 0.205 MB/atom in fp32 and about 0.85 MB/atom in fp64); with the measured values 2048 mixed structures relax 6-9% faster in fp32 and 2-5% in fp64, 4096 structures 16% (L-BFGS) to 68% (FIRE) faster, and `compute()` of 4096 structures 13% (fp32) and 7% (fp64) faster.
 The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so identical runs repeat bit
 for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
@@ -214,6 +215,12 @@ allocator; use `nvidia-smi` or `memory_report()`.
   total times are slightly higher).
 
 ## Reproducing the benchmarks
+
+The CPU NonLinear density-gradient determinism fix has a four-case A/B report
+in `bench/baselines/cpu-nl-gate-2026-11/REPORT.md`. All cases pass the 3% gate;
+reported workspace/arena memory is unchanged in the fp64/fp32 spline profiles.
+The report retains raw samples, per-operation profiles, compiler identity/flags,
+library hashes and the measured timing variation.
 
 The repository's benchmark suite times fixed workloads with seeded synthetic models, so it needs no model
 download:
