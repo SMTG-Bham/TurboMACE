@@ -11,6 +11,16 @@ notebook up to early November 2026.
 
 ## AMD engine (#198, initial implementation #125)
 
+Next parallel group: HIP runtime preparation (#208/#220) and graph replay (#209).
+Implement HIPRTC compilation/module ownership with deterministic generic fallback, then
+target- and ABI-specific persistent code-object caching with atomic publication and bounded
+preparation. Develop graph capture/replay separately with stable inputs, complete invalidation
+keys and eager recovery after capture/update failure. Keep generic execution available.
+Start with source audits, resource/failure tests and offline compilation; PR #277 has GPU
+priority. Hardware qualification follows its pending correctness and timing work, with no
+concurrent benchmark load. MI210 evidence does not qualify Radeon/wave32. These issues remain
+open until their numerical, lifetime, failure and measured performance gates pass.
+
 The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
 tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
 controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
