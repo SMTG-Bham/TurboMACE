@@ -7,6 +7,16 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### LAMMPS: `ghbuf` keyword for the per-edge gradient rows (#121)
+
+- `pair_style turbomace ... ghbuf auto|no|yes` chooses whether the CUDA engine forms the
+  convolutions' dE/dH from per-edge rows (`TM_CONV_GHBUF`). On SrTiO3 with 40,000 atoms
+  (MACE-OMAT-0 medium fp32, one A100, KOKKOS plugin) the GPU peak is 13.1 GB with the rows
+  (default) and 5.0 GB with `ghbuf no`, 1.4x Symmetrix's 3.5 GB, at 4.05e5 instead of 4.74e5
+  atom-steps/s.
+- C table version 5 adds `set_option(state, "conv_ghbuf", -1|0|1)`; plugins must be rebuilt.
+  The CUDA engines gain the `conv_ghbuf` and `conv_ghbuf_active` properties.
+
 ### CUDA: no per-edge dE/dH rows for edges past the cutoff (`cuda-ghskip-121`, #121)
 
 - With the per-edge dE/dH rows (`TM_CONV_GHBUF`) and the spline location buffer, the conv receiver
