@@ -6,7 +6,11 @@
 #ifdef TURBOMACE_ACCELERATE
 #include <Accelerate/Accelerate.h>
 #else
+// Some system cblas.h files (RHEL's /usr/include/cblas.h) have no extern "C" guard: without this the
+// calls get C++ names and the module fails to import (undefined symbol _Z11cblas_dgemm...).
+extern "C" {
 #include <cblas.h>
+}
 #endif
 
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
