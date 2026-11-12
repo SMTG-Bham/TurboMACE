@@ -607,6 +607,15 @@ void TM_ENGINE::set_host_offload(int mode) {
 }
 int TM_ENGINE::host_offload() const { return impl->h_mode; }
 bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
+void TM_ENGINE::set_conv_ghbuf(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
+  impl->gh_mode = mode;
+  impl->gh_key[0] = -1;
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int TM_ENGINE::conv_ghbuf() const { return impl->gh_mode; }
+bool TM_ENGINE::conv_ghbuf_active() const { return impl->gh_active; }
 void TM_ENGINE::set_tile_rows(int64_t rows) {
   impl->require_usable();
   if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");

@@ -195,3 +195,31 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
         tm.engine.tile_rows = 0
         tm.compute_graph(g, node_energy=True)
         assert tm.engine.memory_report()["conv_gh_sub"] == 0  # untiled: the scratch is given back
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_engine_property(precision, monkeypatch):
+    """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword, #121) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
+    sender kernels' bits, -1/1 use them again (the receiver variant was compiled since the initial mode was auto)."""
+    _setup()
+    from support.helpers import sample_structures
+    from turbomace.neighbors import build_graph
+
+    off = _load("residual", "", precision, "0", monkeypatch)
+    g, _, _ = build_graph(sample_structures(), off.r_max, off.species_of)
+    ref = off.compute_graph(g, node_energy=True)
+    tm = _load("residual", "", precision, "auto", monkeypatch)
+    assert tm.engine.conv_ghbuf == -1
+    tm.compute_graph(g, node_energy=True)
+    assert tm.engine.conv_ghbuf_active and tm.engine.memory_report()["conv_gh_edge"] > 0
+    tm.engine.conv_ghbuf = 0
+    out = tm.compute_graph(g, node_energy=True)
+    assert tm.engine.conv_ghbuf == 0 and not tm.engine.conv_ghbuf_active
+    assert tm.engine.memory_report()["conv_gh_edge"] == 0
+    for k in ref:
+        assert np.array_equal(out[k], ref[k]), k
+    tm.engine.conv_ghbuf = 1
+    _close(tm.compute_graph(g, node_energy=True), ref, precision, "on again")
+    assert tm.engine.conv_ghbuf_active
+    with pytest.raises(ValueError):
+        tm.engine.conv_ghbuf = 2

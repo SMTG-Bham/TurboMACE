@@ -87,7 +87,7 @@ void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
     error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
-                      "[chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto]");
+                      "[chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
@@ -102,6 +102,10 @@ void PairTurboMACE::settings(int narg, char **arg)
       gpu_aware_opt = arg[i + 1];
       if (gpu_aware_opt != "yes" && gpu_aware_opt != "no" && gpu_aware_opt != "auto")
         error->all(FLERR, "pair_style turbomace: gpu_aware must be yes, no or auto");
+    } else if (std::strcmp(arg[i], "ghbuf") == 0) {
+      ghbuf_opt = arg[i + 1];
+      if (ghbuf_opt != "yes" && ghbuf_opt != "no" && ghbuf_opt != "auto")
+        error->all(FLERR, "pair_style turbomace: ghbuf must be yes, no or auto");
     } else if (std::strcmp(arg[i], "chunk") == 0) {
       chunk = utils::inumeric(FLERR, arg[i + 1], false, lmp);
       if (chunk < 1) error->all(FLERR, "pair_style turbomace: chunk must be positive");
@@ -142,6 +146,13 @@ void PairTurboMACE::load_model()
   char err[1024] = {0};
   state = api->load(model_path.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
   if (!state) error->one(FLERR, "pair_style turbomace: loading {} failed: {}", model_path, err);
+  // per-edge dE/dH rows for the conv sender pass (CUDA): auto uses them when they fit (TM_CONV_GHBUF sets the
+  // engine's initial value), no saves their memory (2 KiB per edge in fp32 on MACE-OMAT-0 medium) at about 15%
+  // of the speed, yes forces them
+  if (ghbuf_opt != "auto") {
+    if (api->set_option(state, "conv_ghbuf", ghbuf_opt == "yes" ? 1 : 0, err, sizeof(err)) != 0)
+      error->one(FLERR, "pair_style turbomace: ghbuf {}: {}", ghbuf_opt, err);
+  }
   tm_model_info info{};
   api->info(state, &info);
   if (info.node_inputs)
