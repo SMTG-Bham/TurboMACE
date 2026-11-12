@@ -15,6 +15,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   second `MD.run` in one process at 19.7M atoms fp32 on an 80 GB A100) the plan held 8.1 GiB of stored edges and
   10 GiB of kept lists that the lazy-list estimate does not count, ran out of memory, and the retry repeated it, so
   the structure failed. `TM_COUNTS_REGEN=0` restores the earlier rule (A/B).
+- Dropping those materialised edges restores the graph's counts-only state. A later `compute_torch` call using the
+  same prepared graph can switch to graph-sized geometry and materialise its edges again, without a graph rebuild.
 
 ### CUDA graph replay with tiled host work
 
