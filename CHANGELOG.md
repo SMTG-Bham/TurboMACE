@@ -7,6 +7,22 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: controlled timing gate and benchmark matrix (#283)
+
+- `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
+  pins one socket and times both with `bench/cpu_gate.py`: fresh process per case, build and round, at least three
+  interleaved rounds with the build order alternating. It writes one `bench.suite` report per build, the comparison
+  and a pass/fail table. The procedure is in `bench/README.md` ("Controlled CPU timing gate").
+- New configs: `cpu-fp32.json` (fp32 twins), `cpu-16t.json` (16 threads, 64 to 10648 atoms, fp64 and fp32),
+  `cpu-sweep.json` (1 to 64 threads at 1000 atoms), `cpu-large.json` (97336 atoms) and `cpu-real.json` (the SrTiO3
+  matrix for a real checkpoint through `--model`). `bench.suite` gains the `perovskite` structure kind and the
+  optional case field `"validate": "repeat"`.
+- Noise-aware `compare`: reports with per-round medians fail a case only when every candidate round is slower than
+  every base round and the median is more than 3% slower; overlapping rounds are `inconclusive`, and a spread above
+  the threshold marks the case `noisy`. `--strict` keeps the plain median rule. CPU workers record
+  `environment_check` (unset pinning, oversubscription, a busy node); `--require-controlled` refuses such runs.
+  Reports and runner hash change, so older CPU reports are not comparable with new ones.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

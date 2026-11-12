@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "name": "cpu-sweep",
+  "defaults": {"device": "cpu", "warmup": 3, "samples": 5, "iterations": 2, "structure": {"repeat": 5}},
+  "cases": [
+    {"name": "sweep-1000-t1-fp64", "precision": "fp64", "threads": 1},
+    {"name": "sweep-1000-t2-fp64", "precision": "fp64", "threads": 2},
+    {"name": "sweep-1000-t4-fp64", "precision": "fp64", "threads": 4},
+    {"name": "sweep-1000-t8-fp64", "precision": "fp64", "threads": 8},
+    {"name": "sweep-1000-t16-fp64", "precision": "fp64", "threads": 16},
+    {"name": "sweep-1000-t32-fp64", "precision": "fp64", "threads": 32},
+    {"name": "sweep-1000-t64-fp64", "precision": "fp64", "threads": 64},
+    {"name": "sweep-1000-t1-fp32", "precision": "fp32", "threads": 1},
+    {"name": "sweep-1000-t2-fp32", "precision": "fp32", "threads": 2},
+    {"name": "sweep-1000-t4-fp32", "precision": "fp32", "threads": 4},
+    {"name": "sweep-1000-t8-fp32", "precision": "fp32", "threads": 8},
+    {"name": "sweep-1000-t16-fp32", "precision": "fp32", "threads": 16},
+    {"name": "sweep-1000-t32-fp32", "precision": "fp32", "threads": 32},
+    {"name": "sweep-1000-t64-fp32", "precision": "fp32", "threads": 64}
+  ]
+}

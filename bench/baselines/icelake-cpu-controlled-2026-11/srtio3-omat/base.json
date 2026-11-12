@@ -1,0 +1,4652 @@
+{
+  "config_sha256": "9f3c47edb7e20e678d123e9f2806bcadc0f513212d20cf5ef049940e7001b28e",
+  "controlled": false,
+  "expected_case_ids": [
+    "real-40-t1-fp64-1fdfc08e772e",
+    "real-40-t16-fp64-03558697bf2a",
+    "real-40-t1-fp32-c3f685fbc5c7",
+    "real-40-t16-fp32-90a00effbcaa",
+    "real-135-t1-fp64-5ff57633c4bc",
+    "real-135-t16-fp64-1a657b979c44",
+    "real-135-t1-fp32-3d145093a1a5",
+    "real-135-t16-fp32-8236d528205e",
+    "real-320-t1-fp64-185ac24e2e5f",
+    "real-320-t16-fp64-45e88e5fcc00",
+    "real-320-t1-fp32-866f1c963027",
+    "real-320-t16-fp32-210cdd9f6b27",
+    "real-1080-t1-fp64-ec0b31a521a4",
+    "real-1080-t16-fp64-70239940f400",
+    "real-1080-t1-fp32-5f7b04f90694",
+    "real-1080-t16-fp32-1b71c94fd213",
+    "real-10985-t1-fp64-2c033daa4229",
+    "real-10985-t16-fp64-9ceb04719096",
+    "real-10985-t1-fp32-67d29c9cc020",
+    "real-10985-t16-fp32-d928bbd4925c"
+  ],
+  "finished_utc": "2026-11-12T21:39:42Z",
+  "metadata": {
+    "commit": "43d2fdf112e97e1c926ffc57f3e2def41187ce08",
+    "config_environment": {
+      "CUDA_VISIBLE_DEVICES": null,
+      "HIP_VISIBLE_DEVICES": null,
+      "HSA_OVERRIDE_GFX_VERSION": null,
+      "MKL_NUM_THREADS": null,
+      "NUMEXPR_NUM_THREADS": null,
+      "OMP_NUM_THREADS": "72",
+      "OMP_PLACES": "cores",
+      "OMP_PROC_BIND": "close",
+      "OPENBLAS_NUM_THREADS": null,
+      "ROCR_VISIBLE_DEVICES": null,
+      "TM_DEBUG": null,
+      "TM_FASTMATH": null,
+      "TM_FUSE": null,
+      "TM_GPU_FORCES": null,
+      "TM_GRAPH": null,
+      "TM_ISA": null,
+      "TM_JIT": null,
+      "TM_PLAN": null,
+      "TM_PROFILE": null,
+      "TM_RECV_J": null,
+      "TURBOMACE_CUDA": null,
+      "TURBOMACE_HIP": null,
+      "TURBOMACE_NATIVE": null,
+      "TURBOMACE_OPENMP": null,
+      "VECLIB_MAXIMUM_THREADS": null
+    },
+    "dirty": true,
+    "gate_label": "base",
+    "runner_sha256": "08189b9ce944f843dd629e43b321e8dbb78a8bc11151dee13272bcec720dc767",
+    "status": "M CHANGELOG.md\n M bench/README.md\n M bench/suite.py\n?? bench/configs/cpu-16t.json\n?? bench/configs/cpu-fp32.json\n?? bench/configs/cpu-large.json\n?? bench/configs/cpu-real.json\n?? bench/configs/cpu-sweep.json\n?? bench/cpu_gate.py\n?? scripts/cluster/cpu_gate.slurm\n?? tests/bench/test_cpu_gate.py"
+  },
+  "name": "cpu-real",
+  "results": [
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.622158821301128e-10,
+          "forces": 7.946863797292369e-07,
+          "stress": 7.901186958175765e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 40,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 5,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-40-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-40-t1-fp64-1fdfc08e772e",
+      "edges_at_cutoff": 2960,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.017
+        },
+        "load_average": [
+          3.58,
+          2.25,
+          1.54
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1077317632,
+        "process_peak_rss_bytes": 1077317632,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "084038de1e1e30edbf14ebad5b8aafe9d49f598f893e9ec562a37ca7d48f7cec",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 816.5645675159674,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 5.855223685,
+        "iterations_per_sample": 5,
+        "mad_seconds": 2.0589800000005154e-05,
+        "median_seconds": 0.048985716,
+        "min_seconds": 0.045644665,
+        "p95_seconds": 0.04903757534,
+        "round_medians_seconds": [
+          0.045644665,
+          0.049006305800000004,
+          0.048985716
+        ],
+        "round_spread_fraction": 0.06862491914990082,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.0489645936,
+          0.04903430760000001,
+          0.048985716,
+          0.04897511980000001,
+          0.048990386000000004,
+          0.0490389758,
+          0.048955793600000005
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.265030300244689,
+        "systems_per_second": 20.414114187899184,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.622158821301128e-10,
+          "forces": 7.946863797292369e-07,
+          "stress": 7.901186958175765e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 40,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 5,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-40-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-40-t16-fp64-03558697bf2a",
+      "edges_at_cutoff": 2960,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.207,
+          "during the timed calls": 0.067
+        },
+        "load_average": [
+          2.77,
+          2.15,
+          1.52
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1294417920,
+        "process_peak_rss_bytes": 1472729088,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "084038de1e1e30edbf14ebad5b8aafe9d49f598f893e9ec562a37ca7d48f7cec",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 8692.017776740915,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.45523469000000005,
+        "iterations_per_sample": 5,
+        "mad_seconds": 3.077860000000061e-05,
+        "median_seconds": 0.004601923400000001,
+        "min_seconds": 0.0045711448,
+        "p95_seconds": 0.0046779903000000005,
+        "round_medians_seconds": [
+          0.004601923400000001,
+          0.0049520652,
+          0.0045711448
+        ],
+        "round_spread_fraction": 0.0827741722080815,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.004608916,
+          0.0046253566,
+          0.004577109,
+          0.0047005476000000004,
+          0.0045985274,
+          0.004555033,
+          0.004601923400000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2974358848296106,
+        "systems_per_second": 217.30044441852286,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.442981056560711e-07,
+          "forces": 3.672416017425073e-06,
+          "stress": 8.518084335107368e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 40,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 5,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-40-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-40-t1-fp32-c3f685fbc5c7",
+      "edges_at_cutoff": 2960,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": false,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.381
+        },
+        "load_average": [
+          2.49,
+          2.11,
+          1.52
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": [
+          "node busy before the timed calls: other processes used 0.6 cores"
+        ]
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 799637504,
+        "process_peak_rss_bytes": 799637504,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "084038de1e1e30edbf14ebad5b8aafe9d49f598f893e9ec562a37ca7d48f7cec",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1441.5804357698719,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 5.916263313,
+        "iterations_per_sample": 5,
+        "mad_seconds": 0.00047863599999999756,
+        "median_seconds": 0.027747324400000002,
+        "min_seconds": 0.026062206400000003,
+        "p95_seconds": 0.027853270700000002,
+        "round_medians_seconds": [
+          0.026062206400000003,
+          0.0282259604,
+          0.027747324400000002
+        ],
+        "round_spread_fraction": 0.07798063585546997,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.0277898902,
+          0.0277068708,
+          0.027747324400000002,
+          0.027740348200000004,
+          0.027859178000000002,
+          0.027839487000000003,
+          0.027730460000000002
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2581695173867047,
+        "systems_per_second": 36.039510894246796,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.442981056560711e-07,
+          "forces": 3.672416017425073e-06,
+          "stress": 8.518084335107368e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 40,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 5,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-40-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-40-t16-fp32-90a00effbcaa",
+      "edges_at_cutoff": 2960,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": false,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.066
+        },
+        "load_average": [
+          2.16,
+          2.06,
+          1.51
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": [
+          "node busy before the timed calls: other processes used 0.9 cores"
+        ]
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1060573184,
+        "process_peak_rss_bytes": 1060573184,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "084038de1e1e30edbf14ebad5b8aafe9d49f598f893e9ec562a37ca7d48f7cec",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 13909.045413867818,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.439353859,
+        "iterations_per_sample": 5,
+        "mad_seconds": 1.3916199999999736e-05,
+        "median_seconds": 0.0028758264000000003,
+        "min_seconds": 0.0027439892,
+        "p95_seconds": 0.00289596628,
+        "round_medians_seconds": [
+          0.0027439892,
+          0.0028758264000000003,
+          0.0028897426
+        ],
+        "round_spread_fraction": 0.050682266495641004,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.0028998856000000003,
+          0.0028758264000000003,
+          0.0028725834000000003,
+          0.0028827102,
+          0.0028868212,
+          0.002872434,
+          0.0028713646
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2894073370844126,
+        "systems_per_second": 347.72613534669546,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.225861768514194e-10,
+          "forces": 8.136324103069636e-07,
+          "stress": 4.06748146275504e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 135,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-135-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-135-t1-fp64-5ff57633c4bc",
+      "edges_at_cutoff": 9990,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.02,
+          "during the timed calls": 0.037
+        },
+        "load_average": [
+          1.98,
+          2.02,
+          1.5
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1089867776,
+        "process_peak_rss_bytes": 1089867776,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "b34592fdf53b8485ab4e0671b2c76fcec49af307f866ecaa7391e9f7eb1d4247",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 874.4813478116293,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 6.093809516,
+        "iterations_per_sample": 3,
+        "mad_seconds": 0.00034199099999998595,
+        "median_seconds": 0.15437722066666668,
+        "min_seconds": 0.1540352296666667,
+        "p95_seconds": 0.15452320020000002,
+        "round_medians_seconds": [
+          0.169548174,
+          0.15437722066666668,
+          0.1540352296666667
+        ],
+        "round_spread_fraction": 0.10048726273437102,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.15452929,
+          0.15437722066666668,
+          0.154371739,
+          0.154430425,
+          0.15419479100000003,
+          0.15429317833333334,
+          0.15450899066666668
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2637696089223027,
+        "systems_per_second": 6.477639613419477,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.225861768514194e-10,
+          "forces": 8.136324103069636e-07,
+          "stress": 4.06748146275504e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 135,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-135-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-135-t16-fp64-1a657b979c44",
+      "edges_at_cutoff": 9990,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.088
+        },
+        "load_average": [
+          2.9,
+          2.2,
+          1.57
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1354301440,
+        "process_peak_rss_bytes": 1354301440,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "b34592fdf53b8485ab4e0671b2c76fcec49af307f866ecaa7391e9f7eb1d4247",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 11001.244444473417,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.447989839,
+        "iterations_per_sample": 3,
+        "mad_seconds": 2.4097666666667017e-05,
+        "median_seconds": 0.012271339000000001,
+        "min_seconds": 0.012247241333333334,
+        "p95_seconds": 0.0122992467,
+        "round_medians_seconds": [
+          0.013152259333333334,
+          0.012247241333333334,
+          0.012271339000000001
+        ],
+        "round_spread_fraction": 0.07375054996035889,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.012299428000000001,
+          0.012286275666666667,
+          0.012270009,
+          0.012262994333333334,
+          0.012271339000000001,
+          0.012265032333333334,
+          0.012298823666666667
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2905159699730575,
+        "systems_per_second": 81.49069958869198,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.1655743205833628e-07,
+          "forces": 4.061327063487052e-06,
+          "stress": 9.231741537885085e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 135,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-135-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-135-t1-fp32-3d145093a1a5",
+      "edges_at_cutoff": 9990,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.04,
+          "during the timed calls": 0.178
+        },
+        "load_average": [
+          2.55,
+          2.16,
+          1.57
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 800346112,
+        "process_peak_rss_bytes": 800346112,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "b34592fdf53b8485ab4e0671b2c76fcec49af307f866ecaa7391e9f7eb1d4247",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1438.0046120181005,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 5.658035727000001,
+        "iterations_per_sample": 3,
+        "mad_seconds": 5.35919999999912e-05,
+        "median_seconds": 0.09388008833333333,
+        "min_seconds": 0.09382649633333334,
+        "p95_seconds": 0.09396562766666666,
+        "round_medians_seconds": [
+          0.09382649633333334,
+          0.09388008833333333,
+          0.09639432133333335
+        ],
+        "round_spread_fraction": 0.027352179206336244,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.09388008833333333,
+          0.09396576566666666,
+          0.09396530566666667,
+          0.09395719766666667,
+          0.09375349933333334,
+          0.09349423400000001,
+          0.09384421666666666
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.258470400236547,
+        "systems_per_second": 10.651886014948893,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.1655743205833628e-07,
+          "forces": 4.061327063487052e-06,
+          "stress": 9.231741537885085e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 135,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 3,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-135-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-135-t16-fp32-8236d528205e",
+      "edges_at_cutoff": 9990,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.158
+        },
+        "load_average": [
+          3.33,
+          2.34,
+          1.63
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1025257472,
+        "process_peak_rss_bytes": 1025437696,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "b34592fdf53b8485ab4e0671b2c76fcec49af307f866ecaa7391e9f7eb1d4247",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 17218.676899010672,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.464881199,
+        "iterations_per_sample": 3,
+        "mad_seconds": 3.5369999999996377e-06,
+        "median_seconds": 0.007840323666666668,
+        "min_seconds": 0.0074320720000000005,
+        "p95_seconds": 0.007888550366666667,
+        "round_medians_seconds": [
+          0.0074320720000000005,
+          0.007843860666666667,
+          0.007840323666666668
+        ],
+        "round_spread_fraction": 0.05252189631116847,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.007836296333333334,
+          0.007888735666666667,
+          0.007845619333333333,
+          0.007840323666666668,
+          0.007798435,
+          0.007788074,
+          0.007888118000000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.31549019180238247,
+        "systems_per_second": 127.54575480748646,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.400085794666665e-10,
+          "forces": 6.960300037994749e-07,
+          "stress": 1.1473753301627365e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-320-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-320-t1-fp64-185ac24e2e5f",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.14,
+          "during the timed calls": 0.011
+        },
+        "load_average": [
+          2.67,
+          2.25,
+          1.62
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1119944704,
+        "process_peak_rss_bytes": 1119944704,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 820.5947137611648,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 6.368239141,
+        "iterations_per_sample": 2,
+        "mad_seconds": 0.001197597500000036,
+        "median_seconds": 0.38996107900000004,
+        "min_seconds": 0.3887634815,
+        "p95_seconds": 0.39008613850000007,
+        "round_medians_seconds": [
+          0.41942010900000004,
+          0.3887634815,
+          0.38996107900000004
+        ],
+        "round_spread_fraction": 0.07861458271326618,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.39000690600000004,
+          0.38986244400000003,
+          0.38996107900000004,
+          0.39008994700000005,
+          0.3898518575,
+          0.39007725200000004,
+          0.3899598905
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2657489818520844,
+        "systems_per_second": 2.56435848050364,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 1e-06,
+          "forces": 1e-05,
+          "stress": 1e-06
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.400085794666665e-10,
+          "forces": 6.960300037994749e-07,
+          "stress": 1.1473753301627365e-09
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-320-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-320-t16-fp64-45e88e5fcc00",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": false,
+        "foreign_cores": {
+          "before the timed calls": 0.51,
+          "during the timed calls": 0.198
+        },
+        "load_average": [
+          4.47,
+          2.66,
+          1.77
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": [
+          "node busy before the timed calls: other processes used 0.5 cores"
+        ]
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1350045696,
+        "process_peak_rss_bytes": 1350045696,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 11245.061463309657,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.48211947600000005,
+        "iterations_per_sample": 2,
+        "mad_seconds": 2.8890499999999902e-05,
+        "median_seconds": 0.028456936500000002,
+        "min_seconds": 0.028257101500000003,
+        "p95_seconds": 0.0285009524,
+        "round_medians_seconds": [
+          0.028257101500000003,
+          0.028456936500000002,
+          0.028485827000000002
+        ],
+        "round_spread_fraction": 0.008037600955394436,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.028456936500000002,
+          0.0285040865,
+          0.028405282,
+          0.028466742500000003,
+          0.028417177000000002,
+          0.0284936395,
+          0.028420062500000003
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.29201787104830146,
+        "systems_per_second": 35.14081707284268,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.83737477957402e-08,
+          "forces": 4.394899453391554e-06,
+          "stress": 2.1181369720679744e-08
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-320-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-320-t1-fp32-866f1c963027",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": false,
+        "foreign_cores": {
+          "before the timed calls": 0.659,
+          "during the timed calls": 0.03
+        },
+        "load_average": [
+          3.94,
+          2.6,
+          1.76
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": [
+          "node busy before the timed calls: other processes used 0.7 cores"
+        ]
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 824119296,
+        "process_peak_rss_bytes": 824119296,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1470.6267446286345,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 6.088463485,
+        "iterations_per_sample": 2,
+        "mad_seconds": 0.00019923150000000778,
+        "median_seconds": 0.21759430200000002,
+        "min_seconds": 0.2173950705,
+        "p95_seconds": 0.2177026369,
+        "round_medians_seconds": [
+          0.2173950705,
+          0.21759430200000002,
+          0.2187062385
+        ],
+        "round_spread_fraction": 0.006025746023441374,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.21759430200000002,
+          0.217441027,
+          0.21749617200000002,
+          0.21768516000000002,
+          0.217710127,
+          0.217501094,
+          0.21766991300000002
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2590453331358731,
+        "systems_per_second": 4.5957085769644825,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.83737477957402e-08,
+          "forces": 4.394899453391554e-06,
+          "stress": 2.1181369720679744e-08
+        },
+        "oracle": "TurboMACE CPU exact radial (backend/radial parity, not independent model validation)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-320-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "oracle",
+        "warmup": 3
+      },
+      "case_id": "real-320-t16-fp32-210cdd9f6b27",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.018,
+          "during the timed calls": 0.11
+        },
+        "load_average": [
+          4.31,
+          2.75,
+          1.83
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1047535616,
+        "process_peak_rss_bytes": 1856647168,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 19431.36302146036,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.467270481,
+        "iterations_per_sample": 2,
+        "mad_seconds": 2.045599999999856e-05,
+        "median_seconds": 0.016468222,
+        "min_seconds": 0.016447766000000003,
+        "p95_seconds": 0.0165044134,
+        "round_medians_seconds": [
+          0.016468222,
+          0.016447766000000003,
+          0.0165515665
+        ],
+        "round_spread_fraction": 0.006303078741590766,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.016489523000000002,
+          0.016510795,
+          0.0164726595,
+          0.0164468685,
+          0.016448670000000002,
+          0.016468222,
+          0.016452804
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2899941159412265,
+        "systems_per_second": 60.72300944206363,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-1080-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-1080-t1-fp64-ec0b31a521a4",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.04,
+          "during the timed calls": 0.037
+        },
+        "load_average": [
+          3.29,
+          2.62,
+          1.8
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1206362112,
+        "process_peak_rss_bytes": 1206362112,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 798.4094430096713,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 7.1761379750000005,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.007990405000000145,
+        "median_seconds": 1.3526894120000001,
+        "min_seconds": 1.344699007,
+        "p95_seconds": 1.3541459008,
+        "round_medians_seconds": [
+          1.344699007,
+          1.366118664,
+          1.3526894120000001
+        ],
+        "round_spread_fraction": 0.015834867050766886,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          1.352441567,
+          1.354359247,
+          1.3524011260000002,
+          1.3526894120000001,
+          1.353292516
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.27109861513599753,
+        "systems_per_second": 0.7392680027867328,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-1080-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-1080-t16-fp64-70239940f400",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.017,
+          "during the timed calls": 0.018
+        },
+        "load_average": [
+          2.39,
+          2.46,
+          1.78
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1463394304,
+        "process_peak_rss_bytes": 1463394304,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 11655.580446934959,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.552361399,
+        "iterations_per_sample": 1,
+        "mad_seconds": 7.838400000000079e-05,
+        "median_seconds": 0.092659478,
+        "min_seconds": 0.092567114,
+        "p95_seconds": 0.0928135086,
+        "round_medians_seconds": [
+          0.092659478,
+          0.092737862,
+          0.092567114
+        ],
+        "round_spread_fraction": 0.001842747268660399,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.092659478,
+          0.092824687,
+          0.09241832000000001,
+          0.09243166600000001,
+          0.092768795
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2965920092537999,
+        "systems_per_second": 10.79220411753237,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-1080-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-1080-t1-fp32-5f7b04f90694",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.02,
+          "during the timed calls": 0.006
+        },
+        "load_average": [
+          2.08,
+          2.39,
+          1.76
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 876449792,
+        "process_peak_rss_bytes": 876449792,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1449.551477365954,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 6.663783708,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.003025779000000006,
+        "median_seconds": 0.7450580520000001,
+        "min_seconds": 0.737529902,
+        "p95_seconds": 0.7454334486,
+        "round_medians_seconds": [
+          0.737529902,
+          0.7480838310000001,
+          0.7450580520000001
+        ],
+        "round_spread_fraction": 0.014165243864782864,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.745191927,
+          0.745056649,
+          0.7446578410000001,
+          0.7450580520000001,
+          0.745493829
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2645053085871041,
+        "systems_per_second": 1.3421772938573648,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-1080-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-1080-t16-fp32-1b71c94fd213",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.019,
+          "during the timed calls": 0.039
+        },
+        "load_average": [
+          1.71,
+          2.28,
+          1.74
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1105289216,
+        "process_peak_rss_bytes": 1105289216,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 20784.428983224196,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.496106551,
+        "iterations_per_sample": 1,
+        "mad_seconds": 1.4414999999996791e-05,
+        "median_seconds": 0.051961976,
+        "min_seconds": 0.051947561,
+        "p95_seconds": 0.052340438,
+        "round_medians_seconds": [
+          0.051947561,
+          0.052127991000000005,
+          0.051961976
+        ],
+        "round_spread_fraction": 0.003472346779114063,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.051961976,
+          0.051815826,
+          0.052342598000000004,
+          0.051920461,
+          0.052331798000000006
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3205828261561692,
+        "systems_per_second": 19.244841651133513,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-10985-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-10985-t1-fp64-2c033daa4229",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.12,
+          "during the timed calls": 0.056
+        },
+        "load_average": [
+          1.18,
+          1.97,
+          1.68
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 2408472576,
+        "process_peak_rss_bytes": 2408706048,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 763.6620999572982,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 20.591428601,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.03246968699999897,
+        "median_seconds": 14.384634252000001,
+        "min_seconds": 14.066841413,
+        "p95_seconds": 14.3863947393,
+        "round_medians_seconds": [
+          14.384634252000001,
+          14.066841413,
+          14.417103939
+        ],
+        "round_spread_fraction": 0.024349769334684353,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          14.384315828,
+          14.384634252000001,
+          14.386590349
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.35703983530402184,
+        "systems_per_second": 0.06951862539438308,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-10985-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "spline",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-10985-t16-fp64-9ceb04719096",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.071,
+          "during the timed calls": 0.082
+        },
+        "load_average": [
+          4.37,
+          2.33,
+          1.82
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 2794893312,
+        "process_peak_rss_bytes": 2794893312,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 9.997908294926119e-08,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 11685.832343030404,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 1.599329709,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0024086739999999995,
+        "median_seconds": 0.940027178,
+        "min_seconds": 0.937618504,
+        "p95_seconds": 0.9402019436000001,
+        "round_medians_seconds": [
+          0.937618504,
+          0.943271426,
+          0.940027178
+        ],
+        "round_spread_fraction": 0.006013572939483676,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.9397777020000001,
+          0.940027178,
+          0.9402213620000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3579681250266731,
+        "systems_per_second": 1.0637990298616664,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-10985-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-10985-t1-fp32-67d29c9cc020",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.021
+        },
+        "load_average": [
+          2.97,
+          2.33,
+          1.85
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1524973568,
+        "process_peak_rss_bytes": 1524973568,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1392.536230410887,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 13.939926896000001,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0030540849999995956,
+        "median_seconds": 7.888484163,
+        "min_seconds": 7.885430078000001,
+        "p95_seconds": 7.8893997951,
+        "round_medians_seconds": [
+          7.885430078000001,
+          7.97972501,
+          7.888484163
+        ],
+        "round_spread_fraction": 0.01195349195759037,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          7.889501532000001,
+          7.888450548000001,
+          7.888484163
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.35231448989361525,
+        "systems_per_second": 0.1267670669468263,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
+        },
+        "name": "real-10985-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-10985-t16-fp32-d928bbd4925c",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.025,
+          "during the timed calls": 0.04
+        },
+        "load_average": [
+          3.71,
+          2.45,
+          1.92
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61600863",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1945042944,
+        "process_peak_rss_bytes": 1945042944,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "/rds/bear-apps/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/rds/bear-apps/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "/rds/bear-apps/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON"
+              },
+              "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "c9721fe2649962c0bc3017c97b0c27b6bc2d7d86b1de155cbc05100ad0fa9d86",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "68a09af807dab7dec708a082908fcde48d09f95f5464632864d940561cd99e97",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 1.3686649574909966e-07,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 21138.463087140197,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 1.074265537,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.00011898499999996037,
+        "median_seconds": 0.519668812,
+        "min_seconds": 0.518777059,
+        "p95_seconds": 0.5197101418,
+        "round_medians_seconds": [
+          0.518777059,
+          0.519668812,
+          0.519787797
+        ],
+        "round_spread_fraction": 0.0019449656717131516,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.519668812,
+          0.5195525990000001,
+          0.519714734
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3537465399131179,
+        "systems_per_second": 1.9243025113463994,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    }
+  ],
+  "rounds": 3,
+  "schema_version": 1,
+  "started_utc": "2026-11-12T21:06:16Z",
+  "status": "pass"
+}
