@@ -7,6 +7,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU symmetric contraction: chunk-major coefficient table (`cpu-305-symcon-table`, #305)
+
+- The depth-first walk processes each node in chunks of W channels (32 by default) but read its coefficients from
+  the shared `[slot][P_total][C]` table: W values at each of P_total rows, a strided read across the whole table.
+  The CPU now keeps its own copy laid out `[slot][C / W][P_total][W]`, built in `SymconOp::prepare` for the chunk
+  width the walk runs at, so a (node, chunk) task reads its coefficients front to back. `coef_all` keeps its layout
+  (the CUDA generic walk uploads it; on the CPU it is released while the chunk-major copy is in use, so memory is
+  unchanged). The row and chunked-row fallbacks read the per-block tables as before.
+- **`TM_SYMCON_TABLE=0`**: the walk reads the shared `[slot][P_total][C]` table (the previous layout, for A/B).
+  Same values, same arithmetic order: the same bits (`test_cpu_symcon_chunk_table_is_bit_identical`, both
+  precisions, chunk widths 32 and 8, correlation 4, task split, row kernels).
+- Ice Lake Xeon 8360Y, one socket pinned, SrTiO3, graph-only energy + forces + virial, base 43d2fdf, candidate and
+  candidate with `TM_SYMCON_TABLE=0` interleaved, three rounds (job 61594902, median of the round medians).
+  Correlation-4 synthetic model (128x0e+128x1o, max_ell 3): fp64 per call -8.3% (320 atoms, 1 thread) and -6.2%
+  (1080 atoms, 16 threads), symcon forward / backward -27% / -19% and -35% / -20%; fp32 per call -2.9% / -1.7%,
+  symcon -11% / -9% at one thread, equal at 16. MACE-OMAT-0 medium: symcon forward -2 to -11%, backward -8 to +1%;
+  per call within +-1% (the symcon is 5-7% of an OMAT-0 call).
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
