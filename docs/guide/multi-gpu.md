@@ -1,5 +1,7 @@
 # Several GPUs: batches of structures
 
+HIP inference (#246, hardware qualification in progress) accepts explicit `devices=["hip:0", "hip:1"]`. Each model owns its native device; host-array dispatch needs no Torch device context. Keep all models on the same backend and potential. The CUDA MD/relaxation examples below do not apply to HIP; those operations still reject HIP models.
+
 {class}`turbomace.MultiGPU` spreads a batch of independent structures over the GPUs of one node. It holds one
 model per CUDA device, sends each structure to one device, runs the devices in parallel and returns the
 results in input order. Use it for high-throughput screening: many relaxations, many MD replicas, or large

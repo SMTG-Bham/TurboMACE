@@ -6,6 +6,8 @@ For resident ROCm autograd (#251), measure energy/force forward and forward-plus
 against the existing wrapper and direct resident inference. Use the same model/graph/modes and caller
 stream, warmed 30+ call blocks, wall time, atom-steps/s, native capacity, Torch memory and host RSS.
 Do not describe the saved Torch force tensors as native arena memory or claim higher derivatives.
+
+HIP multi-GPU qualification (#246, in progress) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
 MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

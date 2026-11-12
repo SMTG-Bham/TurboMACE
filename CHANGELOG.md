@@ -8,6 +8,8 @@ Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed g
   remain unsupported. Four MI210 GPU cases pass; all four before/after wrapper cost comparisons
   pass the unchanged 3% cutoff (-0.256% to +0.199%). See the autograd qualification report (#251).
 
+Unreleased, pending hardware qualification (#246): enable independent host-array inference on multiple HIP devices, preserve result order and feature routing, reject mixed backends, and retain explicit HIP MD/relaxation rejection.
+
 Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
 Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
 

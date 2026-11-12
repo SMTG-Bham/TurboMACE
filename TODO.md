@@ -6,6 +6,8 @@
   including weighted batches, independent finite differences and saved-force/caller-stream lifetime.
   Host contracts and measured wrapper cost gates pass; see the autograd qualification report.
 
+- [ ] Finish #246 independent HIP multi-GPU inference qualification: two-device parity, unequal/empty shards, feature/output routing, failure recovery, and measured scaling/memory. MD/relaxation remain separate issues.
+
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 
 MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.

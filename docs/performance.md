@@ -8,6 +8,8 @@ energy/force inference on the same graph; include Torch-owned saved outputs sepa
 capacity. It introduces no new native kernel or implicit host staging; first/new topology may block.
 The four MI210 wrapper comparisons pass the unchanged 3% cutoff (-0.256% to +0.199%);
 see the [cost and ownership scope](../bench/baselines/hip-autograd-2026-11/REPORT.md).
+
+HIP multi-GPU inference (#246, measurement pending) partitions independent structures by atom count and executes each device in a separate thread. Scaling requires enough work per device; thread scheduling and host neighbor construction can dominate small batches. Report whole-call wall time, atom-steps/s and both per-device and summed native peak memory; do not equate the sum with total process VRAM.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

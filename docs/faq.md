@@ -7,6 +7,8 @@ For repeated HIP host graphs, may fresh NumPy arrays share a version? Yes, when 
 Use `turbomace.torch_op.energy` for first-order position gradients, including weighted batches.
 `compute_torch` itself returns detached outputs. Exported model weights are fixed; higher derivatives
 and gradients of shifts, cells or total charges are unsupported. Resident dispersion remains rejected.
+
+HIP independent multi-GPU inference is under qualification (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
@@ -31,7 +33,7 @@ the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its s
 suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
 remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
-multi-GPU and domain decomposition are explicitly rejected for now.
+domain decomposition is explicitly rejected for now; independent multi-GPU inference is being qualified separately.
 HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
 `auto_checkpoint=-1` for memory-based selection); its default remains off. Its
 [MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
