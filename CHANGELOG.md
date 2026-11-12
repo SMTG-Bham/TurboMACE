@@ -7,6 +7,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU compute(atoms): fewer copies between the neighbour list and the engine (#310)
+
+- `compute(atoms)` on the CPU engine keeps the native list's int32 indices and integer image indices up to the engine
+  (`build_graph(..., images=True)`, `compute_graph` passes them with `cells=`), which forms each shift as `n . cell`: no
+  int64/float64 conversions, no `S @ cell`, no int32 cast, and no concatenation of the edge arrays for one structure (one
+  fill of the final arrays for a batch). `TM_NL_IMAGES=0` restores the old path (A/B); CUDA, HIP, Metal and the `"cuda"` list
+  backend are unchanged, vesin works (int32 arrays).
+- Results are bit-identical to the old path (tested in fp64 and fp32, single and batched, including a triclinic cell and a
+  molecule). Bare `build_graph` on SrTiO3 (job 61592695, Ice Lake, one thread): 40 atoms 0.30 -> 0.22 ms, 320 2.16 -> 1.8,
+  1080 5.9 -> 5.0, 10985 74 -> 48 ms. Per `compute` call that is 0 to 1% at one thread and 1 to 3% at 16 threads
+  (10985 atoms fp32 -3.1%).
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
