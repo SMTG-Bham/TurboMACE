@@ -591,11 +591,14 @@ struct NlGateOp : GateOp {
       }
       real racc = 0;
       for (int64_t u = 0; u < maxmul; ++u) racc += rs[size_t(u)];
+      // Keep the density reduction independent of the overwrite stores below. Otherwise GCC may
+      // vectorise only one store path, rounding products separately there but contracting the scalar
+      // path into FMAs: TM_OVERWRITE would then change dE/drho (and the resulting forces).
+      for (int64_t u = 0; u < S0; ++u) racc += gxs[size_t(u)] * (m0[u] * inv);
       real* gm0 = gm ? M.grad.data() + n * S0 : nullptr;
       real* gr0 = q0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) {
         const real gx = gxs[size_t(u)];
-        racc += gx * (m0[u] * inv);
         if (gm0) put(gm0 + u, gx * inv, set_m);
         if (gr0) put(gr0 + u, gx, set_r);
       }

@@ -71,6 +71,13 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   10.7M atoms).
 - **LAMMPS** (`pair_style turbomace`) matches the Python API to the same level on 1, 2 and 4 MPI ranks.
 - **Determinism.** Repeating a call gives identical bits on the CPU and on CUDA, including tiled runs.
+  CPU arena planning and first-writer gradient overwrite also retain exact path
+  comparisons. Bit identity across different compilers, architectures or math
+  libraries is not assumed. Historical MD/relaxation recordings use fixed atom
+  identities and a documented `1e-12` absolute/relative allowance for floating
+  fields; their counts, flags and same-environment repeated/chunked runs remain
+  exact (`tests/fixtures/ensembles_golden/README.md`). This does not change the
+  engine-to-oracle accuracy targets above.
 - **Invariances.** Translation, rotation, permutation and splitting a batch agree to 1e-11; wrapped and
   unwrapped coordinates give the same result.
 - **Derivatives.** Forces and stresses are checked against finite differences of the energy, and MD runs

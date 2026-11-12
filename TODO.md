@@ -20,6 +20,9 @@ notebook up to early November 2026.
 - [ ] Fix GitHub Actions billing so CI can start (jobs currently fail in 2-4 s: "recent account payments have
       failed or your spending limit needs to be increased"), then get `ci.yml` green: CPU tests on Linux and
       macOS, the `nvidia/cuda` compile job.
+      The separate CPU NonLinear planner and historical-trajectory failures have
+      fixes passing the Linux CPU suite (2629 passed, 46 skipped); evidence is in `bench/baselines/cpu-nl-gate-2026-11/`
+      and `tests/fixtures/ensembles_golden/README.md`. Actions still needs its own run.
 - [ ] Add a top-level MIT `LICENSE` file and complete the package metadata: authors, project URLs,
   classifiers,
       keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
@@ -555,6 +558,15 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
   table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
   (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
+- #118 (partly done, branch `cuda-nl-118`, see CHANGELOG): the rebuild window is 1.16-1.34 ms (from 1.73-1.97), relax
+  2.8-4.6% and NPT MD 1.7-3.0% faster, NVT 1.0%. Left of the issue: a window below 1 ms and 3% on fixed-cell NVT. What
+  remains per rebuild (A100, 256 structures, cProfile and nsys): the search 0.62 ms (the numpy `NlSys` table, ~15
+  small numpy calls, four native launches and the status read), the skin reference 0.22 (two clones, one upload, an
+  `einsum`), `build_graph`'s own host copy of the cells (it waits for the step's queued GPU work) and Python 0.32,
+  `prepare_graph` 0.19 (two syncs: graph check and host copies of `elem_ptr`/`row_ptr`). Levers: build the `NlSys` table on the
+  device from uploaded host inverses (bin counts and `bin_off` must round exactly as numpy does, or the edge order
+  changes; `total_bins` sizes `bin_start`, so bound it by the cap `8 N + 64 S` to avoid a read); fold the graph check
+  into the build's final synchronisation (the build must then be safe on bad indices before the check is read).
 - Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
   (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
   so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate

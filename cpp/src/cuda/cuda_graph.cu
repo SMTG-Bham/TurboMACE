@@ -59,13 +59,22 @@ __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ po
 // ---------------------------------------------------------------- graph build on the device (#28)
 __global__ void k_graph_check(int64_t N, int64_t E, int64_t S, int n_el, const int32_t* __restrict__ species,
                               const int32_t* __restrict__ system, const int32_t* __restrict__ snd,
-                              const int32_t* __restrict__ rcv, int* err) {
+                              const int32_t* __restrict__ rcv, int* err, const int32_t* __restrict__ sh = nullptr) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < N && (species[i] < 0 || species[i] >= n_el || system[i] < 0 || system[i] >= S)) atomicOr(err, 1);
   if (i < E) {
     const int32_t s = snd[i], r = rcv[i];
     if (s < 0 || s >= N || r < 0 || r >= N) atomicOr(err, 2);
     else if (system[s] != system[r]) atomicOr(err, 4);
+    if (sh) {  // prepare_graph (#118): the width of the image indices, read with the check's flags
+      int w = 0;
+      for (int k = 0; k < 3; ++k) {
+        const int32_t v = sh[3 * i + k];
+        if (v < -127 || v > 127) w |= 16;
+        else if (v < -1 || v > 1) w |= 8;
+      }
+      if (w) atomicOr(err, w);
+    }
   }
 }
 __global__ void k_iota32(int64_t n, int32_t* o) {
@@ -345,7 +354,8 @@ static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
 }
 
 bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                        const int32_t* system, const int32_t* sender, const int32_t* receiver) {
+                        const int32_t* system, const int32_t* sender, const int32_t* receiver,
+                        const int32_t* shifts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
   if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || Ne > max_index || S > max_index) return false;
   cudaStream_t st = E.stream;
@@ -356,11 +366,12 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
     int* err = gs.get(0, err_l, 1);
     CK(cudaMemsetAsync(err, 0, sizeof(int), st));
     k_graph_check<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(N, Ne, S, E.n_elements, species, system, sender,
-                                                                 receiver, err);
+                                                                 receiver, err, shifts);
     int h = 0;
     CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
     CK(cudaStreamSynchronize(st));
-    if (h) return false;
+    if (h & 7) return false;
+    g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
   }
   DBuf<int32_t> iota_l, perm_l, inv_l, k1_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max(N, Ne)));
@@ -396,6 +407,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
   int32_t* k1 = gs.get(4, k1_l, size_t(std::max<int64_t>(Ne, 1)));
   g.receiver.ensure(size_t(std::max<int64_t>(Ne, 1)));
+  if (!g.edge_perm.p && g.edge_perm_keep.p) g.edge_perm = std::move(g.edge_perm_keep);  // (#118: no cudaMalloc)
   g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
     k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1);

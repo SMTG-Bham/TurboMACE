@@ -317,3 +317,44 @@ def test_stacked_host_preparation_matches_the_per_system_loop(monkeypatch):
         assert skin_reference(pos[sysidx < 5], bad[:5], pbc[:5], sysidx[sysidx < 5])["mode"] == "cell_must_match"
     monkeypatch.setenv("TM_NL_PREP", "1")
     assert skin_reference(pos, cell, torch.zeros_like(pbc), sysidx)["mode"] == "free"
+
+
+def test_driver_rebuild_host_reference_and_trusted_search(monkeypatch):
+    """#118: the drivers' rebuild (``_driver_graph.build_graph``) takes one host copy of the cells for the search and the
+    skin reference and marks ``system`` as trusted (fused search up to 4096 atoms). The edges are bit for bit those of
+    the untrusted search with the device reference (TM_NL_TRUSTED=0, TM_SKIN_HOST=0); the reference has the same mode
+    and inverses equal to rounding; the modes of singular, molecular and empty batches match."""
+    from turbomace._driver_graph import build_graph
+    from turbomace.neighbors import skin_reference
+
+    rng = np.random.default_rng(5)
+    tm = load(export_model(make_model()), device="cuda")
+    for n_rep in (1, 40):  # 1: the fused small path; 40 (> 4096 atoms): the general path in both settings
+        ats = [rattled(bulk("Si", cubic=True) * (1 + k % 3, 2, 2), 0.05, k) for k in range(n_rep * 3)]
+        ats[1].set_pbc([True, False, True])
+        pos = torch.as_tensor(np.concatenate([a.positions for a in ats]), device=DEV)
+        cell = torch.as_tensor(np.stack([a.cell.array for a in ats]), device=DEV)
+        pbc = torch.as_tensor(np.stack([a.pbc for a in ats]), device=DEV)
+        sysidx = torch.as_tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats]), device=DEV)
+        outs = {}
+        for flag in ("1", "0"):
+            monkeypatch.setenv("TM_NL_TRUSTED", flag)
+            monkeypatch.setenv("TM_SKIN_HOST", flag)
+            outs[flag] = build_graph(tm, pos, cell, pbc, sysidx, len(ats), 5.0)
+        new, old = outs["1"], outs["0"]
+        for k in ("sender", "receiver", "shifts_idx"):
+            assert torch.equal(new[k], old[k]), k
+        assert new["ref"]["mode"] == old["ref"]["mode"] == "strain"
+        torch.testing.assert_close(new["ref"]["cinv"], old["ref"]["cinv"], rtol=1e-13, atol=1e-15)
+        torch.testing.assert_close(new["ref"]["frac"], old["ref"]["frac"], rtol=1e-12, atol=1e-13)
+    monkeypatch.delenv("TM_NL_TRUSTED")
+    monkeypatch.delenv("TM_SKIN_HOST")
+    mol = torch.as_tensor(rng.uniform(0, 4, (3, 3)), device=DEV)
+    sys0 = torch.zeros(3, dtype=torch.int64, device=DEV)
+    zero = torch.zeros((1, 3, 3), dtype=torch.float64, device=DEV)
+    for c, p in ((zero, np.zeros((1, 3), bool)), (zero, np.ones((1, 3), bool)), (cell[:1], np.ones((1, 3), bool))):
+        pt = torch.as_tensor(p, device=DEV)
+        host = (c.cpu().numpy(), p)
+        assert (skin_reference(mol, c, pt, sys0, host=host)["mode"] == skin_reference(mol, c, pt, sys0)["mode"])
+        e = mol[:0]
+        assert (skin_reference(e, c, pt, sys0[:0], host=host)["mode"] == skin_reference(e, c, pt, sys0[:0])["mode"])
