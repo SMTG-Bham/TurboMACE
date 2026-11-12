@@ -26,6 +26,9 @@ cannot discard another caller's replacement. Each module holds shared context
 ownership through its final drain; the cache holds no module or raw engine pointer.
 This synchronous deduplication creates no worker threads and does not introduce a
 new compiler cancellation mechanism.
+Allocation pressure while constructing the bounded failure diagnostic also
+completes every waiting promise with the typed error and removes the transient
+entry, so a later request can retry instead of inheriting a broken future.
 
 Preparation failure records one fallback notice per engine. Failed launches may
 select generic output overwrite only after checked module cleanup and caller-stream
@@ -75,6 +78,14 @@ persistent cache reuse, parallel preparation, module ownership and fallback. Run
 twice with the same executable/cache root, retaining full provider-file reports.
 PR277 has correctness/timing priority; run PR279 only on spare correctness capacity.
 No engine performance or issue-closure claim follows from this resource smoke.
+
+`tests/native/hip_rtc_add_prewarm_offline.cpp` additionally exercises the real
+HIPRTC provider without querying a device or loading any module. Its eight
+same-key callers must share one prepared object; two distinct requests prepare
+concurrently; all three objects must match a new context's persistent cache hits.
+It rechecks the loaded-provider closure after compilation to reject unaccounted
+lazy dependencies. This is actual compiler/cache evidence, not GPU numerical or
+performance qualification.
 
 References: [AMD HIPRTC programming guide](https://rocm.docs.amd.com/projects/HIP/en/docs-6.3.0/how-to/hip_rtc.html),
 [Linux loader information](https://www.man7.org/linux/man-pages/man3/dlinfo.3.html).

@@ -83,6 +83,8 @@ class AddContext {
       }
     }
     if (!producer) return future.get();
+    std::exception_ptr failure;
+    bool memoize_failure = false;
     try {
       auto object = std::make_shared<const cache::Prepared>(
           cache::compile_cached(compiler, request, providers.fingerprints, store, bool(stale)));
@@ -96,20 +98,32 @@ class AddContext {
       producer->set_value(std::move(object));
     } catch (const std::bad_alloc&) {
       // Pressure is transient: preserve its type and allow a later retry.
-      producer->set_exception(std::current_exception());
-      if (retained_entry) { std::lock_guard lock(mutex_); objects_.erase(key); }
+      failure = std::current_exception();
     } catch (const OutOfMemory&) {
-      producer->set_exception(std::current_exception());
-      if (retained_entry) { std::lock_guard lock(mutex_); objects_.erase(key); }
+      failure = std::current_exception();
     } catch (const std::exception& error) {
       // Bound failed-entry diagnostics as well as entry count. All waiters see
       // the same failure, without recompiling every add in a broken model.
-      producer->set_exception(std::make_exception_ptr(std::runtime_error(
-          std::string("HIPRTC add preparation failed: ") +
-          std::string(error.what(), std::min(std::strlen(error.what()), size_t(4096))))));
+      // Diagnostic allocation can itself fail. Capture that pressure explicitly
+      // instead of abandoning the promise and memoizing a broken future.
+      try {
+        throw std::runtime_error(std::string("HIPRTC add preparation failed: ") +
+            std::string(error.what(), std::min(std::strlen(error.what()), size_t(4096))));
+      } catch (const std::bad_alloc&) {
+        failure = std::current_exception();
+      } catch (const OutOfMemory&) {
+        failure = std::current_exception();
+      } catch (...) {
+        failure = std::current_exception(); memoize_failure = true;
+      }
     } catch (...) {
-      producer->set_exception(std::current_exception());
-      if (retained_entry) { std::lock_guard lock(mutex_); objects_.erase(key); }
+      failure = std::current_exception();
+    }
+    if (failure) {
+      if (retained_entry && !memoize_failure) {
+        std::lock_guard lock(mutex_); objects_.erase(key);
+      }
+      producer->set_exception(failure);
     }
     return future.get();
   }

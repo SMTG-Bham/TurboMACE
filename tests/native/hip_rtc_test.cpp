@@ -12,6 +12,20 @@
 #include <mutex>
 #include <sys/wait.h>
 
+// Fail only the producer's next allocation, so waiter scheduling cannot consume
+// the fault intended for bounded compiler-diagnostic construction.
+thread_local bool fail_next_allocation = false;
+void* operator new(std::size_t bytes) {
+  if(fail_next_allocation){fail_next_allocation=false;throw std::bad_alloc();}
+  if(void* pointer=std::malloc(bytes?bytes:1))return pointer;
+  throw std::bad_alloc();
+}
+void operator delete(void* pointer) noexcept {std::free(pointer);}
+void operator delete(void* pointer,std::size_t) noexcept {std::free(pointer);}
+struct DiagnosticFailure : std::exception {
+  const char* what() const noexcept override {return "compiler failure before bounded diagnostic allocation";}
+};
+
 struct MockRtcProgram {};
 namespace {
 std::string failure;
@@ -50,6 +64,7 @@ hiprtcResult hiprtcCompileProgram(hiprtcProgram,int n,const char*const* flags) {
   if(failure=="compile_oom")throw std::bad_alloc();
   {std::unique_lock lock(compiler_mutex);++entered_compile;compiler_changed.notify_all();
    compiler_changed.wait(lock,[]{return !block_compile;});}
+  if(failure=="diagnostic_oom"){fail_next_allocation=true;throw DiagnosticFailure{};}
   assert(n==5 && (std::string(flags[0])=="--gpu-architecture=gfx90a" ||
                    std::string(flags[0])=="--gpu-architecture=gfx1100") && std::string(flags[3])=="-fno-fast-math");
   return failure=="compile" || failure=="log_size" || failure=="log" ? HIPRTC_ERROR_COMPILATION : HIPRTC_SUCCESS;
@@ -334,6 +349,28 @@ int main() {
       failure="compile_oom";
       try{(void)pressure->prepare(request);assert(false);}catch(const std::bad_alloc&){}
       failure.clear();assert(pressure->prepare(request));
+      // All current waiters receive typed pressure when constructing a failure
+      // diagnostic itself allocates unsuccessfully. The next call must retry,
+      // rather than observe a permanently memoized broken promise.
+      auto diagnostic_pressure=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      std::vector<std::exception_ptr> errors(8);
+      std::vector<std::thread> waiters;
+      failure="diagnostic_oom";
+      {std::lock_guard lock(compiler_mutex);block_compile=true;}
+      const int before_diagnostic=compiler_calls,entered=entered_compile;
+      waiters.emplace_back([&]{try{(void)diagnostic_pressure->prepare(request);}catch(...){errors[0]=std::current_exception();}});
+      {std::unique_lock lock(compiler_mutex);assert(compiler_changed.wait_for(lock,std::chrono::seconds(3),[&]{return entered_compile>entered;}));}
+      for(size_t i=1;i<errors.size();++i)waiters.emplace_back([&,i]{
+        try{(void)diagnostic_pressure->prepare(request);}catch(...){errors[i]=std::current_exception();}
+      });
+      const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+      while(diagnostic_pressure->memory_hits!=7 && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+      assert(diagnostic_pressure->memory_hits==7);
+      {std::lock_guard lock(compiler_mutex);block_compile=false;}compiler_changed.notify_all();
+      for(auto& waiter:waiters)waiter.join();
+      for(const auto& error:errors){assert(error);try{std::rethrow_exception(error);assert(false);}catch(const std::bad_alloc&){}}
+      assert(compiler_calls==before_diagnostic+1);failure.clear();
+      assert(diagnostic_pressure->prepare(request) && compiler_calls==before_diagnostic+2);
       // A prepared module keeps its context alive until code is drained/unloaded.
       std::weak_ptr<AddContext> owner=pressure;
       auto module=std::make_unique<PreparedAdd>(pressure,0,1,false);

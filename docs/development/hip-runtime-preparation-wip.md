@@ -8,6 +8,8 @@ Later follow-up on qualified main `87c2308`: an explicit `TM_HIP_RTC_ADD=1` cand
 
 Local completion follow-up: per-engine in-memory preparation now deduplicates complete request identities and concurrent callers without disk, with bounded code/error retention and pointer-specific stale refresh. Prepared modules share context ownership. A focused regression also propagates earlier generic HIP errors before entering optional recovery. Host/failure/translation checks pass; the persistent local full CPU/HIP build is coordinated by root and its final source revision/provenance must be recorded separately. No GPU or #209 claim follows from these local checks.
 
+Independent pressure review found and fixed a diagnostic-allocation edge: all waiting futures now receive typed allocation pressure and transient entries are removed for retry, even if formatting the original compiler error fails. The host regression covers eight waiters and a successful later retry. The real-provider offline parallel-preparation helper separately checks same-key sharing, distinct-key compilation, persistent warm byte equality and provider-closure stability without module loading or GPU execution; raw results remain ignored.
+
 Current files and exact working-byte SHA256 values: local ignored `build/runtime-preparation/HANDOFF.json` (13 source/test paths). Local raw logs/code objects remain under the same ignored directory. Do not add those artifacts to Git. The user requested preserving the running GPU reservations; Archer owns remote jobs/SSH and its restart handoff.
 
 Completed local checks:
