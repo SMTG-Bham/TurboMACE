@@ -89,8 +89,8 @@ import hashlib,json,pathlib
 root=pathlib.Path('build/autograd-evidence-r2')
 index=(root/'inventory.json').read_bytes()
 assert hashlib.sha256(index).hexdigest()=='04641430d2ade6dcc4e3dbd005806c494672d1502ea988d83f18f1898e9e026a'
-for name,row in json.loads(index)['files'].items():
-    data=(root/name).read_bytes()
+for row in json.loads(index)['files']:
+    data=(root/row['path']).read_bytes()
     assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
 PY
 ```
