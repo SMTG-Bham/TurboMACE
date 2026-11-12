@@ -7,6 +7,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: 64-byte aligned arena, spline tables and owned buffers (#297)
+
+- The planned arena, the spline tables and the buffers of `TM_PLAN=0` now come from a 64-byte aligned
+  allocator (`turbomace/aligned_alloc.hpp`; arena and tables do not zero-initialise, as before for the tables).
+  Before, the 64-byte offsets inside the arena sat on a base that glibc aligned to 16 bytes (measured: base mod 64
+  = 16 for arena and table), so wide vector loads straddled cache lines (the likely cause; not counted, `perf` is
+  not available on the compute nodes). MACE-OMAT-0 medium on SrTiO3, one socket of an exclusive Ice Lake node, graph mode (job 61594062): 5-7%
+  faster per call at 320, 1080 and 10985 atoms, fp32 and fp64, 1 and 16 threads. Results are bit-identical;
+  `TM_ALIGN=0` restores the previous allocation for A/B. The table's row stride is unchanged (the layout is shared
+  with the CUDA, HIP and Metal host code).
+- `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks was measured and not kept: within 1.2% of the
+  aligned build on a node whose transparent huge pages are `always`.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
