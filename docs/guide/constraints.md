@@ -122,11 +122,29 @@ r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).r
 ```
 
 - `hydrogen_bonds(atoms, scale=1.2)` pairs each hydrogen with its nearest non-hydrogen atom within `scale` times the
-  sum of the covalent radii (minimum image across periodic boundaries); H2 and isolated hydrogens get none.
+  sum of the covalent radii (minimum image across periodic boundaries); H2 and isolated hydrogens get none. A
+  hydrogen with several non-hydrogen atoms in range (bridging H as in B2H6, metal hydrides, H on a metal surface)
+  is paired with the nearest one and a warning names it: there is no single X-H bond to make rigid there, so check
+  those pairs or pass your own list to `FixBondLengths`.
+- `FixBondLengths` keeps each pair at its length in the starting structure, so start from a relaxed or
+  representative geometry: from a thermal snapshot every X-H bond is frozen at a slightly different length. To
+  impose chosen lengths instead, pass them: `FixBondLengths(pairs, bondlengths=[...])`.
 - `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
   `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
-  set is respected) and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and
-  `domains=` both take the structure's masses.
+  set is respected), keeps the velocities of a structure that has them (for example the atoms of an earlier run's
+  result), and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and `domains=` both
+  take the structure's masses; for `domains=` that means an in-memory `ase.Atoms`, since structures read out of core
+  (`turbomace.domain_decomposition.io.convert`, `read_gro`, `read_pdb`) get per-element masses.
+- An explicit `constraints=` list replaces the default `"auto"`, so the structure's own ASE constraints (a
+  `FixAtoms` on a slab, say) are dropped unless you add them:
+  `constraints=[rigid, *constraints_from_ase(system)]` (`turbomace.constraints.constraints_from_ase`).
+- In a batch each structure has its own pairs: pass one list per structure. `FixBondLengths` needs at least one
+  pair, so give a structure without X-H bonds an empty list:
+
+  ```python
+  per = [[FixBondLengths(p)] if (p := hydrogen_bonds(a)) else [] for a in batch]
+  r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=per).run(batch, temperature=300, steps=1000)
+  ```
 - Static properties do not depend on the masses; dynamical ones (diffusion, spectra) do.
 - Keep to 4 fs with organic molecules: repartitioning makes their heavy atoms light (a methyl carbon drops to
   about 6 amu), so their C-C, C=O and C-N stretches get faster; 5 fs blew up with acetamide in water.

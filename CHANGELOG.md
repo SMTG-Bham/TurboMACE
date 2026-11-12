@@ -10,9 +10,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 ### MD: rigid bonds to hydrogen and hydrogen mass repartitioning (#42)
 
 - `turbomace.constraints.hydrogen_bonds(atoms, scale=1.2)`: the (heavy atom, hydrogen) pairs for
-  `FixBondLengths` (nearest non-hydrogen within `scale` times the covalent radii, minimum image).
+  `FixBondLengths` (nearest non-hydrogen within `scale` times the covalent radii, minimum image; the pairing is
+  vectorised, linear in the number of hydrogens; a hydrogen with several heavy neighbours in range warns).
 - `turbomace.md.repartition_masses(atoms, hydrogen_mass=3.024)`: a copy with heavier hydrogens, the mass taken from
-  their heavy atoms (total unchanged); works with `MD(...).run` and `domains=`.
+  their heavy atoms (total unchanged) and the velocities of an input with momenta kept; works with `MD(...).run`
+  and with `domains=` for an in-memory `ase.Atoms` (out-of-core input gets per-element masses).
 - Water with MACE-OFF23 small (216 molecules, fp64): 2 and 5 fs with both are stable (NVE drift -0.0007 and +0.0009
   meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). With acetamide in water 2-4 fs are stable and
   5 fs blows up (the repartitioned heavy atoms are light), so the docs recommend up to 4 fs for organic molecules.

@@ -3,7 +3,9 @@
 The fastest motions of organic and biological systems are the X-H bond stretches and the hydrogens' bends. Moving
 mass from each heavy atom onto the hydrogens bonded to it (Feenstra, Hess and Berendsen, J. Comput. Chem. 20, 786
 (1999); Hopkins et al., J. Chem. Theory Comput. 11, 1864 (2015)) slows them while keeping each molecule's total mass,
-centre of mass and therefore its translational and slow conformational dynamics. With the X-H bonds also constrained
+so its translational dynamics. The centre of mass moves slightly within the molecule and the moments of inertia
+change, so rotations and slow conformational motions are close to, not exactly, the unmodified ones. With the X-H
+bonds also constrained
 (``FixBondLengths(hydrogen_bonds(atoms))``) time steps up to 4 fs become usable where 0.5-1 fs were needed (pure water
 to 5 fs; with organic molecules 5 fs blew up, their repartitioned heavy atoms being light).
 Equilibrium (static) properties do not depend on the masses; dynamical ones (diffusion, vibrational spectra) do.
@@ -27,9 +29,15 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     scale : float
         Bond cutoff as a multiple of the sum of the covalent radii (default 1.2).
 
+    Velocities are kept: when ``atoms`` has momenta (e.g. the result of an earlier run), the copy's momenta are the
+    new masses times the old velocities, so the run starts from the same velocities (the kinetic energy changes with
+    the masses).
+
     Hydrogens with no heavy neighbour (H2, isolated H atoms) keep their mass. ``ValueError`` if a heavy atom would be
     left lighter than ``hydrogen_mass`` (e.g. a light atom carrying many hydrogens). The returned structure works with
-    ``MD(...).run`` and ``MD(..., domains=...)``, which take ``atoms.get_masses()``.
+    ``MD(...).run`` and ``MD(..., domains=...)``, which take ``atoms.get_masses()``; structures read out of core for
+    ``domains=`` (``turbomace.domain_decomposition.io.convert``, ``read_gro``, ``read_pdb``) take per-element masses,
+    so repartitioning needs the in-memory ``ase.Atoms`` there.
     """
     from ..constraints.hydrogens import hydrogen_bonds
 
@@ -38,14 +46,18 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     out = atoms.copy()
     masses = np.array(atoms.get_masses(), dtype=np.float64)
     pairs = hydrogen_bonds(atoms, scale)
-    for x, h in pairs:
-        dm = hydrogen_mass - masses[h]
-        masses[h] = hydrogen_mass
-        masses[x] -= dm
-    heavy = sorted({x for x, _ in pairs})
-    light = [x for x in heavy if masses[x] < hydrogen_mass]
+    xs = np.array([x for x, _ in pairs], dtype=np.int64)
+    hs = np.array([h for _, h in pairs], dtype=np.int64)  # each hydrogen once
+    np.subtract.at(masses, xs, hydrogen_mass - masses[hs])
+    masses[hs] = hydrogen_mass
+    heavy = np.unique(xs)
+    light = heavy[masses[heavy] < hydrogen_mass].tolist()
     if light:
         raise ValueError(f"repartitioning would leave atom(s) {light[:5]} lighter than hydrogen_mass "
                          f"({hydrogen_mass} amu): choose a smaller hydrogen_mass")
+    # ASE stores momenta, so set_masses alone would change the velocities (v = p / m): keep v, not p
+    vel = np.array(atoms.get_velocities(), dtype=np.float64) if atoms.has("momenta") else None
     out.set_masses(masses)
+    if vel is not None:
+        out.set_velocities(vel)
     return out

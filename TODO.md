@@ -859,7 +859,13 @@ coefficients per edge.
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
-      boundaries in `turbomace.domain_decomposition`. Single-device batched RATTLE (`FixBondLengths`) and the
+      boundaries in `turbomace.domain_decomposition`. Done: rigid X-H bonds (`hydrogen_bonds` +
+      `FixBondLengths`) and `repartition_masses`, on one device and over domains (gathered constraints),
+      validated on water and acetamide in water with MACE-OFF23 small. Still open for #42: a peptide or protein in
+      water, a real 2-GPU (NCCL) run, per-atom masses for out-of-core input (`io.convert`, `read_gro`,
+      `read_pdb` take per-element masses), default equilibrium (tabulated) X-H lengths for `hydrogen_bonds`
+      (today the starting geometry's, or the user's `bondlengths=`), and the local domains path below.
+      Single-device batched RATTLE (`FixBondLengths`) and the
       other constraints (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax,
       `FixInternals`) are in `turbomace.constraints` (#45). Constraints with a barostat, with `domains` and
       `FixSymmetry` in MD are done (gs_symmetric_dev), except constraints with `MonteCarloBarostat`,

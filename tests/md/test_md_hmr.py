@@ -3,7 +3,9 @@
 
 Checks: the X-H pairs of water, methane and a periodic cell (bonds across the boundary by minimum image); H2 and
 isolated hydrogens are left alone; masses move from the heavy atom to its hydrogens with the total unchanged and
-existing masses (deuterium) respected; a heavy atom left lighter than its hydrogens raises; and an NVE run with
+existing masses (deuterium) respected; velocities of an input with momenta are kept; the vectorised pairing equals
+the per-hydrogen loop and warns for a hydrogen with two heavy neighbours (hydride); a batch with a structure without
+X-H bonds takes an empty per-structure list; a heavy atom left lighter than its hydrogens raises; and an NVE run with
 repartitioned masses and rigid X-H bonds at 2 fs keeps the bonds and uses the new masses.
 """
 
@@ -76,9 +78,71 @@ def test_repartition_masses_moves_mass_to_the_hydrogens():
     assert np.allclose(repartition_masses(h2).get_masses(), h2.get_masses())
 
 
+def test_repartition_masses_keeps_velocities():
+    """An input with momenta (e.g. an earlier run's result) starts from the same velocities: ASE stores momenta,
+    so setting the masses alone would scale every repartitioned velocity by m_old / m_new."""
+    box = water_box(2)
+    v = np.random.default_rng(4).normal(scale=0.01, size=(len(box), 3))
+    box.set_velocities(v)
+    out = repartition_masses(box)
+    assert np.allclose(out.get_velocities(), v, rtol=0, atol=1e-14)
+    assert np.allclose(box.get_velocities(), v, rtol=0, atol=1e-14)  # the input is not modified
+    h = box.numbers == 1
+    ke = 0.5 * (out.get_masses()[:, None] * v * v).sum(1)
+    assert np.allclose(ke[h], 3.024 / box.get_masses()[h] * box.get_kinetic_energies()[h])
+    assert not repartition_masses(water_box(2)).has("momenta")  # no momenta in, none out
+
+
+def _pairs_by_loop(atoms, scale=1.2):
+    """The original per-hydrogen loop (reference for the vectorised pairing)."""
+    from ase.data import covalent_radii
+    from ase.neighborlist import neighbor_list
+
+    numbers = np.asarray(atoms.numbers)
+    i, j, d = neighbor_list("ijd", atoms, (scale * covalent_radii[numbers]).tolist(), self_interaction=False)
+    keep = (numbers[i] == 1) & (numbers[j] != 1)
+    i, j, d = i[keep], j[keep], d[keep]
+    return [(int(j[i == h][np.argmin(d[i == h])]), int(h)) for h in np.unique(i)]
+
+
+def test_hydrogen_bonds_vectorised_pairing_and_ambiguous_hydrogens():
+    import warnings
+
+    box = water_box(3, seed=2)
+    ch = molecule("CH3CH2OH")
+    ch.center(vacuum=3.0)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")  # ordinary molecules: one heavy neighbour per H, no warning
+        for at in (box, ch, molecule("CH4")):
+            assert hydrogen_bonds(at) == _pairs_by_loop(at)
+    assert not [w for w in seen if "non-hydrogen atom" in str(w.message)]
+    # a hydrogen between two titanium atoms (as in a hydride): the nearer one, ties to the first listed, with a warning
+    for x1 in (3.6, 3.5):
+        tih = Atoms("TiTiH", positions=[[0.0, 0.0, 0.0], [x1, 0.0, 0.0], [1.8, 0.8, 0.0]], cell=[12.0, 12.0, 12.0])
+        with pytest.warns(UserWarning, match="more than one non-hydrogen atom"):
+            pairs = hydrogen_bonds(tih)
+        assert pairs == _pairs_by_loop(tih) and len(pairs) == 1
+    assert pairs == [(1, 2)]  # Ti 1 at 3.5 is the nearer
+
+
+def test_per_structure_rigid_bonds_with_a_structure_without_hydrogen_bonds():
+    """A batch where one structure has no X-H bond: FixBondLengths needs pairs, so that structure gets an empty
+    list, which the constraints argument accepts per structure."""
+    from turbomace.constraints import bind_all, per_structure, removed_dof
+
+    batch = [molecule("H2O"), molecule("N2")]
+    with pytest.raises(ValueError):
+        FixBondLengths(hydrogen_bonds(batch[1]))
+    per = [[FixBondLengths(p)] if (p := hydrogen_bonds(a)) else [] for a in batch]
+    lists = per_structure(per, batch)
+    assert [len(x) for x in lists] == [1, 0]
+    bound = bind_all(lists, batch, "md")
+    assert [removed_dof(b, a.get_masses()) for b, a in zip(bound, batch)] == [2, 0]
+
+
 def test_repartition_masses_rejects_too_light_heavy_atoms():
     with pytest.raises(ValueError, match="lighter than hydrogen_mass"):
-        repartition_masses(molecule("CH4"), hydrogen_mass=4.0)  # C: 12.011 - 4 * 2.996 < 4
+        repartition_masses(molecule("CH4"), hydrogen_mass=4.0)  # C: 12.011 - 4 * 2.992 < 4
     with pytest.raises(ValueError):
         repartition_masses(molecule("H2O"), hydrogen_mass=-1.0)
 
