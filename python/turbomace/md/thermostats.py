@@ -59,7 +59,7 @@ class Langevin(Thermostat):
         """``(c1, sigma)`` of the Ornstein-Uhlenbeck step: ``c1 = exp(-friction dt)`` and the per-atom ``(N, 1)``
         ``sigma = sqrt((1 - c1^2) kT / m)`` (cached per batch)."""
         c1 = math.exp(-self.friction * st.timestep)
-        sigma = st.cached(("langevin_sigma", c1),
+        sigma = st.kt_cached(("langevin_sigma", c1),
                           lambda: torch.sqrt((1 - c1 ** 2) * st.kt[st.system] * st.inv_mass)[:, None])
         return c1, sigma
 
@@ -212,7 +212,7 @@ class NoseHooverChain(Thermostat):
 
     def _masses(self, st):
         """Chain masses ``Q`` ``(S, M)`` in eV (ASE time)^2 (``N_f`` at least 1, so ``Q_1 > 0``)."""
-        return st.cached(("nhc_q", self.tau, self.chain_length),
+        return st.kt_cached(("nhc_q", self.tau, self.chain_length),
                          lambda: _chain.masses(st.dof.clamp_min(1), st.kt, self.tau * units.fs, self.chain_length))
 
     def apply(self, st, stage):
@@ -262,7 +262,7 @@ class Andersen(Thermostat):
 
     def apply(self, st, stage):
         p = -math.expm1(-self.collision_frequency * st.timestep)  # P(at least one collision in dt)
-        sigma = st.cached("andersen_sigma", lambda: torch.sqrt(st.kt[st.system] * st.inv_mass)[:, None])
+        sigma = st.kt_cached("andersen_sigma", lambda: torch.sqrt(st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             s_hit, s_vel = integ.andersen_streams(st.seed)
             u = torch.special.ndtr(integ.hashed_normals(st.keys, st.nstep, s_hit)[:, 0])
@@ -329,7 +329,7 @@ class GJF(Thermostat):
                              "makes the velocities oscillate)")
         b = 1.0 / (1.0 + 0.5 * gdt)
         # beta/m: per atom standard deviation sqrt(2 gamma dt kT/m), velocity units
-        sigma = st.cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
+        sigma = st.kt_cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
         else:
@@ -390,7 +390,7 @@ class VECLangevin(Thermostat):
             raise ValueError(f"VECLangevin: friction * timestep = {g:g} must be below 1")
         gam = g / h
         # sigma sqrt(h) per atom: sqrt(2 gamma h kT/m), velocity units
-        sig = st.cached(("vec_sigma", g), lambda: torch.sqrt(2 * g * st.kt[st.system] * st.inv_mass)[:, None])
+        sig = st.kt_cached(("vec_sigma", g), lambda: torch.sqrt(2 * g * st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
             eta = integ.hashed_normals(st.keys, st.nstep, integ.vec_stream(st.seed))

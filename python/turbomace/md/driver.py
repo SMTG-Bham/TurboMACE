@@ -40,12 +40,13 @@ from ..neighbors import skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
+from .schedule import KtSchedule, resolve as resolve_schedule
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
-                      ("conserved", np.float64)])
+                      ("conserved", np.float64), ("target_temperature", np.float64)])
 
 # with MD(model, log_stress=True).run(...): also the stress tensor (GPa, kinetic plus virial, -trace/3 = pressure)
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
@@ -55,7 +56,7 @@ def _log_array(rows, stress):
     """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more)."""
     if not stress:
         return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
-    return np.array([tuple(r[:7]) + (np.reshape(np.asarray(r[7:16], dtype=np.float64), (3, 3)),) for r in rows],
+    return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
                     dtype=LOG_STRESS_DTYPE)
 
 
@@ -147,6 +148,7 @@ class MDFrame:
     pressure: np.ndarray
     volume: Optional[np.ndarray] = None
     conserved: Optional[np.ndarray] = None
+    target_temperature: Optional[np.ndarray] = None  # the thermostat target (K) of this step (#127)
 
 
 @dataclass
@@ -166,6 +168,7 @@ class _Item:
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
     rng_state: Optional[torch.Tensor] = None  # generator before an interrupted single-structure step
     eval_state: Optional[tuple] = None  # retained host energy/forces/virial/volume for NpT retry
+    schedule: Optional[tuple] = None  # (start kt, end kt (eV), hold, length) of a moving target temperature (#127)
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
     log: list = field(default_factory=list)
@@ -207,6 +210,9 @@ class _Batch(MDState):
         vol = np.array([abs(np.linalg.det(it.cell)) if p else np.nan for it, p in zip(items, periodic)])
         self.volume = t(vol)
         self.kt = t([it.kt for it in items])
+        if any(it.schedule is not None for it in items):  # a moving target temperature (#127)
+            sch = [it.schedule if it.schedule is not None else (it.kt, it.kt, 0, 1) for it in items]
+            self.kt_schedule = KtSchedule(*([s[q] for s in sch] for q in range(4)), dev)
         self.dof = t([it.dof for it in items])
         self.chi_mask = t(integ.chi_square_mask(self.counts, [it.dof for it in items]))
         self.fix_com = fix_com
@@ -450,9 +456,12 @@ class MD(_SimulationConfig):
             Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
             Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
             copies of one structure for independent replicas.
-        temperature : float or sequence of float, optional
+        temperature : float, Ramp, or a sequence of either, optional
             Target temperature in K (default 300), one value or one per structure. It also sets the
-            Maxwell-Boltzmann velocities of structures that carry none.
+            Maxwell-Boltzmann velocities of structures that carry none. A :class:`~turbomace.md.Ramp`
+            (``Ramp(start, end, steps=None, hold=0)``) moves every thermostat's and barostat's target linearly from
+            ``start`` to ``end`` with the step number (velocities drawn at ``start``); the log's
+            ``target_temperature`` records it. ``conserved`` is not conserved while the target moves.
         steps : int, optional
             Number of steps (default 1000).
         structure_ids : sequence of int, optional
@@ -562,15 +571,9 @@ class MD(_SimulationConfig):
                 "checkpoint_dir, trajectory_dir and balance need domains= (one structure over many GPUs)"
             )
         structures, single = _structure_list(structures)
-        temps = (
-            np.broadcast_to(np.asarray(temperature, dtype=np.float64), (len(structures),))
-            if np.ndim(temperature) == 0
-            else np.asarray(temperature, dtype=np.float64)
-        )
-        if temps.shape != (len(structures),):
-            raise ValueError("temperature must be one value or one per structure")
-        if not np.all(np.isfinite(temps)) or np.any(temps < 0):
-            raise ValueError("temperature must be finite and non-negative")
+        # a float, a Ramp (#127), or one of either per structure: (start, end, hold, length) per structure
+        sched, _ = resolve_schedule(temperature, len(structures), int(steps))
+        temps = np.array([s[0] for s in sched], dtype=np.float64)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
         if len(ids) != len(structures):
             raise ValueError("structure_ids needs one id per structure")
@@ -592,6 +595,8 @@ class MD(_SimulationConfig):
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
                 vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
+            s0, s1, hold, length = sched[i]
+            schedule = (kt, float(units.kB * s1), hold, length) if s1 != s0 else None
             if not (
                 np.isfinite(at.positions).all()
                 and np.isfinite(vel).all()
@@ -614,6 +619,7 @@ class MD(_SimulationConfig):
                     np.array(at.cell.array, dtype=np.float64),
                     cons=bound[i],
                     com=com,
+                    schedule=schedule,
                 )
             )
         dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
@@ -1087,7 +1093,7 @@ class _BatchedMDRun:
             pressure = torch.full_like(k, float("nan"))
         ext = self.stepper.extended_energy(b)
         row = torch.stack(
-            [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext)], 1
+            [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
         )
         if self.cfg["log_stress"]:
             if b.W is not None:
@@ -1109,6 +1115,7 @@ class _BatchedMDRun:
                     host[:, 3].copy(),
                     host[:, 4].copy(),
                     host[:, 5].copy(),
+                    host[:, 6].copy(),
                 )
             )
         else:

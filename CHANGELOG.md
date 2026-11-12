@@ -7,6 +7,20 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### MD: temperature ramps (#127)
+
+- `MD(...).run(..., temperature=Ramp(start, end, steps=None, hold=0))` moves every thermostat's and barostat's
+  target linearly from `start` to `end` K: the target of step n is `start + (end - start) clamp((n - hold) / steps, 0,
+  1)` (`steps=None`: the rest of the run). One `Ramp` for all structures or one per structure, mixed with constant
+  temperatures; initial velocities at `start`.
+- The target is written into the batch's `kt` at the start of every step from the step number alone
+  (`turbomace.md.schedule.KtSchedule`, also from the CUDA graphs' device step counter), so speculative chunks,
+  step graphs, restarts and `domains=` follow it; values derived from `kt` (Langevin, Andersen, GJF and VEC noise
+  scales, Nose-Hoover chain and MTK masses) are recomputed each step while it moves (`MDState.kt_cached`). A moving
+  target keeps CUDA batches off the fused Langevin step kernel.
+- The log has a new field, `target_temperature` (K). `Ramp(T, T)` and constant temperatures run as before, bit for
+  bit.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

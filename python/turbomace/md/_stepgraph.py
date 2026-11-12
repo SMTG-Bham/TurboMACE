@@ -68,8 +68,8 @@ class StepGraph:
         thermostats acting after the step) stays on the torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
-        if not _fused_on() or b.constraints is not None:
-            return
+        if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
+            return  # (a moving target temperature, #127: the torch kernels recompute the noise scale each step)
         try:
             from .. import _core
             from .thermostats import Langevin

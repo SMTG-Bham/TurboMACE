@@ -102,7 +102,7 @@ class _MTKBase(Barostat):
             wb = (st.dof + 3.0) * st.kt * tau * tau / self._divisor
             nb = torch.full_like(st.kt, float(self._n_baro()))
             return wb, nb, _chain.masses(nb, st.kt, tc, self.chain_length)
-        return st.cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length), make)
+        return st.kt_cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length), make)
 
     def init_state(self, st):
         dev = st.kt.device
