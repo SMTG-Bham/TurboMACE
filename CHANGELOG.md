@@ -1,11 +1,52 @@
 # Changelog
 
+Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
+
+- Resident ROCm first-order `torch_op.energy` qualification covers weighted batched VJPs and
+  saved-force/caller-stream lifetime. Reject differentiable Cartesian shifts and preserve strict
+  version validation instead of coercing version values. Exported weights and higher derivatives
+  remain unsupported. Four MI210 GPU cases pass; all four before/after wrapper cost comparisons
+  pass the unchanged 3% cutoff (-0.256% to +0.199%). See the autograd qualification report (#251).
+
+Unreleased, MI210-qualified (#246): enable independent host-array inference on multiple HIP devices, preserve result order and feature routing, reject mixed backends, and retain explicit HIP MD/relaxation rejection.
+
+HIP cold spline preparation: serialize batched host MLP evaluations across engines/OpenMP workers only for a resolved dynamic LibSci BLAS provider, after isolating a LibSci 25.09 concurrent DGEMM fault. Cached-table GPU execution and other providers/backends retain their existing paths; cold trained-model two-engine preparation passes with four effective host OpenMP threads per worker.
+
 Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
 Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
 
 Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLAUDE.md`.
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
+
+### CUDA graph replay with tiled host work
+
+- Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
+  attempt CUDA graph capture around host synchronization. Host-offload debug statistics receive the same
+  guard. These schedules execute directly with a once-per-model notice and retain their memory plan.
+- Ordinary stored-list tiles, untiled receiver chunks and energy-only calls remain eligible for replay.
+  Explicit `TM_GRAPH=0` stays silent; `TM_GRAPH=1` respects capture compatibility.
+
+### LAMMPS: `ghbuf` keyword for the per-edge gradient rows (#121)
+
+- `pair_style turbomace ... ghbuf auto|no|yes` chooses whether the CUDA engine forms the
+  convolutions' dE/dH from per-edge rows (`TM_CONV_GHBUF`). On SrTiO3 with 40,000 atoms
+  (MACE-OMAT-0 medium fp32, one A100, KOKKOS plugin) the GPU peak is 13.1 GB with the rows
+  (default) and 5.0 GB with `ghbuf no`, 1.4x Symmetrix's 3.5 GB, at 4.05e5 instead of 4.74e5
+  atom-steps/s.
+- C table version 5 adds `set_option(state, "conv_ghbuf", -1|0|1)`; plugins must be rebuilt.
+  The CUDA engines gain the `conv_ghbuf` and `conv_ghbuf_active` properties.
+
+### CUDA: no per-edge dE/dH rows for edges past the cutoff (`cuda-ghskip-121`, #121)
+
+- With the per-edge dE/dH rows (`TM_CONV_GHBUF`) and the spline location buffer, the conv receiver
+  pass no longer writes a zero row for an edge beyond the cutoff, and `k_conv_gh_sum` skips the
+  edge (`TM_CONV_GHSKIP=0` restores the zero rows). Skin lists carry many such edges: the LAMMPS
+  plugin at 40,000 atoms passes 4.11M pairs within 6.5 A against 2.96M within the 6 A cutoff, and
+  its profile put about 6 ms of the 3.3% gap to the bare engine in the conv passes over them.
+  Bare engine on that skin list (A100-40, MACE-OMAT-0 medium): fp32 94.39 -> 92.32 ms per call,
+  fp64 183.61 -> 181.24 ms, energies and forces bit-identical. Test:
+  `test_ghbuf_skin_edges_past_the_cutoff` (skin list against the sender kernels and the exact list).
 
 ### Real-model CUDA regressions find the checkpoint through `TM_OMAT_TMACE` (`cuda-ckpt-182`, #182)
 

@@ -1,5 +1,14 @@
 # TODO: what is still needed to publish TurboMACE
 
+- [x] Qualify #218 owned topology-upload reuse on MI210: lifecycle/copy and strict124 checks pass; graph/ASE medians improve in both phased orders. Retain the original negative-version control limitation and small-fixture scope; no universal percentage speedup is claimed.
+
+- #251: resident ROCm first-order energy VJPs qualified on MI210 in all four precision/radial modes,
+  including weighted batches, independent finite differences and saved-force/caller-stream lifetime.
+  Host contracts and measured wrapper cost gates pass; see the autograd qualification report.
+
+- [x] Qualify #246 independent HIP multi-GPU inference on MI210: two-device parity, unequal/empty shards, feature/output routing, failure recovery, and matched scaling/memory. MD/relaxation remain separate issues.
+- [x] Validate the LibSci-specific HIP cold-table guard with genuinely cold trained parallel engines and four effective host OpenMP threads per worker; record bounded cold diagnostics and matched one/two-GPU warm scaling. Static/unknown BLAS providers remain outside runtime provider detection.
+
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 
 MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
@@ -454,7 +463,9 @@ this section; the finished parts are in `CHANGELOG.md`.
   sum. Tiled calls whose tile rows do not fit run each tile in receiver blocks (done, `room-fp64`: per-block
   sender lists inside a tile; 1M atoms fp64 5.25 -> 4.47 s); near the capacity limit (fallback or grown tiles) it
   stays off by design. Open: the block lists are rebuilt for every layer and tile (a radix pass and one host sync, not
-  measured separately); keeping them for the second layer of a tile was not tried. The reverse-edge fused
+  measured separately); keeping them for the second layer of a tile was not tried. Lazy sender lists and
+  these sub-block lists currently require direct gradient execution: CUDA graph capture would need retained
+  topology metadata and persistent upload buffers instead of in-pipeline host synchronization. The reverse-edge fused
   sender pass (`TM_CONV_FUSE`, #23) only pays with three channels per thread: with two (C = 128) the receiver
   kernel's extra registers cost more than the sender pass (OMAT-0 1080 atoms fp32 4.14 -> 4.52 ms, 8640 atoms
   21.8 -> 27.3 ms);

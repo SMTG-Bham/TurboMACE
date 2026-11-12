@@ -1,4 +1,6 @@
 # AMD engine development plan
+
+#218 candidate is a narrow synchronous HostEngine upload cache keyed by mapped owned host generation and dimensions. Publish readiness only after successful completion; geometry always uploads, and errors/release/path changes invalidate it. No resident implementation or kernel changes. Host contracts, four MI210 lifecycle cases, direct-copy tracing and strict124 pass. Minimal reversed-order warmed graph/ASE confirmation also passes; whole-call timing claims stay limited to the measured small synthetic fixture.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

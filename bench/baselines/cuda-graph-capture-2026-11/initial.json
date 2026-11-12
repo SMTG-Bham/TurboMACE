@@ -1,0 +1,287 @@
+{
+  "method": "Per case ABBA in fresh processes on one GPU; 8 warmup + 40 measured calls in batches of 10",
+  "caveat": "Lazy and receiver-subblock baseline uses TM_GRAPH=0 because its TM_GRAPH=1 path crashes; fixed uses TM_GRAPH=1 and safely runs directly.",
+  "peak_memory": "Sampled device-wide usage includes CUDA context and any other GPU activity; warmup sampling stops before timing.",
+  "cases": [
+    {
+      "case": "att-lazy",
+      "precision": "fp64",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 6.142723769880831,
+        "atom_steps_per_second": 175817.77082269028,
+        "run_wall_ms": [
+          6.31182324141264,
+          5.973624298349023
+        ],
+        "sampled_peak_gpu_bytes": 815857664,
+        "graph": "0"
+      },
+      "fixed": {
+        "wall_ms": 5.774877255316824,
+        "atom_steps_per_second": 187016.96196324585,
+        "run_wall_ms": [
+          5.625520239118487,
+          5.924234271515161
+        ],
+        "sampled_peak_gpu_bytes": 815857664,
+        "graph": "1"
+      },
+      "wall_change_percent": -5.988329092179634,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "att-stored",
+      "precision": "fp64",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 4.506410757312551,
+        "atom_steps_per_second": 239658.57933555756,
+        "run_wall_ms": [
+          4.449145426042378,
+          4.563676088582724
+        ],
+        "sampled_peak_gpu_bytes": 822149120,
+        "graph": "1"
+      },
+      "fixed": {
+        "wall_ms": 4.83739206683822,
+        "atom_steps_per_second": 223260.79529582176,
+        "run_wall_ms": [
+          4.991200636141002,
+          4.683583497535437
+        ],
+        "sampled_peak_gpu_bytes": 822149120,
+        "graph": "1"
+      },
+      "wall_change_percent": 7.344676891439272,
+      "over_three_percent": true,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "att-subblocks",
+      "precision": "fp64",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 6.634393555577844,
+        "atom_steps_per_second": 162788.05153064724,
+        "run_wall_ms": [
+          6.5865276381373405,
+          6.682259473018348
+        ],
+        "sampled_peak_gpu_bytes": 813760512,
+        "graph": "0"
+      },
+      "fixed": {
+        "wall_ms": 6.4895764633547515,
+        "atom_steps_per_second": 166420.7219220744,
+        "run_wall_ms": [
+          6.430410058237612,
+          6.548742868471891
+        ],
+        "sampled_peak_gpu_bytes": 813760512,
+        "graph": "1"
+      },
+      "wall_change_percent": -2.1828233584566092,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "att-untiled",
+      "precision": "fp64",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 2.6139632507693022,
+        "atom_steps_per_second": 413165.71672618226,
+        "run_wall_ms": [
+          2.647850150242448,
+          2.5800763512961566
+        ],
+        "sampled_peak_gpu_bytes": 828440576,
+        "graph": "1"
+      },
+      "fixed": {
+        "wall_ms": 2.6537560508586466,
+        "atom_steps_per_second": 406970.33913518774,
+        "run_wall_ms": [
+          2.6530806091614068,
+          2.6544314925558865
+        ],
+        "sampled_peak_gpu_bytes": 828440576,
+        "graph": "1"
+      },
+      "wall_change_percent": 1.5223167379125657,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "residual-lazy",
+      "precision": "fp32",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 5.781665240647271,
+        "atom_steps_per_second": 186797.39401153766,
+        "run_wall_ms": [
+          5.665230529848486,
+          5.898099951446056
+        ],
+        "sampled_peak_gpu_bytes": 467730432,
+        "graph": "0"
+      },
+      "fixed": {
+        "wall_ms": 5.898788053309545,
+        "atom_steps_per_second": 183088.4565167688,
+        "run_wall_ms": [
+          6.257415225263685,
+          5.540160881355405
+        ],
+        "sampled_peak_gpu_bytes": 467730432,
+        "graph": "1"
+      },
+      "wall_change_percent": 2.025762609686499,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "residual-stored",
+      "precision": "fp32",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 2.872912760358304,
+        "atom_steps_per_second": 375925.0941769999,
+        "run_wall_ms": [
+          2.884759404696524,
+          2.8610661160200834
+        ],
+        "sampled_peak_gpu_bytes": 480313344,
+        "graph": "1"
+      },
+      "fixed": {
+        "wall_ms": 2.9689549817703664,
+        "atom_steps_per_second": 363764.3570317809,
+        "run_wall_ms": [
+          3.009136824402958,
+          2.9287731391377747
+        ],
+        "sampled_peak_gpu_bytes": 480313344,
+        "graph": "1"
+      },
+      "wall_change_percent": 3.343026030490548,
+      "over_three_percent": true,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "residual-subblocks",
+      "precision": "fp32",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 4.620308388257399,
+        "atom_steps_per_second": 233750.63074682208,
+        "run_wall_ms": [
+          4.346389591228217,
+          4.8942271852865815
+        ],
+        "sampled_peak_gpu_bytes": 474021888,
+        "graph": "0"
+      },
+      "fixed": {
+        "wall_ms": 4.539282963378355,
+        "atom_steps_per_second": 237923.03954460056,
+        "run_wall_ms": [
+          4.753790458198637,
+          4.324775468558073
+        ],
+        "sampled_peak_gpu_bytes": 474021888,
+        "graph": "1"
+      },
+      "wall_change_percent": -1.7536800159264732,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    },
+    {
+      "case": "residual-untiled",
+      "precision": "fp32",
+      "atoms": 1080,
+      "edges": 19440,
+      "baseline": {
+        "wall_ms": 0.494874594733119,
+        "atom_steps_per_second": 2182371.0723773027,
+        "run_wall_ms": [
+          0.4950062953867018,
+          0.4947428940795362
+        ],
+        "sampled_peak_gpu_bytes": 486604800,
+        "graph": "1"
+      },
+      "fixed": {
+        "wall_ms": 0.4941962077282369,
+        "atom_steps_per_second": 2185366.830240636,
+        "run_wall_ms": [
+          0.4943248350173235,
+          0.49406758043915033
+        ],
+        "sampled_peak_gpu_bytes": 486604800,
+        "graph": "1"
+      },
+      "wall_change_percent": -0.1370826088269772,
+      "over_three_percent": false,
+      "outputs_bit_identical": true,
+      "max_output_abs_difference": {
+        "energy": 0.0,
+        "forces": 0.0,
+        "dE_dstrain": 0.0,
+        "node_energy": 0.0
+      }
+    }
+  ]
+}

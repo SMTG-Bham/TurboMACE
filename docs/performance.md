@@ -1,4 +1,17 @@
 # Performance
+
+HIP #218 avoids four redundant topology H2D submissions on stable host graph generations, while preserving per-call positions/shifts and output readback. Copy-count reductions alone are not a speed claim: the [MI210 report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) records whole-compute/ASE wall time, atom-steps/s, native peak/RSS and the unchanged124-case 3% gate. Observed ASE median falls1.555%, but the unaffected negative-version compute control also falls2.706%; the original timing magnitude is not isolated. Minimal candidate-before-baseline confirmation also lowers graph/ASE medians2.135%/1.878%. Both orders use the same small synthetic fixture; no universal percentage is claimed. Pinned staging and further batching remain separate alternatives until profiling justifies them.
+
+Resident `torch_op.energy` requests energy and forces during forward, saves its own force output,
+then performs a Torch gather/multiply in backward. Compare forward-plus-backward with direct resident
+energy/force inference on the same graph; include Torch-owned saved outputs separately from native
+capacity. It introduces no new native kernel or implicit host staging; first/new topology may block.
+The four MI210 wrapper comparisons pass the unchanged 3% cutoff (-0.256% to +0.199%);
+see the [cost and ownership scope](../bench/baselines/hip-autograd-2026-11/REPORT.md).
+
+HIP multi-GPU inference (#246, MI210-qualified) partitions independent structures by atom count and executes each device in a separate thread. Matched trained fp64 spline runs on two MI210 GPUs scale 1.800x for eight 128-atom structures and 2.066x for 32; the [report](../bench/baselines/hip-multigpu-2026-11/REPORT.md) gives wall time, throughput, memory and cold diagnostics. Scaling requires enough work per device; thread scheduling and host neighbor construction can dominate small batches. Report whole-call wall time, atom-steps/s and both per-device and summed native peak memory; do not equate the sum with total process VRAM.
+
+Dynamic LibSci HIP cold table builds serialize batched host MLP evaluations across engines and OpenMP workers. Measure this first-call cost separately from cached-table throughput; the lock is outside ordinary GPU computation. Compare one and two devices with identical source, runtime and BLAS settings.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
@@ -164,6 +177,10 @@ Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA gra
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
 structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
 about 60 atoms per call.
+Tiled gradient schedules that build sender lists or receiver sub-blocks during execution require host
+synchronization and run directly, with a notice, even when `TM_GRAPH=1`. Host-offload statistics under
+`TM_DEBUG` have the same restriction. Stored-list tiles, untiled receiver chunks and energy-only calls remain
+eligible for replay. The direct path retains the selected memory plan and numerical work.
 `turbomace.md` on CUDA also lets steps run ahead of the host and checks the neighbour-list skin once every few
 steps (`TM_MD_SYNC`, trajectories unchanged): on an A100 a 64-atom MACE-OMAT-0 medium NVT step went from 1.30 to
 1.03 ms in fp32 (84 instead of 67 ns/day at 1 fs), 135 atoms from 2.00 to 1.72 ms.
@@ -305,3 +322,11 @@ python -m bench.suite run --config bench/configs/cpu.json --model /path/to/model
 result sets.
 
 Runtime preparation (#208/#220/#209) remains incomplete in draft279. Private helpers now snapshot resolved HIPRTC/COMGR/runtime providers, loaded ELF/build files and explicit extra compiler inputs; host-only loader/resource tests pass. The updated cache/parallel-preparation GPU smoke is pending. Generic HIP defaults and qualification limits are unchanged; see [preparation contracts](guide/hip-runtime-preparation.md) and the WIP handoff in docs/development.
+
+The [CUDA capture compatibility check](../bench/baselines/cuda-graph-capture-2026-11/initial.json) compares
+8 residual/attention cases at 1080 atoms on an A100, with bit-identical outputs and unchanged sampled peak
+GPU memory. Two short stored-list runs exceeded 3%; the retained
+[longer recheck](../bench/baselines/cuda-graph-capture-2026-11/recheck.json) uses 100 warm-up and 400 measured
+calls per process in ABBA order and changes wall time by +0.02% (residual fp32) and -0.004% (attention fp64).
+The other six initial cases remain within the 3% slowdown gate. Lazy-list and receiver-subblock cases
+compare the fix's direct fallback against `TM_GRAPH=0`, because baseline capture fails for those schedules.

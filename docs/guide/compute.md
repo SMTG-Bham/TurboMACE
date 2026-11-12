@@ -1,8 +1,10 @@
 # Energies, forces and stress
+
+HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
 MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
-Pending GPU qualification (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
+Qualified on MI210 (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
 
 `release_workspace()` refreshes automatic retention even when graph dimensions are unchanged. During synchronous host-array evaluation, a typed allocation failure under automatic retention retries once with replay, then restores the automatic setting; explicit keep/replay failures propagate. Other runtime errors are not retried. Extreme ROCm exhaustion may abort before a typed failure, as described for checkpointing below. Exact radial weights and derivatives, geometry and virials remain full-graph allocations: tiling cannot make every graph fit. A failed first exact-weight upload remains unpublished so the same engine can retry preparation. Resident calls propagate allocation failures after caller-stream cleanup; they do not use the host staging retry.
 
@@ -87,7 +89,14 @@ bits and valid logical storage extents. Geometry and outputs are float64 in both
 `out=(energy, forces, virial)` reuses those outputs; an optional fourth `node_energy` tensor reuses that
 output too. With three entries, requested node energies are allocated separately. Disabled outputs
 must be `None`. Output buffers cannot overlap inputs, features or one another, and cannot require gradients.
-This API does not implement first-order autograd (#251).
+`compute_torch` returns detached engine outputs. For first-order position derivatives on resident
+ROCm tensors, use `turbomace.torch_op.energy(model, positions, species, system, sender, receiver,
+shifts, n_systems, version=version)` with `positions.requires_grad_(True)`. Its backward multiplies
+the saved negative forces by each system's incoming energy gradient, including weighted batches.
+Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
+that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
+`create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
+(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
@@ -317,3 +326,9 @@ millions of atoms on one GPU at some cost in speed. For structures larger than o
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
 
 Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.
+
+Tiled force and stress calls that build lazy sender lists or receiver sub-blocks during execution need
+host synchronization. They run directly instead of replaying a CUDA graph, including with `TM_GRAPH=1`,
+and issue one notice per model. Host-offload statistics under `TM_DEBUG` have the same restriction.
+The selected memory plan and numerical work are retained; stored-list tiles and energy-only calls remain
+eligible for replay.
