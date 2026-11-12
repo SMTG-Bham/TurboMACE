@@ -98,3 +98,17 @@ def mace_oracle(model, atoms_list, head=None, features=None):
         "n_systems": len(atoms_list),
         "features": {k: np.asarray(v[: len(atoms_list)]) for k, v in (features or {}).items()},
     }
+
+
+def omat_checkpoint() -> str:
+    """Path of the MACE-OMAT-0 medium ``.tmace`` used by the slow real-model tests, from ``TM_OMAT_TMACE`` (as in
+    ``tests/md/test_md_npt.py``), or skip with what to set. Export it with ``mace_mp(model="medium-omat-0",
+    return_raw_model=True)`` and ``turbomace-export`` (see ``docs/guide/export.md``)."""
+    import pytest
+
+    path = os.environ.get("TM_OMAT_TMACE", "")
+    if not path:
+        pytest.skip("set TM_OMAT_TMACE to the MACE-OMAT-0 medium .tmace (docs/guide/export.md)")
+    if not os.path.isfile(path):
+        pytest.skip(f"TM_OMAT_TMACE={path!r} is not a file")
+    return path

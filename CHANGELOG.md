@@ -4,6 +4,14 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Real-model CUDA regressions find the checkpoint through `TM_OMAT_TMACE` (`cuda-ckpt-182`, #182)
+
+- The slow CUDA tests on MACE-OMAT-0 medium (`test_rattled_replica_matches_the_small_cell` in fp32 and fp64,
+  `test_indexing_above_two_to_the_31_flat_feature_elements`, `test_cuda_exact_large_system_runs_in_tiles`)
+  hardcoded the BlueBEAR path of the checkpoint and skipped everywhere else. They now read it from `TM_OMAT_TMACE`,
+  as the NpT and reader tests already did, through `tests.support.helpers.omat_checkpoint`, which skips with the
+  variable to set when it is unset or not a file. Accuracy checks unchanged.
+
 ### Exact radial MLP in tiled calls: weights per tile (`cuda-rex-tiles-113`, #113)
 
 - `radial="exact"` (and the fallback when the spline tables exceed `spline_mem_budget`) used to materialise the

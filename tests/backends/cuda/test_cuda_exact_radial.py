@@ -189,9 +189,9 @@ def test_cuda_exact_large_system_runs_in_tiles():
 
     import torch
 
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     bench = os.path.join(os.path.dirname(__file__), "..", "..", "..", "bench")
     sys.path.insert(0, bench)
     from memory_breakdown import perovskite

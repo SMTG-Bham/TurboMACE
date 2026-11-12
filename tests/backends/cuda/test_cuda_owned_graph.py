@@ -304,9 +304,9 @@ def test_indexing_above_two_to_the_31_flat_feature_elements():
     import torch
 
     _need_cuda()
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     from ase import Atoms
     from turbomace import load
 
@@ -343,9 +343,9 @@ def test_rattled_replica_matches_the_small_cell(precision, reps, tol_f, tol_e):
     import torch
 
     _need_cuda()
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     free, _ = torch.cuda.mem_get_info()
     if free < 40 << 30:
         pytest.skip("needs a GPU with 40 GB free")
