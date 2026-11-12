@@ -173,6 +173,9 @@ struct DGraph {
   // counts-only graph (prepare_graph_counts): rows and row_ptr only; senders and image shifts are regenerated from
   // the cell list (tile_edges), or materialised in full by materialise_edges when a plan is not fully tiled
   bool counts_only = false;
+  // built counts-only, whether or not materialise_edges has since filled the edges in (the host offload counts
+  // senders per tile from them): automatic regen_edges keeps regenerating, so the plan drops them again (#123)
+  bool counts_built = false;
   bool internal_shifts = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
   // scratch of the device graph build kept between builds of graphs up to kScratchEdges edges (build_graph_device,

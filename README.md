@@ -22,6 +22,8 @@ GPUs.
 
 CUDA graph replay respects each schedule's host-synchronization requirements; see
 [replay eligibility and notices](docs/reference/configuration.md#warnings-and-fallbacks).
+CUDA graphs prepared from neighbour counts can switch between tiled and graph-sized geometry without
+rebuilding their topology; see [prepared counts-only graphs](docs/guide/compute.md#cuda-counts-only-prepared-graphs).
 
 ## Install
 

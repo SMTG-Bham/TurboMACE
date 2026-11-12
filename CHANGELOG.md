@@ -19,6 +19,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### A second MD run at capacity no longer runs out of memory (#123)
+
+- A counts-only graph (`prepare_graph_counts`) whose edges the host offload filled in to count each tile's senders
+  (`materialise_edges`) now still regenerates them per tile under automatic `regen_edges`, and the plan drops them
+  again. Before, the graph then counted as stored: when the tile lists were kept (room enough, as at the start of a
+  second `MD.run` in one process at 19.7M atoms fp32 on an 80 GB A100) the plan held 8.1 GiB of stored edges and
+  10 GiB of kept lists that the lazy-list estimate does not count, ran out of memory, and the retry repeated it, so
+  the structure failed. `TM_COUNTS_REGEN=0` restores the earlier rule (A/B).
+- Dropping those materialised edges restores the graph's counts-only state. A later `compute_torch` call using the
+  same prepared graph can switch to graph-sized geometry and materialise its edges again, without a graph rebuild.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

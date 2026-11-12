@@ -306,6 +306,15 @@ PyTorch, see {doc}`interfaces`.
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
 non-finite positions and singular periodic cells with a `RuntimeError`.
 
+### CUDA counts-only prepared graphs
+
+`prepare_graph_counts` prepares topology from the CUDA neighbour search's degrees and retains its cell list.
+With unchanged topology and `version`, later `compute_torch` calls can switch `engine.tile_geometry` between
+`1` (per-tile geometry) and `0` (graph-sized geometry). Required edge arrays are materialised automatically.
+Host-offload planning may materialise them temporarily too; a regenerating plan drops them and restores the
+counts-only state. `memory_report()["graph_counts_only"]` describes that current state. Keep the cell list
+available for regeneration, and advance the graph version when topology, species or system assignments change.
+
 ## Warnings
 
 When TurboMACE takes a slower path than you asked for (exact radial functions because the spline

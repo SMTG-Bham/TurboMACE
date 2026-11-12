@@ -143,8 +143,10 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       vectors of history), which a leaner two-loop recursion could cut; the MD chunk reservation (`TM_MD_RESERVE_STEPS`) starves
       the 15.9M-atom rebuild, so MD near the limit runs one step per sync; (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
-      with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
-      regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.
+      with no speculative chunk (each step syncs, host work is negligible against the step); (d) addressed in #319: counts-only
+      graphs materialised during host-offload planning regenerate and drop their edges again, restoring `graph_counts_only=1`.
+      Same-version geometry switches can rematerialise them (fp64/fp32 synthetic regression). The earlier 16.1M-atom run
+      retained 6.7 GiB of graph arrays; a production-scale repeated 19.7M-atom MD rerun remains to be recorded.
       Not done for measured reasons: exact-radial fusion (no per-edge weights in the default spline radial), bf16 at rest (see above).
 - [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
       neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
