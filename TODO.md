@@ -947,3 +947,5 @@ coefficients per edge.
   four
       times (two `check_state`, the state copy in `calculate`, `_compute_built`); ~0.065 ms per step together,
       ~2.5% of a 64-atom CUDA step (#23 embedding follow-up, `archive/ab-experiments/emb/aseprof.py`).
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

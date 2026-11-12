@@ -315,3 +315,5 @@ The full list is in {doc}`../reference/configuration`.
 On CUDA, a structure too large for the GPU is evaluated in tiles of atoms automatically, which allows
 millions of atoms on one GPU at some cost in speed. For structures larger than one GPU can hold, see
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

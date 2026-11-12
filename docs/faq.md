@@ -195,3 +195,5 @@ make -C docs html            # output in docs/_build/html
 ```
 
 The documentation builds without compiling TurboMACE: the compiled module is mocked.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

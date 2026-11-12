@@ -303,3 +303,5 @@ python -m bench.suite run --config bench/configs/cpu.json --model /path/to/model
 `python -m bench.compare_serial` and `python -m bench.compare_batched` compare TurboMACE with mace-torch
 (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
 result sets.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

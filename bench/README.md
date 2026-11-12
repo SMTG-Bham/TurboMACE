@@ -501,3 +501,5 @@ Notes for reading the numbers:
 * The calculators' own neighbour handling is included (TurboMACE and symmetrix reuse a Verlet skin; mace-torch builds a
   list every step), as in MD. Timings on a busy laptop vary by up to 2x: use more `--steps` and compare minima.
 
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

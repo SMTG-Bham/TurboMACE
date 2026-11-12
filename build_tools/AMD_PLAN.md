@@ -428,3 +428,5 @@ capabilities distinguish implementation from MI210 hardware qualification, recor
 allocation ranges and logical tensor extents, aliases, failed embedding lifetimes, cross-thread model
 entry and event failure cleanup have focused host tests. Existing host-only and CPU/CUDA/Metal paths
 retain their contracts; native device graph build, graph replay and autograd remain separate issues.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

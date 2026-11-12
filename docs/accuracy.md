@@ -223,3 +223,5 @@ the CPU and Metal always check.
 {doc}`guide/export` shows a ten-line comparison of a `.tmace` file with mace-torch on your own structures.
 For simulations that depend on fine energy differences, compare a few structures with `radial="exact"` and
 fp64 against the setting you plan to use.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

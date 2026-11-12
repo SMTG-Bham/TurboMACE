@@ -131,3 +131,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchm
 [CHANGELOG.md](CHANGELOG.md) for changes.
 The [CPU planner regression report](bench/baselines/cpu-nl-gate-2026-11/REPORT.md)
 records the NonLinear determinism fix and its four-case performance gate.
+
+Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

@@ -196,3 +196,12 @@ inline hipError_t hipMemsetAsync(void* pointer, int value, size_t bytes, hipStre
   std::memset(pointer, value, bytes);
   return hipSuccess;
 }
+// Function declarations only for injected host module-ownership tests.
+struct TestHipModule;
+struct TestHipFunction;
+using hipModule_t = TestHipModule*;
+using hipFunction_t = TestHipFunction*;
+hipError_t hipModuleLoadData(hipModule_t*, const void*);
+hipError_t hipModuleUnload(hipModule_t);
+hipError_t hipModuleGetFunction(hipFunction_t*, hipModule_t, const char*);
+hipError_t hipModuleLaunchKernel(hipFunction_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,hipStream_t,void**,void**);
