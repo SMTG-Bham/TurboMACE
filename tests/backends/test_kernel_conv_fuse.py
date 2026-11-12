@@ -91,15 +91,14 @@ def test_cpu_conv_simd_matches_previous_kernels(tmp_path, precision, isa):
 RECV_SCRIPT = r'''
 import sys
 import numpy as np
-from support.helpers import make_model, sample_structures
+from support.helpers import sample_structures
 from turbomace import load
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 precision, drop = sys.argv[2], int(sys.argv[3])
 out = {}
-for name, model_kw, load_kw in CASES:
-    tm = load(export_model(make_model(**model_kw)), device="cpu", precision=precision, **load_kw)
+for name, program, load_kw in CASES:
+    tm = load(program, device="cpu", precision=precision, **load_kw)
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     if drop:  # remove one edge: the list is no longer symmetric
         keep = np.ones(len(g.sender), bool)
@@ -123,7 +122,22 @@ RECV_CASES = [
     ("lmax4", dict(hidden="8x0e+8x1o", max_ell=4, correlation=2), {}),
     ("exact", {}, dict(radial="exact")),
 ]
-RECV_CASES_DROP = [RECV_CASES[0], RECV_CASES[3], RECV_CASES[2]]
+RECV_DROP = ("residual", "c12", "att")
+
+
+@pytest.fixture(scope="module")
+def recv_programs(tmp_path_factory):
+    """Export each model once for the whole module; every run below still gets a fresh process and engine."""
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("recv-programs")
+    cases = []
+    for name, model_kw, load_kw in RECV_CASES:
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**model_kw)).save(str(path))
+        cases.append((name, str(path), load_kw))
+    return cases, [c for c in cases if c[0] in RECV_DROP]
 
 
 def _run_recv(tmp_path, cases, precision, env_extra, drop=False):
@@ -138,21 +152,22 @@ def _run_recv(tmp_path, cases, precision, env_extra, drop=False):
 
 @pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, precision, isa):
+def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, recv_programs, precision, isa):
     """TM_CONV_RECV (default on, #287): the instruction-level receiver kernel (blocks of hubs, dE/dweights in a
     register, no zero fill per edge) against one recv_group call per output component (TM_CONV_RECV=0). The
     pairs are grouped and summed in another order, so results agree to rounding, not bit for bit. Each ISA module
     (an unsupported one falls back to base), one and four threads, the fused sender pass and an asymmetric list
     (separate sender pass); channel counts with and without a scalar tail, materialised weights and the exact
     radial path."""
+    cases, cases_drop = recv_programs
     by_threads = {}
     for threads in ("1", "4"):
         env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run_recv(tmp_path, RECV_CASES, precision, dict(env, TM_CONV_RECV="0"))
-        got = _run_recv(tmp_path, RECV_CASES, precision, env)
+        ref = _run_recv(tmp_path, cases, precision, dict(env, TM_CONV_RECV="0"))
+        got = _run_recv(tmp_path, cases, precision, env)
         _close(got, ref, precision)
-        ref = _run_recv(tmp_path, RECV_CASES_DROP, precision, dict(env, TM_CONV_RECV="0"), drop=True)
-        _close(_run_recv(tmp_path, RECV_CASES_DROP, precision, env, drop=True), ref, precision)
+        ref = _run_recv(tmp_path, cases_drop, precision, dict(env, TM_CONV_RECV="0"), drop=True)
+        _close(_run_recv(tmp_path, cases_drop, precision, env, drop=True), ref, precision)
         by_threads[threads] = got
     for k in by_threads["1"]:  # the new kernel does not depend on the thread count
         assert np.array_equal(by_threads["1"][k], by_threads["4"][k]), k
