@@ -8,6 +8,8 @@ remain unsupported. See [autograd and resident tensors](docs/guide/compute.md).
 
 HIP independent-batch inference can use `MultiGPU.load(..., devices=["hip:0", "hip:1"])` (#246; hardware qualification in progress). HIP MD and relaxation remain unsupported.
 
+HIP cold spline preparation serializes batched host MLP evaluations when the resolved BLAS provider is dynamic LibSci, covering concurrent engines and host OpenMP workers. Cached-table GPU calls remain parallel.
+
 HIP on MI210 supports explicit `engine.tile_rows`, `keep_tiles` and `lazy_tile_lists` (#214/#228/#230); automatic receiver tiling stays disabled. See [compute options](docs/guide/compute.md).
 
 On MI210 (#215), explicit `Dispersion(...)` on a HIP host-array model adds existing float64 host D3(BJ)/D4 after HIP result readback. MACE remains on HIP; dispersion is host work, not resident GPU dispersion. See [dispersion](docs/guide/dispersion.md).

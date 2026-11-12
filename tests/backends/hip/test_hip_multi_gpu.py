@@ -40,8 +40,10 @@ def test_multi_gpu_host_inference(two_hip_devices, variant_cases, monkeypatch,
     tolerance = 1e-10 if precision == "fp64" else 2e-6
     for options in (dict(forces=True, stress=True, node_energy=True),
                     dict(forces=False, stress=False, node_energy=False)):
-        expected = models[0].compute(structures, max_atoms=7, **options)
+        # Dispatch before either engine has prepared its tables: warming device
+        # zero for the reference hid a LibSci concurrent cold-table crash (#246).
         actual = multi.compute(structures, max_atoms=7, **options)
+        expected = models[0].compute(structures, max_atoms=7, **options)
         repeat = multi.compute(structures, max_atoms=7, **options)
         assert actual.keys() == expected.keys() == repeat.keys()
         for key in expected:

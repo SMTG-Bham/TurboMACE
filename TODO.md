@@ -7,6 +7,7 @@
   Host contracts and measured wrapper cost gates pass; see the autograd qualification report.
 
 - [ ] Finish #246 independent HIP multi-GPU inference qualification: two-device parity, unequal/empty shards, feature/output routing, failure recovery, and measured scaling/memory. MD/relaxation remain separate issues.
+- [ ] Validate the LibSci-specific HIP cold-table guard with trained parallel engines and host OpenMP workers, then record cold cost and matched one/two-GPU warm scaling. Static/unknown BLAS providers are outside runtime provider detection.
 
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 

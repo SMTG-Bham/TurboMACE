@@ -8,6 +8,8 @@ stream, warmed 30+ call blocks, wall time, atom-steps/s, native capacity, Torch 
 Do not describe the saved Torch force tensors as native arena memory or claim higher derivatives.
 
 HIP multi-GPU qualification (#246, in progress) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
+
+Run a genuinely cold parallel first call before warming any shard: dynamic LibSci HIP table evaluation now shares a narrow host lock. Report cold preparation separately, then measure cached-table scaling with the same source and runtime for both device counts. Include a multi-thread host OpenMP cold build; warming the reference engine first misses concurrent preparation failures.
 MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

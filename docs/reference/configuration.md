@@ -3,6 +3,7 @@
 HIP host-array `version` is also the ownership key for topology uploads (#218): nonnegative versions promise unchanged species/system/sender/receiver values at fixed dimensions, while negative versions always rebuild. This adds no option or environment variable. Positions/shifts remain per-call values; errors/release/resident or prepared entry force restaging. MI210 correctness/direct-copy and strict124 checks pass; whole-call graph/ASE medians are lower in both measured orders, with the scope recorded in the report.
 
 HIP `MultiGPU.load(..., devices=["hip:0", "hip:1"])` selects independent host-inference devices (#246, qualification in progress). Default discovery uses PyTorch-visible devices, including ROCm; explicit HIP devices do not require Torch. Mixed HIP/CUDA models are rejected. No new environment setting is introduced.
+HIP automatically serializes cold batched host spline evaluations only when the resolved `cblas_dgemm` library is dynamic LibSci. This introduces no option or environment setting; cached-table GPU calls remain parallel. Static/unknown providers retain the existing path.
 MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
