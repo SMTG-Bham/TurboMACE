@@ -1,4 +1,10 @@
 | `TM_ENERGY_FUSE=0` | CUDA: the node-energy op (`CEnergy`) as one forward kernel (`k_energy_fwd`: the scaled readouts' sum, `k_energy_final` and the further `k_energy_add` terms per node) and one backward kernel (`k_energy_bwd`: every input's `y += a x`) instead of memset + one `k_axpy` per input + `k_energy_final` + `k_energy_add`s and one `k_axpy` per input (9 launches of 1.4-1.8 us at 64 atoms); same per-element arithmetic, bit-identical. OMAT-0 medium A100 call: Si 64 fp32 -1.3%, SrTiO3 135 -0.7%; the synthetic 1000-atom bench model -1.0%. The residual add's backward stays two `k_axpy`: fusing it made the NVRTC symcon kernels 8-36% slower at 1000 atoms fp32 (+4.5% per call, cause not found). `0` the separate launches (A/B, round small-md-2; the integers 1 and 2 select the forward or the backward half only) |
+MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+Pending HIP qualification: `engine.tile_rows` is nonnegative (default 0); `auto_tile` only accepts false. `keep_tiles` accepts -1 (automatic, default), 0 (replay) or 1 (keep). `lazy_tile_lists` accepts explicit 0 (default eager) or 1 (lazy); -1 is unsupported. `tile_lists_lazy` reports the active list strategy. Positive tiles require `TM_PLAN` enabled. CUDA tiling defaults and environment controls are unchanged; HIP does not opt into `TM_TILE_KEEP` automatically. See [compute](../guide/compute.md) for retry and memory-report semantics.
+
+On MI210 (#215), `dispersion=Dispersion(...)` explicitly selects host D3/D4 alongside HIP host-array inference. It requires the selected CPU extension to have host dispersion compiled, and adds correction after HIP output readback. `TM_PROFILE=1` reports its host stages; `TM_EEQ_MAX_BYTES` also limits host D4 for a HIP model. No resident correction or silent fallback is provided.
 | `TM_ZBL_BLOCK=0/1` | CUDA: ZBL pair repulsion (`CZbl`, `k_zbl` / `k_zbl_blk` in `cuda_radial.cu`). Default: graphs up to 4096 nodes run one block of 128 threads per node (`k_zbl_blk`: thread t evaluates the node's edges t, t + 128, ... at once; the forward adds the values in the order of the warp kernel through shared memory, the backward writes each edge's gradient once). A ZBL evaluation is ~2 us of double-precision exp/pow, so the warp-per-node kernel's 3-4 serial rounds, each as slow as its slowest lane, took 18 us per call at 135 atoms (`k_zbl_blk`: 7 us). OMAT-0 medium A100 call: SrTiO3 135 fp32 -2.9% (fp64 -1.9%), Si 64 -0.3%. `0` the warp-per-node kernel, `1` the block kernel at any size. Bit-identical (`tests/backends/cuda/test_cuda_small_kernels.py`; A/B, round small-md-2) |
 | `TM_MD_PLAN_SAFETY=f` | `turbomace.md` speculative chunks: the factor of `_plan_chunk` (a chunk stops where the bound's extrapolated growth times `f` reaches the skin; default 1.0 up to 256 atoms per batch, else 1.5). A chunk cut short costs a host synchronisation (~0.1 ms of idle GPU), an undone step a whole engine call; fp32 A100 Si 64 -2.7% and SrTiO3 135 -0.9% per MD step (fp64 -2.1% / -0.6%, 8 x 60 atoms 0), trajectories bit-identical (A/B, small-md-2) |
 | `TM_ZBL_BLOCK=0/1` | CUDA: ZBL pair repulsion (`CZbl`, `k_zbl` / `k_zbl_blk` in `cuda_radial.cu`). Default: up to 4096 nodes one block of 128 threads per node (`k_zbl_blk`: thread t evaluates the node's edges t, t + 128, ... at once; the forward adds the values in the order of the warp kernel through shared memory, the backward writes each edge's gradient once), because a ZBL evaluation is ~2 us of double-precision exp/pow and the warp-per-node kernel's 3-4 serial rounds took 18 us per call at 135 atoms (SrTiO3 135 fp32 call -3.9% with `TM_ENERGY_FUSE`, ZBL alone -3.0%; `k_zbl_blk` 7 us); `0` the warp-per-node kernel, `1` the block kernel at any size. Bit-identical (`test_cuda_small_kernels.py`; A/B, small-md-2) |
@@ -21,7 +27,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None)`
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
-| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU and CUDA models ({doc}`../guide/dispersion`). |
+| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models and explicitly on the host with HIP (MI210-qualified) ({doc}`../guide/dispersion`). |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
 
@@ -30,12 +36,25 @@ fp64/fp32 with exact or spline radial evaluation. Missing/broken extensions rais
 older foundation-only extensions raise `NotImplementedError`. There is no CPU/CUDA inference fallback.
 The build option/environment variable `TURBOMACE_HIP=ON` defaults to `OFF` and requires Linux,
 ROCm/hipBLAS/hipCUB and explicit `CMAKE_HIP_ARCHITECTURES`. Host arrays and CPU tensors with explicit
-Cartesian-shift graphs are supported; resident tensors and prepared/image graphs are rejected.
-HIP currently uses eager, untiled execution without checkpointing, JIT, TF32 or graph replay.
-CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
+Cartesian-shift graphs remain supported without ROCm Torch. Rebuilt extensions additionally expose
+experimental resident `cuda:N` tensors, reusable outputs, caller streams and prepared/image geometry
+behind `resident_api_version=1`, `has_resident`, `has_caller_streams`, `has_prepared_graph` gates.
+These new capabilities await GPU qualification; older extensions reject them explicitly.
+Resident calls require ROCm PyTorch and matching native/runtime major/minor; see {doc}`../guide/compute`.
+HIP uses eager, untiled execution without JIT, TF32 or graph replay. Checkpointing is opt-in;
+its HIP default remains off. MI210 qualification covers the recorded 512 MiB-reserve typed-OOM windows; extreme-exhaustion HSA abort is outside recovery.
+Other CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
 `TM_PLAN`/`TM_PROFILE` apply. See {doc}`../getting-started/installation`.
-Numerical qualification currently covers the synthetic-model suite on ARCHER2 MI210 (`gfx90a`,
-ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
+HIP spline-table construction uses the C++ host compiler's OpenMP runtime when
+`TURBOMACE_OPENMP=ON` and OpenMP is found, including GNU hosts. `OMP_NUM_THREADS`
+sets its thread count; one thread or an OpenMP-disabled build keeps construction serial.
+Numerical qualification is scoped in {doc}`../accuracy`, including the unresolved trained-model findings.
+The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
+
+HIP Vibrations and Phonons accept native HIP models through the host force workflow. Their `max_atoms` and
+`max_batch` options bound force submissions; persistent checkpoints fingerprint the HIP extension
+build. Existing constraint and model-feature restrictions apply. See {doc}`../guide/vibrations`.
 
 ## Per call
 
@@ -47,9 +66,23 @@ ROCm 6.3.4); Radeon/wave32 execution and performance acceptance remain pending.
 | --- | --- |
 | `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
 | `node_energy` | Also return per-atom energies, in input atom order. |
-| `max_atoms` | CUDA `compute`: atoms per engine call (default from free GPU memory; halved after an out-of-memory error). |
+| `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms. A larger single structure is evaluated alone. |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
+
+HIP batches use native `hipMemGetInfo`, including memory used outside TurboMACE, without a Torch CUDA
+allocator query. The initial untiled estimate reserves 20% of the free memory, budgets 4.8 MB per atom
+in fp64 or 1.2 MB in fp32, and caps a chunk at 131072 atoms. This is a conservative heuristic, not a
+model-specific capacity guarantee; explicit positive `max_atoms` overrides it. Single structures
+avoid the query because they cannot be split. Only the native `turbomace._hip.OutOfMemoryError`
+(`RuntimeError` subclass) triggers workspace release and retry; unrelated runtime errors propagate.
+After the first allocation failure, remaining structures are grouped by their exact species sets, in
+first-seen group order. Retry chunks stay within a group and discard unused species tables; completed
+structures are not recomputed. Per-system features travel with their structures, and results are restored
+to the original structure and atom order. One structure gets a single retry with its own species before an allocation failure
+propagates. This is reactive grouping, not a prediction of spline-table capacity. An empty input list returns
+float64 arrays with shapes `(0,)` for energies/per-atom energies, `(0, 3)` for forces and `(0, 3, 3)`
+for stresses, including only requested outputs. Batches preserve structure and atom order.
 
 The adapters ({class}`~turbomace.ase.TurboMACECalculator`, {class}`~turbomace.torchsim.TorchSimModel`) accept a
 loaded model or a path; `radial` and `spline_tol` apply only to a path, and a value that conflicts with a
@@ -67,11 +100,14 @@ Set these on `model.engine` after loading; they persist for that model.
 | `tf32` | CUDA fp32 | `False` | TF32 tensor cores for dense layers: faster, about 1e-3 relative error. |
 | `checkpointing` | CUDA | `False` | Recompute layer internals in the backward pass: about 1.3x less memory, about 8% slower, identical results. |
 | `auto_checkpoint` | CUDA | `-1` (automatic) | Checkpoint (as `checkpointing`) a call that runs untiled, e.g. with `auto_tile = False`, when its plan does not fit in device memory; `0` never, `1` always. Identical results to `checkpointing`; `checkpoint_active` says what the last call did. |
+| `checkpointing` | HIP | `False` | Recompute interaction-layer internals for backward. Explicit `True` takes precedence over `auto_checkpoint`. No replay is needed for energy-only calls. MI210 measured costs/savings and calibrated typed-OOM recovery are recorded in the checkpoint qualification report; no universal exhaustion recovery is claimed. |
+| `auto_checkpoint` | HIP | `0` (off) | `-1`: select checkpointing when the untiled memory estimate does not fit; `0`: do not select it automatically; `1`: always select it when forces/virials are requested. Fixed-size decisions are cached; resetting this property or releasing workspace refreshes them after external allocations change. `TM_AUTO_CKPT` does not change the HIP default. |
+| `checkpoint_active` | HIP | read only | Checkpoint mode selected by the most recent native call. With explicit `checkpointing=True`, this remains true on energy-only calls even though they need no backward replay. |
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
-| `memory_report()` | CUDA, CPU | | Memory in use by category; CUDA also reports held and planned exact-radial bytes (below). |
-| `release_workspace()` | CUDA, CPU | | Free the per-call buffers until the next call. |
+| `memory_report()` | CUDA, CPU, HIP | | Memory by category; CUDA includes held/planned exact-radial bytes. HIP categories overlap; `_hip.memory_stats(device)` reports owned totals/peaks. |
+| `release_workspace()` | CUDA, CPU, HIP | | Free per-call buffers. HIP refreshes automatic checkpoint/keep choices and retains cached model inputs. |
 | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
 
 CUDA `memory_report()` includes `radial_exact_held`: the capacities of the exact-radial weight buffers and
@@ -206,7 +242,7 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `CMAKE_CUDA_ARCHITECTURES` | e.g. `80;90` | | GPU architectures to compile for (80 A100, 89 RTX 40xx, 90 H100). |
 | `TURBOMACE_METAL` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the Metal backend (`AUTO`: on macOS). |
 | `TURBOMACE_DISPERSION` | `ON`, `OFF` | `ON` | Include the D3/D4 dispersion code. |
-| `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU. |
+| `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU and for HIP host spline preparation. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native`, for builds used only on the build machine. |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
 

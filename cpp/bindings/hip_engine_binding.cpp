@@ -23,10 +23,31 @@ void bind_hip_engine(nb::module_& m, const char* name) {
         nb::gil_scoped_release release;
         e.set_input(id, values.data(), values.size(), per_system);
       }, nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
-      .def_prop_ro("spline_error", [](Engine& e) { return e.native->spline_error(); })
-      .def_prop_ro("notices", [](Engine& e) { return e.native->notices(); })
+      .def_prop_ro("spline_error", &Engine::spline_error)
+      .def_prop_ro("notices", &Engine::notices)
+      .def_prop_rw("checkpointing", &Engine::checkpointing, &Engine::set_checkpointing)
+      .def_prop_rw("auto_checkpoint", &Engine::auto_checkpoint, &Engine::set_auto_checkpoint)
+      .def_prop_ro("checkpoint_active", &Engine::checkpoint_active)
+      .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
+      .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
+      .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)
+      .def_prop_rw("lazy_tile_lists", &Engine::lazy_tile_lists, &Engine::set_lazy_tile_lists)
+      .def_prop_ro("tile_lists_lazy", &Engine::tile_lists_lazy)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
+      .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
+           nb::arg("per_system") = false)
+      .def("wait_stream", &Engine::wait_stream)
+      .def("record_stream", &Engine::record_stream)
+      .def("synchronize", &Engine::synchronize, nb::call_guard<nb::gil_scoped_release>())
+      .def("check_geometry", &Engine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
+      .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
+      .def("compute_ptr", &Engine::compute_ptr, nb::arg("N"), nb::arg("E"), nb::arg("S"),
+           nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"),
+           nb::arg("receiver"), nb::arg("shifts"), nb::arg("version"), nb::arg("need_forces"),
+           nb::arg("need_virial"), nb::arg("energy"), nb::arg("forces"), nb::arg("virial"),
+           nb::arg("node_energy"), nb::arg("stream"), nb::arg("cells") = 0,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("compute", [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,
                           int64_t n_systems, int64_t version, bool want_forces, bool want_virial,
                           nb::object energy, nb::object forces, nb::object virial, nb::object node_energy) {

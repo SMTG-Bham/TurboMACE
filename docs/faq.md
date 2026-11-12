@@ -1,4 +1,10 @@
 # FAQ and troubleshooting
+MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+Can HIP receiver tiling reduce memory? The MI210-qualified HIP path (#214/#228/#230) exposes explicit receiver rows, keep/replay and eager/lazy lists. Automatic receiver sizing remains disabled. Exact radial weights, geometry and virials are still full-graph; replay may not recover their allocation failures. Host-array automatic keep retries a typed OOM once with replay, but forced keep does not silently change policy. See [compute](guide/compute.md).
+
+Can HIP add D3/D4? MI210-qualified #215 enables an explicit host correction via `Dispersion(...)`. MACE inference stays on HIP, then host float64 D3/D4 adds to returned outputs. It requires compiled host dispersion; resident paths fail rather than silently copying or omitting the correction. D4 accepts only fully periodic or nonperiodic systems and keeps its dense host EEQ cost. See [dispersion](guide/dispersion.md).
 
 ## Choosing settings
 
@@ -6,12 +12,46 @@
 
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
 the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
-suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
-performance acceptance remain pending. Resident tensors, GPU neighbour search, MD/relax, torch-sim, dispersion,
+suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
+remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
 multi-GPU and domain decomposition are explicitly rejected for now.
+HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
+`auto_checkpoint=-1` for memory-based selection); its default remains off. Its
+[MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
+total-owned memory savings and calibrated pressure recovery separately from initial inference.
+Typed allocation failures can be handled by the caller; a ROCm/HSA process abort under extreme
+exhaustion cannot. Controlled checkpoint pressure tests retain a 512 MiB reserve and do not
+establish universal out-of-memory recovery.
 CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
 Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
 not qualify AMD execution. See {doc}`getting-started/installation`.
+
+HIP also supports host-batched Vibrations and Phonons with ASE analysis on the host. Its existing constraints,
+model-feature restrictions and failed-input isolation apply; native MD and relaxation remain unavailable.
+
+The resident tensor/stream/prepared-graph cluster is experimental and awaiting GPU qualification.
+ROCm tensors use Torch `cuda:N` names while native model selection remains `hip:N`; initialize
+ROCm Torch before native model creation. Host-only HIP inference still needs no ROCm Torch build.
+Read the compute guide for allocator lifetimes, output aliases and the single-instance contract.
+
+### How does an AMD batch recover from running out of memory?
+
+`model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
+estimates a budget from native free GPU memory; a single structure runs alone even if larger than the
+budget. Native allocation failures release temporary workspace, group remaining structures by species
+and retry smaller chunks with only their own species tables. Results return in their original order.
+A single structure gets one retry after discarding unused species. A structure
+that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
+There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
+
+HIP spline tables are built on host OpenMP threads, including with a GNU C++
+compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
+`TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
+
+The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records cold setup improvements
+and a passing fresh 124-case warm 3% gate. The largest measured host-RSS increase is 11.687%, paired
+with an 11.09x shorter first call; reserve host memory as well as CPU cores for parallel setup.
 
 ### fp64 or fp32?
 

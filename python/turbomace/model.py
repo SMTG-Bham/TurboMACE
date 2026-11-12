@@ -25,6 +25,7 @@ from ._warn import TurboMACEWarning
 from . import _cuda_io
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
+from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, lower
 from .program import Program
 
@@ -202,7 +203,7 @@ class TurboMACE:
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
         ``"hip"`` / ``"hip:<index>"`` selects the experimental AMD backend. Its host-array
-        path uploads inputs and returns float64 outputs; resident GPU tensors are not supported.
+        path uploads inputs and returns float64 outputs; an experimental capability-gated ROCm resident path is separate.
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
         the radial MLP directly (CPU, CUDA and HIP). Metal only supports ``"spline"``.
@@ -223,9 +224,10 @@ class TurboMACE:
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the CPU; not Metal).
-        Geometry and outputs remain in Angstrom/eV;
-        the correction is added within the native evaluation call.
+        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP; not Metal).
+        Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
+        within its native evaluation call. HIP completes output readback, then
+        adds the host correction synchronously before returning the combined result.
 
     Attributes
     ----------
@@ -261,7 +263,7 @@ class TurboMACE:
         If a CUDA device is requested but the package was built without CUDA support,
         or the optional HIP extension is missing or cannot be loaded.
     NotImplementedError
-        If HIP is requested with an older development-only extension, or with dispersion.
+        If HIP is requested with an older development-only extension without inference support.
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
@@ -271,7 +273,9 @@ class TurboMACE:
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None):
-        self.device = str(device)
+        from ._hip_backend import canonical_device
+
+        self.device = canonical_device(str(device))
         if self.device not in ("cpu", "metal") and re.fullmatch(r"(?:cuda|hip)(?::[0-9]+)?", self.device) is None:
             raise ValueError("device must be 'cpu', 'cuda', 'cuda:<nonnegative index>', 'metal', "
                              "'hip' or 'hip:<nonnegative index>'")
@@ -280,13 +284,6 @@ class TurboMACE:
         if precision not in ("fp64", "fp32"):
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_hip = self.device.startswith("hip")
-        hip_backend = None
-        if self.is_hip:
-            if dispersion is not None:
-                raise NotImplementedError("dispersion is not implemented on the HIP backend")
-            from ._hip_backend import load_backend
-
-            hip_backend = load_backend()
         self.is_cuda = self.device.startswith("cuda")
         if dispersion is not None:
             from .dispersion import Dispersion
@@ -299,6 +296,12 @@ class TurboMACE:
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
+        hip_backend = None
+        if self.is_hip:
+            from ._hip_backend import initialize_loaded_torch, load_backend
+
+            initialize_loaded_torch()
+            hip_backend = load_backend()
         self.dispersion = dispersion
         self.precision = precision
         if self.is_cuda or self.is_hip:
@@ -484,12 +487,17 @@ class TurboMACE:
             self.engine.set_input_ptr(self._hx_id, rows.data_ptr(), rows.numel(), True)
         else:
             rows = hx
+            if self.is_hip:
+                # A failed native input-buffer growth discards its old pointer.
+                # Do not let a later retry reuse a Python cache for those old rows.
+                self._hx_cache = None
             self.engine.set_input(self._hx_id, _f64(hx), True)
         self._hx_cache = (key, rows)
         return rows
 
+    @_hip_serialized
     def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
-        """CUDA and CPU: build the internal graph of a neighbour list and keep its image indices, without evaluating.
+        """CPU, CUDA and experimental ROCm: own a neighbour list and its integer image indices.
 
         Later :meth:`compute_torch` calls with the same ``version`` (and atom and system counts) may pass
         ``sender=receiver=shifts=None`` and the current ``cells``: the engine reads none of the caller's edge
@@ -510,7 +518,9 @@ class TurboMACE:
             Graph version (``next_graph_version()``), non-negative.
         """
         if self.is_hip:
-            raise NotImplementedError("HIP prepare_graph is not implemented; pass a host Graph to compute_graph")
+            from ._hip_torch import prepare_graph
+
+            return prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems, version)
         import torch
 
         if self.is_metal:
@@ -647,6 +657,7 @@ class TurboMACE:
 
         return no_room
 
+    @_hip_serialized
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
@@ -711,10 +722,12 @@ class TurboMACE:
         total_charges : array_like, optional
             D4 total charge per system; defaults to the configured charge or zero.
         out : tuple of torch.Tensor, keyword-only, optional
-            CUDA: ``(energy, forces, virial)`` float64 tensors to write the results into instead of fresh ones
+            CUDA/ROCm: ``(energy, forces, virial)`` float64 tensors to write the results into instead of fresh ones
             (``forces`` and ``virial`` are ``None`` for outputs not asked for), returned in the result dict. The
             MD step graphs pass buffers that keep their addresses, together with the same ``positions`` and
             ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
+            Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested;
+            it currently uses eager execution, not HIP graph capture.
 
         Returns
         -------
@@ -751,6 +764,13 @@ class TurboMACE:
         """
         import torch
 
+        if self.is_cuda and getattr(torch.version, "hip", None):
+            raise RuntimeError("ROCm tensors cannot enter the NVIDIA backend; load with device='hip'")
+        if self.is_hip and isinstance(positions, torch.Tensor) and positions.device.type == "cuda":
+            from ._hip_torch import compute
+
+            return compute(self, positions, species, system, sender, receiver, shifts, n_systems, version,
+                           forces, virial, features, node_energy, check_geometry, cells, out)
         if self.is_hip:
             if any(isinstance(t, torch.Tensor) and t.device.type != "cpu"
                    for t in (positions, species, system, sender, receiver, shifts, cells)):
@@ -904,6 +924,7 @@ class TurboMACE:
             out["node_energy"] = NE
         return out
 
+    @_hip_serialized
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None, *, cells=None, pbc=None,
                       atomic_numbers=None, total_charges=None) -> Dict[str, np.ndarray]:
@@ -976,6 +997,8 @@ class TurboMACE:
             out = {k: v.cpu().numpy() for k, v in res.items()}
             self.engine.check_geometry()
             return out
+        if self.is_hip:
+            self._prepared = None  # host topology replaces any resident-owned graph
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
         out = {"energy": np.empty(S)}
@@ -1049,7 +1072,7 @@ class TurboMACE:
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
-        """CPU models: add the host dispersion of every system to the engine's NumPy outputs in place."""
+        """CPU/HIP host-array models: add each system's host correction to NumPy outputs in place."""
         if self.device == "metal":
             raise ValueError("dispersion is not available on the Metal backend yet")
         state = self._dispersion_state
@@ -1058,6 +1081,7 @@ class TurboMACE:
         state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                        energy, F, W, NE)
 
+    @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False, max_atoms: Optional[int] = None):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
@@ -1066,7 +1090,8 @@ class TurboMACE:
         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
         call, the neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
-        size is halved and the chunk retried. Models with a joint embedding read
+        size is halved and the chunk retried. HIP uses the same ordered batch contract with
+        host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
@@ -1082,10 +1107,13 @@ class TurboMACE:
         node_energy : bool, optional
             Return per-atom energies (default ``False``).
         max_atoms : int, optional
-            Atoms per engine call on a CUDA model (default: chosen from the free GPU memory, as
-            in :class:`turbomace.relax.Relaxation`). A structure larger than this is evaluated on its
+            Atoms per engine call on a CUDA or HIP model (default: estimated from free GPU memory).
+            HIP initially uses a conservative untiled estimate, capped at 131072 atoms; allocation
+            failures shrink the batch further and group remaining structures by their species sets,
+            restoring the original system and atom order in the returned outputs.
+            A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
-            under 128 atoms.
+            under 128 atoms on CUDA. HIP accepts an empty list and returns correctly shaped empty outputs.
 
         Returns
         -------
@@ -1112,14 +1140,114 @@ class TurboMACE:
             input feature that is missing or invalid.
         torch.cuda.OutOfMemoryError
             On a CUDA model, if a single structure does not fit in GPU memory.
+        RuntimeError
+            On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
+            workspace cleanup. Other native runtime errors propagate without retry.
         """
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if self.is_hip:
+            return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
+        """Host-neighbour HIP batches, with typed OOM backoff and reactive species groups."""
+        from ._batching import (_atom_budget, _halved_budget, _is_device_oom,
+                                _release_device_workspace, _validate_batch_limits)
+        from .neighbors import build_graph
+
+        _validate_batch_limits(max_atoms=max_atoms)
+        if not atoms_list:
+            result = {"energy": np.empty(0, dtype=np.float64)}
+            if forces:
+                result["forces"] = np.empty((0, 3), dtype=np.float64)
+            if stress:
+                result["stress"] = np.empty((0, 3, 3), dtype=np.float64)
+            if node_energy:
+                result["node_energy"] = np.empty(0, dtype=np.float64)
+            return result
+        # A single structure cannot be split, so it needs no synchronising free-memory query.
+        budget = ((1 << 62) if max_atoms is None and len(atoms_list) == 1 else
+                  _atom_budget(max_atoms, self.device, "hip", self))
+        parts, start = [], 0
+        systems_limit = len(atoms_list)
+        retry_elements = False
+        order = group_limits = None
+        while start < len(atoms_list):
+            stop, count = start + 1, len(atoms_list[start])
+            group_stop = len(atoms_list) if group_limits is None else group_limits[start]
+            while (stop < group_stop and stop - start < systems_limit
+                   and count + len(atoms_list[stop]) <= budget):
+                count += len(atoms_list[stop])
+                stop += 1
+            chunk = atoms_list[start:stop]
+            try:
+                graph, cells, pbcs = build_graph(chunk, self.r_max, self.species_of)
+                if retry_elements:
+                    # A smaller batch must also be allowed to drop tables for
+                    # species retained from earlier calls or larger chunks.
+                    self.engine.set_present_elements(np.unique(graph.species).tolist())
+                result = self._compute_built(chunk, graph, cells, pbcs, forces, stress, node_energy, single)
+            except RuntimeError as exc:
+                if not _is_device_oom("hip", exc):
+                    raise
+                _release_device_workspace("hip", self)
+                first_failure = not retry_elements
+                retry_elements = True
+                if first_failure:
+                    # Only allocation failures pay for species grouping and
+                    # result reordering. Keep any completed prefix, then visit
+                    # each remaining exact element set in first-seen order.
+                    original_atoms = atoms_list
+                    groups = {}
+                    for index in range(start, len(atoms_list)):
+                        species = tuple(int(z) for z in np.unique(atoms_list[index].numbers))
+                        groups.setdefault(species, []).append(index)
+                    order = list(range(start))
+                    group_limits = [start] * start
+                    for indices in groups.values():
+                        order.extend(indices)
+                        group_limits.extend([len(order)] * len(indices))
+                    atoms_list = [original_atoms[index] for index in order]
+                if stop - start == 1:
+                    if first_failure:
+                        # One retry can discard unused species tables even when
+                        # the structure itself cannot be divided.
+                        continue
+                    raise
+                budget = _halved_budget(count)
+                # Empty systems still own metadata/embedding rows. Atom-only
+                # halving cannot split a chunk with zero or one total atoms.
+                systems_limit = max(1, (stop - start) // 2)
+                continue
+            parts.append(result)
+            start = stop
+        if len(parts) == 1:
+            return parts[0]
+        result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+        if order is not None and any(index != position for position, index in enumerate(order)):
+            inverse = np.argsort(order)
+            for key in ("energy", "stress"):
+                if key in result:
+                    result[key] = result[key][inverse]
+            # Per-atom arrays need variable-length row slices, not the inverse
+            # system permutation. Empty structures own an empty slice.
+            offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
+            np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
+            for key in ("forces", "node_energy"):
+                if key not in result:
+                    continue
+                grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
+                for index in order:
+                    lo, hi = offsets[index:index + 2]
+                    restored[lo:hi] = grouped[cursor:cursor + hi - lo]
+                    cursor += hi - lo
+                result[key] = restored
+        return result
 
     def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms):
         """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.
@@ -1388,7 +1516,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         If CUDA is requested but not available in this build, or the optional HIP extension
         is missing or cannot be loaded.
     NotImplementedError
-        If HIP is requested with an older development-only extension, or with dispersion.
+        If HIP is requested with an older development-only extension without inference support.
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))

@@ -122,7 +122,8 @@ def _conv(source: str) -> str:
     // TODO(perf): benchmark a native wave-aware sender against this block
     // implementation on both AMD families before enabling slab parallelism.
 """ + sender + "  }\n"
-    helpers = "".join(_function(source, sig) for sig in ("  WSrc wsrc(", "  DSpline spl("))
+    helpers = "".join(_function(source, sig) for sig in
+                      ("  std::pair<int64_t, int64_t> w_cols() const", "  WSrc wsrc(", "  DSpline spl("))
     helpers += _span(source, "  struct HIn {", "  // Warps per (node, slab)")
     footer = """
 };

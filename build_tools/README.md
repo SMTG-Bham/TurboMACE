@@ -1,4 +1,10 @@
 # Conda development builds
+MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+The isolated HIP receiver-tiling candidate (#214/#228/#230) is generated from the existing canonical CUDA sources with conservative HIP-only policy defaults and an exception-safe exact-upload publication adaptation. Offline gfx90a SDK 7.16 compilation does not qualify ARCHER ROCm 6.3 execution. Independent host/native fault tests and the MI210 host-array matrix pass; resident-stream safety has separate cached untiled evidence.
+
+Candidate #215 HIP host dispersion requires `TURBOMACE_DISPERSION=ON` in the selected CPU extension as well as a HIP inference build. Its correction uses host float64/OpenMP after HIP output readback; no AMD dispersion kernel or extra HIP target is introduced. Missing compiled support fails at construction. MI210 combined accuracy/performance qualification is recorded in the integrated report.
 
 Run these commands from the repository root on Linux or Apple Silicon macOS. Install
 [Miniforge](https://github.com/conda-forge/miniforge) or an existing Conda distribution
@@ -148,8 +154,36 @@ dependency discovery or linkage in ordinary builds. The module reports build
 and device information and exposes `HipEngine`/`HipEngineF32`. Host `compute`,
 Cartesian `compute_graph`, CPU-tensor staging and default ASE evaluation are
 implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
-(`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution and
-performance acceptance remain pending.
+(`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution remains unqualified.
+The [controlled MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% timing gate.
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) passes the selected
+OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
+checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
+
+The resident cluster requires ROCm Torch with the same HIP major/minor runtime and a rebuilt `_hip`
+exporting the versioned capability flags. When ROCm Torch is imported, initialize it before native
+engine ownership; do not route its `cuda:N` pointers to `_core` NVIDIA helpers. The qualified host-only
+route still loads without Torch. Offline build/host mocks are not resident execution acceptance.
+Pointer guards use HIP allocation ranges plus Python logical storage checks; stream/event resources
+are device-owned and allocation/record failures retain safe cleanup. See the compute guide for the
+caller-stream and direct-control serialization contract.
+
+Host-batched Vibrations is supported on HIP (#235), including both precisions/radial modes,
+constraints, rebatching and restart on synthetic MI210 cases. Geometry and ASE analysis stay on
+the host; trained-model convergence and Radeon qualification remain open. MD/relaxation stay gated.
+
+Host-batched Phonons is supported on HIP (#236); synthetic carbon-cell MI210 checks cover force
+constants, bands, DOS, acoustic correction, rebatching and restart in both precisions/radial modes.
+ASE analysis stays on the host and the existing supercell embedding/constraint restrictions remain.
+The shared displacement benchmark records throughput and memory; Radeon and trained-model
+convergence remain open.
+
+Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
+The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
+`OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic
+batching. Device queries restore the caller's selected device. Native memory budgeting is independent
+of the PyTorch allocator. See [per-call contracts](../docs/reference/configuration.md#per-call).
 
 The native foundation supplies device-owned grow-only buffers, nonblocking
 streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and
@@ -160,8 +194,19 @@ selects the block-based convolution sender to avoid divergent warp barriers.
 Generated inputs are hashed in `hip-generated/source-manifest.json`. Both feature
 precisions retain float64 geometry/outputs and reuse host spline preparation.
 Type-independent graph/parameter definitions moved unchanged to `common/graph.cpp`.
-No existing numerical kernel is changed. Tiling/checkpointing/offload are disabled
-and their setters are not exposed. Resident/distributed workflows are rejected.
+No existing numerical kernel is changed. Tiling/offload remain disabled and their
+setters are not exposed. Interaction-layer checkpoint controls are opt-in (#213):
+`checkpointing=False`, `auto_checkpoint=0` remain the HIP defaults; `-1` opts into
+memory-based selection and `1` forces it for gradient calls. `checkpoint_active`
+reports the selected mode. Host-wrapper setters and getters restore the caller's
+HIP device, and workspace release refreshes cached automatic decisions. The generic
+port retains canonical backward-read declarations and pure replay scheduling; density
+forward fusion is disabled during replay. The
+[MI210 checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) passes native24,
+default warm124, pressure4 and profile8 checks; enabled replay cost and arena/total-owned savings
+are explicit. Pressure recovery is qualified for typed allocation failures with calibrated bounds
+and a 512 MiB runtime reserve, not an HSA process abort at near-zero free memory.
+Resident inference/streams/prepared graphs have a separate experimental capability-gated implementation; MI210 qualification is recorded in the integrated report. Distributed workflows remain rejected.
 
 On a Linux development system with an AMD HIP-Clang SDK, hipBLAS and hipCUB installed,
 use an explicit target list. This general recipe must be adapted to the installed
@@ -180,10 +225,23 @@ The targets above are examples for compiling wave64 and wave32 code, not a
 claim of support for those devices. Select architectures supported by the pinned
 SDK and eventual validation hardware. CMake's HIP language takes the Clang
 compiler, not the `hipcc` wrapper. Native Windows is rejected explicitly.
-HIPRTC is not needed. A GNU C++ host compiler currently uses serial HIP host
-table preparation to avoid mixing libgomp and libomp; Clang can share its OpenMP
-runtime with the HIP compiler. Measure table-preparation cost before changing that
-policy. See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
+HIPRTC is not needed. Spline preparation is an ordinary C++ object compiled with
+the host compiler and its OpenMP runtime. GNU builds therefore use the same
+libgomp dependency as `_core`, without enabling OpenMP in HIP translation units
+or adding libomp. `OMP_NUM_THREADS` controls table construction; disabling
+`TURBOMACE_OPENMP`, or building without host OpenMP, keeps it serial. The GNU HIP
+device-layout conversion/upload remains unchanged. Check import orders and
+resolved runtime libraries after changing compilers or BLAS installations. Compiler
+changes can alter coefficient rounding; require thread determinism within each build
+and the unchanged numerical oracle gates, while recording cross-compiler differences.
+See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
+
+The [integrated MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records native54,
+cold108/table36/profile36 passes and a fresh 124-case warm 3% gate. Cold first-call medians improve
+0.921–94.244%; the worst measured host-RSS increase is 11.687% (+286.234 MiB), paired with an 11.09x
+first-call improvement. Accepted workers preload the actual Torch-bundled GNU libgomp process-locally;
+this one-runtime audit covers their actual import order, not arbitrary permutations. Keep the recorded
+runtime/BLAS provenance when reproducing; do not silently substitute the older timing environment.
 
 Hardware-independent checks, after building the ordinary CPU extension:
 
@@ -240,8 +298,9 @@ model variants/all heads in fp64/fp32 and exact/spline modes, optional outputs/A
 force/stress finite differences, deterministic repeats/workspace release and
 empty/invalid graphs. The environment used ROCm 6.3.4 (HIP compile/runtime
 60342134), direct GCC 14 `g++`, CMake 4.4.4, nanobind 3.1.0, Python 3.11.7,
-PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution and
-performance acceptance remain pending.
+PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution remains unqualified.
+The later [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case MI210 timing gate.
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules
 loaded, the Cray `CC` wrapper injected `libamdhip64`, `libmpi_gtl_hsa` and MPI
@@ -328,11 +387,11 @@ cannot find ROCm or host BLAS, use the loaded modules' installation prefixes
 for `CMAKE_PREFIX_PATH`/`BLAS_LIBRARIES`; do not substitute a different GPU stack.
 The recorded ARCHER2 run used `/opt/cray/pe/gcc-native/14/bin/g++` and
 `CRAY_LIBSCI_PREFIX_DIR=/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64`.
-Build, device discovery and the synthetic-model numerical suite passed;
-performance acceptance remains a separate step.
+Build, device discovery and the synthetic-model numerical suite passed.
 Initial shared-allocation graph benchmarks passed accuracy/repeat checks in all
 four precision/radial combinations; [the performance page](../docs/performance.md#initial-mi210-measurements)
-records the measurements and memory scope. The controlled 3% regression gate is still open.
+records those initial measurements and memory scope. The later controlled comparison linked above
+passes the 3% gate; shared-allocation timings are not used as its reference.
 
 For later test runs, submit from the checkout on `/work`:
 

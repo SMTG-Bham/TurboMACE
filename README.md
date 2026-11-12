@@ -1,5 +1,9 @@
 # TurboMACE
 
+HIP on MI210 supports explicit `engine.tile_rows`, `keep_tiles` and `lazy_tile_lists` (#214/#228/#230); automatic receiver tiling stays disabled. See [compute options](docs/guide/compute.md).
+
+On MI210 (#215), explicit `Dispersion(...)` on a HIP host-array model adds existing float64 host D3(BJ)/D4 after HIP result readback. MACE remains on HIP; dispersion is host work, not resident GPU dispersion. See [dispersion](docs/guide/dispersion.md).
+
 Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. A C++ engine
 evaluates energies, forces and stresses of MACE models on CPUs, NVIDIA GPUs (CUDA) and Apple GPUs (Metal),
 without mace-torch at run time. You use it from Python, ASE, torch-sim, PyTorch or LAMMPS, and it comes with
@@ -16,9 +20,28 @@ pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found,
 
 See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds.
 
-Experimental AMD HIP host-array inference passed numerical qualification on ARCHER2's MI210 (`gfx90a`);
-Radeon/wave32 execution and performance acceptance remain pending.
+Experimental AMD HIP host-array inference passed synthetic-model qualification on ARCHER2's MI210 (`gfx90a`);
+Radeon/wave32 execution remains unqualified. The [MI210 host-workflow comparison](bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes the same-device 3% timing gate for its 124 recorded cases.
+[Trained-model checks](archive/reports/hip-foundation-2026-11.md) pass the selected OFF23-small cases;
+MP-0/OMAT spline and fp32 accuracy findings remain open under the existing limits.
+HIP host batches accept `max_atoms` and retry smaller batches after native allocation failures;
+energies, forces, stresses and per-atom energies retain input order.
+Host-batched [Vibrations and Phonons](docs/guide/vibrations.md) also support HIP; their synthetic MI210
+qualification covers both precisions and radial modes. HIP MD and relaxation remain unavailable.
+HIP spline preparation uses the C++ host compiler's OpenMP runtime, including GNU builds;
+`OMP_NUM_THREADS` controls its host thread count when OpenMP is enabled. The
+[MI210 table-preparation report](bench/baselines/hip-host-tables-2026-11/REPORT.md) passes a fresh
+124-case 3% warm gate and records cold setup gains with an explicit host-memory tradeoff.
+HIP also supports opt-in interaction-layer checkpointing. The
+[MI210 qualification](bench/baselines/hip-checkpoint-2026-11/REPORT.md) records its replay cost,
+arena versus total-owned memory savings and calibrated typed-OOM recovery limits; defaults stay off.
+An experimental resident ROCm tensor API, caller streams, reusable outputs and prepared/image geometry
+are qualified on MI210 behind extension capability gates (#207/#217/#234/#233).
+See the [compute guide](docs/guide/compute.md). The [integrated MI210 report](bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md) records scope, costs and limits; warm cached untiled calls can enqueue asynchronously, while topology setup may block.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
+The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
+and 12 per-op profiles for subsequent regression comparisons.
 
 ## Quick example
 
