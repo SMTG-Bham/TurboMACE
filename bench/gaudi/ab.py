@@ -1,0 +1,130 @@
+"""In-process interleaved A/B timing of two GaudiModel configurations (#153).
+
+Gaudi nodes are shared, so host-side step times drift by about 10% between runs at small sizes. Running the
+baseline (A) and the candidate (B) in one process, alternating call by call on the same structure, cancels
+most of that drift. Both models load the same program; they differ only in the keyword arguments given.
+
+    python bench/gaudi/ab.py --a '{}' --b '{"symcon_wf": false}' [CASE ...] [--calls 40] [--warmup 6]
+    python bench/gaudi/ab.py --b-env TM_SOME_SWITCH=1 ...     # B sees these variables during its calls
+
+CASE defaults to mp0_ops_108 mp0_864 mp0_10976 (``build/gaudi/fixtures``). Each structure is rattled per
+call (fixed seeds, same for A and B) so geometry-keyed launch plans see new positions, as in MD. Prints one
+JSON line per case with the medians, B/A, a bootstrap 95% interval of B/A, and a verdict against
+``--threshold`` (default 0.03, the 3% gate): "slower" if the whole interval is above 1 + threshold,
+"faster" if below 1 - threshold, else "same". The exit status is 1 if any case is "slower".
+``--b-slowdown 0.05`` adds a deliberate 5% to B's calls, to check that the gate catches it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+class _Env:
+    """Set environment variables for the duration of a block."""
+
+    def __init__(self, pairs):
+        self.pairs, self.old = dict(pairs), {}
+
+    def __enter__(self):
+        for k, v in self.pairs.items():
+            self.old[k] = os.environ.get(k)
+            os.environ[k] = v
+
+    def __exit__(self, *exc):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def ratio_interval(a, b, n_boot=2000, seed=0):
+    """Median ratio B/A and a bootstrap 95% interval (pairs resampled together: calls were interleaved)."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(a), size=(n_boot, len(a)))
+    r = np.median(b[idx], axis=1) / np.median(a[idx], axis=1)
+    return float(np.median(b) / np.median(a)), float(np.percentile(r, 2.5)), float(np.percentile(r, 97.5))
+
+
+def verdict(lo, hi, threshold):
+    if lo > 1 + threshold:
+        return "slower"
+    if hi < 1 - threshold:
+        return "faster"
+    return "same"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("cases", nargs="*", default=["mp0_ops_108", "mp0_864", "mp0_10976"])
+    ap.add_argument("--fixtures", default=os.path.join(ROOT, "build", "gaudi", "fixtures"))
+    ap.add_argument("--model", default=None, help="a .tmace file (default: <fixtures>/mp0_medium.tmace)")
+    ap.add_argument("--a", default="{}", help="GaudiModel keyword arguments of the baseline, as JSON")
+    ap.add_argument("--b", default="{}", help="GaudiModel keyword arguments of the candidate, as JSON")
+    ap.add_argument("--b-env", action="append", default=[], metavar="NAME=VALUE",
+                    help="environment variable set while B is built and called (repeatable)")
+    ap.add_argument("--calls", type=int, default=40, help="timed calls per model and case")
+    ap.add_argument("--warmup", type=int, default=6, help="untimed calls per model first (plans, fusion)")
+    ap.add_argument("--rattle", type=float, default=0.01, help="Gaussian displacement per call (Å)")
+    ap.add_argument("--stress", action="store_true", help="also compute the stress")
+    ap.add_argument("--threshold", type=float, default=0.03)
+    ap.add_argument("--b-slowdown", type=float, default=0.0, metavar="FRACTION",
+                    help="busy-wait this fraction of A's median so far inside B's timed calls (checks the gate)")
+    args = ap.parse_args(argv)
+
+    from ase import Atoms
+
+    from turbomace.gaudi import GaudiModel
+
+    path = args.model or os.path.join(args.fixtures, "mp0_medium.tmace")
+    env_b = dict(kv.split("=", 1) for kv in args.b_env)
+    model_a = GaudiModel(path, **json.loads(args.a))
+    with _Env(env_b):
+        model_b = GaudiModel(path, **json.loads(args.b))
+    calls = (lambda at: model_a.compute(at, stress=args.stress),
+             lambda at: model_b.compute(at, stress=args.stress))
+    failed = False
+    for case in args.cases:
+        z = np.load(os.path.join(args.fixtures, case + ".npz"))
+        base = Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0])
+        times = ([], [])
+        dev = 0.0
+        for k in range(args.warmup + args.calls):
+            at = base.copy()
+            at.positions += np.random.default_rng(k).normal(0, args.rattle, at.positions.shape)
+            order = (0, 1) if k % 2 == 0 else (1, 0)  # alternate who goes first
+            res = [None, None]
+            for j in order:
+                with _Env(env_b if j == 1 else {}):
+                    t = time.perf_counter()
+                    res[j] = calls[j](at)
+                    if j == 1 and args.b_slowdown and times[0]:
+                        stop = t + (time.perf_counter() - t) + args.b_slowdown * float(np.median(times[0]))
+                        while time.perf_counter() < stop:
+                            pass
+                    dt = time.perf_counter() - t
+                if k >= args.warmup:
+                    times[j].append(dt)
+            dev = max(dev, abs(res[0]["energy"] - res[1]["energy"]) / len(at))
+        r, lo, hi = ratio_interval(times[0], times[1])
+        v = verdict(lo, hi, args.threshold)
+        failed |= v == "slower"
+        print(json.dumps({"case": case, "atoms": len(base), "a_ms": round(1e3 * float(np.median(times[0])), 3),
+                          "b_ms": round(1e3 * float(np.median(times[1])), 3), "b_over_a": round(r, 4),
+                          "ci95": [round(lo, 4), round(hi, 4)], "verdict": v,
+                          "energy_diff_per_atom": dev}), flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
