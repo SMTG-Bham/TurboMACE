@@ -45,7 +45,7 @@ order (one for a single `ase.Atoms`):
 | `log` | Structured array, one row per log step (below) |
 | `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
 | `energy` | Final potential energy (eV) |
-| `failed` | A non-finite energy or force stopped the structure (or it alone did not fit on the GPU) |
+| `failed` | A non-finite energy or force stopped the structure, or its atoms ran away (positions non-finite or beyond 1e7 A, so the neighbour search failed; a warning quotes the error), or it alone did not fit on the GPU |
 | `steps` | Steps completed |
 
 ## Main options

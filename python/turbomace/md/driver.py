@@ -752,6 +752,9 @@ class _BatchedMDRun:
         b.cs0 = _clone_state(b.comp_state) if self.stateful else None
         try:
             self.evaluate(b, True, b.any_periodic)
+        except _Runaway:  # a structure came in already blown up: it finishes as failed, the rest start again
+            self.drop_bad(b)
+            return False
         except RuntimeError as exc:
             if not _is_cuda_oom(self.kind, exc):
                 raise
@@ -948,6 +951,9 @@ class _BatchedMDRun:
                             self.record(b)
                         if self.traj_every and nxt % self.traj_every == 0:
                             b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
+                    fail = 0
+                    b.runaway_error = None
                 except RuntimeError as exc:
                     if not _is_cuda_oom(self.kind, exc):
                         raise
@@ -998,6 +1004,12 @@ class _BatchedMDRun:
                     probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
                     self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
+            except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
+                self.undo(b, snaps[0])
+                b.runaway_error = None
+                self.stats.replays += 1
+                single = True
+                continue
             except RuntimeError as exc:
                 if not _is_cuda_oom(self.kind, exc):
                     raise
@@ -1019,17 +1031,7 @@ class _BatchedMDRun:
         if outcome == "done":
             self.harvest(b)
         elif outcome == "bad":
-            bad = b.bad.cpu().numpy()
-            self.stats.host_syncs += 1
-            items_now = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
-            keep = []
-            for j, it in enumerate(items_now):
-                if bad[j]:
-                    self.finish(it, True)
-                else:
-                    keep.append(it)
-            for it in reversed(keep):
-                self.queue.appendleft(it)
+            self.drop_bad(b)
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
             self.stats.oom_retries += 1
             if b.S == 1:
@@ -1058,18 +1060,18 @@ class _BatchedMDRun:
                 reserve=self.reserve,
                 reserve_bytes=_SNAP_BYTES * b.n_atoms * self.res_steps,
             )
-        except (RuntimeError, ValueError, OverflowError):
+        except (RuntimeError, ValueError, OverflowError) as exc:
             # A structure that blew up (positions non-finite or astronomically far, e.g. too large a time step) makes
-            # the neighbour search fail before any energy exists. Report those systems as non-finite, as the driver
-            # does for a non-finite energy, so they finish as failed and the rest of the batch goes on; any other
-            # error is raised as before.
+            # the neighbour search fail before any energy exists. Mark those systems in ``b.bad`` and raise
+            # _Runaway: a single step is abandoned and the batch goes on from before it without them (they finish
+            # as failed, with a warning quoting ``exc``); a speculative chunk goes back to its start and takes
+            # single steps up to the failing one. Any other error is raised as before.
             runaway = _runaway_of(b)
             if not bool(runaway.any()):
                 raise
-            if exact or rebuild:  # the step is abandoned: the batch goes on from before it without these systems
-                b.bad = runaway
-                raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)")
-            return self._runaway(b, runaway, virial, probe, out)
+            b.bad = runaway
+            b.runaway_error = f"{type(exc).__name__}: {exc}"
+            raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         if b.constraints is not None:
@@ -1081,25 +1083,27 @@ class _BatchedMDRun:
         b.bad = _bad_of(b)
         return None
 
-    def _runaway(self, b, runaway, virial, probe, out):
-        """``evaluate`` inside a speculative chunk whose neighbour search failed on runaway structures: their energy
-        is NaN and every force zero; the non-finite probe undoes the chunk and the step is taken alone, where
-        :class:`_Runaway` abandons it."""
-        nan = float("nan")
-        if out is not None:  # the step graphs' static buffers
-            E, F = out[0], out[1]
-            W = out[2] if len(out) > 2 else None
-        else:
-            E = torch.zeros(b.S, dtype=torch.float64, device=b.pos.device)
-            F = torch.zeros_like(b.pos)
-            W = torch.zeros((b.S, 3, 3), dtype=torch.float64, device=b.pos.device) if virial else None
-        E.copy_(torch.where(runaway, torch.full_like(E, nan), torch.zeros_like(E)))
-        F.zero_()
-        if W is not None:
-            W.fill_(nan)
-        b.energy, b.forces, b.W = E, F, (W if virial else None)
-        b.bad = None
-        return E.sum() if probe else None  # non-finite: the chunk is undone and the step taken alone
+    def drop_bad(self, b):
+        """Finish the structures ``b.bad`` marks as failed and put the others back at the front of the queue from
+        the state before the abandoned step (``b.x0``, ``b.v0``, ``b.c0``, ``b.cs0``)."""
+        bad = b.bad.cpu().numpy()
+        self.stats.host_syncs += 1
+        items_now = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
+        keep, failed = [], []
+        for j, it in enumerate(items_now):
+            if bad[j]:
+                self.finish(it, True)
+                failed.append(it.index)
+            else:
+                keep.append(it)
+        reason = getattr(b, "runaway_error", None)
+        if reason is not None and failed:
+            import warnings
+
+            warnings.warn(f"MD: structure(s) {failed} blew up (positions non-finite or beyond {_RUNAWAY_DIST:g} A) "
+                          f"and finish as failed; the neighbour search raised {reason}")
+        for it in reversed(keep):
+            self.queue.appendleft(it)
 
     def bound_of(self, b):
         """The skin rule's bound at the current positions (0-d tensor, no sync); infinite (a rebuild) when the last
@@ -1293,7 +1297,7 @@ def _clone_state(comp_state):
 
 
 class _Runaway(RuntimeError):
-    """A rebuild failed because structures ran away; ``b.bad`` marks them (caught by the step loop)."""
+    """An evaluation failed because structures ran away; ``b.bad`` marks them (caught by the step loop)."""
 
 
 # positions farther than this from the origin (Angstrom) mark a structure that blew up (#42 validation: water at 2 fs

@@ -70,3 +70,40 @@ def test_cuda_runaway_structure_fails_alone(monkeypatch, graph):
     res = md.run([ok, wild], temperature=300.0, steps=30, structure_ids=[0, 1])
     assert res[1].failed and not res[0].failed and res[0].steps == 30
     assert np.abs(res[0].atoms.positions - ref.atoms.positions).max() < 1e-9
+
+
+def test_structure_blown_up_on_input_fails_alone(monkeypatch):
+    """A structure whose positions are already astronomically far fails in the batch's first evaluation: it
+    finishes as failed with a warning quoting the error, the other one runs to the end as it does alone."""
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3, noise="hash")
+    ok, wild = _structures()
+    wild.set_velocities(wild.get_velocities() * 0)
+    wild.positions[0] = [1e11, 0.0, 0.0]
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up"):
+        res = md.run([ok, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 0
+    assert not res[0].failed and res[0].steps == 20
+    (alone,) = md.run([ok], temperature=40.0, steps=20, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+
+
+@pytest.mark.parametrize("sync", ["1", "8"])
+def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
+    """A structure that runs away after several steps, beside one with a stateful thermostat: the survivor goes on
+    from before the failing step (positions, velocities, Bussi state, step counter, hash noise) and ends where it
+    ends alone, bit for bit; the failed one keeps its log up to its last completed step."""
+    from turbomace.md import Bussi
+
+    monkeypatch.setenv("TM_MD_SYNC", sync)
+    md = MD(LJModel(), ensemble=NVT(Bussi(100.0)), timestep=4.0, log_interval=1, seed=3, noise="hash")
+    ok, wild = _structures()
+    wild.set_velocities(wild.get_velocities() * 3e11)  # ~3e9 A per step: the search fails some steps in
+    with pytest.warns(UserWarning, match="blew up"):
+        res = md.run([ok, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
+    assert res[1].failed and 1 < res[1].steps < 20, res[1].steps
+    assert list(res[1].log["step"]) == list(range(0, res[1].steps + 1))
+    assert not res[0].failed and res[0].steps == 20
+    (alone,) = md.run([ok], temperature=40.0, steps=20, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
+    assert np.array_equal(res[0].log["temperature"], alone.log["temperature"])

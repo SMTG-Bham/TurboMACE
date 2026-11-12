@@ -11,9 +11,13 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 - When a structure's atoms run away (too large a time step: water at 2 fs without constraints, found while measuring
   #42), the neighbour search raised `RuntimeError: neighbour list: periodic wrap count exceeds int32 range` and the
-  whole `MD.run` stopped. `MD` now marks systems with non-finite positions or positions beyond 1e7 A as non-finite when
-  the evaluation fails, so they finish with `failed=True` and the rest of the batch runs on (speculative chunks undo
-  the step and take it alone, as for a non-finite energy). Other errors are raised as before.
+  whole `MD.run` stopped. `MD` now marks systems with non-finite positions or positions beyond 1e7 A when the
+  evaluation fails, so they finish with `failed=True` (a warning names them and quotes the error) and the rest of the
+  batch goes on from before the step, also when the structure arrives already blown up. A speculative chunk goes
+  back to its start and takes single steps up to the failing one, so the others' trajectories are those of one sync
+  per step. With `noise="hash"` the others match their runs without the failed structure; with torch noise their
+  batch is requeued with a new generator stream, as after any dropped structure. Other errors are raised as before;
+  a blow-up that keeps positions finite and in range (an NpT cell collapse) still stops the run (`TODO.md`).
 
 ### CUDA graph replay with tiled host work
 

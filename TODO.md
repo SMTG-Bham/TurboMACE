@@ -322,6 +322,10 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       should rise to 4 GiB; for `apply_cutoff=False` models one table in the transformed distance would serve
       every pair.
 - [ ] torch-sim on GPU in long runs: autobatching with the Verlet skin, NPT and cell filters.
+- [ ] MD blow-ups that keep finite, in-range positions still stop the whole `MD.run` instead of failing one
+      structure: an NpT cell collapse (singular cell, image counts beyond int32), coincident atoms. `md(...,
+      domains=)` stops on any blow-up. Only the neighbour search failing on positions non-finite or beyond 1e7 A
+      is caught per structure (`driver._runaway_of`).
 
 ### Qualification backlog (27 Oct 2026 audits)
 Correctness and qualification first, then performance experiments. The original audit files were folded into
