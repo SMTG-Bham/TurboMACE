@@ -1429,7 +1429,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
-        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
+        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal); with
+        ``"hpu"`` it is evaluated on the host in float64 and added to the card's results.
 
     Returns
     -------
@@ -1451,10 +1452,15 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
             raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
         if radial != "spline" or spline_tol != 1e-7:
             raise ValueError("device='hpu' supports radial='spline' with the default spline_tol only")
-        if dispersion is not None or spline_mem_budget is not None:
-            raise ValueError("device='hpu' supports neither dispersion nor spline_mem_budget")
+        if spline_mem_budget is not None:
+            raise ValueError("device='hpu' does not support spline_mem_budget")
+        if dispersion is not None:
+            from .dispersion import Dispersion
+            if not isinstance(dispersion, Dispersion):
+                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
         from .gaudi import GaudiModel
 
-        return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None)
+        # D3/D4 dispersion runs on the host in float64 and is added to the card's results (#191)
+        return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, dispersion=dispersion)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)

@@ -633,7 +633,8 @@ def test_dispersion_on_host_matches_cpu_engine(kind):
         pytest.skip("turbomace built without host dispersion")
     disp = tm.Dispersion(model=kind, method="pbe")
     path = os.path.join(FIX, "mp0_medium.tmace")
-    g, cpu = GaudiModel(path, dispersion=disp), tm.load(path, device="cpu", dispersion=disp)
+    g, cpu = tm.load(path, device="hpu", precision="fp32", dispersion=disp), tm.load(path, device="cpu", dispersion=disp)
+    assert isinstance(g, GaudiModel) and g.dispersion is disp  # load() passes it through (#191)
     gr = graphene(a=2.46, vacuum=8.0) * (4, 4, 1)
     gr.pbc = True
     benz = molecule("C6H6")
@@ -689,3 +690,4 @@ def test_torch_op_energy_gradient(model):
     opt.step()
     e1 = energy(model, pos.detach(), *idx, t(g.shifts, torch.float64), 2).sum()
     assert float(e1) < float(e0)
+
