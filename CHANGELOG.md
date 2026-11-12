@@ -4,6 +4,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CUDA: no per-edge dE/dH rows for edges past the cutoff (`cuda-ghskip-121`, #121)
+
+- With the per-edge dE/dH rows (`TM_CONV_GHBUF`) and the spline location buffer, the conv receiver
+  pass no longer writes a zero row for an edge beyond the cutoff, and `k_conv_gh_sum` skips the
+  edge (`TM_CONV_GHSKIP=0` restores the zero rows). Skin lists carry many such edges: the LAMMPS
+  plugin at 40,000 atoms passes 4.11M pairs within 6.5 A against 2.96M within the 6 A cutoff, and
+  its profile put about 6 ms of the 3.3% gap to the bare engine in the conv passes over them.
+  Bare engine on that skin list (A100-40, MACE-OMAT-0 medium): fp32 94.39 -> 92.32 ms per call,
+  fp64 183.61 -> 181.24 ms, energies and forces bit-identical. Test:
+  `test_ghbuf_skin_edges_past_the_cutoff` (skin list against the sender kernels and the exact list).
+
 ### Real-model CUDA regressions find the checkpoint through `TM_OMAT_TMACE` (`cuda-ckpt-182`, #182)
 
 - The slow CUDA tests on MACE-OMAT-0 medium (`test_rattled_replica_matches_the_small_cell` in fp32 and fp64,
