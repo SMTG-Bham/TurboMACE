@@ -561,6 +561,16 @@ Writing a recipe to scratch costs about 18 ms, so files are written by a backgro
 before recipes are destroyed); a cold cache costs the first call 292 ms instead of 1.46 s when the
 writes were inline. `Runtime.rcache_stats()` reports hits, misses and times. The key holds parameter values, not their meaning, so it is salted with the bytes of the glue library and of the runtime library (FNV-1a of each file, #152): any rebuild that changes either starts a new cache, and old entries can be deleted. A fixed tag (`tmg-rcache-3`) remains for format changes.
 
+**Recipe prefetch (11 November, #166).** The fourth call of a plan key fuses its two segments into recipes; with a
+warm cache that meant reading four recipe files at that call (0.9-3.8 ms each, up to 25 ms when the scratch file
+system is busy: call 4 at 864 atoms took 14-177 ms against a 5.8 ms step). Each plan memo (`plan-<hash>-2.json`)
+now also lists the cache files of its fused recipes, and recording a new key starts reading them
+(`Runtime.plan_prefetch`: the memos on a Python thread, the recipes with `synRecipeDeSerialize` on a runtime
+thread, `tmg_rcache_prefetch`); `rcache_load` takes a prefetched handle, waiting for one in flight. Fresh process,
+warm cache: 864 atoms call 4 8.3 ms (1.45x the step, all calls after the first within 2x); 108 atoms call 4 4.6-5.0
+ms (was 7.5) and call 2 4.2 ms, still 3.6-4x the 1.26 ms step: there the rest is Python work of plan recording and
+fusion (about 2 ms each), not file reads.
+
 **Model coverage (11 November, #187-#189, #158-#162).** The generators and `GaudiModel` now take the
 program features of MACE-MH-1 and MACE-OFF23: correlation orders 2-4 (`gen_symcon` reads the width from the
 block), hidden irreps up to l = 2, any number of layers, agnostic contractions (per-element copies of the

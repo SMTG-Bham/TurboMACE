@@ -2277,6 +2277,8 @@ class GaudiModel:
                 rt.plan_free(old[0])
                 rt.plan_free(old[1])
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
+            if self.fuse_plans:  # read this key's fused recipes from the disk cache while the next calls run (#166)
+                rt.plan_prefetch(seg[0], seg[1])
         else:
             for pl in seg:
                 if pl:

@@ -148,6 +148,9 @@ class Runtime:
         L.tmg_plan_concat.argtypes, L.tmg_plan_concat.restype = [ctypes.POINTER(vp), u64], vp
         L.tmg_plan_kind.argtypes, L.tmg_plan_kind.restype = [vp, u64], ctypes.c_int
         L.tmg_plan_hash.argtypes, L.tmg_plan_hash.restype = [vp], u64
+        if hasattr(L, "tmg_rcache_prefetch"):  # recipe prefetch (#166)
+            L.tmg_rcache_prefetch.argtypes = [cp]
+            L.tmg_last_rcache_path.restype = cp
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -491,6 +494,55 @@ class Runtime:
             return
         self._check(self.L.tmg_sync_all())
 
+    def rcache_prefetch(self, paths) -> None:
+        """Read these recipe cache files on a background thread, so the recipes are ready when asked for (#166)."""
+        if paths and hasattr(self.L, "tmg_rcache_prefetch"):
+            self._check(self.L.tmg_rcache_prefetch("\n".join(paths).encode()))
+
+    def _plan_memo(self, plan: int, min_run: int = 2):
+        """The file remembering how a plan with this fingerprint was fused (None without a recipe cache)."""
+        rc = os.environ.get("TM_GAUDI_RCACHE", "")
+        if not rc or rc == "0":
+            return None
+        return os.path.join(rc, "plan-%016x-%d.json" % (int(self.L.tmg_plan_hash(plan)), min_run))
+
+    @staticmethod
+    def _read_memo(memo):
+        """(runs, recipe paths) from a plan memo; (None, []) if missing. Older memos hold only the runs."""
+        try:
+            with open(memo) as fh:
+                d = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            return None, []
+        if isinstance(d, dict):
+            return d.get("runs"), list(d.get("paths") or [])
+        return d, []
+
+    @staticmethod
+    def _write_memo(memo, runs, paths) -> None:
+        try:
+            tmp = memo + ".tmp%d" % os.getpid()
+            with open(tmp, "w") as fh:
+                json.dump({"runs": runs, "paths": paths}, fh)
+            os.replace(tmp, memo)
+        except OSError:
+            pass
+
+    def plan_prefetch(self, *plans: int, min_run: int = 2) -> None:
+        """Start reading the fused recipes that plans with these fingerprints used in an earlier process (from their
+        memos), so that fusing them later (plan_fuse_greedy, a few calls on) does not wait for the file system. The
+        memos are read on a Python thread and the recipes on a runtime thread: the caller does not wait for either."""
+        memos = [m for m in (self._plan_memo(p, min_run) for p in plans) if m]
+        if not memos or not hasattr(self.L, "tmg_rcache_prefetch"):
+            return
+
+        def work():
+            paths = [q for m in memos for q in self._read_memo(m)[1]]
+            if paths:
+                self.L.tmg_rcache_prefetch("\n".join(paths).encode())  # errors only skip the prefetch
+
+        threading.Thread(target=work, daemon=True).start()
+
     def rcache_stats(self) -> dict:
         """Recipe disk cache counters: hits, misses, seconds reading recipes, seconds compiling them."""
         h, m = ctypes.c_uint64(), ctypes.c_uint64()
@@ -550,29 +602,19 @@ class Runtime:
 
         # the runs chosen for a plan with this fingerprint in an earlier process (recipe cache directory):
         # reusing them loads only the final recipes instead of every probe of the search below
-        memo = None
-        rc = os.environ.get("TM_GAUDI_RCACHE", "")
-        if rc and rc != "0":
-            memo = os.path.join(rc, "plan-%016x-%d.json" % (int(L.tmg_plan_hash(plan)), min_run))
-            runs = None
-            try:
-                with open(memo) as fh:
-                    runs = json.load(fh)
-            except (OSError, ValueError):
-                pass
+        memo = self._plan_memo(plan, min_run)
+        if memo:
+            runs, paths = self._read_memo(memo)
             if runs:
+                self._fuse_paths = []
                 out = self._plan_from_runs(plan, runs, try_fuse)
                 if out is not None:
+                    if self._fuse_paths and self._fuse_paths != paths:  # the recipe files, for plan_prefetch
+                        self._write_memo(memo, runs, self._fuse_paths)
                     return out
         out, runs = self._plan_fuse_search(plan, n, launches, min_run, try_fuse)
         if memo and runs is not None:
-            try:
-                tmp = memo + ".tmp%d" % os.getpid()
-                with open(tmp, "w") as fh:
-                    json.dump(runs, fh)
-                os.replace(tmp, memo)
-            except OSError:
-                pass
+            self._write_memo(memo, runs, [])  # the next process records the recipe files (_plan_from_runs)
         return out
 
     def _plan_from_runs(self, plan: int, runs, try_fuse):
@@ -586,6 +628,8 @@ class Runtime:
                     for p in parts:
                         L.tmg_plan_free(p)
                     return None
+                if hasattr(L, "tmg_last_rcache_path") and hasattr(self, "_fuse_paths"):
+                    self._fuse_paths.append(L.tmg_last_rcache_path().decode())
                 parts.append(f)
                 n_rec += 1
                 n_fused += m

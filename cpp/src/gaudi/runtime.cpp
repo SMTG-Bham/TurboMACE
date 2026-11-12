@@ -21,6 +21,8 @@
 #include <thread>
 
 #include <dlfcn.h>
+#include <map>
+#include <set>
 #include <unistd.h>
 
 using namespace tmg;
@@ -30,6 +32,15 @@ namespace {
 std::string g_err;
 std::unique_ptr<BenchGlue> g_glue;
 std::string g_glue_path;  // the glue library loaded by tmg_init (its bytes salt the recipe cache keys)
+// Recipe prefetch (#166): files read with synRecipeDeSerialize by background threads before the recipes are asked
+// for (the fused recipes of a plan, named in its memo); rcache_load takes a prefetched handle, waiting for one in
+// flight. g_last_rc_path is the cache file of the last recipe rcache_load looked up (memos record it).
+std::mutex g_pf_m;
+std::condition_variable g_pf_cv;
+std::map<std::string, synRecipeHandle> g_pf_ready;
+std::set<std::string> g_pf_pending;
+std::vector<std::thread> g_pf_threads;
+std::string g_last_rc_path;
 std::unique_ptr<Device> g_dev;
 void* g_stage = nullptr;  // pinned staging buffer for host copies
 uint64_t g_stage_bytes = 0;
@@ -1593,10 +1604,53 @@ __attribute__((visibility("default"))) void tmg_node_free(void* h) {
 
 // Recipes, staging memory and the device, in that order; call before the process exits (the Python
 // runtime registers it with atexit). Releasing the device from static destructors can hang.
+// Read the recipe files in ``paths`` (newline-separated) on a background thread, so that a later rcache_load of
+// the same recipes takes the handles instead of reading the files (#166). Files already read or in flight, and
+// files that do not exist, are skipped.
+__attribute__((visibility("default"))) int tmg_rcache_prefetch(const char* paths) {
+  return guard([&] {
+    if (g_rcache.empty() || !paths) return;
+    std::vector<std::string> todo;
+    {
+      std::lock_guard<std::mutex> lk(g_pf_m);
+      std::string all(paths);
+      size_t at = 0;
+      while (at < all.size()) {
+        size_t nl = all.find('\n', at);
+        std::string p = all.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? all.size() : nl + 1;
+        if (p.empty() || g_pf_ready.count(p) || g_pf_pending.count(p) || access(p.c_str(), R_OK) != 0) continue;
+        g_pf_pending.insert(p);
+        todo.push_back(p);
+      }
+    }
+    if (todo.empty()) return;
+    g_pf_threads.emplace_back([todo] {
+      for (const auto& p : todo) {
+        synRecipeHandle h = nullptr;
+        if (synRecipeDeSerialize(&h, p.c_str()) != synSuccess) h = nullptr;
+        std::lock_guard<std::mutex> lk(g_pf_m);
+        g_pf_ready[p] = h;
+        g_pf_pending.erase(p);
+        g_pf_cv.notify_all();
+      }
+    });
+  });
+}
+
+// The cache file of the recipe the last rcache lookup asked for ("" if none).
+__attribute__((visibility("default"))) const char* tmg_last_rcache_path() { return g_last_rc_path.c_str(); }
+
 __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
     g_rc_writer.drain();  // queued recipe files refer to live recipes
     g_rc_writer.join();
+    for (auto& t : g_pf_threads)
+      if (t.joinable()) t.join();
+    g_pf_threads.clear();
+    for (auto& kv : g_pf_ready)
+      if (kv.second) synRecipeDestroy(kv.second);
+    g_pf_ready.clear();
     for (auto* p : g_plans) delete p;  // plans point at nodes and hold fused recipes
     g_plans.clear();
     g_fused_graphs.clear();
@@ -1658,6 +1712,20 @@ std::string rcache_path(const std::string& sig) {
 std::unique_ptr<Recipe> rcache_load(const std::string& sig, bool cache_failures) {
   if (g_rcache.empty()) return nullptr;
   const std::string path = rcache_path(sig);
+  g_last_rc_path = path;
+  {
+    std::unique_lock<std::mutex> lk(g_pf_m);
+    g_pf_cv.wait(lk, [&] { return !g_pf_pending.count(path); });
+    auto it = g_pf_ready.find(path);
+    if (it != g_pf_ready.end()) {
+      synRecipeHandle h = it->second;
+      g_pf_ready.erase(it);
+      if (h) {
+        ++g_rc_hits;
+        return std::make_unique<Recipe>(*g_dev, h);
+      }
+    }
+  }
   if (FILE* f = std::fopen(path.c_str(), "rb")) {
     std::fclose(f);
     const double t0 = now_s();
