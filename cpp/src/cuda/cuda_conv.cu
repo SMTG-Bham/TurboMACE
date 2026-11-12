@@ -81,10 +81,13 @@ struct ConvDev {
 
 // Sender pass from the per-edge dE/dH rows the receiver pass wrote (TM_CONV_GHBUF): dE/dH[s] += the rows of s's
 // edges in sender-list order (fixed order, no atomics). Block x = sender, threads over the row's nci * C values
-// (each 4 consecutive values of one component when the row allows it).
+// (each 4 consecutive values of one component when the row allows it). With lq (the per-edge spline rows,
+// TM_CONV_LOC), edges past the cutoff (-1) are skipped: the receiver wrote no row for them (TM_CONV_GHSKIP; the
+// test is uniform per block).
 template <int V>
 __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restrict__ snodes,
                               const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                              const int32_t* __restrict__ lq,
                               const fp* __restrict__ GE, const int64_t* __restrict__ ic_off,
                               const int32_t* __restrict__ ic_d, const int32_t* __restrict__ ic_m,
                               fp* __restrict__ GH) {
@@ -98,7 +101,9 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
   const int64_t q1 = send_ptr[b_ + 1];
 #pragma unroll 4
   for (int64_t q = send_ptr[b_]; q < q1; ++q) {
-    const fp* src = GE + int64_t(send_edges[q]) * W + k;
+    const int32_t e = send_edges[q];
+    if (lq && lq[e] < 0) continue;  // past the cutoff: the receiver wrote no row (TM_CONV_GHSKIP)
+    const fp* src = GE + int64_t(e) * W + k;
     if constexpr (V == 4 && sizeof(fp) == 4) {
       const float4 x = *reinterpret_cast<const float4*>(src);
       acc[0] += x.x; acc[1] += x.y; acc[2] += x.z; acc[3] += x.w;
@@ -584,7 +589,7 @@ using turbomace::cuda_detail::csr_row;
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
     const fp2* __restrict__ lt)SRC";
     if (fused) o << ", fp* __restrict__ GH, fp* __restrict__ GHp, const int* __restrict__ symf";
-    if (gh) o << ", fp* __restrict__ GE, long long gn0";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
+    if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
     o << R"SRC() {
   // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
   // the next RB edges fill the other half (#34: one barrier per RB edges instead of per edge).
@@ -633,9 +638,10 @@ using turbomace::cuda_detail::csr_row;
     fp t = 0, ih = 0;
     const long long s = snd[e];
 )SRC";
-    if (!wm && gh) {  // an edge past the cutoff still gets its (zero) dE/dH row: the sender sum reads every edge
+    if (!wm && gh) {  // an edge past the cutoff gets a zero dE/dH row only when the sender sum reads every edge (no
+      // location buffer, or TM_CONV_GHSKIP=0: ghz); with lq the sum skips it (TM_CONV_GHSKIP)
       std::ostringstream z;
-      z << "{\n      if (u < UC)\n#pragma unroll\n"
+      z << "{\n      if (u < UC && (ghz || !lq))\n#pragma unroll\n"
            "        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n          for (int k = 0; k < " << nci_gh
         << "; ++k) GE[e * (" << nci_gh << "LL * C) + k * C + u + cc * UC] = (fp)0;\n      continue;\n    }";
       o << gen_locate("species_r[n]", z.str());
@@ -1441,6 +1447,10 @@ using turbomace::cuda_detail::csr_row;
         if (ne < 0 || E.gh_edge.n < size_t(ne) * size_t(c.in_dim)) gh = false;  // (sized for other blocks: as before)
       }
     }
+    const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
+    // TM_CONV_GHSKIP (default on): with the location buffer, no dE/dH rows for edges past the cutoff (skin lists)
+    const bool ghskip = gh && loc.first && conv_ghskip_env();
+    const int32_t* const gh_lq = ghskip ? static_cast<const int32_t*>(loc.first) : nullptr;
     const int ghW = int(c.in_dim);
     auto gh_sum = [&](const GhBlock& b) {  // dE/dH[s] += the rows of s's edges, in sender-list order
       const int Ci = int(c.C), tpb = 128;
@@ -1448,15 +1458,15 @@ using turbomace::cuda_detail::csr_row;
       if (b.ns <= 0) return;
       const dim3 grid(unsigned(b.ns), unsigned((ghW / V + tpb - 1) / tpb));
       fp* const base = E.gh_edge.p - (b.e0 - b.sb) * ghW;  // (row of id q: q + sb - e0)
+      const int32_t* const lq = gh_lq ? gh_lq + b.sb : nullptr;  // (location of id q: global edge q + sb)
 #define TM_GHSUM(VV)                                                                                          \
-  k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, base, c.ic_off, c.ic_d, \
+  k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, lq, base, c.ic_off, c.ic_d, \
                                                 c.ic_m, Hv.grad.p)
       if (V == 4) TM_GHSUM(4);
       else if (V == 2) TM_GHSUM(2);
       else TM_GHSUM(1);
 #undef TM_GHSUM
     };
-    const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
     if (CUfunction kr = fz ? jit_recv_fused : gh ? kgh : k_recv(E)) {  // NVRTC-specialised kernel
       long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C), Ji = J;
@@ -1470,6 +1480,7 @@ using turbomace::cuda_detail::csr_row;
       void* a_GH = Hv.grad.p; void* a_GHp = fz && J > 1 ? ghp.p : nullptr; const void* a_sym = symf.p;
       void* a_GE = nullptr;
       long long a_gn0 = 0;
+      int a_ghz = ghskip ? 0 : 1;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
                       &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
@@ -1477,7 +1488,7 @@ using turbomace::cuda_detail::csr_row;
       const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0};
+                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
         for (const auto& b : ghb) {
           a_GE = E.gh_edge.p - b.e0 * ghW;
           a_gn0 = b.n0;
@@ -1578,6 +1589,11 @@ int conv_gw_full_input(const COp& op) {
 
 bool conv_loc_env() {
   static const bool on = [] { const char* v = std::getenv("TM_CONV_LOC"); return !(v && std::string(v) == "0"); }();
+  return on;
+}
+
+bool conv_ghskip_env() {
+  static const bool on = [] { const char* v = std::getenv("TM_CONV_GHSKIP"); return !(v && std::string(v) == "0"); }();
   return on;
 }
 
