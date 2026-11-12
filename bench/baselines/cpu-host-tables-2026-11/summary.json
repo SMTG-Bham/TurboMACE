@@ -1,0 +1,1353 @@
+{
+  "status": "pass",
+  "cases": [
+    {
+      "name": "nl-64-spline-fp64",
+      "precision": "fp64",
+      "radial": "spline",
+      "change_fraction": 0.02705593572559306,
+      "baseline": {
+        "timing": {
+          "atoms_per_second": 10361.519793616657,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 4.492012143,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.0001147581999999996,
+          "median_seconds": 0.006176700066666667,
+          "min_seconds": 0.0060120592,
+          "p95_seconds": 0.006739677900000001,
+          "sample_elapsed_ns": [
+            198499403,
+            209584736,
+            191393186,
+            181830125,
+            185469780,
+            180361776,
+            181939609,
+            187737474,
+            202190337,
+            192496751,
+            181205989,
+            182724203,
+            181384808,
+            185677167,
+            181858256,
+            185301002,
+            182937897,
+            182762908,
+            188363536,
+            193693864,
+            185133652
+          ],
+          "samples_seconds": [
+            0.006616646766666667,
+            0.006986157866666667,
+            0.006379772866666667,
+            0.006061004166666667,
+            0.006182326,
+            0.0060120592,
+            0.006064653633333333,
+            0.0062579158000000005,
+            0.006739677900000001,
+            0.006416558366666668,
+            0.006040199633333334,
+            0.006090806766666667,
+            0.006046160266666667,
+            0.0061892389,
+            0.006061941866666668,
+            0.006176700066666667,
+            0.006097929900000001,
+            0.006092096933333333,
+            0.006278784533333333,
+            0.0064564621333333344,
+            0.006171121733333334
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 3.002570426091552,
+          "systems_per_second": 161.89874677526026,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 933220352,
+        "peak_rss_bytes": 1020416000,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 1e-06,
+            "forces": 1e-05,
+            "stress": 1e-06
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 4.405364961712621e-12,
+            "forces": 2.361183426558e-08,
+            "stress": 1.167436702864677e-10
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.300493366084993,
+            "mad": 0.018738467013463378,
+            "samples": [
+              2.532528745010495,
+              2.262397293932736,
+              2.2817548990715295,
+              2.3159533529542387,
+              2.300493366084993
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0016609570011496544,
+            "mad": 1.9949860870838165e-05,
+            "samples": [
+              0.0018252790905535221,
+              0.0016609570011496544,
+              0.001738314051181078,
+              0.0016410071402788162,
+              0.0016420071478933096
+            ]
+          },
+          "first_call_seconds": {
+            "median": 4.737208083970472,
+            "mad": 0.10599584900774062,
+            "samples": [
+              4.737208083970472,
+              4.4957150428090245,
+              4.843203932978213,
+              4.809476774884388,
+              4.525653332006186
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 1384064,
+          "arena_used": 1384064,
+          "edge_geometry": 112960,
+          "edge_values": 384064,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 3134464,
+          "op_workspaces": 22592,
+          "outputs": 512,
+          "value 0 sph": 361472,
+          "value 1 r": 22592,
+          "value 10 edge_sum": 1024,
+          "value 11 nl_gate": 262144,
+          "value 12 linear": 262144,
+          "value 13 symcon": 65536,
+          "value 14 linear": 65536,
+          "value 15 add": 65536,
+          "value 16 linear": 16384,
+          "value 17 linear": 65536,
+          "value 18 linear": 114688,
+          "value 19 conv": 655360,
+          "value 2 energy": 1024,
+          "value 20 linear": 311296,
+          "value 21 edge_sum": 1024,
+          "value 22 nl_gate": 262144,
+          "value 23 linear": 262144,
+          "value 24 symcon": 16384,
+          "value 25 linear": 16384,
+          "value 26 add": 16384,
+          "value 27 linear": 1024,
+          "value 28 linear": 8192,
+          "value 29 act": 8192,
+          "value 3 embed": 8192,
+          "value 30 linear": 1024,
+          "value 5 linear": 32768,
+          "value 6 linear": 8192,
+          "value 7 linear": 32768,
+          "value 8 conv": 262144,
+          "value 9 linear": 311296,
+          "values_allocated": 1384064
+        }
+      },
+      "candidate": {
+        "timing": {
+          "atoms_per_second": 10088.564247765597,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 4.789064475,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.00011037720000000011,
+          "median_seconds": 0.006343816466666667,
+          "min_seconds": 0.006043518566666667,
+          "p95_seconds": 0.0065717694333333335,
+          "sample_elapsed_ns": [
+            197153083,
+            211315408,
+            191251562,
+            191381970,
+            191244185,
+            188911305,
+            193625810,
+            187785353,
+            190314494,
+            191140709,
+            183592159,
+            185593524,
+            191016374,
+            186077781,
+            181825597,
+            182593175,
+            181305557,
+            182604244,
+            193627750,
+            190467373,
+            188139509
+          ],
+          "samples_seconds": [
+            0.0065717694333333335,
+            0.007043846933333334,
+            0.006375052066666667,
+            0.006379399,
+            0.006374806166666667,
+            0.0062970435,
+            0.006454193666666667,
+            0.006259511766666667,
+            0.006343816466666667,
+            0.006371356966666668,
+            0.006119738633333333,
+            0.006186450800000001,
+            0.006367212466666667,
+            0.0062025927000000005,
+            0.006060853233333333,
+            0.006086439166666667,
+            0.006043518566666667,
+            0.006086808133333333,
+            0.006454258333333334,
+            0.0063489124333333345,
+            0.006271316966666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.305680681951344,
+          "systems_per_second": 157.63381637133745,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 938536960,
+        "peak_rss_bytes": 1025302528,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 1e-06,
+            "forces": 1e-05,
+            "stress": 1e-06
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 4.405364961712621e-12,
+            "forces": 2.361183426558e-08,
+            "stress": 1.167436702864677e-10
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.306328183040023,
+            "mad": 0.03275023493915796,
+            "samples": [
+              2.5715708299539983,
+              2.306328183040023,
+              2.271001348970458,
+              2.273577948100865,
+              2.308722746092826
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0016658720560371876,
+            "mad": 1.6059959307312965e-05,
+            "samples": [
+              0.0017152309883385897,
+              0.0017226950731128454,
+              0.0016498120967298746,
+              0.0016658720560371876,
+              0.0016611169558018446
+            ]
+          },
+          "first_call_seconds": {
+            "median": 4.852567581925541,
+            "mad": 0.06466906215064228,
+            "samples": [
+              4.852567581925541,
+              4.52580710593611,
+              4.904650293057784,
+              4.917236644076183,
+              4.600326251005754
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 1384064,
+          "arena_used": 1384064,
+          "edge_geometry": 112960,
+          "edge_values": 384064,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 3134464,
+          "op_workspaces": 22592,
+          "outputs": 512,
+          "value 0 sph": 361472,
+          "value 1 r": 22592,
+          "value 10 edge_sum": 1024,
+          "value 11 nl_gate": 262144,
+          "value 12 linear": 262144,
+          "value 13 symcon": 65536,
+          "value 14 linear": 65536,
+          "value 15 add": 65536,
+          "value 16 linear": 16384,
+          "value 17 linear": 65536,
+          "value 18 linear": 114688,
+          "value 19 conv": 655360,
+          "value 2 energy": 1024,
+          "value 20 linear": 311296,
+          "value 21 edge_sum": 1024,
+          "value 22 nl_gate": 262144,
+          "value 23 linear": 262144,
+          "value 24 symcon": 16384,
+          "value 25 linear": 16384,
+          "value 26 add": 16384,
+          "value 27 linear": 1024,
+          "value 28 linear": 8192,
+          "value 29 act": 8192,
+          "value 3 embed": 8192,
+          "value 30 linear": 1024,
+          "value 5 linear": 32768,
+          "value 6 linear": 8192,
+          "value 7 linear": 32768,
+          "value 8 conv": 262144,
+          "value 9 linear": 311296,
+          "values_allocated": 1384064
+        }
+      },
+      "cross_build_and_fresh_process_output_identity": true
+    },
+    {
+      "name": "nl-64-spline-fp32",
+      "precision": "fp32",
+      "radial": "spline",
+      "change_fraction": -0.04573158519004239,
+      "baseline": {
+        "timing": {
+          "atoms_per_second": 14753.638783295992,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 4.718622992,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.0002046128333333336,
+          "median_seconds": 0.004337912900000001,
+          "min_seconds": 0.0040857091,
+          "p95_seconds": 0.0047163841,
+          "sample_elapsed_ns": [
+            129400553,
+            133351553,
+            130137387,
+            127402147,
+            129792462,
+            130207308,
+            140778108,
+            165220540,
+            141491523,
+            130649787,
+            137123323,
+            135305839,
+            138045393,
+            123760837,
+            123176312,
+            122912705,
+            122571273,
+            122712835,
+            123999002,
+            124923750,
+            130365380
+          ],
+          "samples_seconds": [
+            0.004313351766666667,
+            0.004445051766666667,
+            0.004337912900000001,
+            0.004246738233333334,
+            0.0043264154,
+            0.004340243600000001,
+            0.0046926036,
+            0.005507351333333333,
+            0.0047163841,
+            0.004354992900000001,
+            0.004570777433333334,
+            0.004510194633333334,
+            0.0046015131,
+            0.004125361233333334,
+            0.004105877066666667,
+            0.004097090166666667,
+            0.0040857091,
+            0.0040904278333333335,
+            0.004133300066666667,
+            0.004164125,
+            0.0043455126666666665
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.347732439870015,
+          "systems_per_second": 230.52560598899987,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 746840064,
+        "peak_rss_bytes": 825274368,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 2e-05,
+            "forces": 0.0002,
+            "stress": 2e-05
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 9.55459144336146e-06,
+            "forces": 3.5839433301987356e-05,
+            "stress": 5.75511543421392e-08
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.3219596510753036,
+            "mad": 0.015681995078921318,
+            "samples": [
+              2.2497161731589586,
+              2.4309459780342877,
+              2.314002760918811,
+              2.3219596510753036,
+              2.337641646154225
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0017231740057468414,
+            "mad": 1.8422026187181473e-05,
+            "samples": [
+              0.001748966984450817,
+              0.0017369580455124378,
+              0.0017231740057468414,
+              0.0016898629255592823,
+              0.00170475197955966
+            ]
+          },
+          "first_call_seconds": {
+            "median": 4.5500826828647405,
+            "mad": 0.08473303215578198,
+            "samples": [
+              4.5500826828647405,
+              4.7891398929059505,
+              4.482924561016262,
+              4.4438467810396105,
+              4.6348157150205225
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 692096,
+          "arena_used": 692096,
+          "edge_geometry": 112960,
+          "edge_values": 192032,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 1567232,
+          "op_workspaces": 11296,
+          "outputs": 512,
+          "value 0 sph": 180736,
+          "value 1 r": 11296,
+          "value 10 edge_sum": 512,
+          "value 11 nl_gate": 131072,
+          "value 12 linear": 131072,
+          "value 13 symcon": 32768,
+          "value 14 linear": 32768,
+          "value 15 add": 32768,
+          "value 16 linear": 8192,
+          "value 17 linear": 32768,
+          "value 18 linear": 57344,
+          "value 19 conv": 327680,
+          "value 2 energy": 512,
+          "value 20 linear": 155648,
+          "value 21 edge_sum": 512,
+          "value 22 nl_gate": 131072,
+          "value 23 linear": 131072,
+          "value 24 symcon": 8192,
+          "value 25 linear": 8192,
+          "value 26 add": 8192,
+          "value 27 linear": 512,
+          "value 28 linear": 4096,
+          "value 29 act": 4096,
+          "value 3 embed": 4096,
+          "value 30 linear": 512,
+          "value 5 linear": 16384,
+          "value 6 linear": 4096,
+          "value 7 linear": 16384,
+          "value 8 conv": 131072,
+          "value 9 linear": 155648,
+          "values_allocated": 692096
+        }
+      },
+      "candidate": {
+        "timing": {
+          "atoms_per_second": 15460.680196812526,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 4.584201622,
+          "iterations_per_sample": 30,
+          "mad_seconds": 3.96778666666665e-05,
+          "median_seconds": 0.004139533266666667,
+          "min_seconds": 0.004080608566666667,
+          "p95_seconds": 0.0042420972,
+          "sample_elapsed_ns": [
+            126408960,
+            126588649,
+            124393951,
+            124185998,
+            122454233,
+            127262916,
+            126678860,
+            126551779,
+            126971955,
+            129095714,
+            123793565,
+            122995662,
+            122418257,
+            124725994,
+            124032762,
+            127004312,
+            123488099,
+            123662407,
+            123866410,
+            123788492,
+            123501434
+          ],
+          "samples_seconds": [
+            0.004213632,
+            0.0042196216333333335,
+            0.004146465033333334,
+            0.004139533266666667,
+            0.004081807766666667,
+            0.0042420972,
+            0.004222628666666667,
+            0.004218392633333333,
+            0.0042323985,
+            0.004303190466666666,
+            0.004126452166666667,
+            0.0040998554000000005,
+            0.004080608566666667,
+            0.004157533133333334,
+            0.0041344254,
+            0.004233477066666667,
+            0.0041162699666666665,
+            0.004122080233333334,
+            0.004128880333333334,
+            0.0041262830666666675,
+            0.004116714466666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.2911088610999286,
+          "systems_per_second": 241.5731280751957,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 746782720,
+        "peak_rss_bytes": 826953728,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 2e-05,
+            "forces": 0.0002,
+            "stress": 2e-05
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 9.55459144336146e-06,
+            "forces": 3.5839433301987356e-05,
+            "stress": 5.75511543421392e-08
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.332364301197231,
+            "mad": 0.01976234815083444,
+            "samples": [
+              2.4628367291297764,
+              2.332364301197231,
+              2.3515562820248306,
+              2.272257762029767,
+              2.3126019530463964
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0016820759046822786,
+            "mad": 1.35109294205904e-05,
+            "samples": [
+              0.0016669840551912785,
+              0.001643200172111392,
+              0.001695586834102869,
+              0.0016848419327288866,
+              0.0016820759046822786
+            ]
+          },
+          "first_call_seconds": {
+            "median": 4.626259038923308,
+            "mad": 0.05923904408700764,
+            "samples": [
+              4.567207965999842,
+              4.685498083010316,
+              4.626259038923308,
+              4.494145297911018,
+              4.755994549952447
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 692096,
+          "arena_used": 692096,
+          "edge_geometry": 112960,
+          "edge_values": 192032,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 1567232,
+          "op_workspaces": 11296,
+          "outputs": 512,
+          "value 0 sph": 180736,
+          "value 1 r": 11296,
+          "value 10 edge_sum": 512,
+          "value 11 nl_gate": 131072,
+          "value 12 linear": 131072,
+          "value 13 symcon": 32768,
+          "value 14 linear": 32768,
+          "value 15 add": 32768,
+          "value 16 linear": 8192,
+          "value 17 linear": 32768,
+          "value 18 linear": 57344,
+          "value 19 conv": 327680,
+          "value 2 energy": 512,
+          "value 20 linear": 155648,
+          "value 21 edge_sum": 512,
+          "value 22 nl_gate": 131072,
+          "value 23 linear": 131072,
+          "value 24 symcon": 8192,
+          "value 25 linear": 8192,
+          "value 26 add": 8192,
+          "value 27 linear": 512,
+          "value 28 linear": 4096,
+          "value 29 act": 4096,
+          "value 3 embed": 4096,
+          "value 30 linear": 512,
+          "value 5 linear": 16384,
+          "value 6 linear": 4096,
+          "value 7 linear": 16384,
+          "value 8 conv": 131072,
+          "value 9 linear": 155648,
+          "values_allocated": 692096
+        }
+      },
+      "cross_build_and_fresh_process_output_identity": true
+    },
+    {
+      "name": "nl-64-exact-fp64",
+      "precision": "fp64",
+      "radial": "exact",
+      "change_fraction": -0.013584749704870336,
+      "baseline": {
+        "timing": {
+          "atoms_per_second": 6465.109013809542,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.010412872,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.00023892966666666515,
+          "median_seconds": 0.009899291700000002,
+          "min_seconds": 0.009551541766666668,
+          "p95_seconds": 0.010477453400000001,
+          "sample_elapsed_ns": [
+            310246281,
+            295448645,
+            299101282,
+            294253049,
+            297074029,
+            293943712,
+            286546253,
+            304146641,
+            296978751,
+            301504764,
+            287534288,
+            292803515,
+            294108844,
+            289054793,
+            310191536,
+            289284866,
+            287815604,
+            304843741,
+            336483116,
+            300156137,
+            314323602
+          ],
+          "samples_seconds": [
+            0.010341542700000001,
+            0.009848288166666667,
+            0.009970042733333333,
+            0.009808434966666668,
+            0.009902467633333334,
+            0.009798123733333334,
+            0.009551541766666668,
+            0.010138221366666667,
+            0.009899291700000002,
+            0.010050158800000002,
+            0.009584476266666668,
+            0.009760117166666667,
+            0.009803628133333334,
+            0.009635159766666668,
+            0.010339717866666669,
+            0.009642828866666668,
+            0.009593853466666667,
+            0.010161458033333333,
+            0.011216103866666667,
+            0.010005204566666669,
+            0.010477453400000001
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.541694149142131,
+          "systems_per_second": 101.0173283407741,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 745910272,
+        "peak_rss_bytes": 745910272,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 1e-10,
+            "forces": 1e-09,
+            "stress": 1e-10
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 5.684341886080802e-14,
+            "forces": 5.684341886080802e-14,
+            "stress": 5.551115123125783e-16
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.5277546769939363,
+            "mad": 0.033238188130781054,
+            "samples": [
+              2.4659608949441463,
+              2.5609928651247174,
+              2.5277546769939363,
+              2.551277057034895,
+              2.2941424739547074
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.001744764856994152,
+            "mad": 2.933223731815815e-05,
+            "samples": [
+              0.0017740970943123102,
+              0.001744764856994152,
+              0.0017452780157327652,
+              0.0016702269203960896,
+              0.0016963069792836905
+            ]
+          },
+          "first_call_seconds": {
+            "median": 0.011233808007091284,
+            "mad": 9.005004540085793e-05,
+            "samples": [
+              0.012790255947038531,
+              0.011143757961690426,
+              0.01222230400890112,
+              0.011233808007091284,
+              0.011212399927899241
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 1384064,
+          "arena_used": 1384064,
+          "edge_geometry": 112960,
+          "edge_values": 384064,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 3134464,
+          "op_workspaces": 5128384,
+          "outputs": 512,
+          "value 0 sph": 361472,
+          "value 1 r": 22592,
+          "value 10 edge_sum": 1024,
+          "value 11 nl_gate": 262144,
+          "value 12 linear": 262144,
+          "value 13 symcon": 65536,
+          "value 14 linear": 65536,
+          "value 15 add": 65536,
+          "value 16 linear": 16384,
+          "value 17 linear": 65536,
+          "value 18 linear": 114688,
+          "value 19 conv": 655360,
+          "value 2 energy": 1024,
+          "value 20 linear": 311296,
+          "value 21 edge_sum": 1024,
+          "value 22 nl_gate": 262144,
+          "value 23 linear": 262144,
+          "value 24 symcon": 16384,
+          "value 25 linear": 16384,
+          "value 26 add": 16384,
+          "value 27 linear": 1024,
+          "value 28 linear": 8192,
+          "value 29 act": 8192,
+          "value 3 embed": 8192,
+          "value 30 linear": 1024,
+          "value 5 linear": 32768,
+          "value 6 linear": 8192,
+          "value 7 linear": 32768,
+          "value 8 conv": 262144,
+          "value 9 linear": 311296,
+          "values_allocated": 1384064
+        }
+      },
+      "candidate": {
+        "timing": {
+          "atoms_per_second": 6554.145439129433,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.011173535,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.00021222610000000246,
+          "median_seconds": 0.009764812300000002,
+          "min_seconds": 0.0094663904,
+          "p95_seconds": 0.0101088321,
+          "sample_elapsed_ns": [
+            285390786,
+            301730066,
+            303264963,
+            293739852,
+            301950873,
+            286577586,
+            285672128,
+            290825270,
+            302714827,
+            294775203,
+            296130250,
+            295580485,
+            314194994,
+            287397204,
+            292944369,
+            290605311,
+            291525920,
+            283991712,
+            299947069,
+            286250786,
+            287009569
+          ],
+          "samples_seconds": [
+            0.0095130262,
+            0.010057668866666668,
+            0.0101088321,
+            0.0097913284,
+            0.010065029100000001,
+            0.0095525862,
+            0.009522404266666668,
+            0.009694175666666667,
+            0.010090494233333334,
+            0.009825840100000002,
+            0.009871008333333335,
+            0.009852682833333333,
+            0.010473166466666666,
+            0.009579906800000001,
+            0.009764812300000002,
+            0.009686843700000001,
+            0.009717530666666667,
+            0.0094663904,
+            0.009998235633333333,
+            0.009541692866666668,
+            0.009566985633333334
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.3629748940002173,
+          "systems_per_second": 102.40852248639739,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 745279488,
+        "peak_rss_bytes": 745279488,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 1e-10,
+            "forces": 1e-09,
+            "stress": 1e-10
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 5.684341886080802e-14,
+            "forces": 5.684341886080802e-14,
+            "stress": 5.551115123125783e-16
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.393863192992285,
+            "mad": 0.06261601601727307,
+            "samples": [
+              2.3946737279184163,
+              2.5956029179506004,
+              2.331247176975012,
+              2.393863192992285,
+              2.314534113043919
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0017181250732392073,
+            "mad": 1.8447870388627052e-05,
+            "samples": [
+              0.0017365729436278343,
+              0.0017181250732392073,
+              0.0017071450129151344,
+              0.0017697010189294815,
+              0.0016119310166686773
+            ]
+          },
+          "first_call_seconds": {
+            "median": 0.011755619896575809,
+            "mad": 7.619312964379787e-05,
+            "samples": [
+              0.011756872991099954,
+              0.011487948009744287,
+              0.011755619896575809,
+              0.011831813026219606,
+              0.010941446060314775
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 1384064,
+          "arena_used": 1384064,
+          "edge_geometry": 112960,
+          "edge_values": 384064,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 3134464,
+          "op_workspaces": 5128384,
+          "outputs": 512,
+          "value 0 sph": 361472,
+          "value 1 r": 22592,
+          "value 10 edge_sum": 1024,
+          "value 11 nl_gate": 262144,
+          "value 12 linear": 262144,
+          "value 13 symcon": 65536,
+          "value 14 linear": 65536,
+          "value 15 add": 65536,
+          "value 16 linear": 16384,
+          "value 17 linear": 65536,
+          "value 18 linear": 114688,
+          "value 19 conv": 655360,
+          "value 2 energy": 1024,
+          "value 20 linear": 311296,
+          "value 21 edge_sum": 1024,
+          "value 22 nl_gate": 262144,
+          "value 23 linear": 262144,
+          "value 24 symcon": 16384,
+          "value 25 linear": 16384,
+          "value 26 add": 16384,
+          "value 27 linear": 1024,
+          "value 28 linear": 8192,
+          "value 29 act": 8192,
+          "value 3 embed": 8192,
+          "value 30 linear": 1024,
+          "value 5 linear": 32768,
+          "value 6 linear": 8192,
+          "value 7 linear": 32768,
+          "value 8 conv": 262144,
+          "value 9 linear": 311296,
+          "values_allocated": 1384064
+        }
+      },
+      "cross_build_and_fresh_process_output_identity": true
+    },
+    {
+      "name": "nl-64-exact-fp32",
+      "precision": "fp32",
+      "radial": "exact",
+      "change_fraction": -0.0042617750159361645,
+      "baseline": {
+        "timing": {
+          "atoms_per_second": 9578.87236017877,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.007824850000000001,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.00017830656666666719,
+          "median_seconds": 0.006681371000000001,
+          "min_seconds": 0.006416727233333334,
+          "p95_seconds": 0.007260705566666667,
+          "sample_elapsed_ns": [
+            217821167,
+            226467139,
+            203019545,
+            197196536,
+            200441130,
+            195288692,
+            196837366,
+            201370816,
+            208907196,
+            210095435,
+            211580639,
+            205650849,
+            205497922,
+            192501817,
+            192539065,
+            199573843,
+            202889379,
+            195091933,
+            193698775,
+            194319246,
+            194595096
+          ],
+          "samples_seconds": [
+            0.007260705566666667,
+            0.007548904633333334,
+            0.006767318166666667,
+            0.0065732178666666665,
+            0.006681371000000001,
+            0.006509623066666667,
+            0.0065612455333333335,
+            0.006712360533333334,
+            0.006963573200000001,
+            0.007003181166666667,
+            0.007052687966666667,
+            0.0068550283000000005,
+            0.006849930733333333,
+            0.006416727233333334,
+            0.006417968833333333,
+            0.006652461433333334,
+            0.0067629793,
+            0.006503064433333334,
+            0.006456625833333334,
+            0.0064773082,
+            0.006486503200000001
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.4077330101281404,
+          "systems_per_second": 149.66988062779328,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 746037248,
+        "peak_rss_bytes": 746037248,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 2e-05,
+            "forces": 0.0002,
+            "stress": 2e-05
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 1.541053823217453e-05,
+            "forces": 5.513602286555397e-05,
+            "stress": 1.547914659227878e-07
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.5787109860684723,
+            "mad": 0.08070491626858711,
+            "samples": [
+              2.498006069799885,
+              2.4617144020739943,
+              2.698023074073717,
+              2.5787109860684723,
+              2.5825510129798204
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0017535390798002481,
+            "mad": 6.792298518121243e-05,
+            "samples": [
+              0.0018246211111545563,
+              0.0016568978317081928,
+              0.0016856160946190357,
+              0.0017535390798002481,
+              0.0018195400480180979
+            ]
+          },
+          "first_call_seconds": {
+            "median": 0.007381640840321779,
+            "mad": 9.664404205977917e-05,
+            "samples": [
+              0.007284996798262,
+              0.007299318909645081,
+              0.007822282146662474,
+              0.007600045995786786,
+              0.007381640840321779
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 692096,
+          "arena_used": 692096,
+          "edge_geometry": 112960,
+          "edge_values": 192032,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 1567232,
+          "op_workspaces": 2564192,
+          "outputs": 512,
+          "value 0 sph": 180736,
+          "value 1 r": 11296,
+          "value 10 edge_sum": 512,
+          "value 11 nl_gate": 131072,
+          "value 12 linear": 131072,
+          "value 13 symcon": 32768,
+          "value 14 linear": 32768,
+          "value 15 add": 32768,
+          "value 16 linear": 8192,
+          "value 17 linear": 32768,
+          "value 18 linear": 57344,
+          "value 19 conv": 327680,
+          "value 2 energy": 512,
+          "value 20 linear": 155648,
+          "value 21 edge_sum": 512,
+          "value 22 nl_gate": 131072,
+          "value 23 linear": 131072,
+          "value 24 symcon": 8192,
+          "value 25 linear": 8192,
+          "value 26 add": 8192,
+          "value 27 linear": 512,
+          "value 28 linear": 4096,
+          "value 29 act": 4096,
+          "value 3 embed": 4096,
+          "value 30 linear": 512,
+          "value 5 linear": 16384,
+          "value 6 linear": 4096,
+          "value 7 linear": 16384,
+          "value 8 conv": 131072,
+          "value 9 linear": 155648,
+          "values_allocated": 692096
+        }
+      },
+      "candidate": {
+        "timing": {
+          "atoms_per_second": 9619.870082151434,
+          "clock": "perf_counter_ns",
+          "first_call_seconds": 0.006981309000000001,
+          "iterations_per_sample": 30,
+          "mad_seconds": 0.00019398203333333315,
+          "median_seconds": 0.006652896500000001,
+          "min_seconds": 0.006424219766666667,
+          "p95_seconds": 0.007711653066666668,
+          "sample_elapsed_ns": [
+            198326877,
+            199586895,
+            199385033,
+            218453714,
+            234754543,
+            231349592,
+            221178578,
+            220984783,
+            196936102,
+            208238003,
+            199713942,
+            198160342,
+            195403116,
+            193767434,
+            192726593,
+            206062939,
+            217495137,
+            206824039,
+            196402909,
+            195220512,
+            196503995
+          ],
+          "samples_seconds": [
+            0.0066108959,
+            0.006652896500000001,
+            0.006646167766666667,
+            0.007281790466666668,
+            0.007825151433333333,
+            0.007711653066666668,
+            0.0073726192666666674,
+            0.007366159433333334,
+            0.0065645367333333335,
+            0.0069412667666666665,
+            0.0066571314,
+            0.006605344733333334,
+            0.0065134372000000005,
+            0.006458914466666668,
+            0.006424219766666667,
+            0.006868764633333333,
+            0.0072498379,
+            0.006894134633333334,
+            0.006546763633333333,
+            0.0065073504,
+            0.006550133166666667
+          ],
+          "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+          "setup_seconds": 2.3383063580840826,
+          "systems_per_second": 150.31047003361616,
+          "warmup_calls": 10
+        },
+        "peak_rss_before_validation_bytes": 748269568,
+        "peak_rss_bytes": 748269568,
+        "accuracy": {
+          "absolute_tolerances": {
+            "energy_per_atom": 2e-05,
+            "forces": 0.0002,
+            "stress": 2e-05
+          },
+          "max_absolute_error": {
+            "energy_per_atom": 1.541053823217453e-05,
+            "forces": 5.513602286555397e-05,
+            "stress": 1.547914659227878e-07
+          },
+          "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+          "passed": true,
+          "repeat_bitwise_equal": true,
+          "units": {
+            "energy_per_atom": "eV/atom",
+            "forces": "eV/angstrom",
+            "stress": "eV/angstrom^3"
+          }
+        },
+        "cold": {
+          "checkpoint_and_export_seconds": {
+            "median": 2.660710941068828,
+            "mad": 0.03220588993281126,
+            "samples": [
+              2.4815206171479076,
+              2.660710941068828,
+              2.6865495131351054,
+              2.409575460013002,
+              2.6929168310016394
+            ]
+          },
+          "model_load_seconds": {
+            "median": 0.0017419939395040274,
+            "mad": 6.890716031193733e-05,
+            "samples": [
+              0.0017419939395040274,
+              0.0016590768937021494,
+              0.0016495678573846817,
+              0.00176282599568367,
+              0.0018109010998159647
+            ]
+          },
+          "first_call_seconds": {
+            "median": 0.00730753387324512,
+            "mad": 5.840393714606762e-05,
+            "samples": [
+              0.00730753387324512,
+              0.007137312088161707,
+              0.007249129936099052,
+              0.007365111028775573,
+              0.007760416017845273
+            ]
+          }
+        },
+        "engine_memory": {
+          "arena": 692096,
+          "arena_used": 692096,
+          "edge_geometry": 112960,
+          "edge_values": 192032,
+          "graph": 36496,
+          "graph_shifts": 0,
+          "halo": 0,
+          "inputs": 0,
+          "n_edges": 1412,
+          "n_nodes": 64,
+          "node_values": 1567232,
+          "op_workspaces": 2564192,
+          "outputs": 512,
+          "value 0 sph": 180736,
+          "value 1 r": 11296,
+          "value 10 edge_sum": 512,
+          "value 11 nl_gate": 131072,
+          "value 12 linear": 131072,
+          "value 13 symcon": 32768,
+          "value 14 linear": 32768,
+          "value 15 add": 32768,
+          "value 16 linear": 8192,
+          "value 17 linear": 32768,
+          "value 18 linear": 57344,
+          "value 19 conv": 327680,
+          "value 2 energy": 512,
+          "value 20 linear": 155648,
+          "value 21 edge_sum": 512,
+          "value 22 nl_gate": 131072,
+          "value 23 linear": 131072,
+          "value 24 symcon": 8192,
+          "value 25 linear": 8192,
+          "value 26 add": 8192,
+          "value 27 linear": 512,
+          "value 28 linear": 4096,
+          "value 29 act": 4096,
+          "value 3 embed": 4096,
+          "value 30 linear": 512,
+          "value 5 linear": 16384,
+          "value 6 linear": 4096,
+          "value 7 linear": 16384,
+          "value 8 conv": 131072,
+          "value 9 linear": 155648,
+          "values_allocated": 692096
+        }
+      },
+      "cross_build_and_fresh_process_output_identity": true
+    }
+  ]
+}

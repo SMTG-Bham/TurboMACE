@@ -1,0 +1,5 @@
+Thu 12 Nov 2026 12:08:00 AM UTC
+Residual12 profiles complete exit0; root authorized early release to activate dependent reservation
+       JOBID    STATE     NODELIST(REASON)    TIME_LEFT
+    15888420 COMPLETI            nid200004         0:28
+    15889323  PENDING         (Dependency)      2:00:00

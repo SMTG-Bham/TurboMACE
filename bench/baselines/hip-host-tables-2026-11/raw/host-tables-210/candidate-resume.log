@@ -1,0 +1,31 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+Wed Nov 11 11:28:32 PM UTC 2026
+SPLINE_TEST_GNU_FIX
+Wed Nov 11 11:28:57 PM UTC 2026
+WARM_NEW_124
+WARM_RUNTIME_AUDIT_PASS [{'path': '/mnt/lustre/a2fs-work4/work/y07/shared/python/core/pytorch/2.9.1-gpu/python/3.11.7/lib/python3.11/site-packages/torch/lib/libgomp.so', 'sha256': '9a8c0ecaf06ef87455807c668ec9a7aedc624a90ecfb339059a2d392a8c59322'}]
+Wed Nov 11 11:54:06 PM UTC 2026
+BUILD_NEW_PROBE
+Wed Nov 11 11:54:20 PM UTC 2026
+COLD_NEW_PROBES_PROFILE
+Thu Nov 12 12:04:56 AM UTC 2026
+COMPLETE_210

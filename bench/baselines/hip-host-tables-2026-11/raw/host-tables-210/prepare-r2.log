@@ -1,0 +1,30 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+Traceback (most recent call last):
+  File "/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py", line 595, in <module>
+    main()
+  File "/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py", line 585, in main
+    launch(args.python, '_prepare', job, args.output / 'fixtures.json')
+  File "/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py", line 356, in launch
+    raise RuntimeError(f'worker failed; see {output.with_suffix(".log")}')
+RuntimeError: worker failed; see /work/e05/e05/ogs353/turbomace-hip-20261111/host-tables-210/assets-r2/fixtures.log
+srun: error: nid200004: task 0: Exited with exit code 1
+srun: Terminating StepId=15888420.36

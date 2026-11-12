@@ -4,6 +4,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### HIP host spline preparation (#210)
+
+- Moved host spline construction into a non-inline C++ translation unit. GNU HIP
+  builds use the host OpenMP runtime already selected for CPU code, without
+  adding libomp or changing HIP device kernels and layout/upload code.
+- Preserved CPU fp64/fp32 storage and CUDA/Metal host callers. Native tests require
+  identical coefficient bytes and accuracy/cap notices across one/four threads.
+  These simple fixtures do not imply cross-compiler bit identity; richer model tables show small
+  AMD Clang/GNU coefficient rounding differences (see `docs/accuracy.md`).
+  Integrated MI210 native54, cold108 workers/table36 and profile36 gates pass; the fresh matched
+  124-case warm comparison passes the 3% gate. All 18 cold first-call medians improve (0.921–94.244%).
+  Worst pre-validation host RSS grows 11.687% (+286.234 MiB) for OMAT fp32 at 16 threads, alongside
+  an 11.09x shorter first call; owned GPU peaks match. This measured host-memory tradeoff is explicit.
+  See [the report](bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
+
 ### HIP host supercell phonons (#236)
 
 - Enable native HIP models in host-batched Phonons while preserving periodic-cell, constraint and

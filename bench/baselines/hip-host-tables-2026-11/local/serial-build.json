@@ -1,0 +1,50 @@
+[
+  {
+    "command": [
+      "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+      "-m",
+      "cmake",
+      "-S",
+      "/mnt/d/TurboMACE/wt/amd-host-tables",
+      "-B",
+      "/tmp/turbomace-host-tables-0678b21/hip-serial-build",
+      "-G",
+      "Ninja",
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+      "-DCMAKE_MAKE_PROGRAM=/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin/ninja",
+      "-DCMAKE_CXX_COMPILER=/usr/bin/g++",
+      "-DPython_EXECUTABLE=/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+      "-DTURBOMACE_CUDA=OFF",
+      "-DTURBOMACE_METAL=OFF",
+      "-DTURBOMACE_HIP=ON",
+      "-DTURBOMACE_OPENMP=OFF",
+      "-DTURBOMACE_ISA_VARIANTS=OFF",
+      "-DTURBOMACE_DISPERSION=OFF",
+      "-DTURBOMACE_LAMMPS_LIB=ON",
+      "-DCMAKE_HIP_COMPILER=/mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel/lib/llvm/bin/clang++",
+      "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel",
+      "-DCMAKE_HIP_ARCHITECTURES=gfx90a",
+      "-DCMAKE_PREFIX_PATH=/mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel/lib/cmake",
+      "-DBLAS_LIBRARIES=/home/scanlon/anaconda3/lib/libopenblas.so"
+    ],
+    "returncode": 0,
+    "stdout": "-- The CXX compiler identification is GNU 11.4.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: /usr/bin/g++ - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Found Python: /tmp/turbomace-host-tables-0678b21/venv/bin/python (found suitable version \"3.11.5\", minimum required is \"3.10\") found components: Interpreter Development.Module\n-- Performing Test NB_HAS_MTLS_GNU2\n-- Performing Test NB_HAS_MTLS_GNU2 - Success\n-- Found BLAS: /home/scanlon/anaconda3/lib/libopenblas.so\n-- The HIP compiler identification is Clang 24.0.0\n-- Detecting HIP compiler ABI info\n-- Detecting HIP compiler ABI info - done\n-- Check for working HIP compiler: /mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel/lib/llvm/bin/clang++ - skipped\n-- Detecting HIP compile features\n-- Detecting HIP compile features - done\n-- HIP: Using hipcc from relative path: /mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel/bin/hipcc\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success\n-- Found Threads: TRUE\n-- HIP: Using hipcc from relative path: /mnt/d/TurboMACE/wt/amd-engine-plan/build/hip-toolchain/venv/lib/python3.11/site-packages/_rocm_sdk_devel/bin/hipcc\n-- turbomace: HIP spline preparation is serial (host OpenMP disabled or unavailable)\n-- turbomace: experimental generic HIP inference enabled (gfx90a); qualified targets are listed in docs/accuracy.md\n-- Configuring done (53.0s)\n-- Generating done (0.3s)\n-- Build files have been written to: /tmp/turbomace-host-tables-0678b21/hip-serial-build\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+      "-m",
+      "cmake",
+      "--build",
+      "/tmp/turbomace-host-tables-0678b21/hip-serial-build",
+      "--target",
+      "turbomace_hip_host_tables",
+      "-j2"
+    ],
+    "returncode": 0,
+    "stdout": "[0/2] Re-checking globbed directories...\n[1/2] Building CXX object CMakeFiles/turbomace_hip_host_tables.dir/cpp/src/cpu/radial_prepare.cpp.o\n",
+    "stderr": ""
+  }
+]

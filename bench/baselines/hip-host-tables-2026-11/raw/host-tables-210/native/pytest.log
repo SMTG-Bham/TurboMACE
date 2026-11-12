@@ -1,0 +1,105 @@
+......................................................                   [100%]
+=============================== warnings summary ===============================
+tests/backends/hip/test_hip_displacements.py::test_native_hip_vibrations_match_cpu_modes_and_rebatching[exact-fp64]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/lib/python3.11/site-packages/e3nn/o3/_wigner.py:10: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+    _Jd, _W3j_flat, _W3j_indices = torch.load(os.path.join(os.path.dirname(__file__), 'constants.pt'))
+
+tests/backends/hip/test_hip_displacements.py: 7 warnings
+tests/backends/hip/test_hip_inference.py: 352 warnings
+  /mnt/lustre/a2fs-work4/work/y07/shared/python/core/pytorch/2.9.1-gpu/python/3.11.7/lib/python3.11/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+    warnings.warn(
+
+tests/backends/hip/test_hip_displacements.py::test_native_hip_vibrations_match_cpu_modes_and_rebatching[spline-fp32]
+tests/backends/hip/test_hip_phonons.py::test_native_hip_phonons_match_cpu_bands_dos_and_acoustic_rule[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/python/turbomace/model.py:1367: TurboMACEWarning: radial spline stored-table sampled error 1.2e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = self.compute_graph(g, forces=forces, virial=stress,
+
+tests/backends/hip/test_hip_inference.py::test_host_batch_budget_preserves_native_results[residual-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_grouped_retry_restores_native_outputs_and_features[residual-spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/python/turbomace/model.py:1367: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = self.compute_graph(g, forces=forces, virial=stress,
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp64]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline interpolation tolerance 1e-10 was not met in 3 segment(s) at the 4096-interval cap (interpolation estimate 2.66e-07; stored-table sampled error 2.66e-07). The capped tables remain in use; relax spline_tol or use exact radial mode on CPU.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp64]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 2.66e-07 exceeds spline_tol 1e-10 with float64 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.03e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.19e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.01e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.02e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.2e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.12e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.05e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.14e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.22e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_all_variants_against_cpu_and_oracle[spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/support/model_cases.py:84: TurboMACEWarning: radial spline stored-table sampled error 1.29e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    res = tm.compute_graph(g, features=o.get("features"))
+
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[False-False-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[True-False-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[False-True-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[True-True-spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/backends/hip/test_hip_inference.py:164: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    actual = model.compute_graph(graph, forces=forces, virial=virial, node_energy=True)
+
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[False-False-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[True-False-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[False-True-spline-fp32]
+tests/backends/hip/test_hip_inference.py::test_optional_outputs_and_host_apis[True-True-spline-fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/backends/hip/test_hip_inference.py:165: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    expected = cpu.compute_graph(graph, forces=forces, virial=virial, node_energy=True)
+
+tests/backends/hip/test_hip_inference.py::test_zero_edges_empty_graphs_and_rejected_rebuild_recovery[fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/backends/hip/test_hip_inference.py:228: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    actual = model.compute_graph(candidate, node_energy=True)
+
+tests/backends/hip/test_hip_inference.py::test_zero_edges_empty_graphs_and_rejected_rebuild_recovery[fp32]
+  /mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/checkout/tests/backends/hip/test_hip_inference.py:229: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+    expected = cpu.compute_graph(candidate, node_energy=True)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+54 passed, 145 deselected, 389 warnings in 140.19s (0:02:20)

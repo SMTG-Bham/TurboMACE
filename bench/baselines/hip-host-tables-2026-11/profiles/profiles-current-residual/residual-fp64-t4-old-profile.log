@@ -1,0 +1,37 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+mark 2206241.289 compute: begin
+mark 2206241.292 compute: graph built
+mark 2206241.292 compute: prepare ops begin
+mark 2206241.292 spline tables begin
+mark 2206241.443 spline tables end
+spline tables: 1 pair(s), 8456 intervals, 224 columns: colmax 1.0 ms, search 94.6 ms, fill 55.6 ms (MLP 28.0 thread-ms)
+spline tables: device layout + upload 12.2 ms (58 MB)
+mark 2206241.461 compute: prepare ops end
+hip geom                         1.511 ms
+hip fwd embed                    0.843 ms
+hip fwd radial                   0.005 ms
+hip fwd elem_linear             57.616 ms  (2 x)
+hip fwd linear                   0.214 ms  (9 x)
+hip fwd conv                     1.087 ms  (2 x)
+hip fwd symcon                   1.415 ms  (2 x)
+hip fwd add                      0.026 ms  (2 x)
+hip fwd act                      0.014 ms
+hip fwd energy                   0.012 ms
+hip sys_energy                   0.012 ms
+hip bwd init                     0.012 ms
+hip bwd energy                   0.014 ms
+hip bwd linear                   4.275 ms  (8 x)
+hip bwd act                      0.018 ms
+hip bwd add                      0.035 ms  (2 x)
+hip bwd symcon                   1.307 ms  (2 x)
+hip bwd conv                     1.219 ms  (2 x)
+hip   conv recv pass             0.319 ms  (2 x)
+hip   conv send pass             0.870 ms
+hip bwd elem_linear              0.032 ms
+hip bwd radial                   0.005 ms
+hip bwd final                    0.039 ms
+hip TOTAL                70.899 ms  (device sum; host graph build 172.872 ms)
+hip host: graph 3.037 choose 169.726 tiles 0.003 plan 0.048 ms

@@ -1,5 +1,10 @@
 """Stored spline accuracy, precision and interval-cap diagnostics."""
 
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -14,7 +19,40 @@ from turbomace.program import Op, Program
 def test_native_stored_error_and_knot_continuity(tmp_path, precision):
     flags = ("-O2", "-DTM_CPU_F32") if precision == "fp32" else ("-O2",)
     run_native_test(tmp_path, "spline_accuracy_test.cpp", flags=flags,
-                    includes=("cpp/include", "cpp/src/cpu"), timeout=30)
+                    includes=("cpp/include", "cpp/src/cpu"),
+                    sources=("cpp/src/cpu/radial_prepare.cpp",), timeout=30)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_gnu_host_tables_preserve_coefficients_across_threads(tmp_path, precision):
+    """GNU OpenMP table setup without changing the shared inline host definitions."""
+    compiler = shutil.which("g++")
+    if sys.platform != "linux" or compiler is None:
+        pytest.skip("GNU-host HIP table preparation requires Linux and g++")
+    root = Path(__file__).resolve().parents[2]
+    executable = tmp_path / "spline-tables"
+    flags = ["-std=c++20", "-O2", "-fopenmp", "-DTM_RADIAL_TABLE_OPENMP"]
+    if precision == "fp32":
+        flags.append("-DTM_CPU_F32")
+    command = [compiler, *flags, f"-I{root / 'cpp/include'}", f"-I{root / 'cpp/src/cpu'}",
+               str(root / "tests/native/spline_accuracy_test.cpp"), str(root / "cpp/src/cpu/radial_prepare.cpp"),
+               "-o", str(executable)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert build.returncode == 0, build.stdout + build.stderr
+    results = []
+    for threads in (1, 4):
+        prefix = tmp_path / f"threads-{threads}"
+        environment = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_THREAD_LIMIT=str(threads), OMP_DYNAMIC="FALSE")
+        result = subprocess.run([str(executable), str(prefix)], env=environment,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        results.append(result.stdout)
+    assert results[0] == results[1]  # achieved errors, continuity and cap notices
+    for suffix in (["float", "pairs-float"] if precision == "fp32"
+                   else ["double", "float", "pairs-double", "pairs-float"]):
+        serial = (tmp_path / f"threads-1-{suffix}.bin").read_bytes()
+        parallel = (tmp_path / f"threads-4-{suffix}.bin").read_bytes()
+        assert serial and serial == parallel
 
 
 def radial_program(coefficients=(-0.7,)):

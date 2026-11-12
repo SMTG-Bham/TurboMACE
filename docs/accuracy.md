@@ -47,6 +47,25 @@ four also exceed limits on CPU. The report retains every failure and the exact s
 Run `scripts/hip/qualify_foundation.py` with a trusted checkpoint and its SHA256 to reproduce these checks;
 missing hardware and exact-radial fallback cannot produce a passing qualification.
 
+The GNU-host spline preparation checks compare all coefficient bytes and the
+stored-error/interval-cap diagnostics at one and four OpenMP threads, for double
+and float table storage. Moving preparation to the host C++ compiler preserves
+the existing accuracy gates; these native checks do not replace HIP numerical
+qualification after a compiler change.
+The 12 standalone original/new serial/OpenMP fixture comparisons were byte-identical;
+they do not establish identity across compilers for every model. A richer seeded residual
+fixture compiled with AMD Clang 24 and GNU 11 differed in 17,847 of 7,576,576 fp64
+coefficients (maximum absolute difference 1.83e-15), with identical grid metadata and
+reported sampled error. Residual, NonLinear and OMAT host-table hashes remain invariant
+across one, four and sixteen threads within each compiler. Cross-compiler coefficient
+and output differences are recorded explicitly; the existing oracle limits are unchanged.
+
+The integrated MI210 run additionally passes 54 native tests, 108 cold workers and 36 host-table
+probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
+zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
+replace the separate compiler-rounding limitation above. See the
+[qualification report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
+
 ## How close to mace-torch
 
 mace-torch in float64 is the reference. Backend qualification covers supported precisions and radial modes,

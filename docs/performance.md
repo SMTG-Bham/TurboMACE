@@ -35,6 +35,25 @@ batch-eight force submissions improve atom-steps/s by 5.47-5.67x and full-workfl
 previous HIP displacement release. Existing CPU parity and batch-invariance gates pass; raw reports
 retain wall times, atom-steps/s, owned device peaks and process RSS.
 
+HIP host spline construction now uses the C++ compiler's OpenMP runtime on GNU
+as well as Clang hosts. Set `OMP_NUM_THREADS` within the allocated CPU count.
+Tables are prepared lazily: compare fresh-process `first_call_seconds`, alongside
+`setup_seconds` and peak host RSS, at the same thread count. `TM_PROFILE=1` reports
+column-scale, grid-search and fill phases separately from device layout/upload.
+The [controlled MI210 extraction report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) passes
+all 124 fresh matched warm cases (largest slowdown 1.493%) and 18 cold comparisons. Cold first-call
+medians improve 0.921–94.244%; at 16 threads NonLinear fp64 falls from 13.309124 to 0.766104 s.
+OMAT fp32 at 16 threads falls from 6.701963 to 0.604263 s while pre-validation peak host RSS rises
+from 2449.195 to 2735.430 MiB (+286.234 MiB / 11.687%). Owned GPU peaks match in all pairs.
+RSS includes libraries, workspace and allocator retention; this is an explicit measured host-memory
+tradeoff, not a table-only allocation claim. Cold runs are phased old-before-new, with temporal drift
+as a limitation; separate profiles explain table phases without replacing unprofiled timing.
+
+The [CPU extraction report](../bench/baselines/cpu-host-tables-2026-11/REPORT.md) records 2,086 passes,
+561 skips and a matched four-case warmed 3% gate on portable base ISA. Its startup diagnostics
+retain the initial exact-fp64 outlier and interleaved recheck; this is CPU preservation evidence,
+separate from the integrated HIP results above. Radeon execution remains unqualified.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, one ARCHER2 MI210 in a shared `gpu-shd` allocation ran a synthetic residual

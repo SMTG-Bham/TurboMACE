@@ -1,0 +1,43 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+mark 2206748.968 compute: begin
+mark 2206748.969 compute: graph built
+mark 2206748.969 compute: prepare ops begin
+mark 2206748.969 spline tables begin
+mark 2206753.924 spline tables end
+spline tables: 6 pair(s), 8478 intervals, 1794 columns: colmax 28.2 ms, search 4002.2 ms, fill 924.6 ms (MLP 653.4 thread-ms)
+spline tables: device layout + upload 74.5 ms (464 MB)
+mark 2206754.007 compute: prepare ops end
+hip geom                         1.475 ms
+hip fwd embed                    0.816 ms
+hip fwd radial                   0.005 ms
+hip fwd zbl                      1.241 ms
+hip fwd linear                  57.223 ms  (9 x)
+hip fwd conv                     1.365 ms  (2 x)
+hip fwd edge_sum                 0.011 ms  (2 x)
+hip fwd node_div                 0.052 ms  (2 x)
+hip fwd elem_linear              0.144 ms  (2 x)
+hip fwd symcon                   1.321 ms  (2 x)
+hip fwd add                      0.014 ms
+hip fwd act                      0.012 ms
+hip fwd energy                   0.013 ms
+hip sys_energy                   0.013 ms
+hip bwd init                     0.012 ms
+hip bwd energy                   0.015 ms
+hip bwd linear                   3.910 ms  (8 x)
+hip bwd act                      0.018 ms
+hip bwd add                      0.019 ms
+hip bwd symcon                   1.469 ms  (2 x)
+hip bwd node_div                 0.071 ms  (2 x)
+hip bwd edge_sum                 0.011 ms  (2 x)
+hip bwd conv                     1.995 ms  (2 x)
+hip   conv recv pass             0.578 ms  (2 x)
+hip   conv send pass             1.387 ms
+hip bwd elem_linear              0.168 ms  (2 x)
+hip bwd zbl                      0.040 ms
+hip bwd radial                   0.005 ms
+hip bwd final                    0.032 ms
+hip TOTAL                73.433 ms  (device sum; host graph build 5038.825 ms)
+hip host: graph 0.457 choose 5038.253 tiles 0.001 plan 0.082 ms

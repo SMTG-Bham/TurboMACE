@@ -1,0 +1,39 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+mark 2206272.971 compute: begin
+mark 2206272.974 compute: graph built
+mark 2206272.974 compute: prepare ops begin
+mark 2206272.974 spline tables begin
+mark 2206273.001 spline tables end
+spline tables: 1 pair(s), 896 intervals, 224 columns: colmax 0.6 ms, search 17.3 ms, fill 8.5 ms (MLP 5.1 thread-ms)
+spline tables: device layout + upload 0.5 ms (3 MB)
+mark 2206273.003 compute: prepare ops end
+hip geom                         1.393 ms
+hip fwd embed                    0.793 ms
+hip fwd radial                   0.005 ms
+hip fwd elem_linear             57.793 ms  (2 x)
+hip fwd linear                   0.232 ms  (9 x)
+hip fwd conv                     1.076 ms  (2 x)
+hip fwd symcon                   1.416 ms  (2 x)
+hip fwd add                      0.024 ms  (2 x)
+hip fwd act                      0.011 ms
+hip fwd energy                   0.012 ms
+hip sys_energy                   0.011 ms
+hip bwd init                     0.012 ms
+hip bwd energy                   0.014 ms
+hip bwd linear                  51.839 ms  (8 x)
+hip bwd act                      0.022 ms
+hip bwd add                      0.035 ms  (2 x)
+hip bwd symcon                   1.302 ms  (2 x)
+hip bwd conv                     1.142 ms  (2 x)
+hip   conv recv pass             0.285 ms  (2 x)
+hip   conv send pass             0.828 ms
+hip bwd elem_linear              0.024 ms
+hip bwd radial                   0.005 ms
+hip bwd final                    0.039 ms
+hip TOTAL               118.311 ms  (device sum; host graph build 31.080 ms)
+hip host: graph 2.931 choose 28.085 tiles 0.002 plan 0.047 ms
+/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py:323: TurboMACEWarning: radial spline stored-table sampled error 1.12e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  model.compute_graph(graph, virial=fixtures['outputs'] == 'efs')

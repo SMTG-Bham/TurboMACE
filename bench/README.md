@@ -7,8 +7,8 @@ need a foundation-model download.
 
 The experimental HIP backend has a host-array benchmark route. Its synthetic-model numerical suite
 passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Initial shared-allocation
-[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; controlled performance
-acceptance and Radeon/wave32 execution remain pending. Record a controlled same-device baseline for the 3% gate.
+[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; later controlled MI210
+host-workflow and host-table comparisons pass their scoped 3% gates. Radeon/wave32 remains unqualified.
 HIP reports include their own native build/runtime metadata;
 CUDA timings are not HIP results.
 
@@ -89,6 +89,18 @@ checks separately from timing, with all other workers stopped and resource clean
 HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
 output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
 No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
+
+The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
+124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. Its largest host-RSS
+increase is 11.687% (+286.234 MiB), paired with an 11.09x first-call improvement; GPU owned peaks match.
+Retain that tradeoff and the phased old-before-new cold schedule when citing these results.
+
+For HIP host-table changes, compare fresh-process `first_call_seconds` as well as
+`setup_seconds`, warmed wall time, atom-steps/s and peak RSS. The first call includes
+lazy table construction. GNU hosts now use their C++ OpenMP runtime for this stage;
+run matched baseline/candidate cases at one and several allocated host threads.
+Profile column-scale/search/fill and layout/upload separately with `TM_PROFILE=1`;
+keep profiling disabled for the timing gate.
 
 Reports record `_hip`'s artifact hash, compiled HIP version, runtime version, target architectures,
 device architecture/wave size, and the exact build's HIP compiler flags/version and resolved AMD

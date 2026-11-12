@@ -27,6 +27,14 @@ A single structure gets one retry after discarding unused species. A structure
 that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
 There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
 
+HIP spline tables are built on host OpenMP threads, including with a GNU C++
+compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
+`TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
+
+The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records cold setup improvements
+and a passing fresh 124-case warm 3% gate. The largest measured host-RSS increase is 11.687%, paired
+with an 11.09x shorter first call; reserve host memory as well as CPU cores for parallel setup.
+
 ### fp64 or fp32?
 
 fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to

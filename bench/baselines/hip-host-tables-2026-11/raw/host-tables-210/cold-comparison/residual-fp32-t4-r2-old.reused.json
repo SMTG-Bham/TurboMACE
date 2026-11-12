@@ -1,0 +1,12 @@
+{
+  "executed_again": false,
+  "hashes": {
+    ".job.json": "226e33793912934bf56119e9c58ea8ce33ee6fc5ce2d4f74043a381ff892283c",
+    ".json": "85b125e38258bb420a1dc34678da1d0210e6f6aed2b721aa086b2fcaa0d402cd",
+    ".log": "104df25dd5811d82e146f121890e587932ea3abe696e8365666f8cbef0c65ff4",
+    ".npz": "faf2b3384ea8fefc55442c5e30be5494ea56b0ccd38615e7dd53d444b0433bb5"
+  },
+  "original": "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/host-tables-210/old-cold/residual-fp32-t4-r2-old.json",
+  "original_completed_utc": "2026-11-11T22:48:43.147239+00:00",
+  "reused_utc": "2026-11-11T23:55:55.929595+00:00"
+}

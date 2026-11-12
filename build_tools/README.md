@@ -200,10 +200,23 @@ The targets above are examples for compiling wave64 and wave32 code, not a
 claim of support for those devices. Select architectures supported by the pinned
 SDK and eventual validation hardware. CMake's HIP language takes the Clang
 compiler, not the `hipcc` wrapper. Native Windows is rejected explicitly.
-HIPRTC is not needed. A GNU C++ host compiler currently uses serial HIP host
-table preparation to avoid mixing libgomp and libomp; Clang can share its OpenMP
-runtime with the HIP compiler. Measure table-preparation cost before changing that
-policy. See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
+HIPRTC is not needed. Spline preparation is an ordinary C++ object compiled with
+the host compiler and its OpenMP runtime. GNU builds therefore use the same
+libgomp dependency as `_core`, without enabling OpenMP in HIP translation units
+or adding libomp. `OMP_NUM_THREADS` controls table construction; disabling
+`TURBOMACE_OPENMP`, or building without host OpenMP, keeps it serial. The GNU HIP
+device-layout conversion/upload remains unchanged. Check import orders and
+resolved runtime libraries after changing compilers or BLAS installations. Compiler
+changes can alter coefficient rounding; require thread determinism within each build
+and the unchanged numerical oracle gates, while recording cross-compiler differences.
+See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
+
+The [integrated MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records native54,
+cold108/table36/profile36 passes and a fresh 124-case warm 3% gate. Cold first-call medians improve
+0.921–94.244%; the worst measured host-RSS increase is 11.687% (+286.234 MiB), paired with an 11.09x
+first-call improvement. Accepted workers preload the actual Torch-bundled GNU libgomp process-locally;
+this one-runtime audit covers their actual import order, not arbitrary permutations. Keep the recorded
+runtime/BLAS provenance when reproducing; do not silently substitute the older timing environment.
 
 Hardware-independent checks, after building the ordinary CPU extension:
 

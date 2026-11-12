@@ -65,7 +65,7 @@ a GPU target automatically. The default is `OFF`, and ordinary builds do not dis
 
 The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
 evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)
-on 11 November 2026. Radeon/wave32 execution and performance acceptance remain pending. `device="hip"` or `"hip:N"`
+on 11 November 2026. Controlled MI210 host-workflow/table comparisons pass their scoped 3% gates; Radeon/wave32 remains unqualified. `device="hip"` or `"hip:N"`
 raises `RuntimeError` if the extension is absent or cannot load. Native Windows HIP builds are unsupported.
 See [the development recipe](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#amd-hip-development). A successful host test
 or build is not AMD numerical or performance validation.
@@ -91,8 +91,8 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 | Option | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend |
-| `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic-model numerics qualified, performance/wave32 pending |
-| `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU |
+| `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic numerics and scoped host-workflow timing qualified; wave32 unqualified |
+| `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU and for HIP host spline preparation |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (not portable to other machines) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |

@@ -1,0 +1,7 @@
+{
+  "model_sha256": "86a0d5b5b4deb06b03581d5a47c392e888a43a747868137441c380a7ec1cf24d",
+  "config_sha256": "e1d9c51dd8f12eaae4a5491d011382151865b707c46d68f1c391c7fb9fb02d93",
+  "helper_sha256": "4c2fa94dd2552f96ba764415bccb0374d81c75b67b2098c670709456610eb5c0",
+  "benchmark_sha256": "1681a6859778b242ce6b893c0169563b229c3361048754c7afde634d4405ab98",
+  "source_config": "bench/baselines/cpu-nl-gate-2026-11/config.json"
+}

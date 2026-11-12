@@ -1,0 +1,4 @@
+nl-64-spline-fp64: success 6.177 ms
+nl-64-spline-fp32: success 4.338 ms
+nl-64-exact-fp64: success 9.899 ms
+nl-64-exact-fp32: success 6.681 ms

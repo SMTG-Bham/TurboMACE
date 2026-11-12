@@ -1,0 +1,30 @@
+
+Lmod is automatically replacing "cce/20.0.0" with "gcc-native/14".
+
+
+Lmod is automatically replacing "PrgEnv-cray/8.6.0" with "PrgEnv-gnu/8.6.0".
+
+
+Lmod is automatically replacing "craype-x86-rome" with "craype-x86-milan".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) cray-libsci/25.09.0     2) cray-mpich/9.0.1
+
+
+Inactive Modules:
+  1) cray-hdf5-parallel
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) pytorch/2.9.1-gpu
+
+Wed Nov 11 11:23:16 PM UTC 2026
+APPLY_210
+551128c7913bc698377c86168f4eb777a622d7d198546123092a0652a7358268  /work/e05/e05/ogs353/turbomace-hip-20261111/host-tables-210/source.tar
+INTEGRATION_HASHES_PASS
+Wed Nov 11 11:23:17 PM UTC 2026
+BUILD_210
+Wed Nov 11 11:24:44 PM UTC 2026
+NATIVE_210
+srun: error: nid200004: task 0: Exited with exit code 1
+srun: Terminating StepId=15888420.46

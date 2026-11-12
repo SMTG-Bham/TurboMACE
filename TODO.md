@@ -20,7 +20,9 @@ engine changes also need the same-hardware 3% comparison before acceptance.
 - [ ] Extend the [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)
       (124 cases, 12 profiles, owned allocation peaks) to Radeon. The MI210 host-workflow candidate passes
       its matched 3% gate; apply the same gate to each subsequent optimisation.
-      Use the profiles to measure block-sender convolution, eager launches, host graph/staging and serial spline setup.
+      Use the profiles to measure block-sender convolution, eager launches and host graph/staging.
+- [x] Qualify host-compiled HIP spline preparation (#210) on MI210: fresh warm124 3% gate,
+      cold108/table36/profile36 pass; cold gains and measured host-RSS cost archived separately.
 - [x] Enable HIP host-batched Vibrations (#235): synthetic MI210 parity, constraints, rebatching and restart qualified.
 - [x] Enable HIP host-batched Phonons (#236): synthetic MI210 force constants, bands, DOS, acoustic correction and restart qualified.
 - [ ] Qualify trained-model HIP displacement convergence and Radeon execution separately.

@@ -1,0 +1,55 @@
+[
+  {
+    "command": [
+      "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+      "-m",
+      "cmake",
+      "-DTM_CUDA_MATH_OUTPUT=/tmp/turbomace-host-tables-0678b21/cuda-radial/cuda_math_source.hpp",
+      "-P",
+      "/mnt/d/TurboMACE/wt/amd-host-tables/build_tools/embed_cuda_math.cmake"
+    ],
+    "returncode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "/usr/local/cuda-12.3/bin/nvcc",
+      "-std=c++20",
+      "-O3",
+      "-arch=sm_80",
+      "--expt-relaxed-constexpr",
+      "-Xcompiler=-fPIC,-fopenmp",
+      "-DTURBOMACE_OPENMP",
+      "-I/mnt/d/TurboMACE/wt/amd-host-tables/cpp/include",
+      "-I/tmp/turbomace-host-tables-0678b21/cuda-radial",
+      "-c",
+      "/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/cuda_radial.cu",
+      "-o",
+      "/tmp/turbomace-host-tables-0678b21/cuda-radial/cuda_radial.o"
+    ],
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/cuda_radial.cu(64): warning #177-D: function \"turbomace::d64::<unnamed>::nd_scale(float4, float)\" was declared but never referenced\n  __attribute__((device)) __inline__ __attribute__((always_inline)) float4 nd_scale(float4 v, float s) { return make_float4(v.x * s, v.y * s, v.z * s, v.w * s); }\n                                                                           ^\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/cuda_radial.cu(66): warning #177-D: function \"turbomace::d64::<unnamed>::nd_dot(float4, float4)\" was declared but never referenced\n  __attribute__((device)) __inline__ __attribute__((always_inline)) float nd_dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }\n                                                                          ^\n\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/cuda_radial.cu(68): warning #177-D: function \"turbomace::d64::<unnamed>::nd_fma(float4, float, float4)\" was declared but never referenced\n  __attribute__((device)) __inline__ __attribute__((always_inline)) float4 nd_fma(float4 g, float s, float4 c) {\n                                                                           ^\n\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/simd.hpp: In instantiation of \u2018typename turbomace::simd::Vec<T>::v turbomace::simd::zero() [with T = double; typename turbomace::simd::Vec<T>::v = __vector(4) double]\u2019:\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/symcon_host.hpp:396:61:   required from \u2018void turbomace::SymconOp::forward_chunked(const turbomace::Graph&, const real*, turbomace::real*) const [with int W = 4; turbomace::real = double]\u2019\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/symcon_host.hpp:641:36:   required from here\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/simd.hpp:43:1: warning: AVX vector return without AVX enabled changes the ABI [-Wpsabi]\n   43 | inline typename Vec<T>::v zero() {\n      | ^~~~\n"
+  },
+  {
+    "command": [
+      "/usr/local/cuda-12.3/bin/nvcc",
+      "-std=c++20",
+      "-O3",
+      "-arch=sm_80",
+      "--expt-relaxed-constexpr",
+      "-Xcompiler=-fPIC,-fopenmp",
+      "-DTURBOMACE_OPENMP",
+      "-I/mnt/d/TurboMACE/wt/amd-host-tables/cpp/include",
+      "-I/tmp/turbomace-host-tables-0678b21/cuda-radial",
+      "-c",
+      "/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/cuda_radial_f32.cu",
+      "-o",
+      "/tmp/turbomace-host-tables-0678b21/cuda-radial/cuda_radial_f32.o"
+    ],
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/simd.hpp: In instantiation of \u2018typename turbomace::simd::Vec<T>::v turbomace::simd::zero() [with T = double; typename turbomace::simd::Vec<T>::v = __vector(4) double]\u2019:\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/symcon_host.hpp:396:61:   required from \u2018void turbomace::SymconOp::forward_chunked(const turbomace::Graph&, const real*, turbomace::real*) const [with int W = 4; turbomace::real = double]\u2019\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/symcon_host.hpp:641:36:   required from here\n/mnt/d/TurboMACE/wt/amd-host-tables/cpp/src/cuda/../cpu/simd.hpp:43:1: warning: AVX vector return without AVX enabled changes the ABI [-Wpsabi]\n   43 | inline typename Vec<T>::v zero() {\n      | ^~~~\n"
+  }
+]

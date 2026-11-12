@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "scope": "Earlier isolated build/host/compiler evidence, separate from integrated ARCHER numerical/performance qualification and the broad CPU archive",
+  "files": [
+    {
+      "bytes": 1771,
+      "archive": "local/build.json",
+      "sha256": "55f3da279bcac6ad932c2a7b29c063e21cf7a1d6218689ed5f2858114bb88319"
+    },
+    {
+      "bytes": 456,
+      "archive": "local/cpu-tests.json",
+      "sha256": "7a7f261f99e627fab0861735e6d034047ce34b707bc9ab34a8ca23b8095daf61"
+    },
+    {
+      "bytes": 540,
+      "archive": "local/cpu-tests.log",
+      "sha256": "9335077e0cb3361cf234e589dbe00ec4c7d0e50cd63487ffa55aad67e48b8b99"
+    },
+    {
+      "bytes": 558,
+      "archive": "local/cuda-radial-symbols.json",
+      "sha256": "e6be0fe51dd44fbc83e5f7c20fa8e800671c508ab50b13054542c66713766c18"
+    },
+    {
+      "bytes": 4410,
+      "archive": "local/cuda-radial.json",
+      "sha256": "a375865926e347e8666fd4ed2498c6ab3edc6233ec477a0dc7deab63d5214a19"
+    },
+    {
+      "bytes": 13183,
+      "archive": "local/linkage.json",
+      "sha256": "dddbc177fb27c85379c22a25deb9e8df20caba4dd61f665f2491c622be5a57db"
+    },
+    {
+      "bytes": 13088,
+      "archive": "local/native-comparison.json",
+      "sha256": "1df05e9c52c1fba922eb478bc3b555d99a95f8e863a010b20bb2270c1cc46d9e"
+    },
+    {
+      "bytes": 1573,
+      "archive": "local/selected-compile-commands.json",
+      "sha256": "cebe9db5a87c33874e19a320fe52532cff2a1e7aede6c7f2c71586b4130ef836"
+    },
+    {
+      "bytes": 3628,
+      "archive": "local/serial-build.json",
+      "sha256": "6d86624171806414aab02b34710bbcfd8a21beb7950ff2e98222d61e6730f646"
+    },
+    {
+      "bytes": 1561,
+      "archive": "local/streaming-table-difference.json",
+      "sha256": "78166f4b426725fb980426a146ef84233a521d0d2c65fa1366ce588c31a254f9"
+    },
+    {
+      "bytes": 3061,
+      "archive": "local/table-difference.json",
+      "sha256": "082cd54e056d20914ac09b9d6e5a0fb68b5e7f1ed83fdf0478458235dcc3a60d"
+    },
+    {
+      "bytes": 277884,
+      "archive": "local/helper-smoke.json",
+      "sha256": "6974fe203af7c0c5372ada7ad09c6764f42f5f2882349bcef6762479f7099a46"
+    },
+    {
+      "bytes": 263109,
+      "archive": "local/helper-worker-smoke.json",
+      "sha256": "0a34cd724f5bd417f12ac627048e40a23c4b064ad0c2f9491d6914b318595545"
+    },
+    {
+      "bytes": 2574,
+      "archive": "local/controller-smoke.json",
+      "sha256": "98db69289d220e41e159af990db72fb7c53a8bec48a9dd827fd0c8dcdac0c657"
+    }
+  ]
+}

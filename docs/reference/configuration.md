@@ -34,6 +34,9 @@ Cartesian-shift graphs are supported; resident tensors and prepared/image graphs
 HIP currently uses eager, untiled execution without checkpointing, JIT, TF32 or graph replay.
 CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and
 `TM_PLAN`/`TM_PROFILE` apply. See {doc}`../getting-started/installation`.
+HIP spline-table construction uses the C++ host compiler's OpenMP runtime when
+`TURBOMACE_OPENMP=ON` and OpenMP is found, including GNU hosts. `OMP_NUM_THREADS`
+sets its thread count; one thread or an OpenMP-disabled build keeps construction serial.
 Numerical qualification is scoped in {doc}`../accuracy`, including the unresolved trained-model findings.
 The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
@@ -213,7 +216,7 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `CMAKE_CUDA_ARCHITECTURES` | e.g. `80;90` | | GPU architectures to compile for (80 A100, 89 RTX 40xx, 90 H100). |
 | `TURBOMACE_METAL` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the Metal backend (`AUTO`: on macOS). |
 | `TURBOMACE_DISPERSION` | `ON`, `OFF` | `ON` | Include the D3/D4 dispersion code. |
-| `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU. |
+| `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU and for HIP host spline preparation. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native`, for builds used only on the build machine. |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
 

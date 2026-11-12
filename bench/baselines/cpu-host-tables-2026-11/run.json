@@ -1,0 +1,311 @@
+{
+  "status": "passed",
+  "started": "2026-11-11T22:08:38Z",
+  "affinity": [
+    0
+  ],
+  "builds": [
+    {
+      "phase": "baseline",
+      "source": "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-source",
+      "build": "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-build",
+      "steps": [
+        {
+          "name": "configure",
+          "command": [
+            "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-m",
+            "cmake",
+            "-S",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-source",
+            "-B",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-build",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+            "-DCMAKE_MAKE_PROGRAM=/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin/ninja",
+            "-DCMAKE_CXX_COMPILER=/usr/bin/g++",
+            "-DPython_EXECUTABLE=/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-DTURBOMACE_CUDA=OFF",
+            "-DTURBOMACE_METAL=OFF",
+            "-DTURBOMACE_HIP=OFF",
+            "-DTURBOMACE_OPENMP=ON",
+            "-DTURBOMACE_NATIVE=OFF",
+            "-DTURBOMACE_ISA_VARIANTS=OFF",
+            "-DTURBOMACE_DISPERSION=OFF",
+            "-DTURBOMACE_LAMMPS_LIB=OFF",
+            "-DBLAS_LIBRARIES=/home/scanlon/anaconda3/lib/libopenblas.so"
+          ],
+          "returncode": 0,
+          "seconds": 1.2642285521142185
+        },
+        {
+          "name": "compile",
+          "command": [
+            "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-m",
+            "cmake",
+            "--build",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-build",
+            "--target",
+            "_core",
+            "-j2"
+          ],
+          "returncode": 0,
+          "seconds": 29.751048794947565
+        }
+      ],
+      "extension": {
+        "path": "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-source/python/turbomace/_core.cpython-311-x86_64-linux-gnu.so",
+        "sha256": "b7caac849eb6c4c76953b28a0153846e19f7e978bcf416efeaaa3f0f56cc2665"
+      },
+      "provenance": {
+        "extension_sha256": "b7caac849eb6c4c76953b28a0153846e19f7e978bcf416efeaaa3f0f56cc2665",
+        "schema_version": 1,
+        "settings": {
+          "blas_libraries": {
+            "/home/scanlon/anaconda3/lib/libopenblasp-r0.3.25.so": "230bbc78d19d3697ed362864b2cfaf59d2b36928039ce1414f7b287b22f76ed6",
+            "/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc",
+            "/usr/lib/x86_64-linux-gnu/libpthread.a": "f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5"
+          },
+          "build_packages": {
+            "nanobind": "2.15.0",
+            "scikit-build-core": "0.11.6"
+          },
+          "cache": {
+            "BLAS_LIBRARIES": "/home/scanlon/anaconda3/lib/libopenblas.so",
+            "CMAKE_BUILD_TYPE": "Release",
+            "CMAKE_CXX_COMPILER": "/usr/bin/g++",
+            "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-11",
+            "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-11",
+            "CMAKE_CXX_FLAGS": "-I/home/scanlon/anaconda3/include",
+            "CMAKE_CXX_FLAGS_DEBUG": "-g",
+            "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+            "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+            "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+            "CMAKE_EXE_LINKER_FLAGS": "",
+            "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "CMAKE_MAKE_PROGRAM": "/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin/ninja",
+            "CMAKE_MODULE_LINKER_FLAGS": "",
+            "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "CMAKE_SHARED_LINKER_FLAGS": "",
+            "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "OpenMP_CXX_FLAGS": "-fopenmp",
+            "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+            "OpenMP_gomp_LIBRARY": "/usr/lib/gcc/x86_64-linux-gnu/11/libgomp.so",
+            "OpenMP_pthread_LIBRARY": "/usr/lib/x86_64-linux-gnu/libpthread.a",
+            "TURBOMACE_CUDA": "OFF",
+            "TURBOMACE_DISPERSION": "OFF",
+            "TURBOMACE_HIP": "OFF",
+            "TURBOMACE_ISA_VARIANTS": "OFF",
+            "TURBOMACE_LAMMPS_LIB": "OFF",
+            "TURBOMACE_LAMMPS_MARCH": "",
+            "TURBOMACE_METAL": "OFF",
+            "TURBOMACE_NATIVE": "OFF",
+            "TURBOMACE_OPENMP": "ON"
+          },
+          "cmake_project_sha256": "283b488a99478db2451a2ecdada8a9716e06d2ad2286c77505bb08b0a8592795",
+          "compiler_versions": {
+            "CMAKE_CXX_COMPILER": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+          }
+        }
+      }
+    },
+    {
+      "phase": "candidate",
+      "source": "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-source",
+      "build": "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-build",
+      "steps": [
+        {
+          "name": "configure",
+          "command": [
+            "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-m",
+            "cmake",
+            "-S",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-source",
+            "-B",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-build",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+            "-DCMAKE_MAKE_PROGRAM=/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin/ninja",
+            "-DCMAKE_CXX_COMPILER=/usr/bin/g++",
+            "-DPython_EXECUTABLE=/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-DTURBOMACE_CUDA=OFF",
+            "-DTURBOMACE_METAL=OFF",
+            "-DTURBOMACE_HIP=OFF",
+            "-DTURBOMACE_OPENMP=ON",
+            "-DTURBOMACE_NATIVE=OFF",
+            "-DTURBOMACE_ISA_VARIANTS=OFF",
+            "-DTURBOMACE_DISPERSION=OFF",
+            "-DTURBOMACE_LAMMPS_LIB=OFF",
+            "-DBLAS_LIBRARIES=/home/scanlon/anaconda3/lib/libopenblas.so"
+          ],
+          "returncode": 0,
+          "seconds": 0.9392252429388463
+        },
+        {
+          "name": "compile",
+          "command": [
+            "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+            "-m",
+            "cmake",
+            "--build",
+            "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-build",
+            "--target",
+            "_core",
+            "-j2"
+          ],
+          "returncode": 0,
+          "seconds": 30.795627587940544
+        }
+      ],
+      "extension": {
+        "path": "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-source/python/turbomace/_core.cpython-311-x86_64-linux-gnu.so",
+        "sha256": "f34ceb52dc53064c9db63fdd504e2f2bb0c7acb30e274c2389b70c3ddc4ec7a4"
+      },
+      "provenance": {
+        "extension_sha256": "f34ceb52dc53064c9db63fdd504e2f2bb0c7acb30e274c2389b70c3ddc4ec7a4",
+        "schema_version": 1,
+        "settings": {
+          "blas_libraries": {
+            "/home/scanlon/anaconda3/lib/libopenblasp-r0.3.25.so": "230bbc78d19d3697ed362864b2cfaf59d2b36928039ce1414f7b287b22f76ed6",
+            "/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc",
+            "/usr/lib/x86_64-linux-gnu/libpthread.a": "f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5"
+          },
+          "build_packages": {
+            "nanobind": "2.15.0",
+            "scikit-build-core": "0.11.6"
+          },
+          "cache": {
+            "BLAS_LIBRARIES": "/home/scanlon/anaconda3/lib/libopenblas.so",
+            "CMAKE_BUILD_TYPE": "Release",
+            "CMAKE_CXX_COMPILER": "/usr/bin/g++",
+            "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-11",
+            "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-11",
+            "CMAKE_CXX_FLAGS": "-I/home/scanlon/anaconda3/include",
+            "CMAKE_CXX_FLAGS_DEBUG": "-g",
+            "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+            "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+            "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+            "CMAKE_EXE_LINKER_FLAGS": "",
+            "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "CMAKE_MAKE_PROGRAM": "/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin/ninja",
+            "CMAKE_MODULE_LINKER_FLAGS": "",
+            "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "CMAKE_SHARED_LINKER_FLAGS": "",
+            "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+            "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+            "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+            "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+            "OpenMP_CXX_FLAGS": "-fopenmp",
+            "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+            "OpenMP_gomp_LIBRARY": "/usr/lib/gcc/x86_64-linux-gnu/11/libgomp.so",
+            "OpenMP_pthread_LIBRARY": "/usr/lib/x86_64-linux-gnu/libpthread.a",
+            "TURBOMACE_CUDA": "OFF",
+            "TURBOMACE_DISPERSION": "OFF",
+            "TURBOMACE_HIP": "OFF",
+            "TURBOMACE_ISA_VARIANTS": "OFF",
+            "TURBOMACE_LAMMPS_LIB": "OFF",
+            "TURBOMACE_LAMMPS_MARCH": "",
+            "TURBOMACE_METAL": "OFF",
+            "TURBOMACE_NATIVE": "OFF",
+            "TURBOMACE_OPENMP": "ON"
+          },
+          "cmake_project_sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+          "compiler_versions": {
+            "CMAKE_CXX_COMPILER": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+          }
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "phase": "baseline",
+      "command": [
+        "taskset",
+        "-c",
+        "0",
+        "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+        "-m",
+        "bench.suite",
+        "run",
+        "--config",
+        "/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu-ab/config.json",
+        "--output",
+        "/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu-ab/baseline.json",
+        "--require-all",
+        "--timeout",
+        "1200"
+      ],
+      "returncode": 0,
+      "environment": {
+        "PATH": "/tmp/turbomace-host-tables-0678b21/venv/bin:/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/usr/lib/wsl/lib:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell:/mnt/c/Users/OGS353/.codex/tmp/arg0-windows/codex-arg00WFdPE:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/libheif/libheif/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/jxrlib/jxrlib/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/poppler/Library/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/mnt/c/Program Files (x86)/VMware/VMware Workstation/bin/:/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/Wbem:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/:/mnt/c/Program Files (x86)/NVIDIA Corporation/PhysX/Common:/mnt/c/WINDOWS/System32/OpenSSH/:/mnt/c/Program Files/PuTTY/:/mnt/c/Users/OGS353/.local/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell:/mnt/c/Users/OGS353/AppData/Local/Microsoft/WindowsApps:/mnt/c/Users/OGS353/AppData/Local/Programs/Microsoft VS Code/bin:/mnt/c/Users/OGS353/AppData/Local/Programs/mongosh/:/mnt/c/Users/OGS353/AppData/Local/Programs/Git/cmd:/mnt/c/Users/OGS353/AppData/Local/Microsoft/WinGet/Packages/GitHub.cli_Microsoft.Winget.Source_8wekyb3d8bbwe/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/git/cmd:/mnt/c/Users/OGS353/AppData/Local/OpenAI/Codex/bin/fc32aa0651e37f32:/mnt/c/Users/OGS353/AppData/Local/OpenAI/Codex/bin/9e1da79431da526b",
+        "PYTHONPATH": "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-source/python",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        "VECLIB_MAXIMUM_THREADS": "1",
+        "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
+        "TM_ISA": "base",
+        "LD_PRELOAD": "/lib/x86_64-linux-gnu/libgomp.so.1"
+      },
+      "source": "/tmp/turbomace-host-tables-0678b21/cpu-ab/baseline-source"
+    },
+    {
+      "phase": "candidate",
+      "command": [
+        "taskset",
+        "-c",
+        "0",
+        "/tmp/turbomace-host-tables-0678b21/venv/bin/python",
+        "-m",
+        "bench.suite",
+        "run",
+        "--config",
+        "/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu-ab/config.json",
+        "--output",
+        "/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu-ab/candidate.json",
+        "--require-all",
+        "--timeout",
+        "1200"
+      ],
+      "returncode": 0,
+      "environment": {
+        "PATH": "/tmp/turbomace-host-tables-0678b21/venv/bin:/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/usr/lib/wsl/lib:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell:/mnt/c/Users/OGS353/.codex/tmp/arg0-windows/codex-arg00WFdPE:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/libheif/libheif/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/jxrlib/jxrlib/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/poppler/Library/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/mnt/c/Program Files (x86)/VMware/VMware Workstation/bin/:/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/Wbem:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/:/mnt/c/Program Files (x86)/NVIDIA Corporation/PhysX/Common:/mnt/c/WINDOWS/System32/OpenSSH/:/mnt/c/Program Files/PuTTY/:/mnt/c/Users/OGS353/.local/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell:/mnt/c/Users/OGS353/AppData/Local/Microsoft/WindowsApps:/mnt/c/Users/OGS353/AppData/Local/Programs/Microsoft VS Code/bin:/mnt/c/Users/OGS353/AppData/Local/Programs/mongosh/:/mnt/c/Users/OGS353/AppData/Local/Programs/Git/cmd:/mnt/c/Users/OGS353/AppData/Local/Microsoft/WinGet/Packages/GitHub.cli_Microsoft.Winget.Source_8wekyb3d8bbwe/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin:/mnt/c/Users/OGS353/.cache/codex-runtimes/codex-primary-runtime/dependencies/native/git/cmd:/mnt/c/Users/OGS353/AppData/Local/OpenAI/Codex/bin/fc32aa0651e37f32:/mnt/c/Users/OGS353/AppData/Local/OpenAI/Codex/bin/9e1da79431da526b",
+        "PYTHONPATH": "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-source/python",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        "VECLIB_MAXIMUM_THREADS": "1",
+        "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
+        "TM_ISA": "base",
+        "LD_PRELOAD": "/lib/x86_64-linux-gnu/libgomp.so.1"
+      },
+      "source": "/tmp/turbomace-host-tables-0678b21/cpu-ab/candidate-source"
+    }
+  ],
+  "compare_returncode": 0,
+  "finished": "2026-11-11T22:15:09Z"
+}

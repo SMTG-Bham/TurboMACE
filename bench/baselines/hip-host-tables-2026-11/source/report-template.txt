@@ -1,0 +1,126 @@
+Issue #210: GNU-host HIP spline preparation
+
+Status: PENDING integrated hardware qualification and controlled performance acceptance.
+Final outcome / remaining limitations: [PENDING]
+
+Change
+RadialOp::prepare_tables is compiled out of line by CXX. GNU HIP builds use the
+host OpenMP runtime already selected for CPU code. The moved numerical body
+differs only in whitespace and OpenMP guards. CPU fp32 retains its namespace;
+HIP fp32 retains the double host object with float-rounded coefficients. Device
+kernels and device-layout conversion/upload are outside this change.
+
+Integration and provenance
+Qualified baseline: [v3 source snapshot, commit, aggregate source hash]
+Candidate: [integrated source snapshot, commit, aggregate source hash]
+The baseline includes the #219 v3 removal of the 4096 batch cap: [CONFIRM]
+Core / selected ISA / HIP extension hashes, both builds: [PENDING]
+CMakeCache / compile commands / compiler and BLAS records: [PENDING]
+Helper and native inspector hashes: [PENDING verified staged values]
+Fixture program / geometry / saved-oracle hashes: [PENDING]
+Slurm job, account, node, GPU UUID/PCI address and gfx architecture: [PENDING]
+ROCm runtime, HIP compiler, CXX compiler, CPU affinity: [PENDING]
+Requested versus native/Torch threads (1/4/16): [PENDING]
+Mapped OpenMP and host BLAS paths/hashes, import-order checks: [PENDING]
+Whole-node idle evidence during timing: [PENDING]
+
+Local checks already completed
+- Focused native/CPU/export/q1/MACE parity: 388 passed, 11 skipped, 106 deselected.
+- Real offline gfx90a HIP, CPU and LAMMPS builds passed.
+- CUDA 12.3 sm_80 radial fp64/fp32 compilation and host-symbol agreement passed.
+- Fresh OpenMP=OFF host-object build had no OpenMP flags or symbols.
+- Three local import orders mapped one GNU OpenMP runtime under a command-local
+  system-libgomp preload. The local Conda installation already aliases libgomp to
+  libomp; no installed files were changed. ARCHER's actual runtime needs its own audit.
+- Six CPU helper model/precision cases passed unchanged oracle and same-radial
+  CPU path gates. The controller/profile smoke passed with acceptance_eligible=false.
+- Full CPU selection: 2086 passed, 561 skipped, 896 deselected in26m46s;
+  500 source hashes and the core hash unchanged (foundation_review).
+- Fresh matched CPU A/B timing: [PENDING foundation_review results].
+- Metal was reviewed structurally; no local Metal build or device run was performed.
+
+Compiler-rounding evidence and limits
+The 12 simple original/moved-body serial/OpenMP fixture comparisons, compiled
+with GNU, were byte-identical. This does not establish cross-compiler identity
+for arbitrary models. A richer seeded residual fp64 fixture using original
+AMD-Clang-24 host preparation versus GNU-11 preparation differed in 17,847 of
+7,576,576 coefficients; maximum absolute coefficient difference was
+1.832193251283254e-15. Grid metadata and sampled error were identical; the sampled
+error was 9.892114836790498e-11 at requested spline_tol=1e-10.
+This coefficient-space observation is not an energy/force error or a universal
+bound. It does not change any accuracy tolerance.
+
+Residual, NonLinear and OMAT fp64/fp32 host-table hashes were invariant within
+each compiler at one, four and sixteen threads (36 local probes). Cross-compiler
+hashes differed for all six richer model/precision cases. Hardware results must
+record metadata identity, differing coefficient counts, maximum coefficient
+deltas and output deltas explicitly: [PENDING per-case artifact].
+
+These hashes come from a standalone native reader/RadialOp diagnostic using the
+selected source and compiler/BLAS configuration, not live HIP-buffer readback.
+Its per-radial seconds exclude file reading/lowering/construction and the OpenMP
+team preflight; they are not the full cold first-call cost.
+
+Numerical scope and gates
+Synthetic fixtures: residual and NonLinear, periodic H/C/O diamond, 64 atoms,
+seed210; energy, forces and stress. Synthetic fp64 spline_tol=1e-10; fp32=1e-7.
+OMAT fixture: recorded cluster_40, nonperiodic 2x2x2 SrTiO3, centered with 6 A
+vacuum, rattle0.05 seed5; ENERGY AND FORCES ONLY, NO STRESS QUALIFICATION.
+OMAT spline_tol=1e-7 in both precisions. Explicit table budget is 1536 MiB;
+fallback is a failure. The saved float64 MACE oracle uses its public APIs.
+
+Synthetic oracle gates (scaled only by max(1, corresponding synthetic output)):
+fp64 E/atom1e-6 eV, F1e-5 eV/A, S1e-6 eV/A^3;
+fp32 E/atom2e-5 eV, F2e-4 eV/A, S2e-5 eV/A^3.
+OMAT absolute gates: fp64 E/atom5e-10 eV, F1e-6 eV/A;
+fp32 E/atom5e-7 eV, F1e-5 eV/A. Stress is out of this OMAT fixture's scope.
+Same-radial CPU path: fp64 normalized maximum error <=1e-9;
+fp32 allclose rtol=atol=2e-5. Repeat calls are bitwise deterministic.
+CPU exact outputs must remain bitwise equal between matched builds at the same
+thread count. Within-compiler table hashes must be thread-invariant. Cross-compiler
+coefficients/outputs are reported rather than presumed bit-identical.
+Achieved errors and gate status for both builds/all cases: [PENDING]
+Existing broader #202 trained-model failures remain recorded in the separate
+foundation report; this cold fixture neither hides nor closes them.
+
+Cold and warm measurements
+Matrix: 3 models x 2 precisions x threads1/4/16 =18 configurations per build.
+Three fresh timing workers per build/configuration =108 timing workers total;
+The original controller alternates old/new order. The ARCHER allocation schedule
+now uses cold_phased.py: all old workers precede the new workers, and old raw
+artifacts are SHA-verified and reused without reexecution. Report this temporal
+drift limitation; do not describe those phased measurements as AB/BA.
+Identical programs, geometries and oracle fixtures are
+exported once and reused. Thirty warmed graph calls follow three warmups in each
+worker. Thirty-six separate native table probes and optional36 separate profile
+workers are additional. No file-cache flushing is performed.
+
+setup_seconds includes program loading, model construction and graph setup.
+first_call_seconds includes lazy table preparation, engine/device allocations,
+inference and required host/device completion. Neither field isolates table time.
+Full per-case raw samples, wall time, atom-steps/s and old/new medians/ratios:
+[PENDING summary.json and worker artifact paths]
+Host RSS before validation and owned-device peak, including setup/cold/warm:
+[PENDING values, ratios and largest changes]
+Owned-device peak excludes hipBLAS workspace, runtime/driver, pinned-host and
+external allocations. Host RSS is the worker lifetime peak before accuracy
+validation, not a table-only allocation counter.
+TM_PROFILE cold phase and per-op records: [PENDING paths/findings]
+Elapsed hardware-helper time: [PENDING]
+
+Controlled engine regression gate
+The cold helper is supplementary to the controlled warm benchmark suite.
+Matched baseline/candidate suite configuration, provenance, idle-node evidence:
+[PENDING]
+bench.suite compare command/result, wall time, atom-steps/s, peak memory:
+[PENDING]
+Every regression above3%, justification and retained counterevidence: [PENDING]
+Matched CPU four-case warm/cold/profile result and gate: [PENDING]
+
+Acceptance decision
+Hardware numerical gates: [PENDING]
+Runtime/thread/library audit: [PENDING]
+Within-compiler table determinism and CPU preservation: [PENDING]
+Controlled performance/memory gate: [PENDING]
+Remaining limitations and follow-up issue links: [PENDING]
+Report/archive location, final source/extension hashes and PR: [PENDING]

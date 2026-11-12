@@ -73,8 +73,11 @@ family name. The current compatibility matrix is the source for that choice.
    This extraction now lives in `cpp/src/common/graph.cpp`, moved unchanged out of
    `engine.cpp` and linked privately into both modules. No CPU inference code is
    linked into the HIP target. The HIP module also compiles the existing host BLAS
-   wrapper; a GNU host compiler currently keeps its HIP table preparation serial
-   to avoid mixing OpenMP runtimes.
+   wrapper and the non-inline `RadialOp::prepare_tables` definition from
+   `cpp/src/cpu/radial_prepare.cpp`. That object uses the C++ host compiler's
+   OpenMP runtime, including libgomp on GNU builds. A table-only OpenMP macro
+   leaves shared inline HIP host definitions unchanged on GNU; do not compile
+   separate serial/parallel inline definitions into the same module.
    Include the existing host BLAS wrapper and BLAS/OpenMP linkage: radial setup
    calls out-of-line `blas::gemm_rows`/`gemm` (`radial_host.hpp:433,498`).
    Do not rely on `_core` exporting C++ symbols to `_hip`. Preserve the separate
@@ -116,7 +119,7 @@ follow-up with its own numerical and performance acceptance.
 | Lifetime arena, first-writer overwrite and shared scratch (`cuda/cuda_plan.cu:27,269,393,524`) | Reuse interval planning, `bwd_reads`, overwrite eligibility and zero-at-first-use. | Early. New backward reads must be declared; compare against unplanned buffers. |
 | Grow-only buffers and resource ownership (`cuda/cuda_buffer.hpp:52`, `cuda/cuda_resources.hpp`) | Replace runtime allocation/copy/event calls with HIP; retain persistent capacity and failure cleanup. | Early. Account for native device memory; avoid steady-state allocation. Current code uses `cudaMalloc`, not an async allocator. |
 | Linear/elementwise GEMMs (`cuda/cuda_engine_impl.cuh:98`) | `cublasSgemm`/`Dgemm` to hipBLAS with rocBLAS underneath. | Early. Preserve transposes, leading dimensions, beta/overwrite semantics and stream binding. No cuBLASLt port is required. |
-| Per-pair spline grids, deduplication and batched/parallel table preparation (`cpu/radial_host.hpp:569,747,913`) | Reuse host algorithms and table error checks. Interleaved vector loads remain in the GPU evaluator (`cuda/cuda_math.cuh:7`). | Early. Check `float4`/`double2` alignment and double-precision interval selection. |
+| Per-pair spline grids, deduplication and batched/parallel table preparation (`cpu/radial_prepare.cpp`) | Reuse host algorithms and table error checks. Interleaved vector loads remain in the GPU evaluator (`cuda/cuda_math.cuh:7`). | Early. Check `float4`/`double2` alignment and double-precision interval selection. |
 | Exact radial MLP (`cuda/cuda_radial.cu:488,594,747`) | Preserve batched values/derivatives, direct GEMM output and bounded scratch; port GEMMs. | Early. Preserve warning on spline-budget fallback and account for graph-sized `Wm/dWm` even when tiling is added. |
 | Lean attention MLP and weight-gradient overwrite (`cuda/cuda_radial.cu:393,1061`, `cuda/cuda_conv.cu:857`) | Reuse fused cutoff/mask, direct output and sole-reader overwrite predicates. First-block element-pair export already applies. | Early. Adapt reductions; retain all eligibility restrictions. |
 | Density fusion, NonLinear fusion and ZBL skip (`cuda/cuda_radial.cu:50,86,147,224,962`, `cuda/cuda_node_ops.cu:80`, `common/tmace_reader.cpp:398`) | Reuse mathematical fusions and guards. | Early. Implement `nl_gate` because shared lowering already emits it. |
@@ -390,3 +393,13 @@ and embedding restrictions. Synthetic carbon-cell MI210 checks pass force consta
 acoustic correction, rebatching and restart in all four precision/radial modes. The shared benchmark
 records serial/batched throughput and host/device peaks for both displacement workflows. Trained-model
 convergence and Radeon remain open; resident MD/relaxation stay gated.
+
+### Host spline preparation qualification (#210)
+
+The [MI210 extraction report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
+124-case warm 3% pass, native54, cold108/table36 and profile36 passes. All 18 cold first-call medians
+improve; NonLinear fp64 at 16 threads is 13.309124 -> 0.766104 s. The largest pre-validation peak
+host-RSS cost is +286.234 MiB / 11.687% for OMAT fp32 at 16 threads, alongside an 11.09x shorter
+first call; owned GPU peaks match. The measured host-memory tradeoff and phased cold ordering are
+explicit. Actual ARCHER table bytes are identical, without claiming universal cross-compiler identity.
+Runtime audits use the actual Torch-bundled GNU libgomp preload and recorded LibSci; Radeon remains open.

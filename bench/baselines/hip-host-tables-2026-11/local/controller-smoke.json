@@ -1,0 +1,93 @@
+{
+  "passed": true,
+  "acceptance_eligible": false,
+  "elapsed_seconds": 10.35263496893458,
+  "comparisons": [
+    {
+      "cpu_exact_bitwise_identical": true,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": {
+          "new": 294703104,
+          "old": 293826560,
+          "ratio": 1.002983202063149
+        }
+      },
+      "model": "residual",
+      "old_new_max_absolute_difference": {
+        "cpu_exact_energy": 0.0,
+        "cpu_exact_forces": 0.0,
+        "cpu_exact_stress": 0.0,
+        "energy_per_atom": 0.0,
+        "forces": 0.0,
+        "stress": 0.0
+      },
+      "outputs_bitwise_identical": true,
+      "precision": "fp64",
+      "runtime_configuration_identical": true,
+      "table_hashes_identical": true,
+      "table_hashes_thread_invariant": true,
+      "threads": 1,
+      "timing": {
+        "first_call_seconds": {
+          "new": 0.12549068900000002,
+          "old": 0.109021847,
+          "ratio": 1.1510600164387237
+        },
+        "median_seconds": {
+          "new": 0.005415282,
+          "old": 0.005336644000000001,
+          "ratio": 1.0147354779520612
+        },
+        "setup_seconds": {
+          "new": 0.021635568933561444,
+          "old": 0.01842921692878008,
+          "ratio": 1.1739819991903264
+        }
+      },
+      "warm_regression_over_3_percent": false
+    },
+    {
+      "cpu_exact_bitwise_identical": true,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": {
+          "new": 236081152,
+          "old": 235331584,
+          "ratio": 1.003185156821109
+        }
+      },
+      "model": "residual",
+      "old_new_max_absolute_difference": {
+        "cpu_exact_energy": 0.0,
+        "cpu_exact_forces": 0.0,
+        "cpu_exact_stress": 0.0,
+        "energy_per_atom": 0.0,
+        "forces": 0.0,
+        "stress": 0.0
+      },
+      "outputs_bitwise_identical": true,
+      "precision": "fp32",
+      "runtime_configuration_identical": true,
+      "table_hashes_identical": true,
+      "table_hashes_thread_invariant": true,
+      "threads": 1,
+      "timing": {
+        "first_call_seconds": {
+          "new": 0.027142874,
+          "old": 0.053704345,
+          "ratio": 0.5054129977751335
+        },
+        "median_seconds": {
+          "new": 0.0036235110000000003,
+          "old": 0.003562504,
+          "ratio": 1.0171247527020322
+        },
+        "setup_seconds": {
+          "new": 0.01783825596794486,
+          "old": 0.017657259944826365,
+          "ratio": 1.0102505158605612
+        }
+      },
+      "warm_regression_over_3_percent": false
+    }
+  ]
+}

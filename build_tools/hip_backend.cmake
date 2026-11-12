@@ -42,6 +42,23 @@ foreach(stage engine plan graph offload node_ops radial conv symcon)
                              "${TM_HIP_GENERATED}/hip_${stage}_f32.hip")
 endforeach()
 
+# Both HIP feature precisions use the same double host-side RadialOp. Its table
+# preparation must be compiled by CXX so GNU hosts share _core's libgomp runtime;
+# AMD Clang's -fopenmp=libgomp accepts the flag but can leave pragmas serial.
+# An object target puts preparation and its BLAS helpers in the same archive.
+add_library(turbomace_hip_host_tables OBJECT "${PROJECT_SOURCE_DIR}/cpp/src/cpu/radial_prepare.cpp")
+set_target_properties(turbomace_hip_host_tables PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_include_directories(turbomace_hip_host_tables PRIVATE "${PROJECT_SOURCE_DIR}/cpp/include")
+target_compile_options(turbomace_hip_host_tables PRIVATE -O3)
+if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND)
+  target_compile_definitions(turbomace_hip_host_tables PRIVATE TM_RADIAL_TABLE_OPENMP)
+  target_link_libraries(turbomace_hip_host_tables PUBLIC OpenMP::OpenMP_CXX)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Match the shared inline host definitions in the existing Clang HIP path.
+    target_compile_definitions(turbomace_hip_host_tables PRIVATE TURBOMACE_OPENMP)
+  endif()
+endif()
+
 # HIP compiler flags stay off nanobind and the existing CPU/CUDA targets.
 add_library(turbomace_hip STATIC
   ${TM_HIP_SOURCES}
@@ -60,17 +77,17 @@ target_compile_options(turbomace_hip PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-O3>)
 # C++ sources in some ROCm releases. CMake already owns the HIP language here;
 # consume the header-only interfaces without that compiler-driver workaround.
 target_include_directories(turbomace_hip PRIVATE $<TARGET_PROPERTY:hip::hipcub,INTERFACE_INCLUDE_DIRECTORIES>)
-target_link_libraries(turbomace_hip PUBLIC hip::host roc::hipblas BLAS::BLAS PRIVATE roc::rocprim)
-if(OpenMP_CXX_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+target_link_libraries(turbomace_hip PUBLIC hip::host roc::hipblas BLAS::BLAS
+  PRIVATE roc::rocprim turbomace_hip_host_tables)
+if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_definitions(turbomace_hip PRIVATE TURBOMACE_OPENMP)
   target_compile_options(turbomace_hip PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-fopenmp>)
   target_link_libraries(turbomace_hip PUBLIC OpenMP::OpenMP_CXX)
 endif()
-# TODO(perf): threaded host table preparation with a GNU host compiler needs an
-# explicitly matched OpenMP runtime. Do not load both libgomp and libomp into the
-# same process. The HIP inference kernels themselves are unaffected.
-if(OpenMP_CXX_FOUND AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  message(STATUS "turbomace: HIP host table preparation is serial with a GNU host compiler")
+if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND)
+  message(STATUS "turbomace: HIP spline preparation uses the ${CMAKE_CXX_COMPILER_ID} host OpenMP runtime")
+else()
+  message(STATUS "turbomace: HIP spline preparation is serial (host OpenMP disabled or unavailable)")
 endif()
 
 nanobind_add_module(_hip NB_STATIC NB_DOMAIN turbomace_hip

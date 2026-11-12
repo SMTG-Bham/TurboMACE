@@ -25,6 +25,10 @@ HIP host batches accept `max_atoms` and retry smaller batches after native alloc
 energies, forces, stresses and per-atom energies retain input order.
 Host-batched [Vibrations and Phonons](docs/guide/vibrations.md) also support HIP; their synthetic MI210
 qualification covers both precisions and radial modes. HIP MD and relaxation remain unavailable.
+HIP spline preparation uses the C++ host compiler's OpenMP runtime, including GNU builds;
+`OMP_NUM_THREADS` controls its host thread count when OpenMP is enabled. The
+[MI210 table-preparation report](bench/baselines/hip-host-tables-2026-11/REPORT.md) passes a fresh
+124-case 3% warm gate and records cold setup gains with an explicit host-memory tradeoff.
 See the [HIP development guide](build_tools/README.md#amd-hip-development) for build and validation status.
 The [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) records 124 cases
 and 12 per-op profiles for subsequent regression comparisons.

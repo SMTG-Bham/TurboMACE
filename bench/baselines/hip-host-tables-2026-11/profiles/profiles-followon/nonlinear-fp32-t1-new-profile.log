@@ -1,0 +1,41 @@
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
+mark 2206699.640 compute: begin
+mark 2206699.643 compute: graph built
+mark 2206699.643 compute: prepare ops begin
+mark 2206699.643 spline tables begin
+mark 2206700.642 spline tables end
+spline tables: 9 pair(s), 7977 intervals, 226 columns: colmax 12.8 ms, search 796.5 ms, fill 189.7 ms (MLP 153.4 thread-ms)
+spline tables: device layout + upload 5.3 ms (28 MB)
+mark 2206700.648 compute: prepare ops end
+hip geom                         1.505 ms
+hip fwd embed                    0.830 ms
+hip fwd radial                   0.005 ms
+hip fwd linear                  58.151 ms  (15 x)
+hip fwd conv                     1.082 ms  (2 x)
+hip fwd edge_sum                 1.103 ms  (2 x)
+hip fwd nl_gate                  0.055 ms  (2 x)
+hip fwd symcon                   1.494 ms  (2 x)
+hip fwd add                      0.026 ms  (2 x)
+hip fwd act                      0.010 ms
+hip fwd energy                   0.012 ms
+hip sys_energy                   0.012 ms
+hip bwd init                     0.013 ms
+hip bwd energy                   0.014 ms
+hip bwd linear                  52.290 ms  (12 x)
+hip bwd act                      0.023 ms
+hip bwd add                      0.034 ms  (2 x)
+hip bwd symcon                   1.306 ms  (2 x)
+hip bwd nl_gate                  0.065 ms  (2 x)
+hip bwd edge_sum                 0.036 ms  (2 x)
+hip bwd conv                     1.156 ms  (2 x)
+hip   conv recv pass             0.284 ms  (2 x)
+hip   conv send pass             0.841 ms
+hip bwd radial                   0.005 ms
+hip bwd final                    0.039 ms
+hip TOTAL               120.391 ms  (device sum; host graph build 1008.697 ms)
+hip host: graph 2.976 choose 1005.642 tiles 0.003 plan 0.061 ms
+/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py:323: TurboMACEWarning: radial spline stored-table sampled error 1.25e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  model.compute_graph(graph, virial=fixtures['outputs'] == 'efs')

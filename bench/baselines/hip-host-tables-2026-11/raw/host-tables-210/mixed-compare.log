@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "threshold_fraction": 0.03,
+  "comparisons": [
+    {
+      "case_id": "mixed-large-fp32-exact-e2e-f4eb0e66f883",
+      "status": "pass",
+      "baseline_seconds": 0.039496990600000004,
+      "candidate_seconds": 0.0397904158,
+      "change_fraction": 0.007429052075678788,
+      "baseline_mad_seconds": 1.9754999999996303e-05,
+      "candidate_mad_seconds": 3.433239999999643e-05
+    },
+    {
+      "case_id": "mixed-large-fp32-spline-e2e-bd4bfda9adba",
+      "status": "pass",
+      "baseline_seconds": 0.0370584756,
+      "candidate_seconds": 0.0372066438,
+      "change_fraction": 0.0039982270614498105,
+      "baseline_mad_seconds": 5.715339999999569e-05,
+      "candidate_mad_seconds": 1.949839999999814e-05
+    },
+    {
+      "case_id": "mixed-large-fp64-exact-e2e-7cc9547b531c",
+      "status": "pass",
+      "baseline_seconds": 0.051309347400000004,
+      "candidate_seconds": 0.0511659368,
+      "change_fraction": -0.0027950189832273153,
+      "baseline_mad_seconds": 8.64820000000266e-06,
+      "candidate_mad_seconds": 8.38959999999167e-06
+    },
+    {
+      "case_id": "mixed-large-fp64-spline-e2e-0e5f99bc60d4",
+      "status": "pass",
+      "baseline_seconds": 0.04804629480000001,
+      "candidate_seconds": 0.048006904,
+      "change_fraction": -0.000819850940930511,
+      "baseline_mad_seconds": 3.268539999999598e-05,
+      "candidate_mad_seconds": 3.124000000000182e-06
+    },
+    {
+      "case_id": "mixed-small-fp32-exact-e2e-d9f297acb3a4",
+      "status": "pass",
+      "baseline_seconds": 0.0081937176,
+      "candidate_seconds": 0.0081645866,
+      "change_fraction": -0.0035552848440859597,
+      "baseline_mad_seconds": 1.9055999999992995e-06,
+      "candidate_mad_seconds": 5.860799999998431e-06
+    },
+    {
+      "case_id": "mixed-small-fp32-spline-e2e-8cd1ff005542",
+      "status": "pass",
+      "baseline_seconds": 0.007603318,
+      "candidate_seconds": 0.007599563200000001,
+      "change_fraction": -0.0004938370327269848,
+      "baseline_mad_seconds": 2.1982000000001986e-06,
+      "candidate_mad_seconds": 1.0311600000000032e-05
+    },
+    {
+      "case_id": "mixed-small-fp64-exact-e2e-ff5eea3c3b41",
+      "status": "pass",
+      "baseline_seconds": 0.009200580000000002,
+      "candidate_seconds": 0.009207962,
+      "change_fraction": 0.0008023407219976963,
+      "baseline_mad_seconds": 1.175219999999949e-05,
+      "candidate_mad_seconds": 7.367600000000515e-06
+    },
+    {
+      "case_id": "mixed-small-fp64-spline-e2e-3d0dad480574",
+      "status": "pass",
+      "baseline_seconds": 0.008598135600000001,
+      "candidate_seconds": 0.008726495,
+      "change_fraction": 0.014928748041610262,
+      "baseline_mad_seconds": 2.5445999999994945e-06,
+      "candidate_mad_seconds": 8.129399999999218e-06
+    }
+  ],
+  "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases."
+}

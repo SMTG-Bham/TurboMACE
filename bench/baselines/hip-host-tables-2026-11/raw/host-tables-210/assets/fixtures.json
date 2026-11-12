@@ -1,0 +1,4 @@
+{
+  "status": "error",
+  "traceback": "Traceback (most recent call last):\n  File \"/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py\", line 534, in main\n    result = worker(job) if sys.argv[1] == '_worker' else prepare_worker(job)\n                                                          ^^^^^^^^^^^^^^^^^^^\n  File \"/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py\", line 165, in prepare_worker\n    root, stage_path = isolate(job)\n                       ^^^^^^^^^^^^\n  File \"/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/cold_ab.py\", line 81, in isolate\n    raise RuntimeError('wrong Python package imported')\nRuntimeError: wrong Python package imported\n"
+}

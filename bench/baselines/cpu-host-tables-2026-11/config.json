@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "name": "cpu-host-table-extraction",
+  "defaults": {
+    "device": "cpu",
+    "threads": 1,
+    "warmup": 10,
+    "samples": 21,
+    "iterations": 30,
+    "structure": {
+      "repeat": 2
+    },
+    "model": {
+      "kind": "checkpoint",
+      "path": "/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu-ab/nonlinear.model"
+    },
+    "spline_tol": 1e-10
+  },
+  "cases": [
+    {
+      "name": "nl-64-spline-fp64",
+      "radial": "spline",
+      "precision": "fp64"
+    },
+    {
+      "name": "nl-64-spline-fp32",
+      "radial": "spline",
+      "precision": "fp32"
+    },
+    {
+      "name": "nl-64-exact-fp64",
+      "radial": "exact",
+      "precision": "fp64"
+    },
+    {
+      "name": "nl-64-exact-fp32",
+      "radial": "exact",
+      "precision": "fp32"
+    }
+  ]
+}
