@@ -258,10 +258,11 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 
 See {doc}`../getting-started/installation` for complete build commands.
 
-Runtime preparation (#208/#220/#209) remains incomplete in draft279. Private helpers now snapshot resolved HIPRTC/COMGR/runtime providers, loaded ELF/build files and explicit extra compiler inputs; host-only loader/resource tests pass. Bounded per-engine memory caching deduplicates identical preparations even without disk, and earlier generic HIP errors propagate before optional recovery. An experimental generated CAdd forward path is available only with TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 disables it. Optional TM_HIP_RTC_CACHE must be absolute. Resource and actual-engine GPU/timing qualification remain pending. Generic HIP defaults are unchanged; see [preparation contracts](../guide/hip-runtime-preparation.md) and the WIP handoff in docs/development.
+HIP runtime preparation and replay are experimental, disabled by default, and not GPU-qualified. Preparation failures may use generic execution only after checked cleanup; failed graph launches propagate because retrying could execute work twice. See [runtime preparation](../guide/hip-runtime-preparation.md).
 
 | Experimental variable | Effect |
 |---|---|
 | `TM_HIP_RTC_ADD=1` | Opt into the unqualified generated CAdd forward candidate. Unset/other values retain generic execution; `TM_JIT=0` always disables the candidate. |
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the pinned HIPRTC provider. Required by the candidate; preparation failure selects generic execution with one notice per engine. |
 | `TM_HIP_RTC_CACHE` | Optional absolute persistent-cache root. Unset/empty uses preparation without disk storage. |
+| `TM_HIP_EXPERIMENTAL_GRAPH=1` | Opt into unqualified HIP graph capture/replay for eligible untiled, non-halo inference without node inputs, profiling or HIPRTC add. `TM_GRAPH=0` vetoes it. Other schedules execute eagerly. |

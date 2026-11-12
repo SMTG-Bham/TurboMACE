@@ -76,8 +76,36 @@ Host tests use synthetic providers and injected faults; they do not establish GP
 correctness. The current standalone GPU smoke tests fp64/fp32 logical32 output,
 persistent cache reuse, parallel preparation, module ownership and fallback. Run it
 twice with the same executable/cache root, retaining full provider-file reports.
-PR277 has correctness/timing priority; run PR279 only on spare correctness capacity.
+PR277 is merged; this draft still needs a usable GPU allocation for qualification.
 No engine performance or issue-closure claim follows from this resource smoke.
+
+## Experimental graph replay
+
+`TM_HIP_EXPERIMENTAL_GRAPH=1` opts into the unqualified replay candidate;
+`TM_GRAPH=0` vetoes it. Defaults remain eager. Eligibility requires untiled
+inference without halos, node inputs, profiling or enabled/prepared HIPRTC add.
+Other schedules execute eagerly, retaining their existing memory plan.
+
+Eligible calls stage geometry and requested outputs. The replay key includes the
+canonical shape/schedule key, staging addresses and graph epoch. A new key first
+runs eagerly to warm resources, then attempts capture. Update failure may create
+a fresh executable; recoverable preparation failure uses eager execution only
+after capture cleanup. A graph-launch failure propagates rather than retrying
+potentially executed work. Invalidation drains captured work before storage is
+released; callback-triggered drops are deferred until the active helper returns.
+
+`memory_report()` exposes `hip_graph_warmups`, `hip_graph_captures`,
+`hip_graph_updates`, `hip_graph_reinstantiates`, `hip_graph_replays`,
+`hip_graph_fallbacks` and `hip_graph_unsupported` as dispatch diagnostics. Require
+positive captures/replays in hardware tests: setting the switch alone does not
+prove graph execution. Counter names do not imply timing or memory acceptance.
+
+Local fault and compiler checks cover preparation/update/cleanup failures, prior
+error preservation and call ordering. Actual GPU accuracy, cross-stream lifetime,
+capture compatibility and steady-state performance remain unqualified. Test
+changing geometry, topology, output requests and graph capacities, workspace
+release and caller streams, plus unsupported schedules and switch vetoes, before
+accepting #209.
 
 `tests/native/hip_rtc_add_prewarm_offline.cpp` additionally exercises the real
 HIPRTC provider without querying a device or loading any module. Its eight

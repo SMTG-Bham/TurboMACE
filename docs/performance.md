@@ -321,7 +321,7 @@ python -m bench.suite run --config bench/configs/cpu.json --model /path/to/model
 (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
 result sets.
 
-Runtime preparation (#208/#220/#209) remains incomplete in draft279. Private helpers now snapshot resolved HIPRTC/COMGR/runtime providers, loaded ELF/build files and explicit extra compiler inputs; host-only loader/resource tests pass. Bounded per-engine memory caching deduplicates identical preparations even without disk, and earlier generic HIP errors propagate before optional recovery. An experimental generated CAdd forward path is available only with TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 disables it. Optional TM_HIP_RTC_CACHE must be absolute. Resource and actual-engine GPU/timing qualification remain pending. Generic HIP defaults are unchanged; see [preparation contracts](guide/hip-runtime-preparation.md) and the WIP handoff in docs/development.
+Experimental HIP preparation deduplicates full-key code objects within an engine and optionally persists them on disk. Measure cold compiler/provider hashing, warm cache startup, retained code memory and steady-state inference separately. Experimental graph replay stages geometry and outputs on each call; reduced launch overhead must outweigh these copies. Neither experiment has a GPU speed or 3% regression acceptance claim yet; see [runtime preparation](guide/hip-runtime-preparation.md).
 
 The [CUDA capture compatibility check](../bench/baselines/cuda-graph-capture-2026-11/initial.json) compares
 8 residual/attention cases at 1080 atoms on an A100, with bit-identical outputs and unchanged sampled peak
