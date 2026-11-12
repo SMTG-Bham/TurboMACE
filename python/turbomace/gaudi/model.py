@@ -969,8 +969,6 @@ def check_program(program) -> List[str]:
     for op in program.ops:
         if op.output in species:
             continue  # evaluated on the host once per element set
-        if op.op == "elem_linear" and op.attrs.get("bias_blocks"):
-            why.append(f"{op.output}: element-dependent linear with bias")
         if op.op == "act" and op.attrs.get("fn") not in SUPPORTED_ACTS:
             why.append(f"{op.output}: activation {op.attrs.get('fn')}")
         if op.op == "gate":

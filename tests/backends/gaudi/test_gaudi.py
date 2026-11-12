@@ -724,3 +724,38 @@ def test_torchsim_model_matches_cpu_engine(model):
         finals.append(ts.integrate(st, m, integrator=ts.Integrator.nve, n_steps=20, temperature=300.0,
                                    timestep=0.001).positions)
     assert torch.abs(finals[0] - finals[1]).max() < 1e-5
+
+
+def test_elem_linear_bias_matches_cpu_engine():
+    """Element-dependent linears with a bias (#162): MP-0 medium with a random bias on the scalar block of both
+    skip linears (sc0 is evaluated on the host from species, sc1 on the card) matches the CPU engine running the
+    same program, for a bulk cell and a two-element batch. MACE checkpoints have no such bias; the program format and
+    the CPU engine allow it."""
+    import turbomace as tm
+    from turbomace import Program
+    from turbomace.gaudi import GaudiModel
+
+    prog = Program.load(os.path.join(FIX, "mp0_medium.tmace"))
+    rng = np.random.default_rng(11)
+    n = 0
+    for op in prog.ops:
+        if op.op == "elem_linear":
+            mo, lo, _ = op.attrs["irreps_out"][0]
+            assert lo == 0
+            op.params["b0"] = prog.add_tensor("elem_linear_b", rng.normal(0, 0.05, mo))
+            op.attrs["bias_blocks"] = [0]
+            n += 1
+    assert n == 2
+    from turbomace.gaudi.model import check_program
+
+    assert not check_program(prog)
+    g, cpu = GaudiModel(prog), tm.load(prog, device="cpu")
+    at, _ = atoms_of("mp0_ops_108")
+    second = at.copy()
+    second.rattle(0.03, seed=2)
+    plain = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu").compute(at)["energy"]
+    for k in range(5):  # past plan recording and fusion
+        r, c = g.compute([at, second]), cpu.compute([at, second])
+        assert np.abs(np.asarray(r["energy"]) - np.asarray(c["energy"])).max() < TOL_E * len(at)
+        assert np.abs(np.asarray(r["forces"]) - np.asarray(c["forces"])).max() < TOL_F
+    assert abs(c["energy"][0] - plain) > 1e-3  # the bias changes the energy

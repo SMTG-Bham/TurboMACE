@@ -86,13 +86,13 @@ atom-steps/s).
 - Programs: one radial op (Bessel, Gaussian or Chebyshev basis; no distance transform, Agnesi or Soft;
   element-pair radial inputs), harmonics up to l = 3, any correlation order, hidden irreps up to l = 2, any
   number of layers, element-dependent or agnostic contractions, density normalisation, ZBL, NonLinear (gate)
-  blocks with scalar and gate counts that are multiples of 64, linear biases, joint (charge/spin) embeddings
+  blocks with scalar and gate counts that are multiples of 64, linear biases (also on element-dependent linears), joint (charge/spin) embeddings
   (features from `atoms.info`, or `features=` in `compute_graph`/`compute_torch`). Convs wider than their
   kernel's on-chip budget (512 channels for l = 0 inputs, 64 for l <= 2 inputs) run as channel groups.
   `check_program()` lists what a program needs that is missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, polar models, element-dependent linears with a bias. Element-pair radials run on
+- Not yet: attention blocks, polar models, harmonics above l = 3. Element-pair radials run on
   the R0 path only (no factorised hidden layers).
 - D3(BJ)/D4 dispersion: `tm.load(path, device="hpu", precision="fp32", dispersion=tm.Dispersion(model="d3",
   method="pbe"))` (or `GaudiModel(program, dispersion=...)`) evaluates it
