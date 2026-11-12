@@ -30,6 +30,31 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   molecule). Bare `build_graph` on SrTiO3 (job 61592695, Ice Lake, one thread): 40 atoms 0.30 -> 0.22 ms, 320 2.16 -> 1.8,
   1080 5.9 -> 5.0, 10985 74 -> 48 ms. Per `compute` call that is 0 to 1% at one thread and 1 to 3% at 16 threads
   (10985 atoms fp32 -3.1%).
+### CPU neighbour list: parallel setup and batches of small systems (#311)
+
+- `_core.neighbor_list` (`cpp/src/common/neighbors.cpp`, `TM_NL_PAR`, default on; `0` = the earlier path): the wrap
+  and the periodic image points are computed in parallel; only the image points inside the search box are kept,
+  sorted by bin into one contiguous array (before, every image of every atom was stored as a 40-byte point and
+  gathered through an index); the bins of one row are scanned as one range; the search runs on threads from 64
+  atoms (was 256); each chunk's edges are written into the output in parallel instead of a serial concatenation,
+  and the output arrays are not zero-filled first.
+- `batched_neighbor_list` on the CPU makes one native call, `_core.neighbor_list_batch`, instead of a Python loop
+  over the systems: systems under 256 atoms are searched in parallel, one per thread; larger ones one after
+  another with all threads.
+- Same edges in the same order as before, at every thread count, and the same errors (coincident atoms including
+  periodic images, non-finite positions, wrap and shift range) naming the same atoms and systems:
+  `tests/interfaces/test_neighbors_order.py` checks hashes recorded at 43d2fdf for cubic, unwrapped, triclinic,
+  partially periodic, small-cell (many images) and open inputs and a 66-system batch, at 1, 4 and 16 threads on
+  both paths. Results downstream are therefore bit-identical.
+- Ice Lake 8360Y, one socket, cutoff 6 A, Li bcc (job 61593841, 5 interleaved rounds, base 43d2fdf), base -> new,
+  ms: `_core.neighbor_list` 512 atoms 1.81 -> 1.12 (1 thread), 0.85 -> 0.43 (16); 3456 atoms 11.2 -> 7.2, 5.05 ->
+  1.30; 16000 atoms 63.6 -> 38.7, 27.7 -> 5.4. `batched_neighbor_list` of 64 eight-atom Si cells 4.23 -> 2.98 (1
+  thread), 0.55 (16). `build_graph` (the `neighbors` benchmark scope, still one `_single_nl` per structure) 16000
+  atoms 89.1 -> 66.0 and 50.3 -> 27.9; 64 x 8 atoms 5.5 -> 5.1 (its Python loop dominates). Peak RSS unchanged.
+- Tried and not kept: full-cutoff bins (27 scanned instead of 125) are 5-20% slower than half-cutoff bins on the
+  new path (more distance tests per candidate found) and would change the edge order. Finding each pair once
+  was not built: the mirrored edges would have to be merged back into the present order per atom (an estimate,
+  not measured: that merge costs about what the halved distance tests save).
 
 ### CUDA graph replay with tiled host work
 

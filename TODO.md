@@ -785,6 +785,14 @@ coefficients per edge.
   process-exit crash was the reason for the drain) would remove it. Warm first calls from 8192 nodes are about 0.02-0.03 s (3%) slower than
   before (the multi-node sources are generated and hashed twice, once for the prefetch and once in `build_parts`): keep the sources from
   `prefetch_jit`.
+- CPU neighbour list (#311, `TM_NL_PAR`, CHANGELOG): setup, output and batches are parallel, same edge order.
+  Open: `build_graph` (the `neighbors` benchmark scope and `compute(atoms)` batches) still loops `_single_nl` per
+  structure in Python and computes `S @ cell` per edge; routing it through `_core.neighbor_list_batch` would give
+  the 64 x 8-atom case the 4.2 -> 0.55 ms of `batched_neighbor_list` (left for after #310, which edits it). The
+  counting sort of the in-box image points is still serial (its share was not measured separately).
+  Tried and not kept (job 61593841): full-cutoff bins, 27 scanned instead of 125: 5-20% slower than half-cutoff bins
+  (nl 3456 atoms 7.2 -> 8.9 ms at one thread) and a different edge order. Not built: finding each pair once (the
+  mirrored edges would have to be merged back into the present order per atom).
 - Neighbour list: the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list
   is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic
   order; torch-sim signature, ASE `neighbor_backend="cuda"`), the `TorchSimModel` default on CUDA models. Not

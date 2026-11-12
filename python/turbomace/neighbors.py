@@ -675,6 +675,20 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     sysi = system_idx.detach().cpu().numpy()
     order = np.argsort(sysi, kind="stable")
     bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
+    if (os.environ.get("TM_NL_PAR", "1") != "0" and bounds[-1] > bounds[0] and len(pos) < 2**31
+            and pos.dtype == np.float64 and pos.ndim == 2 and pos.shape[1] == 3
+            and cells.dtype == np.float64 and cells.ndim == 3 and cells.shape[1:] == (3, 3)
+            and cells.shape[0] >= n_systems and pbcs.shape[0] >= n_systems and pbcs.dtype.kind in "bui"):
+        # One native call: systems under 256 atoms are searched in parallel, one per thread (#311). The same
+        # edges in the same order and the same error (the lowest failing system) as the loop below
+        # (TM_NL_PAR=0), which other inputs also take.
+        i, j, S, eoff = _core.neighbor_list_batch(
+            np.ascontiguousarray(pos[order]), np.ascontiguousarray(cells[:n_systems]),
+            np.ascontiguousarray(pbcs[:n_systems] != 0, dtype=np.uint8), float(cutoff),
+            np.ascontiguousarray(bounds, dtype=np.int64))
+        return (torch.from_numpy(order[i].astype(np.int32)), torch.from_numpy(order[j].astype(np.int32)),
+                torch.from_numpy(np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))),
+                torch.from_numpy(S.astype(np.float64)))
     snd, rcv, esys, sh = [], [], [], []
     for s in range(n_systems):
         idx = order[bounds[s]:bounds[s + 1]]
