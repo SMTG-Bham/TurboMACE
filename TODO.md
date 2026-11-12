@@ -1,16 +1,41 @@
 # TODO: what is still needed to publish TurboMACE
 
+MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
+
+MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
+
 Open work only, in the order to work through it. Finished items are in `CHANGELOG.md`.
 `CLAUDE.md` ("NEEDS TESTING", "Validation gotchas and contracts") has the rules behind
 several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the performance
 notebook up to early November 2026.
 
-## AMD engine (#125)
+## AMD engine (#198, initial implementation #125)
+
+The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
+tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
+controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
+(#219), vibrations (#235) and phonons (#236). Each completed issue needs its own correctness evidence;
+engine changes also need the same-hardware 3% comparison before acceptance.
+
+- [ ] Resolve the [trained-model accuracy findings](archive/reports/hip-foundation-2026-11.md) (#202)
+      without weakening the existing limits; OFF23-small selected cases pass, MP-0/OMAT remain incomplete.
+- [x] Qualify the resident ROCm dispatch/tensor/stream/prepared-graph cluster (#207/#217/#234/#233) on MI210;
+      cached untiled asynchronous submission is distinct from blocking topology setup. See the integrated report.
+- [x] Qualify opt-in HIP checkpointing (#213) on MI210: native24, default warm124, calibrated pressure4
+      and profile8 pass. Arena/total-owned savings and replay cost are archived separately; controls
+      remain off by default. Near-zero-memory HSA abort remains outside typed-OOM recovery.
 
 - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
-- [ ] Record native allocation peaks and a controlled AMD timing baseline for the 3% gate.
-      Measure block-sender convolution, eager launches, host graph/staging and mixed-compiler serial spline setup.
+- [ ] Extend the [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)
+      (124 cases, 12 profiles, owned allocation peaks) to Radeon. The MI210 host-workflow candidate passes
+      its matched 3% gate; apply the same gate to each subsequent optimisation.
+      Use the profiles to measure block-sender convolution, eager launches and host graph/staging.
+- [x] Qualify host-compiled HIP spline preparation (#210) on MI210: fresh warm124 3% gate,
+      cold108/table36/profile36 pass; cold gains and measured host-RSS cost archived separately.
+- [x] Enable HIP host-batched Vibrations (#235): synthetic MI210 parity, constraints, rebatching and restart qualified.
+- [x] Enable HIP host-batched Phonons (#236): synthetic MI210 force constants, bands, DOS, acoustic correction and restart qualified.
+- [ ] Qualify trained-model HIP displacement convergence and Radeon execution separately.
 - [ ] Continue [the AMD development plan](build_tools/AMD_PLAN.md): resident tensors/neighbour search,
       HIPRTC, graph replay, checkpointing and tiling, then distributed workflows and integration extensions.
 

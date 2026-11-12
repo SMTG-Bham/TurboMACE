@@ -1,5 +1,8 @@
 # Changelog
 
+Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
+Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
+
 Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLAUDE.md`.
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
@@ -56,6 +59,103 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   replica atom's energy and force equal the small cell's to rounding in fp32 and fp64 (20 s per test). MD of the same
   system (skin list ~2.8e9 edges) runs. The tile-local ids are bit-identical to global ids in fresh processes,
   including the gH receiver blocks, and the tiling, gH, owned-graph and memory suites pass (83 tests).
+### MI210 resident API cluster (#207, #217, #234, #233)
+
+- Add capability-aware ROCm tensor dispatch, reusable resident outputs and feature embedding, caller-stream
+  ordering and explicit geometry checks, and engine-owned topology with integer image shifts/current cells.
+- Native HIP checks pointer device/type/alignment/allocation range and output overlaps. Python additionally
+  checks logical tensor storage and registers allocator ownership before queued consumers, including errors.
+- Host-array calls remain synchronous and do not import Torch. Model calls share a fail-fast instance gate;
+  direct engine controls must be externally serialized. Event failures drain the actual submission stream.
+- MI210 resident correctness, stream/lifetime and controlled copy/time/memory checks pass; the final integration
+  has four cross-feature checks and a strict matched 124-case default comparison. Async evidence covers warmed
+  untiled cached topology; setup may block. Radeon and #202 accuracy findings stay open.
+
+### Opt-in HIP interaction-layer checkpoint controls (#213)
+
+- Expose `checkpointing`, `auto_checkpoint` and read-only `checkpoint_active` through
+  the HIP host boundary, preserving the existing default-off behavior and restoring
+  the caller's current HIP device. Workspace release refreshes automatic memory decisions.
+- Reuse the canonical checkpoint scheduler and backward-read declarations without
+  changing CUDA kernels or enabling HIP JIT, graph replay or receiver tiling.
+- MI210 replay qualification passes 24 native tests, all four calibrated pressure/recovery cases and
+  eight profile workers. The separate default-off 124-case warm 3% gate passes. Measured replay
+  costs 10.881–13.104%; its 36.066% arena reduction yields 3.518–3.535% total-owned savings in exact
+  mode and 27.554–28.238% in spline mode. This is an explicit opt-in memory/performance tradeoff.
+- Pressure qualification retains a 512 MiB reserve and proves typed OOM, same-allocation automatic
+  success, same-model decision refresh and recovery. An earlier zero-free-memory HSA process abort
+  remains a limitation; universal exhaustion recovery is not claimed. See the
+  [archived report](bench/baselines/hip-checkpoint-2026-11/REPORT.md).
+
+### HIP host spline preparation (#210)
+
+- Moved host spline construction into a non-inline C++ translation unit. GNU HIP
+  builds use the host OpenMP runtime already selected for CPU code, without
+  adding libomp or changing HIP device kernels and layout/upload code.
+- Preserved CPU fp64/fp32 storage and CUDA/Metal host callers. Native tests require
+  identical coefficient bytes and accuracy/cap notices across one/four threads.
+  These simple fixtures do not imply cross-compiler bit identity; richer model tables show small
+  AMD Clang/GNU coefficient rounding differences (see `docs/accuracy.md`).
+  Integrated MI210 native54, cold108 workers/table36 and profile36 gates pass; the fresh matched
+  124-case warm comparison passes the 3% gate. All 18 cold first-call medians improve (0.921–94.244%).
+  Worst pre-validation host RSS grows 11.687% (+286.234 MiB) for OMAT fp32 at 16 threads, alongside
+  an 11.09x shorter first call; owned GPU peaks match. This measured host-memory tradeoff is explicit.
+  See [the report](bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
+
+### HIP host supercell phonons (#236)
+
+- Enable native HIP models in host-batched Phonons while preserving periodic-cell, constraint and
+  embedding restrictions. ASE assembles force constants, bands, DOS and acoustic corrections on the host.
+- Synthetic carbon-cell MI210 checks pass force constants, bands, DOS normalization, acoustic
+  correction, rebatching, restart and failed-input isolation in all four precision/radial modes.
+- Add `scripts/hip/bench_displacements.py` for both finite-displacement workflows. The archived
+  serial/batch-eight comparisons report 5.47-5.67x force-submission throughput and 3.86-4.08x full-workflow
+  throughput, with unchanged existing parity gates and separate host/device memory. These synthetic
+  fixtures do not qualify trained-model convergence or Radeon execution.
+
+### HIP host finite-displacement vibrations (#235)
+
+- Enable native HIP models in host-batched Vibrations, with native memory budgeting and typed OOM
+  isolation. Host geometry and ASE analysis preserve existing constraint and feature restrictions.
+- Synthetic constrained-water MI210 checks cover Hessians, squared frequencies, modes, constraints,
+  rebatching and persistent restart in fp64/fp32 and exact/spline modes. Saved-force checkpoints
+  fingerprint the HIP extension build. Trained-model displacement convergence and Radeon remain unqualified.
+- The shared [workflow archive](bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
+  throughput and host/device memory for these synthetic cases; MD/relaxation remain rejected.
+
+### HIP host batching and allocation recovery (#219)
+
+- Host `compute` honours `max_atoms` at every batch size, preserves input/output order and graph
+  features, and returns shaped float64 outputs for an empty list. A single oversized structure runs alone.
+- Native free-memory queries provide the initial conservative budget. Typed HIP allocation failures
+  release workspace and shrink the batch; both atom and structure counts shrink so empty structures
+  cannot cause an endless retry. Remaining structures are grouped by species, with results restored to
+  their original system and atom order. Retry chunks drop unused species tables; a single structure
+  gets one retry before its failure propagates. Unrelated runtime errors propagate immediately.
+- Input-upload failures invalidate cached embedding rows before retry. HIP allocation handling does
+  not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
+  and `OutOfMemoryError` type.
+- MI210 qualification passes real allocation-failure/recovery checks in fp64/fp32 and exact/spline
+  modes. The [archived comparison](bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
+  3% gate across 124 cases using the complete matrix and scoped reruns after the budget adjustment.
+  Radeon execution and the separate trained-model accuracy findings remain open.
+
+### HIP trained-model qualification investigation (#202)
+
+- Added a strict offline checkpoint runner with checksum/source provenance, all heads and precision/radial
+  combinations, independent float64 MACE checks, repeated/workspace-release checks and derivative sweeps.
+- Archived 60 MI210 geometry/mode cases: OFF23 small passes 20/20; MP-0 and OMAT medium each pass 13/20.
+  Existing accuracy limits remain unchanged. Five selected failures reproduce the same error maxima on
+  original main HIP; four also fail on CPU. #202 remains open; see `archive/reports/hip-foundation-2026-11.md`.
+
+### Controlled MI210 baseline (#203)
+
+- Archived 124 graph/e2e/ASE benchmark cases, including homogeneous and mixed-size batches, on an
+  exclusive ARCHER2 MI210. Every case passes independent MACE accuracy and bitwise repeat checks;
+  12 per-op profiles and exact build/library/source metadata accompany the reports.
+- The archive provides the reference for candidate 3% comparisons. Radeon profiling and candidate
+  acceptance remain open; owned device peaks retain their documented runtime/hipBLAS exclusions.
+  See `bench/baselines/hip-mi210-controlled-2026-11/REPORT.md`.
 
 ### CPU planner and historical trajectory regression checks (#198 prerequisites)
 

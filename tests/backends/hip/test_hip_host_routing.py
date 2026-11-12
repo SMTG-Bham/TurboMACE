@@ -6,6 +6,10 @@ import numpy as np
 import pytest
 
 
+class RecordingOutOfMemory(RuntimeError):
+    pass
+
+
 class RecordingEngine:
     """Record the native protocol; sentinel outputs only, no CPU or GPU inference."""
 
@@ -16,6 +20,10 @@ class RecordingEngine:
         self.constructor = (n_values, n_elements, sh_lmax, r_max, device)
         self.calls = []
         self.inputs = {}
+        self.releases = 0
+
+    def release_workspace(self):
+        self.releases += 1
 
     def set_options(self, spline, tol, budget):
         self.options = (spline, tol, budget)
@@ -60,7 +68,8 @@ def hip_factory(monkeypatch):
         return {"total_memory": 16 << 30}
 
     backend = SimpleNamespace(has_inference=True, HipEngine=RecordingEngine, HipEngineF32=RecordingEngineF32,
-                              device_info=device_info)
+                              device_info=device_info, OutOfMemoryError=RecordingOutOfMemory,
+                              mem_get_info=lambda index: (8 << 30, 16 << 30))
     monkeypatch.setattr(_hip_backend, "import_module", lambda name: backend)
 
     def create(**options):
@@ -137,15 +146,392 @@ def test_host_feature_rows_are_given_to_native_input_setter(hip_factory, monkeyp
     np.testing.assert_array_equal(model.engine.inputs[9][0], [[3.0, 2.0]])
 
 
-def test_dispersion_is_rejected_before_native_loading(monkeypatch):
+def test_failed_feature_upload_invalidates_old_python_rows(hip_factory, monkeypatch):
+    from turbomace import embedding
+
+    model = hip_factory[0]()
+    model._hx_id, model._hx_per_system = 9, True
+    monkeypatch.setattr(embedding, "graph_embedding", lambda program, n, feats: feats["charge"].reshape(n, 1))
+    system = np.array([0, 0])
+    model._set_features(system, 1, {"charge": np.array([1.0])})
+    original = model.engine.set_input
+
+    def failed_upload(*args):
+        model.engine.inputs.clear()  # native growth released its old allocation
+        raise RecordingOutOfMemory("input allocation failed")
+
+    monkeypatch.setattr(model.engine, "set_input", failed_upload)
+    with pytest.raises(RecordingOutOfMemory):
+        model._set_features(system, 1, {"charge": np.array([2.0])})
+    monkeypatch.setattr(model.engine, "set_input", original)
+    model._set_features(system, 1, {"charge": np.array([1.0])})
+    np.testing.assert_array_equal(model.engine.inputs[9][0], [[1.0]])
+
+
+@pytest.fixture
+def recorded_batches(hip_factory, monkeypatch):
+    """Non-numerical chunk recorder; real inference is tested on AMD separately."""
+    from ase import Atoms
+
+    model = hip_factory[0]()
+    structures = []
+    for index, count in enumerate((2, 3, 1, 4, 2)):
+        atoms = Atoms("H" * count, positions=np.arange(count * 3).reshape(-1, 3), cell=[20, 20, 20], pbc=True)
+        atoms.info["charge"] = index + 1
+        structures.append(atoms)
+    calls = []
+    state = {"limit": None, "error": None, "systems_limit": None}
+
+    def compute(chunk, graph, cells, pbcs, forces, stress, node_energy, single):
+        ids = [a.info["charge"] for a in chunk]
+        calls.append(ids)
+        if state["error"] is not None:
+            raise state["error"]
+        if state["systems_limit"] is not None and len(chunk) > state["systems_limit"]:
+            raise RecordingOutOfMemory("per-system metadata allocation refused")
+        if state["limit"] is not None and len(graph.positions) > state["limit"]:
+            raise RecordingOutOfMemory("native allocation refused")
+        atom_ids = np.repeat(ids, [len(a) for a in chunk]).astype(float)
+        values = {"energy": np.asarray(ids, dtype=float)}
+        if forces:
+            values["forces"] = np.repeat(atom_ids[:, None], 3, axis=1)
+        if stress:
+            values["dE_dstrain"] = np.repeat(np.asarray(ids, dtype=float)[:, None], 9, axis=1).reshape(-1, 3, 3)
+        if node_energy:
+            values["node_energy"] = atom_ids
+        return model._finish(values, cells, pbcs, forces, stress, node_energy, single)
+
+    monkeypatch.setattr(model, "_compute_built", compute)
+    return model, structures, calls, state
+
+
+@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
+                                                      (False, True, True), (True, True, True)])
+def test_host_batches_preserve_order_and_optional_outputs(recorded_batches, forces, stress, node_energy):
+    model, structures, calls, _ = recorded_batches
+    options = dict(forces=forces, stress=stress, node_energy=node_energy)
+    expected = model.compute(structures, max_atoms=100, **options)
+    calls.clear()
+    actual = model.compute(iter(structures), max_atoms=4, **options)
+    assert calls == [[1], [2, 3], [4], [5]]
+    assert actual.keys() == expected.keys()
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+    # An oversized structure stays intact; single-Atoms and one-item list shapes remain distinct.
+    one = model.compute(structures[0], max_atoms=1, **options)
+    batch = model.compute([structures[0]], max_atoms=1, **options)
+    assert np.ndim(one["energy"]) == 0 and batch["energy"].shape == (1,)
+    empty = model.compute([], max_atoms=1, **options)
+    assert empty["energy"].shape == (0,)
+
+
+def test_typed_oom_halves_batches_without_losing_results(recorded_batches, monkeypatch):
+    import torch
+
+    model, structures, calls, state = recorded_batches
+    expected = model.compute(structures, max_atoms=100, node_energy=True)
+    calls.clear()
+    state["limit"] = 4
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: pytest.fail("HIP must use its own allocator"))
+    actual = model.compute(structures, max_atoms=100, node_energy=True)
+    assert calls[:3] == [[1, 2, 3, 4, 5], [1, 2], [1]]
+    assert model.engine.releases == 2
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+    state["limit"] = 1
+    with pytest.raises(RecordingOutOfMemory):
+        model.compute(structures[0])
+    assert model.engine.releases == 4
+    state["limit"] = None
+    assert model.compute(structures[0])["energy"] == 1
+
+
+def test_oom_retries_drop_unused_species_tables_in_input_order(recorded_batches, monkeypatch):
+    model, structures, _, _ = recorded_batches
+    structures = structures[:2]
+    structures[1].numbers[:] = 6
+    monkeypatch.setattr(model, "species_of", lambda numbers: (np.asarray(numbers) == 6).astype(np.int32))
+    original = model._compute_built
+    attempts = []
+    model.engine.set_present_elements([0, 1])
+
+    def limited(*args):
+        attempts.append(list(model.engine.elements))
+        if len(model.engine.elements) > 1:
+            raise RecordingOutOfMemory("retained species tables exhaust the device")
+        return original(*args)
+
+    monkeypatch.setattr(model, "_compute_built", limited)
+    actual = model.compute(structures, max_atoms=100)
+    assert attempts == [[0, 1], [0], [1]]
+    np.testing.assert_array_equal(actual["energy"], [1, 2])
+    model.engine.set_present_elements([0, 1])
+    attempts.clear()
+    assert model.compute(structures[0])["energy"] == 1
+    assert attempts == [[0, 1], [0]]
+
+
+@pytest.mark.parametrize("completed_prefix", [False, True])
+@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
+                                                      (False, True, True), (True, True, True)])
+def test_oom_groups_remaining_species_and_restores_variable_atom_rows(
+        recorded_batches, monkeypatch, completed_prefix, forces, stress, node_energy):
+    from ase import Atoms
+
+    model, originals, calls, _ = recorded_batches
+    structures = []
+    # Interleaved species, varying atom counts, two empty systems and distinct
+    # per-system features: output order cannot be reconstructed by equal slices.
+    for index, (species, count) in enumerate(((1, 2), (6, 3), (1, 1), (6, 4), (1, 0), (1, 0))):
+        atoms = Atoms(numbers=[species]*count, positions=np.arange(count*3).reshape(-1, 3),
+                      cell=[20, 20, 20], pbc=True)
+        atoms.info["charge"] = index + 1
+        structures.append(atoms)
+    if completed_prefix:
+        prefix = originals[-1].copy()
+        prefix.info["charge"] = 99
+        structures.insert(0, prefix)
+    monkeypatch.setattr(model, "species_of", lambda numbers: (np.asarray(numbers) == 6).astype(np.int32))
+    options = dict(forces=forces, stress=stress, node_energy=node_energy)
+    expected = model.compute(structures, max_atoms=100, **options)
+    calls.clear()
+    original = model._compute_built
+    attempts = []
+    failed = False
+
+    def mixed_budget(chunk, *args):
+        nonlocal failed
+        ids = [atoms.info["charge"] for atoms in chunk]
+        attempts.append(ids)
+        if not failed and (not completed_prefix or 99 not in ids):
+            failed = True
+            raise RecordingOutOfMemory("mixed-species allocation failed")
+        return original(chunk, *args)
+
+    monkeypatch.setattr(model, "_compute_built", mixed_budget)
+    actual = model.compute(structures, max_atoms=2 if completed_prefix else 100, **options)
+    assert attempts[0] == ([99] if completed_prefix else [1, 2, 3, 4, 5, 6])
+    expected_execution = ([99] if completed_prefix else []) + [1, 3, 2, 4, 5, 6]
+    assert [identity for chunk in calls for identity in chunk] == expected_execution
+    assert model.engine.releases == 1
+    for chunk in calls:
+        atom_sets = {tuple(np.unique(atoms.numbers)) for atoms in structures if atoms.info["charge"] in chunk}
+        assert len(atom_sets) == 1
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+
+
+def test_unrelated_runtime_errors_are_not_retried(recorded_batches):
+    model, structures, calls, state = recorded_batches
+    state["error"] = RuntimeError("out of memory is part of this unrelated diagnostic")
+    with pytest.raises(RuntimeError, match="unrelated diagnostic"):
+        model.compute(structures, max_atoms=100)
+    assert len(calls) == 1 and model.engine.releases == 0
+
+
+@pytest.mark.parametrize("last_count", [0, 1])
+def test_oom_makes_progress_with_empty_systems(recorded_batches, last_count):
+    from ase import Atoms
+
+    model, _, calls, state = recorded_batches
+    structures = [Atoms(cell=[20, 20, 20], pbc=True),
+                  Atoms("H" * last_count, cell=[20, 20, 20], pbc=True)]
+    for index, atoms in enumerate(structures):
+        atoms.info["charge"] = index + 1
+    state["systems_limit"] = 1
+    actual = model.compute(structures, max_atoms=2)
+    assert calls == [[1, 2], [1], [2]]
+    np.testing.assert_array_equal(actual["energy"], [1, 2])
+    assert model.engine.releases == 1
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, float("inf"), float("nan")])
+def test_invalid_hip_atom_budget_is_rejected_before_execution(recorded_batches, limit):
+    model, structures, calls, _ = recorded_batches
+    with pytest.raises(ValueError, match="max_atoms"):
+        model.compute(structures, max_atoms=limit)
+    assert not calls
+
+
+def test_automatic_budget_uses_native_free_memory_and_device(hip_factory, monkeypatch):
+    import torch
+    from turbomace import _hip_backend
+    from turbomace._memory import _auto_max_atoms
+
+    model = hip_factory[0](device="hip:2")
+    backend = _hip_backend.load_backend()
+    queries = []
+    available = [8 << 30]
+
+    def query(index):
+        queries.append(index)
+        return available[0], 16 << 30
+
+    monkeypatch.setattr(backend, "mem_get_info", query)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *args: pytest.fail("HIP must query its own runtime"))
+    roomy = _auto_max_atoms(model.device, "hip", model)
+    available[0] = 16 << 20  # external allocations reduce the admissible batch
+    constrained = _auto_max_atoms(model.device, "hip", model)
+    assert 1 <= constrained < roomy
+    model.precision = "fp32"
+    assert _auto_max_atoms(model.device, "hip", model) >= constrained
+    available[0] = 0
+    assert _auto_max_atoms(model.device, "hip", model) == 1
+    assert queries == [2] * 4
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_roomy_mi210_budget_does_not_force_an_extra_8192_atom_call(hip_factory, monkeypatch, precision):
+    from turbomace import _hip_backend
+    from turbomace._memory import _auto_max_atoms
+
+    model = hip_factory[0](device="hip", precision=precision)
+    monkeypatch.setattr(_hip_backend.load_backend(), "mem_get_info", lambda index: (64 << 30, 64 << 30))
+    assert _auto_max_atoms(model.device, "hip", model) >= 8192
+
+
+def test_invalid_dispersion_is_rejected_before_native_loading(monkeypatch):
     from turbomace import Program, _hip_backend, load
 
     def no_import(name):
         raise AssertionError("unsupported dispersion reached the native module")
 
     monkeypatch.setattr(_hip_backend, "import_module", no_import)
-    with pytest.raises(NotImplementedError, match="dispersion"):
+    with pytest.raises(TypeError, match="dispersion"):
         load(Program({}, [], {}), device="hip", dispersion=object())
+
+
+@pytest.fixture
+def host_correction_recorder(monkeypatch):
+    """Sentinel host accumulation, not a numerical D3/D4 implementation."""
+    import ctypes
+    from turbomace import Dispersion, _core
+
+    contexts = []
+
+    class Context:
+        def __init__(self, numbers, device, charge, indices):
+            assert device == "cpu"  # a HIP model must never request CUDA dispersion
+            self.numbers, self.indices, self.charge = numbers.copy(), indices.copy(), charge
+            self.calls = []
+
+        def set_charge(self, value):
+            self.charge = value
+
+        @property
+        def stats(self):
+            return {"calls": len(self.calls)}
+
+        def compute_ptr(self, pos, cell, pbc, energy, force, virial, node, charges, stream, accumulate):
+            self.calls.append((cell.copy(), pbc, bool(force), bool(virial), bool(node)))
+            assert accumulate and stream == charges == 0 and pos
+            array = lambda p, n: np.ctypeslib.as_array(ctypes.cast(p, ctypes.POINTER(ctypes.c_double)), (n,))
+            correction = float(self.numbers.sum()) + self.charge
+            array(energy, 1)[0] += correction
+            extent = int(self.indices.max()) + 1 if len(self.indices) else 0
+            if force:
+                array(force, extent * 3).reshape(-1, 3)[self.indices] += 1
+            if virial:
+                array(virial, 9)[:] += 2
+            if node and len(self.indices):
+                array(node, extent)[self.indices] += correction / len(self.indices)
+
+    def create(config, numbers, device=0, *, charge=None, indices=None):
+        context = Context(numbers, device, charge, indices)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(_core, "has_host_dispersion", True)
+    monkeypatch.setattr(Dispersion, "create_context", create)
+    return contexts
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+@pytest.mark.parametrize("forces,virial,node", [(False, False, False), (True, False, True),
+                                               (False, True, True), (True, True, True)])
+def test_hip_adds_explicit_host_correction_once(hip_factory, graph, host_correction_recorder,
+                                              kind, forces, virial, node):
+    from turbomace import Dispersion
+
+    model = hip_factory[0](dispersion=Dispersion(model=kind, method="pbe", atm=True))
+    cell, pbc = np.eye(3)[None] * 10, np.zeros((1, 3), dtype=bool)
+    kwargs = dict(cells=cell, pbc=pbc, forces=forces, virial=virial, node_energy=node)
+    if kind == "d4":
+        kwargs["total_charges"] = [1.0]
+    result = model.compute_graph(graph, **kwargs)
+    correction = 3 if kind == "d4" else 2
+    np.testing.assert_array_equal(result["energy"], [7 + correction])
+    if forces:
+        np.testing.assert_array_equal(result["forces"], np.full((2, 3), 3))
+    if virial:
+        np.testing.assert_array_equal(result["dE_dstrain"], np.full((1, 3, 3), 5))
+    if node:
+        np.testing.assert_array_equal(result["node_energy"], np.full(2, 3.5 + correction / 2))
+    context, = host_correction_recorder
+    assert context.calls[0][2:] == (forces, virial, node)
+    # Same graph keeps its context, but charge and geometry remain per-call inputs.
+    kwargs["cells"] = cell * 2
+    if kind == "d4":
+        kwargs["total_charges"] = [-1.0]
+    again = model.compute_graph(graph, **kwargs)
+    assert len(host_correction_recorder) == 1 and len(context.calls) == 2
+    np.testing.assert_array_equal(context.calls[-1][0], cell[0] * 2)
+    np.testing.assert_array_equal(again["energy"], [8 if kind == "d4" else 9])
+
+
+def test_hip_host_dispersion_capability_and_geometry_errors(hip_factory, graph, monkeypatch,
+                                                         host_correction_recorder):
+    from turbomace import Dispersion, _core
+
+    config = Dispersion(model="d4", method="pbe")
+    model = hip_factory[0](dispersion=config)
+    with pytest.raises(ValueError, match="requires cells and pbc"):
+        model.compute_graph(graph)
+    with pytest.raises(ValueError, match="partial PBC"):
+        model.compute_graph(graph, cells=np.eye(3), pbc=[True, False, False])
+    assert not host_correction_recorder
+    monkeypatch.setattr(_core, "has_host_dispersion", False)
+    with pytest.raises(RuntimeError, match="without dispersion support"):
+        hip_factory[0](dispersion=config)
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+@pytest.mark.parametrize("atm", [False, True])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_hip_recorded_mace_plus_real_host_dispersion(hip_factory, graph, kind, atm, precision):
+    """Real host numerics with a recorded MACE sentinel; this is not GPU parity."""
+    from turbomace import Dispersion, _core
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("needs compiled host dispersion")
+    config = Dispersion(model=kind, method="pbe", atm=atm,
+                        cutoff={"cn": 4, "disp2": 5, "disp3": 4})
+    model = hip_factory[0](dispersion=config, precision=precision)
+    cell, pbc = np.eye(3) * 10, [False] * 3
+    charge = 0.5 if kind == "d4" else 0.0
+    correction = config.create_context([1, 1], device="cpu", charge=charge).evaluate(
+        graph.positions.astype(np.float64), cell, pbc, True, True, True)
+    result = model.compute_graph(graph, cells=cell, pbc=pbc, total_charges=[charge], node_energy=True)
+    for key, baseline, term in (("energy", 7, "energy"), ("forces", 2, "forces"),
+                                ("dE_dstrain", 3, "virial"), ("node_energy", 3.5, "node_energy")):
+        expected = np.broadcast_to(baseline + correction[term], result[key].shape)
+        np.testing.assert_allclose(result[key], expected, rtol=0, atol=1e-13)
+
+
+def test_hip_host_correction_chunk_charges_and_resident_rejection(hip_factory, host_correction_recorder):
+    from ase import Atoms
+    from turbomace import Dispersion
+    torch = pytest.importorskip("torch")
+    model = hip_factory[0](dispersion=Dispersion(model="d4", method="pbe"))
+    atoms = [Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], cell=[10] * 3) for _ in range(3)]
+    for index, structure in enumerate(atoms):
+        structure.info["total_charge"] = index - 1
+    result = model.compute(atoms, max_atoms=2, node_energy=True)
+    np.testing.assert_array_equal(result["energy"], [8, 9, 10])
+    assert sum(len(c.calls) for c in host_correction_recorder) == 3
+    # A requested resident path must fail rather than copy to host or omit D3/D4.
+    with pytest.raises(NotImplementedError, match="resident tensor"):
+        model.compute_torch(torch.empty((2, 3), device="meta"), None, None, None, None, None, 1)
+    assert sum(len(c.calls) for c in host_correction_recorder) == 3
 
 
 def test_prepared_device_graphs_are_explicitly_unsupported(hip_factory):

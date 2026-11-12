@@ -20,6 +20,8 @@ def test_hip_build_metadata(hip_module):
     assert info["backend"] == "hip"
     assert info["has_inference"] and hip_module.has_inference
     assert callable(hip_module.HipEngine) and callable(hip_module.HipEngineF32)
+    assert issubclass(hip_module.OutOfMemoryError, RuntimeError)
+    assert callable(hip_module.mem_get_info)
     assert info["fp32_feature_bytes"] == 4
     assert info["fp64_feature_bytes"] == 8
     assert info["compiled_hip_version"] > 0
@@ -38,5 +40,10 @@ def test_hip_device_discovery(hip_module):
         assert device["name"] and device["architecture"].startswith("gfx")
         assert device["total_memory"] > 0
         assert device["wave_size"] in (32, 64)
+        free, total = hip_module.mem_get_info(index)
+        assert 0 <= free <= total and total > 0
     with pytest.raises((IndexError, ValueError)):
         hip_module.device_info(count)
+    for invalid in (-1, count):
+        with pytest.raises((IndexError, ValueError)):
+            hip_module.mem_get_info(invalid)

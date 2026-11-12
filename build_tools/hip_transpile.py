@@ -37,8 +37,12 @@ def region(source: str, begin: str, end: str, replacement: str) -> str:
 def adapt(name: str, source: str) -> str:
     # These edits are intentionally before API/name translation so their anchors
     # are directly reviewable against the canonical CUDA files.
-    from hip_generic_ops import transform
+    from hip_generic_ops import transform, _function
     source = transform(name, source)
+    if name == "cuda_graph.cu":
+        # Large counts-only graphs and tile-local ids have separate HIP gates.
+        source = once(source, _function(source, "static bool local_ids()"),
+                      "static bool local_ids() { return false; }\n")
     if name == "cuda_node_ops.cu":
         source = region(source, "// ---------------------------------------------------------------- small-row linear",
                         "// ============================================================================ ops",
@@ -56,6 +60,11 @@ def adapt(name: str, source: str) -> str:
                     f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
                     "      return;\n    }\n", "")
     if name == "cuda_engine.cu":
+        source = once(source,
+                      '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'
+                      '               "off. Let the spline "',
+                      '               "%.2f GiB for %lld edges, with %.2f GiB available. HIP receiver tiling retains graph-sized exact weights. "\n'
+                      '               "Let the spline "')
         source = region(source, "  // Graph replay removes per-kernel launch cost;",
                         "  } catch (const cuda_detail::OutOfMemory&)",
                         "  // Generic HIP execution is eager; capture/replay has a separate acceptance gate.\n"
@@ -66,12 +75,41 @@ def adapt(name: str, source: str) -> str:
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
                       "  CB(hipblasSetAtomicsMode(E.blas, HIPBLAS_ATOMICS_NOT_ALLOWED));\n"
                       "  E.auto_tile = false; E.ckpt_mode = 0; E.h_mode = 0; E.gh_mode = 0;\n"
-                      "  E.regen_mode = 0; E.hk_mode = 0; E.geo_mode = 0;\n")
+                      "  E.regen_mode = 0; E.hk_mode = 0; E.geo_mode = 0;\n"
+                      "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
+                      "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
+                      "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
+                      '  m["tile_rows_active"] = E.active_tile_rows;\n'
+                      '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
+                      '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
+                      '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'
+                      '  int64_t kept_bytes = 0;\n'
+                      '  for (const auto& ts : E.tsegs)\n'
+                      '    for (int v : ts.keep) kept_bytes += g.N * E.values[size_t(v)].width() * int64_t(sizeof(fp));\n'
+                      '  m["tile_kept_value_bytes"] = kept_bytes;  // logical bytes, overlaps node_values\n')
         source = region(source, "  static const int64_t device_graph_edges = [] {",
                         "  bool built = false;",
                         "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
         source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
                       '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
+    if name == "cuda_radial.cu":
+        # Preserve the qualified full-graph exact allocation even when the CUDA
+        # A/B variable TM_REX_VIEW is set in the caller's environment.
+        source = once(source, _function(source, "bool rex_view_on()"),
+                      "bool rex_view_on() { return false; }\n")
+        source = once(source,
+                      '                 "derivatives of every edge on the GPU in an untiled call: %.1f KB per edge for this radial "\n'
+                      '                 "function; tiled calls hold them for one tile at a time)",',
+                      '                 "derivatives of every edge on the GPU: %.1f KB per edge for this radial "\n'
+                      '                 "function; HIP receiver tiling retains graph-sized exact weights)",')
+        # A typed OOM during first preparation must not publish incomplete exact
+        # weights. This is HIP-only until the canonical CUDA fix is qualified.
+        body = _function(source, "  void upload_exact()")
+        complete = once(body, "    uploaded = true;\n", "")
+        end = complete.rfind("  }")
+        complete = complete[:end] + "    uploaded = true;  // commit only after every fallible upload\n" + complete[end:]
+        source = once(source, body, complete)
     if name == "cuda_engine_impl.cuh":
         source = region(source, "inline std::string nvrtc_architecture(int device)",
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
