@@ -1,33 +1,81 @@
-# Runtime preparation WIP handoff
+# HIP runtime preparation: local completion and GPU handoff
 
-Saved for the user restart. Branch `codex/amd-runtime-preparation`, draft PR279. This is **incomplete infrastructure**, not accepted #208/#220/#209 implementation. The generic engine, hip_nojit, build targets and all defaults are unchanged. Do not close issues or enable inference JIT from this checkpoint.
+Draft PR279 implements experimental #208/#220/#209 paths on merged main `87c2308`.
+All three issues remain open: local implementation, compiler and failure tests are
+complete for the current scope, but actual GPU accuracy, lifetime and performance
+qualification is still required. Defaults remain generic and eager.
 
-12 November follow-up: provider snapshots now bind the actual HIPRTC compile symbol, COMGR dependency symbol and runtime symbol to their loaded files, and hash the loaded ELF closure, executable/build bytes and explicit extra input files. Synthetic loader/resource tests pass (2 tests, WSL; no GPU). Current GPU smoke additionally exercises persistent cold/warm cache and two-worker preparation followed by actual module execution; that updated smoke is prepared, not GPU-qualified. See [preparation contracts](../guide/hip-runtime-preparation.md).
+## Implemented scope
 
-Later follow-up on qualified main `87c2308`: an explicit `TM_HIP_RTC_ADD=1` candidate wires generated model-width CAdd forward into the engine, with per-engine provider/cache resources and checked generic recovery. `TM_JIT=0` disables it. Defaults remain generic; local host/failure/translation tests pass, and actual-SDK semantic/source checks are recorded locally. Actual-engine GPU accuracy, lifetime, failure and 3% timing/memory gates remain pending; this is not #208/#220 completion. Current r2 packet remains the frozen resource-only `ca2edbd` slice and must not be relabeled as this engine integration.
+- HIPRTC compiler/module ownership, checked device/stream cleanup and generic
+  fallback for recoverable preparation or generated-add failures. Earlier HIP
+  errors propagate; a failed graph launch is never retried as eager work.
+- Source/headers/options/precision/target/compiler/runtime/provider identities,
+  checksum-verified atomic disk caching, bounded concurrent in-memory preparation,
+  stale-object refresh, typed memory-pressure retry and bounded parallel prewarm.
+- Model-width generated CAdd forward in the engine, explicitly selected with
+  `TM_HIP_RTC_ADD=1`; `TM_JIT=0` vetoes it. A pinned absolute HIPRTC provider is
+  required. Other operators and backward execution retain their generic paths.
+- Staged graph capture, update/reinstantiate and replay, explicitly selected with
+  `TM_HIP_EXPERIMENTAL_GRAPH=1`; `TM_GRAPH=0` vetoes it. Unsupported schedules remain
+  eager. Captured-address invalidation, checked drains and deferred callback drops
+  protect storage ownership. See [contracts and counters](../guide/hip-runtime-preparation.md).
 
-Local completion follow-up: per-engine in-memory preparation now deduplicates complete request identities and concurrent callers without disk, with bounded code/error retention and pointer-specific stale refresh. Prepared modules share context ownership. A focused regression also propagates earlier generic HIP errors before entering optional recovery. Host/failure/translation checks pass; the persistent local full CPU/HIP build is coordinated by root and its final source revision/provenance must be recorded separately. No GPU or #209 claim follows from these local checks.
+Provider snapshots cover loaded ELF/build files and explicit extra inputs. They
+are not proof of every non-DSO or lazily loaded compiler dependency: use immutable,
+fully pinned providers. Owner cancellation suppresses stale publication;
+`queue.drop()` is the explicit cancel-and-wake operation.
 
-Independent pressure review found and fixed a diagnostic-allocation edge: all waiting futures now receive typed allocation pressure and transient entries are removed for retry, even if formatting the original compiler error fails. The host regression covers eight waiters and a successful later retry. The real-provider offline parallel-preparation helper separately checks same-key sharing, distinct-key compilation, persistent warm byte equality and provider-closure stability without module loading or GPU execution; raw results remain ignored.
+## Local validation
 
-Current files and exact working-byte SHA256 values: local ignored `build/runtime-preparation/HANDOFF.json` (13 source/test paths). Local raw logs/code objects remain under the same ignored directory. Do not add those artifacts to Git. The user requested preserving the running GPU reservations; Archer owns remote jobs/SSH and its restart handoff.
+Measured build source: `7867b004bfbc9264f7aba345cc889b95ea47151c`.
+The full Release CPU and HIP extensions configure and link with both
+`CMAKE_HIP_ARCHITECTURES=gfx90a;gfx1100`, OpenMP and host dispersion enabled.
+All 1,477 tracked file hashes match before/after this build. Its compiler/toolchain
+is local GNU 11.4, HIP Clang 24 and Python 3.11; it is not the ARCHER ROCm6.3 build.
+Raw commands, CMake cache, logs, source hashes and native hashes are retained in
+ignored `build/local-validation/final-build-report.json` and adjacent logs.
 
-Completed local checks:
+- Combined native resource, graph, translation, exact-upload, configuration,
+  provider-selection and concurrency checks: **36 passed**. The restored CMake
+  installation allowed all configuration checks to run.
+- Focused CPU/frontend contracts against the final build: **148 passed, one skip**
+  for the unavailable optional `torch_sim` package, in 28.41 seconds. The output is
+  retained in `final-host-tests.log`.
+- Independent reviews reproduced and fixed prior-error suppression, diagnostic
+  allocation leaving abandoned futures, destructor error clearing and unchecked
+  graph-drop drains. Their regression tests pass. A suspected sticky-error issue
+  was disproven; no redundant workaround was added.
+- Actual HIPRTC offline compilation passes twelve architecture/precision/width
+  cases. Real-provider concurrent preparation passes for gfx90a/gfx1100: eight
+  equal requests share one object, distinct requests prepare concurrently, and
+  new-context/disk hits match bytes with stable provider closure. No module was
+  loaded and no GPU kernel executed in these offline checks.
+- The final linked HIP extension imports successfully without loading HIPRTC;
+  default import does not acquire the optional compiler provider.
 
-- `tests/native/test_hip_rtc.py`: latest1pass2.75s, injected compiler/module/ELF failures, queued-work unload/device ownership, actual-stream failure draining, once-only fallback, cache key/corruption/process writers/stale refresh/typedOOM, bounded queue/dedupe/cancellation/parallel workers.
-- Actual SDK7.16 HIPRTC compiles gfx90a/gfx1100×fp64/fp32 and rejects bad source; actual API version is9.0, separate from ROCm ABI. No GPU execution locally. HIP semantic checks pass for both architectures.
-- Real GPU-free cache cold/warm diagnostics: first main-to-prepared9.09188s; next process2.65353s. Fingerprint and loader costs are included separately; these are single startup diagnostics, not engine performance qualification. Logs `cache-offline-r2-first.log` and `cache-offline-r2-nextprocess.log`.
+The local frontend environment uses existing CUDA PyTorch, not ROCm PyTorch.
+Host stand-ins and offline AMD code generation do not establish GPU correctness,
+async lifetime behavior, Radeon support or a 3% timing/memory gate.
 
-Resource packet already delivered to Archer: ignored `resource-smoke-r1.tar.gz`,8901bytes, SHA256 `d13d04fe83f6ce3f6132b4984f6d0c6361627a2750f2862add438814a4dccb47`. It contains the **older frozen resource slice**, not the latest cache/queue code or later API-const/ambient-option/partial-cleanup refinements. Preserve r1 results as component evidence; do not silently substitute current files. Primary matching remote SDK/provider is `/opt/rocm-6.3.4`, `lib/libhiprtc.so.6.3.60304`, `lib/libamd_comgr.so.2.8.60304`.
+## Remaining hardware work
 
-Next actions, with PR277 priority:
+1. Obtain a usable allocation. All four assigned ARCHER accounts were explicitly
+   CPU-minute-per-job limited to zero at the last audit; both pending job IDs were
+   preserved. Do not compile on ARCHER login nodes. Keep the existing SSH connection
+   alive, but verify its current state before reuse.
+2. Build the frozen current source with the qualified ARCHER GNU/ROCm6.3/LibSci
+   environment and retain exact source, compiler, provider and component provenance.
+3. Run resource/compiler/cache/prewarm smoke tests, then the actual engine tests
+   under `tests/backends/hip/` for experimental add and graph replay. Require positive
+   optional dispatch counters; fallback alone is not acceptance. Test both feature
+   precisions and radial modes, output/topology changes, release/reuse, caller
+   streams and unsupported schedules.
+4. Compare generic and opt-in accuracy against the existing oracle limits, and
+   cold/warm cost, full-call wall time, atom-steps/s and native/Torch/host memory on
+   the same otherwise idle GPU. Retain the unchanged 3% regression criterion.
+5. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
 
-1. Read current files and independent-review feedback before extending them. Review especially module cleanup errors, ELF bounds, queue cancellation/budget/drain, cache provider/dependency fingerprint completeness and platform test limits.
-2. Check Archer's durable remote handoff for actual r1 build/GPU results; do not repeat blindly. No actual GPU result for279 is recorded here.
-3. Freeze a new exact packet from current code and test it only on spare correctness capacity without controlled timing interference. No generic/default change.
-4. Qualify #220 provider/runtime snapshots and actual cache/async preparation. `provider_snapshot` discovers loaded ELF inputs; callers must still pin every non-DSO compiler input and use immutable provider installations. Lazy-loaded compiler dependencies require discovery before cache lookup; this is not a claim that the loader snapshot proves a complete filesystem dependency closure. Do not treat API9.0 alone as compiler identity.
-5. #208 still needs qualified generated-model integration and real wave32 execution; MI210 cannot establish Radeon support. #209 graph capture/replay has not been modified.
-
-PR277 is already pushed at `4ef809638255e49736ad3076ca3b1c4d08faf67c`: #218 reverse confirmation complete, #251 integrated; #246 work is independently owned by root/reviewer/Archer. Do not overwrite its source or jobs.
-
-Primary API reference: https://rocm.docs.amd.com/projects/HIP/en/docs-6.3.0/how-to/hip_rtc.html . Compiler-option override handling also follows AMD's documented HIPRTC/COMGR environment behavior. No forbidden third-party code was used; SHA256 derives from this repository's existing CUDA cache, whose source is unchanged.
+Earlier immutable resource-r1/r2 and engine-add-r1 archives remain useful component
+snapshots; do not relabel them as this combined source. Raw artifacts stay ignored
+and local. Only compact documentation and reproducing tests belong in the PR.
