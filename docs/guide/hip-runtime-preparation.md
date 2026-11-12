@@ -14,12 +14,29 @@ the generic implementation. A per-engine provider snapshot avoids hashing files
 for every operation; each prepared operation owns its module. This is an integration
 candidate, not an accepted optimization or completed #208 implementation.
 
+Each engine also shares prepared code objects in memory, including when disk
+storage is disabled. Concurrent requests with the same complete cache identity
+share one producer and result. Retention is bounded to 32 MiB of code bytes and
+1024 identities; oversized results remain owned by current callers without being
+retained. Compiler working memory and loaded driver modules are separate from this
+budget. Failed preparation is memoized with at most 4096 diagnostic characters per
+identity; allocation pressure remains typed and retriable. Stale-driver rejection
+invalidates only the exact disk-origin object observed, so concurrent refreshes
+cannot discard another caller's replacement. Each module holds shared context
+ownership through its final drain; the cache holds no module or raw engine pointer.
+This synchronous deduplication creates no worker threads and does not introduce a
+new compiler cancellation mechanism.
+
 Preparation failure records one fallback notice per engine. Failed launches may
 select generic output overwrite only after checked module cleanup and caller-stream
 draining; a failed drain propagates. The optional kernel refuses overlapping
 input/output ranges so a partial write cannot damage the inputs needed for recovery.
 `engine.memory_report()` exposes `rtc_add_preparations`, `rtc_add_cache_hits`,
-`rtc_add_launches` and `rtc_add_fallbacks` (the latter counts recovered launch failures).
+`rtc_add_memory_hits`, `rtc_add_launches` and `rtc_add_fallbacks` (the latter counts
+recovered launch failures). `cache_hits` counts module preparations using a
+disk-origin object; `memory_hits` counts requests reusing an existing in-flight or
+ready in-memory entry. An earlier generic HIP error is checked outside optional
+recovery before preparation/launch; optional lookup failure cannot hide it.
 Actual GPU tests must observe positive launch counts as well as numerical parity;
 silently falling back cannot qualify this path. Default/opt-in timing and peak-memory
 gates remain pending on controlled hardware.

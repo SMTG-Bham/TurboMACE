@@ -6,6 +6,8 @@ Saved for the user restart. Branch `codex/amd-runtime-preparation`, draft PR279.
 
 Later follow-up on qualified main `87c2308`: an explicit `TM_HIP_RTC_ADD=1` candidate wires generated model-width CAdd forward into the engine, with per-engine provider/cache resources and checked generic recovery. `TM_JIT=0` disables it. Defaults remain generic; local host/failure/translation tests pass, and actual-SDK semantic/source checks are recorded locally. Actual-engine GPU accuracy, lifetime, failure and 3% timing/memory gates remain pending; this is not #208/#220 completion. Current r2 packet remains the frozen resource-only `ca2edbd` slice and must not be relabeled as this engine integration.
 
+Local completion follow-up: per-engine in-memory preparation now deduplicates complete request identities and concurrent callers without disk, with bounded code/error retention and pointer-specific stale refresh. Prepared modules share context ownership. A focused regression also propagates earlier generic HIP errors before entering optional recovery. Host/failure/translation checks pass; the persistent local full CPU/HIP build is coordinated by root and its final source revision/provenance must be recorded separately. No GPU or #209 claim follows from these local checks.
+
 Current files and exact working-byte SHA256 values: local ignored `build/runtime-preparation/HANDOFF.json` (13 source/test paths). Local raw logs/code objects remain under the same ignored directory. Do not add those artifacts to Git. The user requested preserving the running GPU reservations; Archer owns remote jobs/SSH and its restart handoff.
 
 Completed local checks:

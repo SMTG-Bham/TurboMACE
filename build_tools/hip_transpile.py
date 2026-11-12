@@ -50,6 +50,7 @@ def adapt(name: str, source: str) -> str:
   std::unique_ptr<hip_detail::rtc::PreparedAdd> rtc_add;
   void prepare(CudaEngineImpl& E) override {
     if (rtc_attempted || !hip_detail::rtc::add_enabled()) return;
+    hip_detail::rtc::check_prior_error(); // Outside every optional fallback catch.
     rtc_attempted = true;
     auto notice = [&](const std::string& reason) {
       if (!E.rtc_add_notice) {
@@ -64,7 +65,7 @@ def adapt(name: str, source: str) -> str:
     }
     if (!E.rtc_add_context) return;
     try {
-      rtc_add = std::make_unique<hip_detail::rtc::PreparedAdd>(*E.rtc_add_context, E.device,
+      rtc_add = std::make_unique<hip_detail::rtc::PreparedAdd>(E.rtc_add_context, E.device,
                                                             E.val(out).width(), sizeof(fp) == 4);
     } catch (const std::exception& error) { notice(error.what()); }
   }
@@ -122,10 +123,11 @@ def adapt(name: str, source: str) -> str:
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
-                      '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations : 0;\n'
-                      '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits : 0;\n'
-                      '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches : 0;\n'
-                      '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks : 0;\n'
+                      '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations.load() : 0;\n'
+                      '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits.load() : 0;\n'
+                      '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
+                      '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
+                      '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
                       '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
                       '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'

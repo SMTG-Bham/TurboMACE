@@ -258,7 +258,7 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 
 See {doc}`../getting-started/installation` for complete build commands.
 
-Runtime preparation (#208/#220/#209) remains incomplete in draft279. Private helpers now snapshot resolved HIPRTC/COMGR/runtime providers, loaded ELF/build files and explicit extra compiler inputs; host-only loader/resource tests pass. An experimental generated CAdd forward path is available only with TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 disables it. Optional TM_HIP_RTC_CACHE must be absolute. Resource and actual-engine GPU/timing qualification remain pending. Generic HIP defaults are unchanged; see [preparation contracts](../guide/hip-runtime-preparation.md) and the WIP handoff in docs/development.
+Runtime preparation (#208/#220/#209) remains incomplete in draft279. Private helpers now snapshot resolved HIPRTC/COMGR/runtime providers, loaded ELF/build files and explicit extra compiler inputs; host-only loader/resource tests pass. Bounded per-engine memory caching deduplicates identical preparations even without disk, and earlier generic HIP errors propagate before optional recovery. An experimental generated CAdd forward path is available only with TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 disables it. Optional TM_HIP_RTC_CACHE must be absolute. Resource and actual-engine GPU/timing qualification remain pending. Generic HIP defaults are unchanged; see [preparation contracts](../guide/hip-runtime-preparation.md) and the WIP handoff in docs/development.
 
 | Experimental variable | Effect |
 |---|---|

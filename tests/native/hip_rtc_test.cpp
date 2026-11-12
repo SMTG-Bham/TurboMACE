@@ -47,9 +47,11 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* p,const char*,const char*,int n,
 hiprtcResult hiprtcDestroyProgram(hiprtcProgram* p) { std::lock_guard lock(compiler_mutex);assert(programs.erase(*p)==1);delete *p;*p=nullptr;++destroyed;return HIPRTC_SUCCESS; }
 hiprtcResult hiprtcCompileProgram(hiprtcProgram,int n,const char*const* flags) {
   ++compiler_calls;
+  if(failure=="compile_oom")throw std::bad_alloc();
   {std::unique_lock lock(compiler_mutex);++entered_compile;compiler_changed.notify_all();
    compiler_changed.wait(lock,[]{return !block_compile;});}
-  assert(n==5 && std::string(flags[0])=="--gpu-architecture=gfx90a" && std::string(flags[3])=="-fno-fast-math");
+  assert(n==5 && (std::string(flags[0])=="--gpu-architecture=gfx90a" ||
+                   std::string(flags[0])=="--gpu-architecture=gfx1100") && std::string(flags[3])=="-fno-fast-math");
   return failure=="compile" || failure=="log_size" || failure=="log" ? HIPRTC_ERROR_COMPILATION : HIPRTC_SUCCESS;
 }
 hiprtcResult hiprtcGetProgramLogSize(hiprtcProgram,size_t* n) { *n=7;return status("log_size"); }
@@ -212,7 +214,7 @@ int main() {
     {
       // Integration boundary: never select a partial-write fallback when its
       // output aliases an input, and drain failed submissions before recovery.
-      AddContext context(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      auto context=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
       PreparedAdd add(context,0,3,false);
       Stream stream(0);
       const void* a=reinterpret_cast<void*>(uintptr_t(0x1000));
@@ -220,13 +222,20 @@ int main() {
       void* output=reinterpret_cast<void*>(uintptr_t(0x3000));
       std::string diagnostic;
       const int before_launches=launches;
+      hip_test::last_error=hipErrorInvalidValue;failure="function";
+      bool prior_propagated=false;
+      try{(void)add.launch(2,a,b,output,stream.handle,diagnostic);}
+      catch(const RuntimeError& error){prior_propagated=std::string(error.what()).find("prior HIP error")!=std::string::npos;}
+      assert(prior_propagated && launches==before_launches && diagnostic.empty());
+      assert(hip_test::current_device==1); // Failure predates any optional device change.
+      failure.clear();
       assert(!add.launch(2,a,b,const_cast<void*>(a),stream.handle,diagnostic));
       assert(launches==before_launches);
       assert(add.launch(2,a,b,output,stream.handle,diagnostic));
-      assert(context.preparations==1 && context.launches==1);
+      assert(context->preparations==1 && context->launches==1);
       failure="launch";
       assert(!add.launch(2,a,b,output,stream.handle,diagnostic));
-      assert(!diagnostic.empty() && queued[stream.handle].empty() && context.fallbacks==1);
+      assert(!diagnostic.empty() && queued[stream.handle].empty() && context->fallbacks==1);
       failure.clear();
       const int after_failure=launches;
       assert(!add.launch(2,a,b,output,stream.handle,diagnostic));
@@ -244,6 +253,98 @@ int main() {
       assert(!add_enabled());unsetenv("TM_JIT");assert(add_enabled());unsetenv("TM_HIP_RTC_ADD");
     }
     {
+      // Complete identity, independent of disk storage: one code object may
+      // serve many modules, but source/precision/runtime/target never collide.
+      auto context=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      auto request=add_request(96,false,"gfx90a",60342134);
+      const int before=compiler_calls;
+      auto first=context->prepare(request),second=context->prepare(request);
+      assert(first==second && compiler_calls==before+1 && context->memory_hits==1);
+      assert(context->retained_code_bytes()==object.size());
+      auto changed=request;changed.source+="\n// changed source";
+      assert(context->prepare(changed)!=first && compiler_calls==before+2);
+      changed=request;changed.precision="fp32";
+      assert(context->prepare(changed)!=first && compiler_calls==before+3);
+      changed=request;changed.runtime_abi++;
+      assert(context->prepare(changed)!=first && compiler_calls==before+4);
+      changed=request;changed.target="gfx1100";
+      assert(context->prepare(changed)!=first && compiler_calls==before+5);
+      changed=request;changed.headers.push_back({"helper.h","inline value"});
+      assert(context->prepare(changed)!=first && compiler_calls==before+6);
+      setenv("HIPRTC_COMPILE_OPTIONS_APPEND","-ffast-math",1);
+      try{(void)context->prepare(request);assert(false);}catch(const std::invalid_argument&){}
+      unsetenv("HIPRTC_COMPILE_OPTIONS_APPEND");assert(compiler_calls==before+6);
+      auto fingerprints_changed=fingerprints;fingerprints_changed.compiler[0]='a';
+      auto other=std::make_shared<AddContext>(library,fingerprints_changed,cache::Store({}),"gfx90a",60342134);
+      assert(other->prepare(request)!=first && compiler_calls==before+7);
+      // Dropping context ownership does not invalidate an already prepared object.
+      std::weak_ptr<const cache::Prepared> retained=first;
+      context.reset();assert(!retained.expired() && first->object.bytes==object);
+      second.reset();first.reset();assert(retained.expired());
+    }
+    {
+      auto context=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      const auto request=add_request(128,false,"gfx90a",60342134);
+      std::vector<AddContext::Object> results(8);
+      std::vector<std::exception_ptr> errors(8);
+      {std::lock_guard lock(compiler_mutex);block_compile=true;}
+      const int before=compiler_calls,entered=entered_compile;
+      std::vector<std::thread> waiters;
+      for(size_t i=0;i<results.size();++i)waiters.emplace_back([&,i,context]{
+        try{results[i]=context->prepare(request);}catch(...){errors[i]=std::current_exception();}
+      });
+      {std::unique_lock lock(compiler_mutex);assert(compiler_changed.wait_for(lock,std::chrono::seconds(3),[&]{return entered_compile>entered;}));block_compile=false;}
+      compiler_changed.notify_all();for(auto& thread:waiters)thread.join();
+      assert(compiler_calls==before+1 && context->memory_hits==7);
+      for(size_t i=0;i<results.size();++i)assert(!errors[i] && results[i]==results[0]);
+      // Same rule for concurrent stale-disk rejection: refresh the exact old
+      // pointer once, not an in-flight replacement another waiter already made.
+      auto disk=std::make_shared<AddContext>(library,fingerprints,store,"gfx90a",60342134);
+      auto saved=disk->prepare(request);assert(!saved->from_cache && saved->stored);
+      auto refresh=std::make_shared<AddContext>(library,fingerprints,store,"gfx90a",60342134);
+      auto stale=refresh->prepare(request);assert(stale->from_cache);
+      const int before_refresh=compiler_calls;
+      waiters.clear();
+      for(size_t i=0;i<results.size();++i)waiters.emplace_back([&,i,refresh]{results[i]=refresh->prepare(request,stale);});
+      for(auto& thread:waiters)thread.join();
+      assert(compiler_calls==before_refresh+1);
+      for(const auto& result:results)assert(result==results[0] && !result->from_cache);
+      auto pressure=std::make_shared<AddContext>(library,fingerprints,store,"gfx90a",60342134);
+      const int before_pressure=compiler_calls;
+      failure="load_oom";
+      try{PreparedAdd module(pressure,0,128,false);assert(false);}catch(const OutOfMemory&){}
+      assert(compiler_calls==before_pressure && modules.empty());
+      failure.clear();{PreparedAdd retry(pressure,0,128,false);}
+      assert(compiler_calls==before_pressure); // Driver OOM never recompiles valid code.
+    }
+    {
+      auto context=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134,1);
+      const auto request=add_request(1,false,"gfx90a",60342134);
+      const int before=compiler_calls;
+      auto first=context->prepare(request),second=context->prepare(request);
+      assert(first!=second && compiler_calls==before+2 && context->retained_code_bytes()==0);
+      // Broken source is memoized; transient allocation pressure is retriable.
+      auto failures=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      failure="compile";const int before_failure=compiler_calls;
+      std::string reason;
+      for(int i=0;i<2;++i)try{(void)failures->prepare(request);assert(false);}
+        catch(const std::runtime_error& error){if(i)assert(reason==error.what());reason=error.what();}
+      assert(compiler_calls==before_failure+1);failure.clear();
+      auto pressure=std::make_shared<AddContext>(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      failure="compile_oom";
+      try{(void)pressure->prepare(request);assert(false);}catch(const std::bad_alloc&){}
+      failure.clear();assert(pressure->prepare(request));
+      // A prepared module keeps its context alive until code is drained/unloaded.
+      std::weak_ptr<AddContext> owner=pressure;
+      auto module=std::make_unique<PreparedAdd>(pressure,0,1,false);
+      const int before_other_module=compiler_calls;
+      try{PreparedAdd foreign(pressure,1,1,false);assert(false);}catch(const std::invalid_argument&){}
+      auto other_module=std::make_unique<PreparedAdd>(pressure,0,1,false);
+      assert(compiler_calls==before_other_module && modules.size()==2);
+      pressure.reset();assert(!owner.expired());module.reset();assert(!owner.expired());
+      other_module.reset();assert(owner.expired());
+    }
+    {
       cache::Store no_disk({});
       PreparationQueue queue(library,fingerprints,no_disk,1,2,4096);
       PreparationOwner first,second;
@@ -256,9 +357,16 @@ int main() {
       auto pending=queue.submit(second,different);assert(pending);
       different.source+=" third";assert(!queue.submit(second,different)); // Job limit.
       queue.drop(second);assert(!queue.take(*pending).prepared);
+      std::optional<PreparationQueue::Ticket> abandoned;
+      const int before_abandon=compiler_calls;
+      {
+        PreparationOwner destroyed_owner;
+        abandoned=queue.submit(destroyed_owner,different);assert(abandoned);
+      } // Destructor suppresses publication; no prompt-wakeup claim.
       queue.drop(first);assert(!queue.take(*ticket).prepared);
       {std::lock_guard lock(compiler_mutex);block_compile=false;}compiler_changed.notify_all();
       queue.drain(first);assert(queue.retained_bytes()==0);
+      assert(!queue.take(*abandoned).prepared && compiler_calls==before_abandon);
       PreparationOwner next;
       auto next_ticket=queue.submit(next,request);assert(next_ticket && next_ticket->owner!=ticket->owner);
       auto ready=queue.take(*next_ticket);assert(ready.prepared && ready.prepared->object.bytes==code.bytes);
