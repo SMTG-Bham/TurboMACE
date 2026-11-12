@@ -115,15 +115,16 @@ sized to the memory available, so peak over atoms is not a clean slope; capacity
 
 Least-squares fit of `peak_mem_mb` (CUDA context and caching allocator included) against atoms, ASE/e2e scope,
 batch 1, over the runs from 1,080 to 196,520 atoms (fewer for the mace-torch stacks, which stop earlier); the
-largest residual is in brackets.
+largest residual is in brackets. The source field is in MiB; the table uses decimal kB, MB and GB after
+conversion to bytes.
 
 | package | fp32 | fp64 |
 |---|---|---|
-| TurboMACE (default) | 221 kB/atom + 0.9 GB (16 MB) | 332 kB/atom + 2.5 GB (2.6 GB: not linear) |
-| Symmetrix 0.1.2, capacity profile | 62 kB/atom + 0.9 GB (66 MB) | 156 kB/atom + 1.2 GB (128 MB) |
-| Symmetrix 0.1.2, throughput profile | 62 kB/atom + 0.9 GB (70 MB) | 155 kB/atom + 1.2 GB (133 MB) |
-| mace-torch + cuEquivariance (to 60,835 / 29,160) | 1,365 kB/atom + 0.6 GB (0.3 GB) | 2,729 kB/atom + 0.7 GB (0.1 GB) |
-| mace-torch + OpenEquivariance (to 34,295 / 16,875) | 2,508 kB/atom + 1.9 GB (4.9 GB: not linear) | 4,950 kB/atom + 2.7 GB (4.6 GB: not linear) |
+| TurboMACE (default) | 221 kB/atom + 1.0 GB (17 MB) | 332 kB/atom + 2.6 GB (2.7 GB: not linear) |
+| Symmetrix 0.1.2, capacity profile | 62 kB/atom + 1.0 GB (69 MB) | 155 kB/atom + 1.3 GB (134 MB) |
+| Symmetrix 0.1.2, throughput profile | 62 kB/atom + 1.0 GB (74 MB) | 155 kB/atom + 1.3 GB (139 MB) |
+| mace-torch + cuEquivariance (to 60,835 / 29,160) | 1,365 kB/atom + 0.6 GB (313 MB) | 2,729 kB/atom + 0.8 GB (143 MB) |
+| mace-torch + OpenEquivariance (to 34,295 / 16,875) | 2,507 kB/atom + 2.0 GB (5.2 GB: not linear) | 4,949 kB/atom + 2.8 GB (4.9 GB: not linear) |
 
 - TurboMACE's slope is what its automatic choices take while the device has room, not its minimum: the per-edge
   dE/dH rows (`TM_CONV_GHBUF`, 2 KiB per edge in fp32, about 150 kB/atom on SrTiO3) are used whenever they fit. At
