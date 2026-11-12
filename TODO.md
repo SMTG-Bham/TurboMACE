@@ -98,9 +98,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
   then
       writes dE/dR over the weight it has just read): one [E, K] buffer less, about 10 KB/edge in fp64 (#23
       att follow-up).
-- [ ] CPU attention edge MLP: vectorisable activations (polynomial exp for SiLU instead of scalar `std::exp`
-  behind a
-      per-element switch); measure on the reserved cores first (#23 att follow-up).
+- [x] CPU attention edge MLP: vectorisable activations (#304, `TM_ACT_SIMD`, CHANGELOG; measured on an
+      exclusive node).
 - [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the
   materialised-weight
       conv) so neither R nor dE/dR is materialised (#23 att follow-up).

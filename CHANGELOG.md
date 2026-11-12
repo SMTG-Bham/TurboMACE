@@ -90,6 +90,27 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   with the CUDA, HIP and Metal host code).
 - `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks was measured and not kept: within 1.2% of the
   aligned build on a node whose transparent huge pages are `always`.
+### CPU: vectorised activations, one exponential for value and derivative (#304)
+
+- The `act`, `gate`, `nl_gate` and `edge_mlp` ops evaluate SiLU, sigmoid and tanh on whole vectors with
+  TurboMACE's own exponential (`cpp/src/cpu/simd.hpp`: Cody-Waite reduction, Taylor polynomial of degree 13 in
+  fp64 and 7 in fp32, scaling by 2^n in two exact steps) and get value and derivative from one exponential
+  (`act_eval` in `ops_common.hpp`, the switch on the activation hoisted out of the loops). No fast-math: NaN
+  propagates, +-inf and huge inputs give the limits. Measured against long-double references over dense ranges
+  in both precisions and every ISA module: exp within 1.0 ulp, values within 3 ulp, derivatives within 5.2 ulp
+  (the scalar derivatives `1 - s` and `1 - t^2` lost up to all digits for large |x|). Exponentials that would
+  be subnormal (below -708.39 in fp64, -87.33 in fp32) are flushed to 0: subnormal SiLU outputs fed to the next
+  SGEMM made a first version 40-75% slower in fp32 on a synthetic attention model (job 61595201).
+- Results change at rounding level against the C library path (fp64 energies, forces and virials within
+  1e-11 relative on residual, NonLinear and attention models; q1 parity unchanged). `TM_ACT_SIMD=0` keeps the
+  previous scalar code, bit for bit (checked against the pre-change build on four variants, both precisions,
+  base, v3 and v4). The host-side table construction keeps the scalar `act_f` / `act_df`.
+- Ice Lake 8360Y, exclusive node, one socket, SrTiO3 1080 atoms, energy + forces + stress, base against
+  candidate interleaved over 3 rounds (job 61598240): seeded synthetic attention model (128x0e+128x1o,
+  r_max 6) -11.7% / -10.3% fp64 and -10.9% / -9.3% fp32 per call at 1 / 16 threads (`edge_mlp` forward
+  1785 -> 1528 ms, backward 1883 -> 1559 ms fp64 t1); NonLinear model -1.3% to -2.4% (`nl_gate` forward and
+  backward 1.5-1.8x faster); MACE-OMAT-0 medium within +-1.5% (320 and 1080 atoms; `act` about 2x faster but
+  under 0.2 ms). `TM_ACT_SIMD=0` times as the baseline (+-2.5%).
 
 ### CUDA graph replay with tiled host work
 
