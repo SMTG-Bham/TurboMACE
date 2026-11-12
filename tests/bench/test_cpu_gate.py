@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -132,6 +133,29 @@ def test_aggregate_uses_the_median_round_and_keeps_the_first_rounds_accuracy():
     assert out["accuracy"]["oracle"] == "full"
     assert out["timing"]["round_spread_fraction"] == pytest.approx(0.6)
     assert "stdout_tail" not in out
+
+
+def test_aggregate_keeps_the_first_rounds_profile():
+    rows = [worker_row(0.9), worker_row(1.5), worker_row(1.0)]
+    rows[0]["profile"] = {"calls": 3, "wall_ms": 1.0}
+    rows[1]["profile"] = rows[2]["profile"] = None
+    assert cpu_gate.aggregate_rounds(rows)["profile"] == {"calls": 3, "wall_ms": 1.0}
+
+
+def test_worker_profiles_only_in_the_first_round(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_run(command, cwd, env, text, capture_output, timeout):
+        seen.append(env["TM_BENCH_PROFILE_CALLS"])
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(cpu_gate.subprocess, "run", fake_run)
+    monkeypatch.delenv("TM_BENCH_PROFILE_CALLS", raising=False)
+    for r in range(3):
+        cpu_gate.run_worker("python", tmp_path, CASE, [], r, 10, False)
+    monkeypatch.setenv("TM_BENCH_PROFILE_CALLS", "0")
+    cpu_gate.run_worker("python", tmp_path, CASE, [], 0, 10, False)
+    assert seen == ["3", "0", "0", "0"]
 
 
 def test_a_failed_round_is_not_averaged_away():

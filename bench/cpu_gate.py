@@ -44,7 +44,8 @@ def _median_row_index(medians):
 def aggregate_rounds(rows):
     """One bench.suite result row from the worker rows of the successive rounds of one case and build.
 
-    The first round is the validated one (the later rounds may skip the accuracy oracle), so its accuracy is kept.
+    The first round is the validated one (the later rounds may skip the accuracy oracle), so its accuracy is kept, and
+    the only one with a per-op profile pass (#284), so its profile is kept.
     A case that failed or was skipped in any round keeps that round's row, so a failure cannot hide in an average.
     """
     for row in rows:
@@ -53,6 +54,8 @@ def aggregate_rounds(rows):
     medians = [row["timing"]["median_seconds"] for row in rows]
     out = deepcopy(rows[_median_row_index(medians)])
     out["accuracy"] = deepcopy(rows[0]["accuracy"])
+    if "profile" in rows[0]:  # only round 1 runs the profile pass
+        out["profile"] = deepcopy(rows[0]["profile"])
     timing = out["timing"]
     median = statistics.median(medians)
     timing.pop("sample_elapsed_ns", None)
@@ -117,6 +120,8 @@ def run_worker(python, root, case, prefix, round_index, timeout, validate_all):
             env["TM_BENCH_VALIDATE"] = "repeat"  # the oracle ran in round 1; later rounds only time
         else:
             env.pop("TM_BENCH_VALIDATE", None)
+        # the per-op profile pass (#284, after the timed samples) runs in round 1 only; TM_BENCH_PROFILE_CALLS=0 skips it
+        env["TM_BENCH_PROFILE_CALLS"] = env.get("TM_BENCH_PROFILE_CALLS", "3") if round_index == 0 else "0"
         command = [*prefix, str(python), str(Path(suite.__file__).resolve()), "_worker", str(input_path), str(result_path)]
         row = {}
         try:

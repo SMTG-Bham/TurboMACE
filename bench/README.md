@@ -364,7 +364,9 @@ them all. `BASE=CAND` times one build against itself and measures the noise of t
 `bench/cpu_gate.py` does the timing. For every case it starts a fresh interpreter per build and round
 (`bench.suite`'s worker, so the cases, the accuracy check, the provenance and the report schema are the suite's),
 running the two builds in alternating order, `ROUNDS` times over. The accuracy oracle runs in round 1 only; later
-rounds check that the output is finite and repeats bitwise. It writes into `OUT` (default `build/cpu-gate/<job>` of the candidate checkout):
+rounds check that the output is finite and repeats bitwise. Likewise only round 1 runs the per-op profile pass
+after its timed samples (see "Results and optional capabilities"; a build without the engine's time record stores
+`null`, `TM_BENCH_PROFILE_CALLS=0` skips it), so each report keeps round 1's `profile`. It writes into `OUT` (default `build/cpu-gate/<job>` of the candidate checkout):
 
 | File | Content |
 |---|---|
@@ -483,7 +485,8 @@ more calls with the engine's time record on (`--profile-calls N`, 0 for none) an
 every stage (graph, prepare, geometry, plan, harmonics, halo, energy, zero_grad, dE_dvec, forces, virial),
 every op's forward and backward time, the engine's own call time, the call's wall time measured in Python
 and `coverage`, the recorded stages and ops over that wall time (the rest is Python, binding and output
-allocation). Other devices store `null`. `TM_PROFILE` itself is still refused in benchmark runs.
+allocation). Other devices store `null`. `TM_PROFILE` itself is still refused in benchmark runs. The CPU gate
+(`bench/cpu_gate.py`) runs this pass in its first round only.
 
 Case statuses distinguish `success`, `skipped`, `error` and `timeout`. Optional
 features can be skipped when unavailable. Use `--require-all` for a complete
