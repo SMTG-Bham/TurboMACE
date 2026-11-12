@@ -178,6 +178,27 @@ struct Options {
   }
 };
 
+// Time record of the CPU engine's compute calls (#284), accumulated while profiling is on (Engine::set_profiling,
+// or TM_PROFILE=1) until reset_profile(). A lap clock on the calling thread charges every interval of a call to one
+// stage or one op, so the stages and the ops' forward and backward times add up to the call (total_ms is read
+// separately at the call's end). With profiling off nothing is timed.
+struct ProfileRecord {
+  enum Stage { Graph, Prepare, Geometry, Plan, Harmonics, Halo, Energy, ZeroGrad, DEdVec, Forces, Virial, Output,
+               NStages };
+  static const char* stage_name(int s) {
+    static const char* const names[NStages] = {"graph", "prepare", "geometry", "plan", "harmonics", "halo",
+                                               "energy", "zero_grad", "dE_dvec", "forces", "virial",
+                                               "profile_output"};
+    return names[s];
+  }
+  int64_t calls = 0;
+  double total_ms = 0;
+  double stage_ms[NStages] = {};
+  std::vector<double> fwd_ms, bwd_ms;  // per op
+  // parts of an op's time, keyed by (op index, part name): the conv split of TURBOMACE_PROFILE_CONV builds
+  std::map<std::pair<int, std::string>, double> part_ms;
+};
+
 TM_PREC_BEGIN
 class Engine {
  public:
@@ -267,6 +288,17 @@ class Engine {
     halo = Halo{};
     graph_version = -1;
   }
+  // Per-call time record (#284; see ProfileRecord). TM_PROFILE=1 also turns it on (and prints per-op lines).
+  void set_profiling(bool on) { profiling_ = on; }
+  bool profiling() const { return profiling_ || profile_env(); }
+  static bool profile_env();
+  void reset_profile() { profile_ = ProfileRecord{}; }
+  const ProfileRecord& profile() const { return profile_; }
+  std::vector<std::string> op_names() const;
+  // an op's part of its own time (TURBOMACE_PROFILE_CONV builds): charged to the op that is running
+  void add_profile_part(const char* part, double ms) {
+    if (profiling()) profile_.part_ms[{profile_op_, part}] += ms;
+  }
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input
   // owned rows the row-local ops stop at after the first layer (ghosts skipped), or -1 (every row processed)
   int64_t skipped_ghosts_after() const { return owned_rows; }
@@ -322,6 +354,9 @@ class Engine {
   std::map<int, std::vector<real>> inputs;
   std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;
+  bool profiling_ = false;
+  ProfileRecord profile_;
+  int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)
   struct Halo {
     bool on = false;
     std::vector<int64_t> send_off, recv_off;

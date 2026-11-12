@@ -478,6 +478,13 @@ that case an error even if timing completed.
 Some wider or density-model fixtures explicitly tighten `spline_tol` to meet these
 same accuracy targets. Preserve this interpolation setting when reproducing them.
 
+CPU cases also carry a `profile`: after the timed samples (which stay unprofiled) the worker makes three
+more calls with the engine's time record on (`--profile-calls N`, 0 for none) and stores per-call means of
+every stage (graph, prepare, geometry, plan, harmonics, halo, energy, zero_grad, dE_dvec, forces, virial),
+every op's forward and backward time, the engine's own call time, the call's wall time measured in Python
+and `coverage`, the recorded stages and ops over that wall time (the rest is Python, binding and output
+allocation). Other devices store `null`. `TM_PROFILE` itself is still refused in benchmark runs.
+
 Case statuses distinguish `success`, `skipped`, `error` and `timeout`. Optional
 features can be skipped when unavailable. Use `--require-all` for a complete
 baseline or regression run; otherwise a successful command can still contain

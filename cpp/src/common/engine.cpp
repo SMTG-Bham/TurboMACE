@@ -44,6 +44,17 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   plan_.N = -1;  // replan
 }
 
+bool Engine::profile_env() {
+  static const bool on = env_flag("TM_PROFILE");
+  return on;
+}
+
+std::vector<std::string> Engine::op_names() const {
+  std::vector<std::string> v;
+  for (const auto& op : ops) v.push_back(op->name());
+  return v;
+}
+
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
   std::vector<int32_t> sorted = els;
   std::sort(sorted.begin(), sorted.end());
@@ -439,6 +450,34 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
+  // Time record (#284): a lap clock charges each interval since the last mark to a stage or an op; nothing is
+  // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
+  struct Lap {
+    using clk = std::chrono::steady_clock;
+    ProfileRecord* P = nullptr;  // null: profiling off
+    clk::time_point t0, last;
+    double mark() {
+      const auto t = clk::now();
+      const double ms = std::chrono::duration<double, std::milli>(t - last).count();
+      last = t;
+      return ms;
+    }
+    void stage(int s) {
+      if (P) P->stage_ms[s] += mark();
+    }
+    ~Lap() {
+      if (!P) return;
+      P->total_ms += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+      ++P->calls;
+    }
+  } lap;
+  const bool prof_print = profile_env();  // TM_PROFILE=1: also the per-op lines on stderr
+  if (profiling()) {
+    lap.P = &profile_;
+    lap.t0 = lap.last = Lap::clk::now();
+    profile_.fwd_ms.resize(ops.size());
+    profile_.bwd_ms.resize(ops.size());
+  }
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
   const bool want_split = skip_ghosts();
@@ -467,11 +506,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   }
   if (halo.on) halo_map();
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
+  lap.stage(ProfileRecord::Graph);
   if (!prepared) {
     last_spline_error = 0.0;
     for (auto& op : ops) op->prepare(*this, g);
     prepared = true;
   }
+  lap.stage(ProfileRecord::Prepare);
 
   // ------------------------------------------------------------ geometry
   {
@@ -561,7 +602,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
     }
   }
+  lap.stage(ProfileRecord::Geometry);
   plan(N, E, need_forces || need_virial);
+  lap.stage(ProfileRecord::Plan);
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
@@ -571,10 +614,18 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                       real(g.unit[3 * e + 2]), Y.data.data() + e * nY);
     std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
+  lap.stage(ProfileRecord::Harmonics);
 
   // ------------------------------------------------------------ forward
-  static const bool prof = env_flag("TM_PROFILE");
-  auto now = [] { return std::chrono::steady_clock::now(); };
+  // one op's time (profiling on): recorded, and printed with TM_PROFILE=1 (the printing is its own stage)
+  auto op_time = [&](const char* dir, size_t i, std::vector<double>& rec) {
+    const double ms = lap.mark();
+    rec[i] += ms;
+    if (prof_print) {
+      fprintf(stderr, "%s %-12s %8.3f ms\n", dir, ops[i]->name().c_str(), ms);
+      lap.stage(ProfileRecord::Output);
+    }
+  };
   // rows per op: all up to the first interaction layer (its senders' inputs include ghosts), then the owned rows
   size_t first_conv = ops.size();
   for (size_t i = 0; i < ops.size() && first_conv == ops.size(); ++i)
@@ -585,11 +636,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     auto& op = ops[i];
     g.NA = rows_for(i);
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
-    auto t0 = now();
+    lap.stage(ProfileRecord::Halo);
+    profile_op_ = int(i);
     op->forward(*this, g);
-    if (prof)
-      fprintf(stderr, "fwd %-12s %8.3f ms\n", op->name().c_str(),
-              std::chrono::duration<double, std::milli>(now() - t0).count());
+    if (lap.P) op_time("fwd", i, profile_.fwd_ms);
   }
 
   g.NA = N;
@@ -597,6 +647,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
+  lap.stage(ProfileRecord::Energy);
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
@@ -628,20 +679,21 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     g.NA = rows_for(i);
     if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
       for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
+    lap.stage(ProfileRecord::ZeroGrad);
     bool any = false;
     for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
-      auto t0 = now();
+      profile_op_ = int(i);
       op->backward(*this, g);
-      if (prof)
-        fprintf(stderr, "bwd %-12s %8.3f ms\n", op->name().c_str(),
-                std::chrono::duration<double, std::milli>(now() - t0).count());
+      if (lap.P) op_time("bwd", i, profile_.bwd_ms);
     }
     for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
+    lap.stage(ProfileRecord::Halo);
   }
   g.NA = N;
   if (plan_.on)  // gradients no op writes (read only at the end)
     for (int v : plan_.zero_at[size_t(K2)]) zero_grad(values[size_t(v)]);
+  lap.stage(ProfileRecord::ZeroGrad);
 
   // dE/dvec per edge from dE/dY and dE/dr
   g_vec.resize(3 * E);
@@ -670,6 +722,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }
   }
+  lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
     TM_PARALLEL_FOR
     for (int64_t j = 0; j < N; ++j) {
@@ -684,6 +737,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
     }
   }
+  lap.stage(ProfileRecord::Forces);
   if (need_virial && virial) {
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
@@ -707,6 +761,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
             virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
           }
   }
+  lap.stage(ProfileRecord::Virial);
 }
 TM_PREC_END
 
