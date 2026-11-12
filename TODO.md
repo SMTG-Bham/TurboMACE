@@ -11,6 +11,14 @@ notebook up to early November 2026.
 
 ## AMD engine (#198, initial implementation #125)
 
+Next active group: [host-array and ASE transfer overhead #218](https://github.com/SMTG-Bham/TurboMACE/issues/218),
+starting from the qualified PR #271 squash. Reuse owned topology uploads only for an unchanged
+nonnegative graph version and matching counts; always upload positions and Cartesian shifts.
+Invalidate cached uploads on errors, workspace release and resident/prepared transitions, and
+publish reuse only after successful synchronous completion. Validate version/count changes,
+geometry/features/outputs and failure recovery, then retain the change only with measured
+whole-compute/ASE benefit, copy counts and host/device memory on the reserved MI210 hardware.
+
 The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
 tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
 controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
