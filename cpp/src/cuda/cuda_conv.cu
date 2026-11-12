@@ -1185,6 +1185,10 @@ using turbomace::cuda_detail::csr_row;
     return {q, t};
   }
   void prepare(CudaEngineImpl& E) override {
+    if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
+      const auto [lo, hi] = w_cols();
+      rex_register(*R, lo, hi);
+    }
     {
       const DValue& v = E.val(in[2]);
       int readers = 0;
@@ -1241,6 +1245,15 @@ using turbomace::cuda_detail::csr_row;
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
   }
+  // the radial-weight columns the conv reads
+  std::pair<int64_t, int64_t> w_cols() const {
+    int64_t lo = INT64_MAX, hi = 0;
+    for (const auto& I : host.ins) {
+      lo = std::min<int64_t>(lo, I.w_off);
+      hi = std::max<int64_t>(hi, I.w_off + host.C);
+    }
+    return {std::min(lo, hi), hi};
+  }
   WSrc wsrc(CudaEngineImpl& E) {
     WSrc w;
     DValue& v = E.val(in[2]);
@@ -1249,7 +1262,10 @@ using turbomace::cuda_detail::csr_row;
       w.gWm = v.needs_grad ? v.grad.p : nullptr;
       w.wstride = v.cols;
       w.ovw = v.grad_overwrite ? 1 : 0;
-    } else if (const auto* R = static_cast<const CudaRadial*>(v.provider); R->exact) {
+    } else if (auto* R = static_cast<CudaRadial*>(v.provider); R->exact && R->lazy) {
+      const auto [lo, hi] = w_cols();  // this view's weights of the conv's columns (TM_REX_VIEW, #113)
+      w = rex_view(E, *R, lo, hi);
+    } else if (R->exact) {
       w.Wm = R->Wm.p;  // exact radial MLP (#23): materialised weights and dW/dr
       w.dWm = R->dWm.p;
       w.wstride = R->host.n_out;

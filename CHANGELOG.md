@@ -4,6 +4,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Exact radial MLP in tiled calls: weights per tile (`cuda-rex-tiles-113`, #113)
+
+- `radial="exact"` (and the fallback when the spline tables exceed `spline_mem_budget`) used to materialise the
+  weights and dW/dr of every edge before the call (14 KB per edge fp32, 28 KB fp64 on MACE-OMAT-0 medium), so
+  systems past about 30k (fp64) or 60k (fp32) atoms ran out of GPU memory however the call was tiled. In a tiled
+  call the radial op now materialises nothing; each conv and edge_sum computes the radial groups covering its
+  own columns for the edges of the current tile (`rex_view`, cached per tile and forward pass) and the planner
+  can tile geometry too. Untiled calls are unchanged. `TM_REX_VIEW=0` restores the graph-sized weights (A/B).
+- A100, OMAT-0 medium, SrTiO3 98,415 atoms (7.3M edges; graph-sized weights would need 103 GB fp32, 205 GB
+  fp64): fp32 815 ms per call (spline 206 ms), fp64 1.35 s (spline 417 ms), 36-37 GB in use; energy within
+  6e-9 (fp32) and 6e-10 (fp64) eV/atom of the spline result. Before: out of memory. 1,080 and 10,985 atoms
+  (untiled) unchanged. Per-tile and graph-sized weights agree to rounding on every variant tested, kept or
+  replayed tiles. The tile's weights are recomputed per pass, so exact stays 3-4x slower than splines at this
+  size (fusing the MLP into the conv remains open in `TODO.md`).
+
 ### ASE-backed phonons and vibrations (`phonons-vibrations-46`, #46)
 
 - `Vibrations(model, ...).run(structures)` and `Phonons(model, ...).run(structures)` follow the reusable,

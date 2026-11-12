@@ -506,10 +506,12 @@ __device__ __forceinline__ fp warp_allsum(fp v) {
 // layer input: [basis (with the cutoff when apply_cutoff), src[Z_s], tgt[Z_t]] and its d/dr (pair inputs are
 // constant in r)
 __global__ void k_rex_in(int64_t Ne, BasisDev B, const int32_t* snd, const int32_t* rcv, const int32_t* species,
-                         const double* r, int pw, const fp* src, const fp* tgt, int w, fp* X) {
+                         const double* r, int pw, const fp* src, const fp* tgt, int w, fp* X,
+                         const int64_t* row_ptr, int64_t nrow, const int32_t* species_r, int64_t ebase) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= Ne) return;
-  const int s = species[snd[e]], t = species[rcv[e]];
+  // without a receiver array (tiled geometry, #113): the receiver is the view row holding global edge ebase + e
+  const int s = species[snd[e]], t = rcv ? species[rcv[e]] : species_r[csr_row(row_ptr, nrow, ebase + e)];
   fp* h = X + e * w;
   fp* d = X + (Ne + e) * w;
   d_basis(B, r[e], s, t, h, d);
@@ -643,8 +645,8 @@ struct CRadial : COp {
   BasisDev B{};
   DBuf<fp> bw, radii;
   bool uploaded = false;
-  explicit CRadial(const Params& p) : R(p) {}
-  size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n) * sizeof(fp); }
+  explicit CRadial(const Params& p) : R(p) { R.owner = this; }
+  size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n + R.Vm.n + R.dVm.n) * sizeof(fp); }
   // edges per chunk of the forward: the two activation buffers stay within 1 GiB (TM_REX_CHUNK: edges, for tests).
   // OMAT-0 medium, 1080 atoms of SrTiO3 on an A100: unchunked 14.1/20.0 ms (fp32/fp64), 1 GiB 14.3/20.4 ms,
   // 256 MiB 15.0/22.0 ms
@@ -705,8 +707,8 @@ struct CRadial : COp {
         char mem[320];
         snprintf(mem, sizeof mem,
                  "about 2x on MACE-OMAT-0 medium on an A100, and it keeps the radial weights and their r "
-                 "derivatives of every edge on the GPU: %.1f KB per edge for this radial function, which tiling "
-                 "cannot reduce, so it caps the system size)",
+                 "derivatives of every edge on the GPU in an untiled call: %.1f KB per edge for this radial "
+                 "function; tiled calls hold them for one tile at a time)",
                  2.0 * double(R.host.n_out) * double(sizeof(fp)) / 1024.0);
         n.replace(at, close + 1 - at, mem);
       }
@@ -820,13 +822,76 @@ struct CRadial : COp {
     return mw;
   }
   void forward(CudaEngineImpl& E) override {
+    ++R.stamp;  // new geometry: per-view weights held from an earlier call are stale
     if (!R.exact) return;
-    const int64_t Ne = E.gv.E, no = R.host.n_out, mw = scratch_width(R.host);
+    // a tiled call (TM_REX_VIEW): the consumers materialise their own groups per view (rex_view)
+    R.lazy = rex_view_on() && !E.tsegs.empty();
+    if (R.lazy) {
+      R.Wm = DBuf<fp>();
+      R.dWm = DBuf<fp>();
+      return;
+    }
+    R.Vm = DBuf<fp>();
+    R.dVm = DBuf<fp>();
+    const int64_t Ne = E.gv.E, no = R.host.n_out;
     if (Ne == 0) return;
     if (!E.gv.r.p || !E.gv.receiver.p)
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
+    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size());
+  }
+  // groups covering columns [c0, c1): the first and one past the last, and the column range they span
+  void groups_of(int64_t c0, int64_t c1, size_t& g0, size_t& g1, int64_t& lo, int64_t& hi) const {
+    const auto& gs = R.host.groups;
+    g0 = gs.size();
+    g1 = 0;
+    lo = R.host.n_out;
+    hi = 0;
+    for (size_t g = 0; g < gs.size(); ++g)
+      if (gs[g].col < c1 && gs[g].col + gs[g].ncol > c0) {
+        g0 = std::min(g0, g);
+        g1 = g + 1;
+      }
+    for (size_t g = g0; g < g1; ++g) {
+      lo = std::min(lo, gs[g].col);
+      hi = std::max(hi, gs[g].col + gs[g].ncol);
+    }
+  }
+  // per-view weights (#113): columns [c0, c1) widened to whole groups, for the edges of the current view
+  WSrc view(CudaEngineImpl& E, int64_t c0, int64_t c1) {
+    size_t g0, g1;
+    int64_t lo, hi;
+    groups_of(c0, c1, g0, g1, lo, hi);
+    const bool full = E.gv.n0 == 0 && E.gv.N == E.g.N;
+    const int64_t e0 = full ? 0 : E.row_ptr_h[size_t(E.gv.n0)];
+    const int64_t ne = (full ? E.g.E : E.row_ptr_h[size_t(E.gv.n0 + E.gv.N)]) - e0;
+    const int64_t w = std::max<int64_t>(hi - lo, 0);
+    if (!(R.v_stamp == R.stamp && R.v_e0 == e0 && R.v_ne == ne && R.v_c0 == lo && R.v_c1 == hi)) {
+      R.Vm.ensure(size_t(std::max<int64_t>(ne * w, 1)));
+      R.dVm.ensure(size_t(std::max<int64_t>(ne * w, 1)));
+      if (ne > 0 && w > 0) {
+        if (!E.gv.r.p || !E.gv.sender.p)
+          throw std::runtime_error("exact radial MLP: the view's edge geometry is not available");
+        run(E, e0, ne, R.Vm.p, R.dVm.p, w, lo, g0, g1);
+      }
+      R.v_stamp = R.stamp;
+      R.v_e0 = e0;
+      R.v_ne = ne;
+      R.v_c0 = lo;
+      R.v_c1 = hi;
+    }
+    WSrc ws;
+    ws.Wm = R.Vm.p - (e0 * w + lo);  // (global edge id, absolute column, as the materialised Wm)
+    ws.dWm = R.dVm.p - (e0 * w + lo);
+    ws.wstride = w;
+    return ws;
+  }
+  // The MLP of groups [g0, g1) for global edges [ebase, ebase + Ne) of the view, written as Wm[(e - ebase) * ld + col -
+  // coff] (and dWm) for absolute columns col
+  void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
+           size_t g1) {
+    const int64_t mw = scratch_width(R.host);
     const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
     // groups without pair inputs share one basis input [2 chunk, n_basis] (TM_REX_DIRECT=0: per group, as before)
     const int64_t nb = R.host.n_basis, shared_in = direct_on() ? 2 * chunk * nb : 0;
@@ -834,20 +899,22 @@ struct CRadial : COp {
     fp* const P = E.rex_scratch.p;
     fp* const Q = E.rex_scratch.p + half;
     fp* const Bin = E.rex_scratch.p + 2 * half;
-    for (int64_t e0 = 0; e0 < Ne; e0 += chunk) {
-      const int64_t n = std::min(chunk, Ne - e0);  // edges [e0, e0 + n): offset views of the edge arrays
+    for (int64_t k = 0; k < Ne; k += chunk) {
+      const int64_t n = std::min(chunk, Ne - k), e0 = ebase + k;  // global edges [e0, e0 + n)
       const double* r = E.gv.r.p + e0;
+      fp* const Wo = Wm + k * ld - coff;  // (row of the chunk's first edge, absolute columns)
+      fp* const dWo = dWm + k * ld - coff;
       bool have_in = false;
-      for (size_t g = 0; g < dg.size(); ++g) {
+      for (size_t g = g0; g < g1; ++g) {
         const Group& G = R.host.groups[g];
         const bool dir = direct(G);
         int w = int(R.host.n_basis + 2 * G.pair_w);
         const bool share = shared_in && G.pair_w == 0 && !G.layers.empty();
         fp* const in = share ? Bin : P;
         if (!share || !have_in)
-          k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(n, B, E.gv.sender.p + e0, E.gv.receiver.p + e0,
-                                                          E.gv.species.p, r, int(G.pair_w), dg[g].src.p,
-                                                          dg[g].tgt.p, w, in);
+          k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(
+              n, B, E.gv.sender.p + e0, E.gv.receiver.p ? E.gv.receiver.p + e0 : nullptr, E.gv.species_all.p, r,
+              int(G.pair_w), dg[g].src.p, dg[g].tgt.p, w, in, E.gv.row_ptr.p, E.gv.N, E.gv.species.p, e0);
         have_in = have_in || share;
         fp* x = in;
         fp* z = Q;
@@ -855,10 +922,9 @@ struct CRadial : COp {
         for (size_t j = 0; j < nl; ++j) {
           const int wo = int(G.layers[j].n_out);
           const Layer& L = G.layers[j];
-          if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride n_out)
-            E.gemm(false, false, n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, R.Wm.p + e0 * no + G.col, no);
-            E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0,
-                   R.dWm.p + e0 * no + G.col, no);
+          if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride ld)
+            E.gemm(false, false, n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, Wo + G.col, ld);
+            E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0, dWo + G.col, ld);
             break;
           }
           E.gemm(false, false, 2 * n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
@@ -879,8 +945,8 @@ struct CRadial : COp {
         }
         if (!dir)
           k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
-              n, w, int(G.ncol), G.col, no, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x,
-              R.Wm.p + e0 * no, R.dWm.p + e0 * no);
+              n, w, int(G.ncol), G.col, ld, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x, Wo,
+              dWo);
       }
     }
   }
@@ -889,9 +955,27 @@ struct CRadial : COp {
 struct CEdgeSum : COp {
   int64_t col;
   explicit CEdgeSum(const Params& p) : col(p.i("col")) {}
+  void prepare(CudaEngineImpl& E) override {  // (per-view weights: the planner sizes the widest column range)
+    rex_register(*static_cast<CudaRadial*>(E.val(in[0]).provider), col, col + 1);
+  }
   const CudaRadial& rad(CudaEngineImpl& E) const { return *static_cast<CudaRadial*>(E.val(in[0]).provider); }
   const fp* wm(CudaEngineImpl& E) const { return rad(E).exact ? rad(E).Wm.p : nullptr; }
   const fp* dwm(CudaEngineImpl& E) const { return rad(E).exact ? rad(E).dWm.p : nullptr; }
+  // the weights k_edge_sum reads: graph-sized Wm/dWm (untiled), this view's (TM_REX_VIEW, #113; the table's n_out
+  // is the row stride), or none (spline)
+  std::pair<DSpline, WSrc> weights(CudaEngineImpl& E) const {
+    auto& R = *static_cast<CudaRadial*>(E.val(in[0]).provider);
+    DSpline s = R.sp;
+    WSrc w;
+    if (R.exact && R.lazy) {
+      w = rex_view(E, R, col, col + 1);
+      s.n_out = w.wstride;
+    } else if (R.exact) {
+      w.Wm = R.Wm.p;
+      w.dWm = R.dWm.p;
+    }
+    return {s, w};
+  }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;
@@ -903,8 +987,9 @@ struct CEdgeSum : COp {
       bwd_done = false;
       return;
     }
+    const auto ew = weights(E);
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-        E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
   }
 };
@@ -1025,8 +1110,9 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
   bwd_done = false;
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
+  const auto ew = weights(E);
   k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-      E.gv.N, spline_of(E, in[0]), wm(E), dwm(E), col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
 }
 
@@ -1267,8 +1353,35 @@ int64_t rex_need(const CudaEngineImpl& E, int64_t Ne) {
 int64_t rex_held(const CudaEngineImpl& E) {
   int64_t b = int64_t(E.rex_scratch.n);
   for (const auto& op : E.ops)
-    if (const auto* p = dynamic_cast<const CRadial*>(op.get())) b += int64_t(p->R.Wm.n + p->R.dWm.n);
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get()))
+      b += int64_t(p->R.Wm.n + p->R.dWm.n + p->R.Vm.n + p->R.dVm.n);
   return b * int64_t(sizeof(fp));
+}
+
+bool rex_view_on() {
+  static const bool on = [] { const char* v = std::getenv("TM_REX_VIEW"); return !(v && std::string(v) == "0"); }();
+  return on;
+}
+// a tiled call: per exact radial op, the widest consumer's columns for `edges` view edges, plus the forward scratch
+int64_t rex_view_need(const CudaEngineImpl& E, int64_t edges) {
+  int64_t per_edge = 0, scratch = 0;
+  for (const auto& op : E.ops)
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p && p->R.exact) {
+      const int64_t mw = CRadial::scratch_width(p->R.host);
+      per_edge += 2 * (p->R.span ? p->R.span : p->R.host.n_out);
+      const int64_t ch = std::min(edges, CRadial::chunk_edges(mw));
+      scratch = std::max(scratch, 4 * ch * mw + (CRadial::direct_on() ? 2 * ch * p->R.host.n_basis : 0));
+    }
+  return (edges * per_edge + scratch) * int64_t(sizeof(fp));
+}
+WSrc rex_view(CudaEngineImpl& E, CudaRadial& R, int64_t c0, int64_t c1) {
+  return static_cast<CRadial*>(R.owner)->view(E, c0, c1);
+}
+void rex_register(CudaRadial& R, int64_t c0, int64_t c1) {
+  size_t g0, g1;
+  int64_t lo, hi;
+  static_cast<const CRadial*>(R.owner)->groups_of(c0, c1, g0, g1, lo, hi);
+  R.span = std::max(R.span, hi - lo);
 }
 
 std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& p) {
