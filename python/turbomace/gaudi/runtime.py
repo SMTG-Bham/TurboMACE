@@ -151,6 +151,8 @@ class Runtime:
         if hasattr(L, "tmg_rcache_prefetch"):  # recipe prefetch (#166)
             L.tmg_rcache_prefetch.argtypes = [cp]
             L.tmg_last_rcache_path.restype = cp
+        if hasattr(L, "tmg_rcache_pending"):
+            L.tmg_rcache_pending.restype = u64
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -528,20 +530,35 @@ class Runtime:
         except OSError:
             pass
 
-    def plan_prefetch(self, *plans: int, min_run: int = 2) -> None:
+    def plan_prefetch(self, *plans: int, min_run: int = 2):
         """Start reading the fused recipes that plans with these fingerprints used in an earlier process (from their
-        memos), so that fusing them later (plan_fuse_greedy, a few calls on) does not wait for the file system. The
-        memos are read on a Python thread and the recipes on a runtime thread: the caller does not wait for either."""
+        memos), so that fusing them later (plan_fuse_greedy) does not wait for the file system. The memos are read
+        on a Python thread and the recipes on a runtime thread: the caller does not wait for either. Returns a
+        handle for :meth:`prefetch_ready`, or None when there is nothing to prefetch."""
         memos = [m for m in (self._plan_memo(p, min_run) for p in plans) if m]
         if not memos or not hasattr(self.L, "tmg_rcache_prefetch"):
-            return
+            return None
+        listed = threading.Event()  # set once the recipe files are queued (or there are none)
 
         def work():
-            paths = [q for m in memos for q in self._read_memo(m)[1]]
-            if paths:
-                self.L.tmg_rcache_prefetch("\n".join(paths).encode())  # errors only skip the prefetch
+            try:
+                paths = [q for m in memos for q in self._read_memo(m)[1]]
+                if paths:
+                    self.L.tmg_rcache_prefetch("\n".join(paths).encode())  # errors only skip the prefetch
+            finally:
+                listed.set()
 
         threading.Thread(target=work, daemon=True).start()
+        return listed
+
+    def prefetch_ready(self, handle) -> bool:
+        """True when a prefetch started by :meth:`plan_prefetch` has landed: its memos were read and no recipe file
+        is still being read (any prefetch counts, so a busy file system delays the answer, never the step)."""
+        if handle is None:
+            return True
+        if not handle.is_set():
+            return False
+        return not hasattr(self.L, "tmg_rcache_pending") or int(self.L.tmg_rcache_pending()) == 0
 
     def rcache_stats(self) -> dict:
         """Recipe disk cache counters: hits, misses, seconds reading recipes, seconds compiling them."""

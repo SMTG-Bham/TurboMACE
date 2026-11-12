@@ -1034,6 +1034,7 @@ class GaudiModel:
     PLAN_MAX_EDGES = 1 << 17
     PLAN_CACHE = 8
     FUSE_AFTER = 2  # replays of a plan key before its segments are fused into recipes (fuse_plans)
+    FUSE_WAIT_MAX = 64  # replays to wait for the key's prefetched recipes before fusing anyway (#166)
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
@@ -1050,6 +1051,7 @@ class GaudiModel:
         self.node_buckets = "batch"
         self._node_sel = None
         self._plans: Dict[tuple, tuple] = {}
+        self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
         self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
@@ -2218,8 +2220,9 @@ class GaudiModel:
         split where the host does its late work (sender sort, R1 strided slots). Later steps with the same
         key run the host work in the same order with the device commands dropped (``Runtime.dry``) and
         issue each segment from C in one call: A as soon as the graph arrays are ready, the late work
-        while the card runs it, then B. Once a key has been replayed FUSE_AFTER times (``fuse_plans``), each
-        segment is fused into a few recipes (``Runtime.plan_fuse_greedy``: the longest runs of launches the
+        while the card runs it, then B. Once a key has been replayed FUSE_AFTER times (``fuse_plans``) and the
+        fused recipes prefetched from the disk cache when it was recorded have landed (at most FUSE_WAIT_MAX
+        replays), each segment is fused into a few recipes (``Runtime.plan_fuse_greedy``: the longest runs of launches the
         graph compiler accepts as one graph), which removes most per-recipe launch costs. Results are
         bitwise those of the normal path."""
         rt = self.rt
@@ -2232,9 +2235,13 @@ class GaudiModel:
         hit = self._plans.get(key)
         if hit is not None:
             plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
-            if self.fuse_plans and n_rep + 1 == self.FUSE_AFTER:
+            if (self.fuse_plans and key in self._plan_pf and n_rep + 1 >= self.FUSE_AFTER
+                    and (n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
                 # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
-                # 0.3 s once, so one-off shapes do not pay it)
+                # 0.3 s once, so one-off shapes do not pay it). With a warm recipe cache the fused recipes were
+                # prefetched when the key was recorded; until they have landed the key replays unfused, so a slow
+                # file system delays the fusion instead of stalling a step (#166)
+                del self._plan_pf[key]
                 for i, pl in enumerate((plan_a, plan_b)):
                     f, _, _ = rt.plan_fuse_greedy(pl)
                     if f:
@@ -2272,11 +2279,13 @@ class GaudiModel:
             key = self._plan_key(species, need_grad)  # after the recorded step's allocations
             for k in [k for k in self._plans if k[0] != rt.gen or len(self._plans) >= self.PLAN_CACHE]:
                 old = self._plans.pop(k)
+                self._plan_pf.pop(k, None)
                 rt.plan_free(old[0])
                 rt.plan_free(old[1])
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
-            if self.fuse_plans:  # read this key's fused recipes from the disk cache while the next calls run (#166)
-                rt.plan_prefetch(seg[0], seg[1])
+            # read this key's fused recipes from the disk cache while the next calls run (#166); None: nothing to
+            # wait for (fusion off now, so a later switch-on fuses at the next replay)
+            self._plan_pf[key] = rt.plan_prefetch(seg[0], seg[1]) if self.fuse_plans else None
         else:
             for pl in seg:
                 if pl:
@@ -2413,6 +2422,7 @@ class GaudiModel:
         self.rt.sync()
         freed = sum(b.release() for b in self._all_buffers())
         self._plans.clear()
+        self._plan_pf.clear()
         self._topo = None
         self._shift_cache = None
         self.g = None

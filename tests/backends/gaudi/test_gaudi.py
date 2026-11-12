@@ -759,3 +759,37 @@ def test_elem_linear_bias_matches_cpu_engine():
         assert np.abs(np.asarray(r["energy"]) - np.asarray(c["energy"])).max() < TOL_E * len(at)
         assert np.abs(np.asarray(r["forces"]) - np.asarray(c["forces"])).max() < TOL_F
     assert abs(c["energy"][0] - plain) > 1e-3  # the bias changes the energy
+
+
+def test_fusion_waits_for_recipe_prefetch(model, monkeypatch):
+    """Fuse-on-ready (#166): while the key's recipe prefetch has not landed, the key keeps replaying its unfused
+    plan; it is fused on the first call after the prefetch reports ready, or after FUSE_WAIT_MAX replays. Results
+    stay bitwise those of the normal path throughout."""
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    at, _ = atoms_of("mp0_ops_108")
+    rng = np.random.default_rng(3)
+    model.release_workspace()  # no plans from earlier tests
+    ready = [False]
+    monkeypatch.setattr(model.rt, "prefetch_ready", lambda handle: ready[0])
+
+    def call():
+        a = at.copy()
+        a.positions += rng.normal(0, 0.01, a.positions.shape)
+        r, r0 = model.compute(a), m0.compute(a)
+        assert r["energy"] == r0["energy"] and np.array_equal(r["forces"], r0["forces"])
+
+    for _ in range(6):  # record, then replays past FUSE_AFTER: not fused while the prefetch is pending
+        call()
+    assert len(model._plans) == 1 and len(model._plan_pf) == 1
+    ready[0] = True
+    call()
+    assert not model._plan_pf  # fused on the next call
+    call()
+    ready[0] = False
+    monkeypatch.setattr(model, "FUSE_WAIT_MAX", 4)
+    model.release_workspace()
+    for _ in range(8):  # never ready: fused anyway after FUSE_WAIT_MAX replays
+        call()
+    assert not model._plan_pf

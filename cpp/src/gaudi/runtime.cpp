@@ -1640,6 +1640,12 @@ __attribute__((visibility("default"))) int tmg_rcache_prefetch(const char* paths
   });
 }
 
+// Recipe files still being read by prefetch threads (0 when every prefetch so far has landed).
+__attribute__((visibility("default"))) uint64_t tmg_rcache_pending() {
+  std::lock_guard<std::mutex> lk(g_pf_m);
+  return g_pf_pending.size();
+}
+
 // The cache file of the recipe the last rcache lookup asked for ("" if none).
 __attribute__((visibility("default"))) const char* tmg_last_rcache_path() { return g_last_rc_path.c_str(); }
 
