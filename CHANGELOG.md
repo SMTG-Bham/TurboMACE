@@ -19,6 +19,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   at 10985 atoms on 64 threads. The other serial passes of the executor (finite checks, the copy of `r`, the
   energy sums and per-atom scatter, the image-shift scan of `prepare_graph`) stay serial: each is under 0.4%
   of the call at 64 threads.
+
 ### CPU compute(atoms): fewer copies between the neighbour list and the engine (#310)
 
 - `compute(atoms)` on the CPU engine keeps the native list's int32 indices and integer image indices up to the engine
@@ -30,6 +31,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   molecule). Bare `build_graph` on SrTiO3 (job 61592695, Ice Lake, one thread): 40 atoms 0.30 -> 0.22 ms, 320 2.16 -> 1.8,
   1080 5.9 -> 5.0, 10985 74 -> 48 ms. Per `compute` call that is 0 to 1% at one thread and 1 to 3% at 16 threads
   (10985 atoms fp32 -3.1%).
+
 ### CPU neighbour list: parallel setup and batches of small systems (#311)
 
 - `_core.neighbor_list` (`cpp/src/common/neighbors.cpp`, `TM_NL_PAR`, default on; `0` = the earlier path): the wrap
@@ -41,6 +43,12 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - `batched_neighbor_list` on the CPU makes one native call, `_core.neighbor_list_batch`, instead of a Python loop
   over the systems: systems under 256 atoms are searched in parallel, one per thread; larger ones one after
   another with all threads.
+- `build_graph` of two or more structures on the native list (`compute(atoms)` batches, with #310's int32 image
+  indices, and the `neighbors` benchmark scope) makes the same single `_core.neighbor_list_batch` call instead of
+  one `_core.neighbor_list` per structure. Every graph array is bit for bit the per-structure loop's
+  (`tests/interfaces/test_build_graph_batch.py`, with and without image indices); on any error the loop runs
+  again, so the error and its order (a list error or `species_of`) are unchanged. `TM_NL_PAR=0` keeps the loop.
+  NLTIMING
 - Same edges in the same order as before, at every thread count, and the same errors (coincident atoms including
   periodic images, non-finite positions, wrap and shift range) naming the same atoms and systems:
   `tests/interfaces/test_neighbors_order.py` checks hashes recorded at 43d2fdf for cubic, unwrapped, triclinic,

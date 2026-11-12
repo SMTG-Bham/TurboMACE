@@ -749,6 +749,9 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
     """
     from .model import Graph
 
+    batch = _native_batch_nl(atoms_list, cutoff) if backend == "native" else None
+    if batch is not None:
+        return _build_graph_batch(atoms_list, species_of, images, batch, Graph)
     if images and backend != "cuda":
         return _build_graph_images(atoms_list, cutoff, species_of, backend, Graph)
     pos, sp, sysi, snd, rcv, shifts, cells, pbcs = [], [], [], [], [], [], [], []
@@ -772,6 +775,57 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         positions=np.concatenate(pos), species=np.concatenate(sp), system=np.concatenate(sysi),
         sender=np.concatenate(snd).astype(np.int32), receiver=np.concatenate(rcv).astype(np.int32),
         shifts=np.concatenate(shifts), n_systems=len(atoms_list), version=-1)
+    return g, cells, pbcs
+
+
+def _native_batch_nl(atoms_list, cutoff):
+    """The native lists of a batch of two or more structures in one ``_core.neighbor_list_batch`` call (#311).
+
+    Returns ``(positions, cells, i, j, S, edge_offsets)`` (int32 ``i``, ``j`` indexing the concatenated
+    positions, int32 image indices ``S``), or ``None`` when the per-structure loop of :func:`build_graph` should
+    run instead: ``TM_NL_PAR=0``, fewer than two structures, an empty structure, or any error. The batch call
+    returns each structure's ``_core.neighbor_list`` in structure order, so the edges, their order and the image
+    indices are those of the loop; on an error the loop runs again and raises its own error in its own order
+    (the list of an earlier structure, or ``species_of``, may fail first).
+    """
+    if os.environ.get("TM_NL_PAR", "1") == "0" or len(atoms_list) < 2:
+        return None
+    try:
+        from . import _core
+
+        counts = np.fromiter((len(at) for at in atoms_list), dtype=np.int64, count=len(atoms_list))
+        if not counts.all():
+            return None
+        pos = np.concatenate([np.asarray(at.positions, dtype=np.float64) for at in atoms_list])
+        cells = np.stack([np.asarray(at.cell.array, dtype=np.float64) for at in atoms_list])
+        pbc = np.array([[bool(b) for b in at.pbc] for at in atoms_list], dtype=np.uint8).reshape(-1, 3)
+        off = np.zeros(len(atoms_list) + 1, dtype=np.int64)
+        np.cumsum(counts, out=off[1:])
+        i, j, S, eoff = _core.neighbor_list_batch(pos, cells, pbc, float(cutoff), off)
+    except Exception:  # noqa: BLE001 - the loop reproduces the error, in its own order
+        return None
+    return pos, cells, i, j, np.asarray(S).reshape(-1, 3), eoff
+
+
+def _build_graph_batch(atoms_list, species_of, images, batch, Graph):
+    """:func:`build_graph` from :func:`_native_batch_nl`'s lists: the same arrays as its per-structure loop.
+
+    With ``images`` the int32 indices and image indices go to the graph as they are (the arrays of
+    :func:`_build_graph_images`); otherwise the indices are the same int32 values and each structure's shifts are
+    ``S_s @ cell_s`` on that structure's float64 image indices, the product the loop forms.
+    """
+    pos, cells_arr, i, j, S, eoff = batch
+    sp = np.concatenate([species_of(at.numbers) for at in atoms_list])
+    sysi = np.repeat(np.arange(len(atoms_list), dtype=np.int32), [len(at) for at in atoms_list])
+    cells = [cells_arr[s].copy() for s in range(len(atoms_list))]
+    pbcs = [np.asarray(at.pbc, dtype=bool) for at in atoms_list]
+    if images:
+        shifts = S
+    else:
+        Sf = S.astype(np.float64)
+        shifts = np.concatenate([Sf[eoff[s]:eoff[s + 1]] @ cells[s] for s in range(len(atoms_list))])
+    g = Graph(positions=pos, species=sp, system=sysi, sender=i, receiver=j, shifts=shifts,
+              n_systems=len(atoms_list), version=-1)
     return g, cells, pbcs
 
 
