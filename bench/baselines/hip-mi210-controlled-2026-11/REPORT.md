@@ -1,5 +1,7 @@
 # Controlled MI210 baseline, 11 November 2026 (#203)
 
+Raw logs, dumps, historical runner copies and full indices are preserved in the verified ignored local archive, not in this source tree. See [checksums, restoration and reproduction](../AMD_EVIDENCE_2026-11.md). Paths labelled local evidence archive are relative to the restored archive root; the results and limitations below are unchanged.
+
 All 124 benchmark cases passed independent float64 MACE accuracy checks and bitwise repeated-call checks. This completes the MI210 baseline portion of #203; Radeon profiling remains open. There is no candidate comparison or speedup claim in this archive. The standard report self-comparisons pass provenance/memory eligibility checks, which are not a before/after 3% result.
 
 ## Source and allocation

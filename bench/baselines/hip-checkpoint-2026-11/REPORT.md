@@ -1,5 +1,7 @@
 # HIP interaction-layer checkpointing: MI210 qualification (#213)
 
+Raw logs, dumps, historical runner copies and full indices are preserved in the verified ignored local archive, not in this source tree. See [checksums, restoration and reproduction](../AMD_EVIDENCE_2026-11.md). Paths labelled local evidence archive are relative to the restored archive root; the results and limitations below are unchanged.
+
 **Native replay, the default-off 124-case 3% gate, all four calibrated pressure cases and eight
 separate profiles pass.** Replay is opt-in: defaults remain `checkpointing=False`, `auto_checkpoint=0`.
 For the measured synthetic three-layer workloads, replay costs **10.881–13.104%** and reduces the
@@ -24,7 +26,7 @@ no backward replay; `TM_PLAN=0` disables replay. HIP receiver tiling, HIPRTC and
 outside scope. CPU/CUDA production sources are unchanged by this issue.
 
 The local integration follows accepted #210 commit `3e5eb2fb59a69a8f7da5ca3dd9d2cfd036130bc5`.
-[The integration plan](source/integration-plan.json) identifies the unchanged two production/three test
+The integration plan (`bench/baselines/hip-checkpoint-2026-11/source/integration-plan.json`, local evidence archive) identifies the unchanged two production/three test
 files. Hardware uses an applied frozen snapshot rather than a clean candidate commit:
 
 | Identity | Value |
@@ -41,7 +43,7 @@ The two source aggregate hashes have different scopes: the pressure helper adds
 `cpp/dispersion/CMakeLists.txt`, `pyproject.toml` and four `scripts/hip` files. **Every shared per-file
 hash matches the snapshot**; this is not an intervening production change. Native extension hashes
 match throughout. Exact manifests, CMake cache/compile commands, compiler/BLAS provenance and both
-original/final helper sources remain in [the initial raw archive](raw/initial/).
+original/final helper sources remain in the initial raw archive (`bench/baselines/hip-checkpoint-2026-11/raw/initial`, local evidence archive).
 
 ## Hardware, runtime and order
 
@@ -67,14 +69,14 @@ Idle/identity endpoints are retained; endpoint snapshots are not continuous whol
 
 ## Native replay and unchanged default-path performance
 
-[The native log](raw/initial/checkpoint-213/native24.log) records **24 passed in 332.84 s**.
+The native log (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/native24.log`, local evidence archive) records **24 passed in 332.84 s**.
 Its parameter cases loop across all synthetic variants/heads, both precisions and radial modes,
 optional outputs, repeated calls, release/recompute, explicit and forced/automatic selection, and
 live/allocated arena checks. Replay/uncheckpointed outputs use bit-identical comparisons. Local host
-contracts and an offline gfx90a compile are [separate evidence](local/), not substitutes for AMD execution.
+contracts and an offline gfx90a compile are separate evidence (`bench/baselines/hip-checkpoint-2026-11/local`, local evidence archive), not substitutes for AMD execution.
 
-The fresh [standard comparison](raw/initial/checkpoint-213/standard-compare.json) passes 116 cases;
-the [mixed comparison](raw/initial/checkpoint-213/mixed-compare.json) passes eight. Both retain
+The fresh standard comparison (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/standard-compare.json`, local evidence archive) passes 116 cases;
+the mixed comparison (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/mixed-compare.json`, local evidence archive) passes eight. Both retain
 independent MACE oracle and exact-repeat gates. All **124 per-case owned GPU peaks match**:
 
 | Default-off cases | Count | Wall change range | Candidate wall range ms | Candidate atom-steps/s range | Owned peak bytes, both builds |
@@ -83,7 +85,7 @@ independent MACE oracle and exact-repeat gates. All **124 per-case owned GPU pea
 | Mixed batches | 8 | -0.658% to +0.703% | 7.592–51.288 | 70,149–172,101 | 13,292,600–750,185,852 |
 
 Ranges span cases and are not aggregate ratios. Per-case baseline/candidate wall time, atom-steps/s,
-owned peaks and host RSS are retained in [the derived summary](quantitative-summary.json) and unmodified
+owned peaks and host RSS are retained in the derived summary (`bench/baselines/hip-checkpoint-2026-11/quantitative-summary.json`, local evidence archive) and unmodified
 raw reports. Reproduce with `python -m bench.suite compare` on each archived pair. This passing
 **default-off** gate does not claim that enabled replay has no cost.
 
@@ -137,8 +139,8 @@ retains the full cost rather than treating the default-off pass as an enabled-sp
 
 ## Final pressure bounds and recovery
 
-All [four final reports](raw/final/checkpoint-213/final-pressure/) pass, controller exit 0.
-The [calibrations](raw/initial/checkpoint-213/final-calibration/) use actual off/checkpoint allocation
+All four final reports (`bench/baselines/hip-checkpoint-2026-11/raw/final/checkpoint-213/final-pressure`, local evidence archive) pass, controller exit 0.
+The calibrations (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/final-calibration`, local evidence archive) use actual off/checkpoint allocation
 traces, including the **true checkpoint rebuild peak after an off-OOM-equivalent state**, not only an
 arena estimate. Each final case verifies its calibration-file SHA and helper hash. Prefixes and the
 post-OOM peak are rounded up to MiB plus 4 MiB conservative padding. A 512 MiB runtime reserve,
@@ -167,14 +169,14 @@ node energies. They qualify the measured safe allocation windows, not arbitrary 
 ## Preserved abort, helper changes and runtime limit
 
 The initial helper `2b9360524b44af8ed0df0d8f94a1a6dfd16ff6f5f88ca68209881b64478e3639`
-passes its first fp64/exact case, then [fp64/spline aborts](raw/initial/checkpoint-213/pressure.log) with
+passes its first fp64/exact case, then fp64/spline aborts (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/pressure.log`, local evidence archive) with
 `HSA_STATUS_ERROR_OUT_OF_RESOURCES`, available free memory 0 MB, process exit 134. That is not a
 Python typed OOM and cannot be caught/recovered by Python retry logic. The failed JSON/log, tracing
 iterations, roomy and post-OOM calibration attempts, journals and original helper remain archived.
 Later safe calibrated passes do not erase this failure or establish universal exhaustion recovery.
 
-A [wrong-import-order health probe](raw/initial/checkpoint-213/health.log) reports no HIP GPUs through
-Torch. A separate [Torch-first health probe](raw/initial/checkpoint-213/health2.log) performs native
+A wrong-import-order health probe (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/health.log`, local evidence archive) reports no HIP GPUs through
+Torch. A separate Torch-first health probe (`bench/baselines/hip-checkpoint-2026-11/raw/initial/checkpoint-213/health2.log`, local evidence archive) performs native
 inference successfully. The former is distinct from the HSA abort and is not generalized into a
 qualified import-order matrix. Production/native sources are unchanged across helper revisions;
 only the pressure/calibration/journaling protocol changes. The accepted final reserve is 512 MiB,
@@ -182,18 +184,17 @@ even though the generic helper's parser permits a smaller floor; these records d
 
 ## Separate profiles and archive integrity
 
-[The final aggregate](raw/final/checkpoint-213/acceptance-aggregate.json) reports **8 profile workers,
+The final aggregate (`bench/baselines/hip-checkpoint-2026-11/raw/final/checkpoint-213/acceptance-aggregate.json`, local evidence archive) reports **8 profile workers,
 240 measured calls**, four matched off/on pairs. Every worker performs three warmups and 30 measured
 profile calls with source/runtime guards, exact repeats and a saved output hash. Every off/on pair
 has the same output hash. Raw `TM_PROFILE=1` logs retain replay operations and per-op costs; instrumented
 times do not replace the seven-by-five unprofiled cost measurements above.
 
-[The initial index](initial-evidence-index.json) records 128 original raw artifacts and
-[the final index](final-evidence-index.json) 40 (including the separately hashed closure record); [the source/local index](source-local-evidence-index.json)
+The initial index (`bench/baselines/hip-checkpoint-2026-11/initial-evidence-index.json`, local evidence archive) records 128 original raw artifacts and
+the final index (`bench/baselines/hip-checkpoint-2026-11/final-evidence-index.json`, local evidence archive) 40 (including the separately hashed closure record); the source/local index (`bench/baselines/hip-checkpoint-2026-11/source-local-evidence-index.json`, local evidence archive)
 records integration/host/offline evidence separately. All copied bytes are SHA256-verified, with
 transport hashes recorded in the indices. Source/native manifests are exact; model weights and
-compiled binaries are not committed. Narrow Git attributes preserve raw transcript bytes, including
-original whitespace. Indexed Git blobs are verified before commit and again before push.
+compiled binaries are not committed. The local archive preserves the original raw bytes, including whitespace. Every archived file was verified against its committed Git blob and SHA256 before cleanup.
 
 #213 acceptance is scoped to this opt-in host inference path on MI210. No receiver tiling, HIPRTC,
 HIP graph replay, resident tensors, MD/relaxation, Radeon execution or broader #202 accuracy finding

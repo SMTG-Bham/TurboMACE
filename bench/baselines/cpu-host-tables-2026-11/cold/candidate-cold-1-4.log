@@ -1,9 +1,0 @@
-/tmp/turbomace-cpu-ci-654ec32-IHMtAq/venv/lib/python3.11/site-packages/e3nn/o3/_wigner.py:10: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
-  _Jd, _W3j_flat, _W3j_indices = torch.load(os.path.join(os.path.dirname(__file__), 'constants.pt'))
-/home/scanlon/anaconda3/lib/python3.11/site-packages/pandas/core/arrays/masked.py:60: UserWarning: Pandas requires version '1.3.6' or newer of 'bottleneck' (version '1.3.5' currently installed).
-  from pandas.core import (
-/mnt/d/TurboMACE/wt/amd-host-tables/build/host-tables/cpu_ab.py:80: TurboMACEWarning: radial spline stored-table sampled error 5.92e-08 exceeds spline_tol 1e-10 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
-  initial=model.compute_graph(graph)
-cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
-MEASURED_PROFILE_CALLS_BEGIN nl-64-spline-fp32
-MEASURED_PROFILE_CALLS_END nl-64-spline-fp32

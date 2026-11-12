@@ -1,5 +1,7 @@
 # HIP host workflows: ARCHER2 validation, 11 November 2026
 
+Raw logs, dumps, historical runner copies and full indices are preserved in the verified ignored local archive, not in this source tree. See [checksums, restoration and reproduction](../AMD_EVIDENCE_2026-11.md). Paths labelled local evidence archive are relative to the restored archive root; the results and limitations below are unchanged.
+
 **The scoped v3 validation passes on the tested MI210.** The archived v3
 17-case scoped recheck passes the 3% gate, both tiny-case paired rechecks pass,
 and all sixteen displacement workers and eight batch-invariance comparisons pass.
@@ -43,9 +45,9 @@ embedded in each benchmark report and the provenance directories.
 The candidate is an applied source snapshot, not a clean remote commit: its
 local manifest names head `0678b21c400b3dba7252ad4a8178347abdc151a2`, while remote
 Git metadata retains the baseline plus changes. Use the per-file source hashes
-in [the v2 manifest](source/candidate-v2-manifest.json) and
-[the applied v3 manifest](v3/applied-source-manifest.json) to identify it. The
-[v3 delta](source/budget-v3-manifest.json) changes the Python automatic HIP atom
+in the v2 manifest (`bench/baselines/hip-host-workflows-2026-11/source/candidate-v2-manifest.json`, local evidence archive) and
+the applied v3 manifest (`bench/baselines/hip-host-workflows-2026-11/v3/applied-source-manifest.json`, local evidence archive) to identify it. The
+v3 delta (`bench/baselines/hip-host-workflows-2026-11/source/budget-v3-manifest.json`, local evidence archive) changes the Python automatic HIP atom
 budget and its qualification coverage; it does not rebuild either native binary.
 
 ROCm endpoint snapshots and launch logs are archived with the runs. Timing jobs
@@ -55,7 +57,7 @@ sampling throughout each run.
 
 ## Functional checks
 
-The [host validation summary](host/validation-summary.json) records **2,708 unique
+The host validation summary (`bench/baselines/hip-host-workflows-2026-11/host/validation-summary.json`, local evidence archive) records **2,708 unique
 passed tests, 62 skipped and zero failures** across three overlapping runs. The
 full selection alone is 2,675 passed / 62 skipped; the later focused selection is
 227 passed / 3 skipped, and the final pressure-helper selection is 22 passed.
@@ -64,7 +66,7 @@ species grouping, displacement benchmark tests and automatic-budget adjustment;
 the focused rerun covers those final host changes. The earlier 13-test pressure
 selection and its summary remain in `host/before-final-pressure/`.
 
-The [v2 native acceptance log](native/candidate-v2-native-15888420.log) records
+The v2 native acceptance log (`bench/baselines/hip-host-workflows-2026-11/native/candidate-v2-native-15888420.log`, local evidence archive) records
 **54 passed, 131 deselected** in 142.86 seconds. It validates the v2 snapshot;
 unchanged native hashes alone do not turn this into a fresh run of all v3 Python
 paths. The affected v3 paths are checked by the scoped benchmarks, displacement
@@ -92,7 +94,7 @@ e2e and ASE include their respective public front ends. Accuracy against the
 public fp64 MACE oracle and repeat checks run after timing. Both baseline and v2
 also have 12 separate 30-call profiles, with raw logs and profile indices.
 
-The [v2 comparison](v2/standard/compare.json) is **failed: 112 cases pass and four
+The v2 comparison (`bench/baselines/hip-host-workflows-2026-11/v2/standard/compare.json`, local evidence archive) is **failed: 112 cases pass and four
 exceed 3%**. These failures are not waived:
 
 | Residual e2e case | Total atoms | Baseline ms | v2 ms | Change | Baseline atom-steps/s | v2 atom-steps/s | Baseline owned peak bytes | v2 owned peak bytes |
@@ -102,7 +104,7 @@ exceed 3%**. These failures are not waived:
 | fp64 spline, one 8-atom structure | 8 | 4.514886 | 4.668891 | +3.41% | 1772 | 1713 | 9808344 | 9808344 |
 | fp64 spline, batch 128 | 8192 | 65.571870 | 68.287850 | +4.14% | 124932 | 119963 | 198078608 | 103836156 |
 
-The [12-worker AB/BA budget diagnostic](v2/standard/paired-max-atoms.json)
+The 12-worker AB/BA budget diagnostic (`bench/baselines/hip-host-workflows-2026-11/v2/standard/paired-max-atoms.json`, local evidence archive)
 isolates the automatic 4096-atom cap as the cause of the three large-batch
 regressions: explicit `max_atoms=8192` restores both the original batch size and
 its larger owned memory allocation. For fp32 exact, paired automatic times are
@@ -114,7 +116,7 @@ that automatic cap while retaining explicit user limits and OOM back-off.
 ## Environment-mismatched mixed comparison
 
 The original mixed baseline and v2 candidate contain eight raw cases, but the
-[comparison](v2/standard/mixed-compare.json) rejects all eight as incomparable.
+comparison (`bench/baselines/hip-host-workflows-2026-11/v2/standard/mixed-compare.json`, local evidence archive) rejects all eight as incomparable.
 `CUDA_VISIBLE_DEVICES` is `0,1,2,3` in the baseline and unset in v2; both select
 `ROCR_VISIBLE_DEVICES=0`. The comparator's rejection is retained even though the
 physical HIP device was intended to be the same. No timing pass is claimed from
@@ -123,7 +125,7 @@ settings.
 
 ## Final v3 timing rechecks
 
-The [nine-case uniform recheck](v3/compare-selected.json) passes the 3% gate and
+The nine-case uniform recheck (`bench/baselines/hip-host-workflows-2026-11/v3/compare-selected.json`, local evidence archive) passes the 3% gate and
 all nine oracle/repeat checks. This retests all eight residual batches affected
 by the automatic budget and the tiny fp64 spline outlier. It is a scoped recheck,
 not a fresh 116-case v3 matrix.
@@ -140,7 +142,7 @@ not a fresh 116-case v3 matrix.
 | fp64 spline, batch 128 | 65.571870 | 65.563154 | -0.013% | 124932 / 124948 | 198078608 |
 | fp64 spline, batch 8 | 7.892871 | 7.821782 | -0.901% | 64869 / 65458 | 21394380 |
 
-The [corrected mixed recheck](v3/mixed-compare.json) passes all eight numerical,
+The corrected mixed recheck (`bench/baselines/hip-host-workflows-2026-11/v3/mixed-compare.json`, local evidence archive) passes all eight numerical,
 repeat and timing gates. Both runs now record `CUDA_VISIBLE_DEVICES=0,1,2,3` and
 `ROCR_VISIBLE_DEVICES=0`. Its changes range from -0.334% to +1.656%. Together the
 nine uniform and eight mixed cases give **17 scoped v3 timing passes**, spanning
@@ -156,7 +158,7 @@ RSS for these isolated workers is approximately 1.94-1.95 GiB and includes the
 imported Python/torch environment. RSS and the listed device buffers are distinct
 memory measurements.
 
-The independent [tiny fp64 spline paired recheck](v3/tiny-paired-summary.json)
+The independent tiny fp64 spline paired recheck (`bench/baselines/hip-host-workflows-2026-11/v3/tiny-paired-summary.json`, local evidence archive)
 uses two fresh workers per build, in AB/BA order. Both round comparisons pass:
 -0.261% and +0.208%. Each worker has seven five-call samples after three warmups.
 Pooling all fourteen per-call samples per build gives medians 4.532053 ms for
@@ -165,7 +167,7 @@ tiny-case samples remain archived.
 
 ### Displacement results
 
-The [sixteen-worker displacement report](v3/displacements/displacements.json)
+The sixteen-worker displacement report (`bench/baselines/hip-host-workflows-2026-11/v3/displacements/displacements.json`, local evidence archive)
 compares serial `max_batch=1` versus batched `max_batch=8` on
 the same final candidate. The earlier HIP public displacement workflow did not
 exist, so this is not a timing comparison against the old release. The sixteen
@@ -215,15 +217,15 @@ speedup is inferred.
 
 ### Pressure history and acceptance boundary
 
-The [initial pressure run](rejected-pressure/initial/qualification.json) failed.
-The [retry](rejected-pressure/retry/qualification.json) is incomplete and its log
+The initial pressure run (`bench/baselines/hip-host-workflows-2026-11/rejected-pressure/initial/qualification.json`, local evidence archive) failed.
+The retry (`bench/baselines/hip-host-workflows-2026-11/rejected-pressure/retry/qualification.json`, local evidence archive) is incomplete and its log
 ends with an HSA out-of-resources abort (exit 134) after free device memory reached
 zero. These attempted near-exhaustion runs are not proof of recoverable OOM.
 The subsequent device health query and two passing HIP tests demonstrate that a
 new process could use GPU3 again; they do not establish recovery in the aborted
 process. Those health logs are retained in `v2/standard/`.
 
-The [v3 harness attempt](rejected-pressure/v3-harness/qualification.json), using a
+The v3 harness attempt (`bench/baselines/hip-host-workflows-2026-11/rejected-pressure/v3-harness/qualification.json`, local evidence archive), using a
 64 MiB free-memory floor, has two complete passing spline modes and two failed
 exact-mode harness attempts. All four modes do record the intended real native
 OOM for an eight-system, 64,000-atom batch, followed by successful four-system
@@ -235,7 +237,7 @@ external allocator prepares the separate single-structure pressure step:
 These are recorded harness failures, not four-mode acceptance. All four report
 zero external allocations after cleanup.
 
-The [final pressure-helper delta](source/pressure-final-manifest.json) is frozen
+The final pressure-helper delta (`bench/baselines/hip-host-workflows-2026-11/source/pressure-final-manifest.json`, local evidence archive) is frozen
 with runner SHA256
 `cd98bdc8dd004117cc1a44a0726f5d92527ba585571ef0ebfdea8a7d99732887`
 and test SHA256
@@ -244,8 +246,8 @@ Its separate single-model phase avoids reusing oversized exact-radial scratch;
 the numerical gates are unchanged. The updated host harness selection passes 22
 tests. This is a qualification-helper delta, not a native engine change.
 
-The [final hardware result](v3/pressure-final/qualification.json) passes all four
-fp64/fp32 x exact/spline modes with [step exit 0](v3/pressure-final/step.exit).
+The final hardware result (`bench/baselines/hip-host-workflows-2026-11/v3/pressure-final/qualification.json`, local evidence archive) passes all four
+fp64/fp32 x exact/spline modes with step exit 0 (`bench/baselines/hip-host-workflows-2026-11/v3/pressure-final/step.exit`, local evidence archive).
 It ran from 22:32:35 to 22:33:23 UTC, with the 64 MiB free-memory floor. The exact
 runner and test copies in that directory match the frozen hashes above; the
 native core and HIP hashes still match v3.
@@ -282,9 +284,9 @@ The raw reports also retain engine-category accounting and process peak RSS.
 the later accuracy oracle; final RSS includes that oracle. These scopes must be
 preserved when quoting memory values.
 
-[The initial index](initial-evidence-index.json) and
-[the received-v3 index](v3-evidence-index.json), together with
-[the functional index](functional-evidence-index.json), record paths, byte lengths
+The initial index (`bench/baselines/hip-host-workflows-2026-11/initial-evidence-index.json`, local evidence archive) and
+the received-v3 index (`bench/baselines/hip-host-workflows-2026-11/v3-evidence-index.json`, local evidence archive), together with
+the functional index (`bench/baselines/hip-host-workflows-2026-11/functional-evidence-index.json`, local evidence archive), record paths, byte lengths
 and SHA256 values for copied evidence. Existing differing archive files are never
 silently overwritten. Raw baseline/v2 reports, samples, failed comparisons,
 profiles, source/build manifests and health logs remain available alongside the

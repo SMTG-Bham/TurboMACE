@@ -1,5 +1,7 @@
 # HIP foundation-model investigation, 11 November 2026 (#202)
 
+Raw logs, dumps, historical runner copies and full indices are preserved in the verified ignored local archive, not in this source tree. See [checksums, restoration and reproduction](../../bench/baselines/AMD_EVIDENCE_2026-11.md). Paths labelled local evidence archive are relative to the restored archive root; the results and limitations below are unchanged.
+
 **#202 remains open.** MACE-OFF23 small passes the selected strict qualification cases. MACE-MP-0 medium and MACE-OMAT-0 medium fail existing accuracy limits in spline and/or fp32 modes. Their fp64 exact runs pass. No numerical implementation or acceptance tolerance was changed for this investigation, and this is not a full foundation-model qualification or a performance result.
 
 ## Scope and provenance
@@ -73,8 +75,8 @@ No production numerical fix is proposed until these checks locate the cause. #20
 
 Raw files are byte-for-byte copies, with no checkpoint/model binaries included:
 
-- [MP-0 qualification](../../bench/baselines/hip-foundation-2026-11/mp0.json), [OMAT qualification](../../bench/baselines/hip-foundation-2026-11/omat.json), [OFF23-small qualification](../../bench/baselines/hip-foundation-2026-11/off23-small.json).
-- [Five frozen-main HIP diagnostics](../../bench/baselines/hip-foundation-2026-11/targeted-main-hip.json), [five CPU diagnostics](../../bench/baselines/hip-foundation-2026-11/targeted-cpu.json).
+- MP-0 qualification (`bench/baselines/hip-foundation-2026-11/mp0.json`, local evidence archive), OMAT qualification (`bench/baselines/hip-foundation-2026-11/omat.json`, local evidence archive), OFF23-small qualification (`bench/baselines/hip-foundation-2026-11/off23-small.json`, local evidence archive).
+- Five frozen-main HIP diagnostics (`bench/baselines/hip-foundation-2026-11/targeted-main-hip.json`, local evidence archive), five CPU diagnostics (`bench/baselines/hip-foundation-2026-11/targeted-cpu.json`, local evidence archive).
 - [Qualification runner](../../scripts/hip/qualify_foundation.py), [host contract tests](../../tests/backends/hip/test_foundation_runner.py), [controlled baseline source/build provenance](../../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md).
 
 Reproduce each full model run on a native HIP device with `python scripts/hip/qualify_foundation.py --checkpoint /path/to/checkpoint --checkpoint-sha256 <hash-above> --device hip:0 --output <new-directory>`. The output directory must not exist. A failing accuracy case produces a failing report and nonzero exit; missing native hardware/dependencies cannot become a passing skip. Downloading model weights is separate from the offline qualification run.

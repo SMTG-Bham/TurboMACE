@@ -1,8 +1,0 @@
-/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
-/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
-/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
-/opt/amdgpu/share/libdrm/amdgpu.ids: No such file or directory
-/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/baseline-feature-v3/bench/suite.py:485: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
-  run = lambda: model.compute_graph(graph, forces=force, virial=stress)
-/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/host-tables-210/old-cold/stage/turbomace/model.py:1367: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
-  res = self.compute_graph(g, forces=forces, virial=stress,

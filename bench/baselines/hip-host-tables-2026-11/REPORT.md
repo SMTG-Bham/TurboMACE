@@ -1,5 +1,7 @@
 # HIP host spline preparation: ARCHER2 qualification (#210)
 
+Raw logs, dumps, historical runner copies and full indices are preserved in the verified ignored local archive, not in this source tree. See [checksums, restoration and reproduction](../AMD_EVIDENCE_2026-11.md). Paths labelled local evidence archive are relative to the restored archive root; the results and limitations below are unchanged.
+
 **The scoped MI210 numerical and 3% warm performance gates pass.** All 124 fresh matched warm
 cases, 108 cold workers, 36 table probes and 36 separate profile workers pass their recorded gates.
 Cold first-call medians improve in all 18 configurations. The largest measured host-memory increase
@@ -19,9 +21,9 @@ where required. HIP kernels and device layout/upload are outside this change.
 The local integration follows qualified commit `610f829d9e89c97d76a903d606796b2f47363601`, including
 #219's v3 removal of the 4096-atom automatic batch cap and #235/#236 displacement support.
 The five production and three test files were copied unchanged from the isolated #210 worktree;
-[their hashes](source/integrated-production-manifest.json) identify that delta. Hardware workers used
+their hashes (`bench/baselines/hip-host-tables-2026-11/source/integrated-production-manifest.json`, local evidence archive) identify that delta. Hardware workers used
 frozen applied source snapshots rather than a clean candidate commit. Exact per-file manifests,
-CMake caches, compile commands and native provenance are under [raw/](raw/).
+CMake caches, compile commands and native provenance are under raw/ (`bench/baselines/hip-host-tables-2026-11/raw`, local evidence archive).
 
 | Identity | Baseline | Candidate |
 |---|---|---|
@@ -70,14 +72,14 @@ All profiled workers are separate from the unprofiled performance gate.
 
 ## Native and cold numerical qualification
 
-The integrated native suite records [54 passed](raw/host-tables-210/native.log), 145 deselected.
-The standalone spline suite records [9 passed / 3 skipped](raw/host-tables-210/spline-tests-r2.log).
+The integrated native suite records 54 passed (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/native.log`, local evidence archive), 145 deselected.
+The standalone spline suite records 9 passed / 3 skipped (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/spline-tests-r2.log`, local evidence archive).
 Its first attempt selected a system `c++` too old for C++20 and produced 2 failures / 7 passes / 3 skips;
-[that log](raw/host-tables-210/spline-tests.log) is retained. A test-only `c++` shim selected GNU 14 for
+that log (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/spline-tests.log`, local evidence archive) is retained. A test-only `c++` shim selected GNU 14 for
 the successful retry. The shim was absent from timing workers; this was a compiler-selection failure,
 not an accuracy-limit change.
 
-The [cold summary](raw/host-tables-210/cold-comparison/summary.json) reports `passed=true` and
+The cold summary (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/cold-comparison/summary.json`, local evidence archive) reports `passed=true` and
 `acceptance_eligible=true`: three models × two precisions × 1/4/16 threads × three fresh processes
 per build = **108 workers**, plus **36 standalone table probes** and 18 old/new comparisons.
 Synthetic residual and NonLinear use a seeded periodic H/C/O diamond with 64 atoms, energy/forces/stress,
@@ -96,7 +98,7 @@ This does not imply universal cross-compiler identity. The local richer residual
 AMD Clang 24 versus GNU 11 differs in 17,847 of 7,576,576 fp64 coefficients, maximum absolute difference
 1.832193251283254e-15, with identical grid metadata and sampled error. That coefficient observation is
 not an output tolerance or universal bound. Existing numerical limits are unchanged; each raw worker
-retains its exact tolerance and achieved errors. The [local rounding evidence](local/streaming-table-difference.json) is archived separately from
+retains its exact tolerance and achieved errors. The local rounding evidence (`bench/baselines/hip-host-tables-2026-11/local/streaming-table-difference.json`, local evidence archive) is archived separately from
 the completed CPU preservation archive.
 
 ## Cold first call, steady-state throughput and memory
@@ -105,7 +107,7 @@ Each cold worker performs one synchronous first call, three warmups and 30 measu
 Table entries are medians of three fresh workers per side/configuration. `first_call_seconds` includes
 lazy table preparation, allocation, inference and completion; it is not an isolated table timer.
 Setup separately includes program load, model construction and graph setup. No file-cache flushing
-is performed. [The derived summary](quantitative-summary.json) retains all wall times, throughput,
+is performed. The derived summary (`bench/baselines/hip-host-tables-2026-11/quantitative-summary.json`, local evidence archive) retains all wall times, throughput,
 process RSS and owned GPU peaks; the unmodified workers remain the numerical source of truth.
 
 | Model / precision | Threads | Old first call s | New first call s | Change | New warm atom-steps/s | GPU owned peak bytes (both) |
@@ -149,8 +151,8 @@ overlap and must not be summed as a complete peak.
 
 ## Fresh matched 124-case warm gate
 
-The unmodified [standard comparison](raw/host-tables-210/standard-compare.json) passes all 116 cases;
-the [mixed comparison](raw/host-tables-210/mixed-compare.json) passes all eight. Both raw reports retain
+The unmodified standard comparison (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/standard-compare.json`, local evidence archive) passes all 116 cases;
+the mixed comparison (`bench/baselines/hip-host-tables-2026-11/raw/host-tables-210/mixed-compare.json`, local evidence archive) passes all eight. Both raw reports retain
 independent public MACE oracle and exact-repeat gates. The same source fixtures, configuration,
 visibility/runtime policy and physical GPU are used by each pair. No regression above 3% is waived.
 
@@ -170,7 +172,7 @@ mixed JSON pair. The result is scoped to this runtime-matched MI210 matrix, not 
 
 ## Separate profiles
 
-The [aggregate](profiles/profiles-aggregate.json) passes **36 workers / 18 matched pairs**. Each
+The aggregate (`bench/baselines/hip-host-tables-2026-11/profiles/profiles-aggregate.json`, local evidence archive) passes **36 workers / 18 matched pairs**. Each
 profile worker records a cold call and 30 steady-state calls, runtime/native/source guards and raw
 `TM_PROFILE=1` output. Instrumented times explain phases but do not replace the unprofiled timing gate.
 For NonLinear fp64 at 16 threads, grid search changes from 10,575.2 to 400.9 ms and fill from 2,479.3
@@ -190,12 +192,11 @@ not Metal, extra ISA variants, slow foundation models or AMD execution. Prior fo
 offline HIP/CPU/LAMMPS builds, CUDA radial compilation and serial builds remain separate build evidence.
 
 The raw archive preserves failed fixture preparation, rejected duplicate-runtime configurations and
-the wrong-compiler spline attempt alongside successful reruns. [The main index](evidence-index.json)
-records 891 raw artifacts, [the profile index](profile-evidence-index.json) records 128 more and
-[the local index](local-evidence-index.json) records 14 earlier build/host/compiler artifacts;
+the wrong-compiler spline attempt alongside successful reruns. The main index (`bench/baselines/hip-host-tables-2026-11/evidence-index.json`, local evidence archive)
+records 891 raw artifacts, the profile index (`bench/baselines/hip-host-tables-2026-11/profile-evidence-index.json`, local evidence archive) records 128 more and
+the local index (`bench/baselines/hip-host-tables-2026-11/local-evidence-index.json`, local evidence archive) records 14 earlier build/host/compiler artifacts;
 each was copied and SHA256-verified. A private compiler-path symlink was excluded from Windows
-extraction; raw coefficient dumps, model weights and compiled binaries are not committed. Narrow Git
-attributes preserve archived raw bytes. Indexed Git blobs are verified before commit and again before push.
+extraction; raw coefficient dumps, model weights and compiled binaries are not committed. The local archive preserves original raw bytes; each member was verified against its committed Git blob and SHA256 before cleanup.
 
 #210 acceptance is limited to this extraction and its measured CPU/MI210 scope. No trained-model
 accuracy tolerance was relaxed, no broader #202 failure is closed, and Radeon/Metal execution remain open.
