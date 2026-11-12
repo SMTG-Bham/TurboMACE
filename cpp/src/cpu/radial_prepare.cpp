@@ -520,6 +520,10 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     fprintf(stderr, "radial: %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "",
             (long long)n_out, stored_err, bytes / 1048576.0);
+  if (env_flag("TM_DEBUG"))
+    fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes\n",
+            (void*)table.data(), int(reinterpret_cast<uintptr_t>(table.data()) % 64),
+            (long long)(4 * n_out * int64_t(sizeof(real))));
 }
 
 TM_PREC_END

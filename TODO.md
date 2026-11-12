@@ -771,6 +771,18 @@ coefficients per edge.
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
   removing table reads (saved 5-12%).
+- 64-byte alignment and huge pages for the arena and spline tables (#297, done / not kept). Measured first (job
+  61591997, Ice Lake node, 1080 atoms): arena and table bases were 16 mod 64 with glibc's operator new (and the table
+  rows, 28704 / 57408 bytes in fp32 / fp64 at n_out 1794, are 32 bytes off a 64-byte multiple whatever the base:
+  the stride is shared with GPU host code, not padded). Kept: a 64-byte aligned allocator for the arena, tables
+  and owned buffers (`turbomace/aligned_alloc.hpp`, `TM_ALIGN=0` for A/B): 5-7% faster per call at 320 / 1080 /
+  10985 atoms, fp32 and fp64, 1 and 16 threads (job 61594062, 3 interleaved rounds, ranges within 1-2%), results
+  bit-identical. Tried and not kept: `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks (`TM_HUGEPAGE=1`
+  in the exploration build): -0.0 to -1.2% against the aligned build in the same job (noise level, under the 3% bar).
+  The compute nodes have `transparent_hugepage/enabled = always` (defrag `madvise`), so large blocks already get
+  huge pages; on a node with `madvise` or `never` the hint could matter and was not measured. `perf` is not
+  installed on the compute nodes, so cache-line-split loads and dTLB misses were not counted. Not separated: how
+  much of the 5-7% comes from the arena and how much from the tables (an ablation job would tell).
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU

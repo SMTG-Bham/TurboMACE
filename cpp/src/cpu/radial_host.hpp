@@ -75,27 +75,10 @@ struct RadialOp : Op, RadialFn {
   double seg_inv_h[kSeg] = {};
   // Match CPU feature precision. CUDA/Metal can request float-rounded coefficients
   // in the double host copy before converting them on upload.
-  // Allocator whose resize leaves the values uninitialised: the table build's parallel fill tasks write (and
-  // first-touch) every entry, instead of one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B).
-  template <class T>
-  struct NoInitAlloc : std::allocator<T> {
-    template <class U>
-    struct rebind {
-      using other = NoInitAlloc<U>;
-    };
-    NoInitAlloc() = default;
-    template <class U>
-    NoInitAlloc(const NoInitAlloc<U>&) noexcept {}
-    template <class U>
-    void construct(U* p) noexcept {
-      ::new (static_cast<void*>(p)) U;
-    }
-    template <class U, class... A>
-    void construct(U* p, A&&... a) {
-      ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
-    }
-  };
-  std::vector<real, NoInitAlloc<real>> table;  // [n_tables][n_int][4][n_out]
+  // Non-initialising resize: the table build's parallel fill tasks write (and first-touch) every entry, instead of
+  // one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B). AlignedAlloc (turbomace/aligned_alloc.hpp):
+  // 64-byte aligned memory (#297); TM_ALIGN=0: plain.
+  std::vector<real, AlignedAlloc<real, true>> table;  // [n_tables][n_int][4][n_out]
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
   // Per-pair grids (CPU/CUDA, TM_PAIR_GRID=0 disables; Metal keeps the shared grid): with several tables each
