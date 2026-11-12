@@ -6,7 +6,7 @@ HIP host-array topology upload reuse (#218) passes MI210 correctness, direct-cop
 weighted batched energies are supported. Model weights, cell/charge gradients and higher derivatives
 remain unsupported. See [autograd and resident tensors](docs/guide/compute.md).
 
-HIP independent-batch inference can use `MultiGPU.load(..., devices=["hip:0", "hip:1"])` (#246; hardware qualification in progress). HIP MD and relaxation remain unsupported.
+HIP independent-batch inference can use `MultiGPU.load(..., devices=["hip:0", "hip:1"])` (#246; qualified on MI210). Matched trained fp64 spline batches scale 1.800x/2.066x on two MI210 GPUs; see the [MI210 multi-GPU report](bench/baselines/hip-multigpu-2026-11/REPORT.md). HIP MD and relaxation remain unsupported.
 
 HIP cold spline preparation serializes batched host MLP evaluations when the resolved BLAS provider is dynamic LibSci, covering concurrent engines and host OpenMP workers. Cached-table GPU calls remain parallel.
 

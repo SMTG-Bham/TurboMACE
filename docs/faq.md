@@ -8,7 +8,7 @@ Use `turbomace.torch_op.energy` for first-order position gradients, including we
 `compute_torch` itself returns detached outputs. Exported model weights are fixed; higher derivatives
 and gradients of shifts, cells or total charges are unsupported. Resident dispersion remains rejected.
 
-HIP independent multi-GPU inference is under qualification (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
+HIP independent multi-GPU inference is qualified on MI210 (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
 
 On dynamic LibSci, HIP serializes cold batched spline MLP evaluation to avoid the concurrent host DGEMM fault reproduced with LibSci 25.09 on ARCHER2. Cached-table GPU execution stays parallel; changing stack size or selecting heap allocation did not resolve that reproduction. Other providers and static/unknown BLAS builds keep their existing path.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
