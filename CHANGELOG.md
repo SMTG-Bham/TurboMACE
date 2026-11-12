@@ -13,8 +13,12 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   the rows whose position lay in the rank's domain. Owned atoms may sit up to half a skin outside their domain
   between rebuilds, so such atoms were dropped (no other rank reads that part): a resumed `MD(..., domains=)` run lost
   atoms and its final gather failed with a CUDA device-side assert (found while testing #127 ramps across a
-  restart; 1 of 375 water atoms on 2 ranks). It now keeps the whole part; the next rebuild migrates the atoms. Loads
-  on another grid already read every overlapping part and are unchanged.
+  restart; 1 of 375 water atoms on 2 ranks). It now keeps the whole part, and the first `DomainSystem.build` sends
+  every atom that is outside its rank's domain to its owner (`_migrate`, as every later build does) before it makes
+  the ghosts and the neighbour list: an atom kept on the wrong side of the periodic face would otherwise have had
+  no neighbours on its rank until the next skin rebuild. Restored atoms are then checked to hold every id exactly
+  once over the ranks (`check_ids`: count, sum and sum of squares of the ids), so a lost or duplicated atom raises
+  at once. Loads on another grid already read every overlapping part and are unchanged.
 
 ### CUDA graph replay with tiled host work
 

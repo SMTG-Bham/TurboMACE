@@ -37,11 +37,21 @@ def test_same_grid_load_keeps_atoms_outside_their_domain(tmp_path):
         da, step = DistributedAtoms.load(d, grid, rank, "cpu")
         assert step == 7
         got[rank] = sorted(da.ids.tolist())
-    assert got == {0: [0, 1, 2], 1: [3, 4]}  # every atom, each on the rank that saved it
-    # on another grid the atoms are distributed by position, still each exactly once
-    grid4 = Grid(cell, 4, 4.0)
-    ids4 = sorted(i for r in range(grid4.P) for i in DistributedAtoms.load(d, grid4, r, "cpu")[0].ids.tolist())
-    assert ids4 == [0, 1, 2, 3, 4]
+    # every atom, each on the rank that saved it (the first DomainSystem.build then sends atom 2, wrapped to
+    # x = 19.8, to rank 1: test_first_build_after_restart_migrates_and_matches_one_gpu)
+    assert got == {0: [0, 1, 2], 1: [3, 4]}
+    # on another grid (four slabs along x) the atoms are distributed by position, still each exactly once
+    grid4 = Grid(cell, 4, 4.0, dims=(4, 1, 1))
+    got4 = {r: sorted(DistributedAtoms.load(d, grid4, r, "cpu")[0].ids.tolist()) for r in range(grid4.P)}
+    assert got4 == {0: [0], 1: [], 2: [1, 3], 3: [2, 4]}
+
+
+def _free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def _water(n=5, spacing=3.1, seed=0):
@@ -102,8 +112,7 @@ def test_resumed_run_over_domains_keeps_every_atom(tmp_path):
 
     path = str(tmp_path / "model.tmace")
     export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)).save(path)
-    mp.start_processes(_worker, args=(2, 29900 + (os.getpid() % 90), path, str(tmp_path)), nprocs=2,
-                       start_method="spawn")
+    mp.start_processes(_worker, args=(2, _free_port(), path, str(tmp_path)), nprocs=2, start_method="spawn")
     got = np.load(tmp_path / "resumed.npz")
     tm = load(path, device="cuda:0", precision="fp64")
     ref = MD(tm, **_cfg()).run(_water(), temperature=300.0, steps=30)
@@ -111,3 +120,84 @@ def test_resumed_run_over_domains_keeps_every_atom(tmp_path):
     assert got["x"].shape == ref.atoms.positions.shape
     assert np.abs(got["x"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - ref.atoms.get_velocities()).max() < 1e-8
+
+
+SKIN = 0.4
+
+
+def _across_face():
+    """The water box moved so its leftmost atom sits at x = -0.1: owned by rank 1 of a (2, 1, 1) grid once wrapped
+    (x = cell - 0.1), but saved below by rank 0, as an atom that drifted across the periodic face since the last
+    rebuild would be."""
+    at = _water()
+    at.positions[:, 0] -= at.positions[:, 0].min() + 0.1
+    return at
+
+
+def _face_worker(rank, size, port, model_path, out_dir):
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import torch.distributed as dist
+
+    from turbomace import load
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm
+
+    _, _, dev = init_from_slurm("gloo")
+    tm = load(model_path, device=dev, precision="fp64")
+    at = _across_face()
+    f64 = torch.float64
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN, dims=(2, 1, 1))
+    pos = torch.as_tensor(at.positions, dtype=f64)
+    owner = grid.owner(torch.remainder(pos @ torch.as_tensor(grid.cinv, dtype=f64), 1.0))
+    k = int(np.argmin(at.positions[:, 0]))
+    assert int(owner[k]) == 1
+    owner[k] = 0  # saved by rank 0
+    numbers = torch.as_tensor(at.numbers)
+    masses = torch.as_tensor(at.get_masses(), dtype=f64)
+    for name, drop in (("ck", None), ("lost", 1)):  # "lost": rank 1's part misses one atom
+        ids = torch.nonzero(owner == rank).flatten()
+        if rank == drop:
+            ids = ids[1:]
+        DistributedAtoms(grid, rank, ids, pos[ids], numbers[ids], masses[ids],
+                         velocities=torch.zeros((len(ids), 3), dtype=f64)).save(os.path.join(out_dir, name), step=3)
+    dist.barrier()
+    da, _ = DistributedAtoms.load(os.path.join(out_dir, "ck"), grid, rank, dev)
+    dom = DomainSystem(tm, da, Comm(), skin=SKIN)
+    out = dom.compute()  # the first build sends atom k to rank 1
+    assert bool((grid.owner(da.frac()) == rank).all())  # every owned atom inside this rank's domain
+    assert (int(k) in da.ids.tolist()) == (rank == 1)
+    N = len(at)
+    F = torch.zeros((N, 3), dtype=f64, device=dev)
+    F[da.ids] = out["forces"]
+    Comm().allreduce(F)
+    lost, _ = DistributedAtoms.load(os.path.join(out_dir, "lost"), grid, rank, dev)
+    try:
+        DomainSystem(tm, lost, Comm(), skin=SKIN).build()
+        raised = ""
+    except RuntimeError as e:
+        raised = str(e)
+    if rank == 0:
+        np.savez(os.path.join(out_dir, "face.npz"), energy=out["energy"], forces=F.cpu().numpy(), raised=raised)
+    dist.destroy_process_group()
+
+
+@pytest.mark.cuda
+def test_first_build_after_restart_migrates_and_matches_one_gpu(tmp_path):
+    """An atom restored on the rank that saved it but across the periodic face from that rank's domain is sent to
+    its owner by the first build, so energy and forces equal one GPU's; a checkpoint missing an atom raises."""
+    import torch.multiprocessing as mp
+
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and a device")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)).save(path)
+    mp.start_processes(_face_worker, args=(2, _free_port(), path, str(tmp_path)), nprocs=2, start_method="spawn")
+    got = np.load(tmp_path / "face.npz")
+    ref = load(path, device="cuda:0", precision="fp64").compute(_across_face())
+    assert abs(float(got["energy"]) - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
+    assert np.abs(got["forces"] - ref["forces"]).max() <= 1e-11 * np.abs(ref["forces"]).max()
+    assert "exactly once" in str(got["raised"])

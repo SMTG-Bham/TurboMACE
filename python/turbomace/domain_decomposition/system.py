@@ -170,7 +170,8 @@ class DistributedAtoms:
             p = torch.as_tensor(np.ascontiguousarray(cat["positions"][q]), dtype=torch.float64, device=dev)
             if same:  # this rank's own part: exactly the atoms it owned when it saved. Owned atoms may sit up to
                 # half a skin outside the domain between rebuilds; filtering them by position here dropped them,
-                # since no other rank reads this part (a resumed run then lost atoms). The next rebuild migrates them.
+                # since no other rank reads this part (a resumed run then lost atoms). The first DomainSystem.build
+                # sends them to their owners (_migrate) before it makes ghosts and the neighbour list.
                 mine.append(torch.ones(p.shape[0], dtype=torch.bool, device=dev))
             else:
                 mine.append(grid.owner(torch.remainder(p @ cinv, 1.0)) == rank)
@@ -178,9 +179,11 @@ class DistributedAtoms:
                    if cat[k] else None) for k in cls._FIELDS}
         if res["image"] is None:
             res["image"] = torch.zeros_like(res["positions"], dtype=torch.int64)
-        return cls(grid, rank, res["ids"], res["positions"].to(torch.float64), res["numbers"],
-                   res["masses"].to(torch.float64), image=res["image"].to(torch.int64),
-                   velocities=None if res["velocities"] is None else res["velocities"].to(torch.float64)), step
+        da = cls(grid, rank, res["ids"], res["positions"].to(torch.float64), res["numbers"],
+                 res["masses"].to(torch.float64), image=res["image"].to(torch.int64),
+                 velocities=None if res["velocities"] is None else res["velocities"].to(torch.float64))
+        da.restored = True  # the first DomainSystem.build migrates and checks every id is present exactly once
+        return da, step
 
     @classmethod
     def from_replicated(cls, atoms, grid, rank: int, device):
