@@ -101,6 +101,29 @@ sized to the memory available, so peak over atoms is not a clean slope; capacity
   400x more than cuEquivariance. Untiled, the lead over Symmetrix is only 1.5x fp32 and 1.16x fp64.
 - Symmetrix's published 11.2M atoms and mace-million's published 28.6M (4.57 kB/atom, H200) were not reproduced
   here. These are limits of these installs and settings, not verified limits of the packages.
+- Speed at 0.5 and 0.95 of tiled capacity (W1/W2 close-out, main 9d66811, `compute()` with a new list every call,
+  jobs 61258082, 61258823, 61259292; see CHANGELOG): fp32 12.86M atoms 3.11e5 and 24.42M 2.78e5 atom-steps/s; fp64
+  6.53M 1.79e5 and 12.39M 1.41e5.
+
+### Bytes per atom: slope and fixed part (#123, from the records above, no new runs)
+
+Least-squares fit of `peak_mem_mb` (CUDA context and caching allocator included) against atoms, ASE/e2e scope,
+batch 1, over the runs from 1,080 to 196,520 atoms (fewer for the mace-torch stacks, which stop earlier); the
+largest residual is in brackets.
+
+| package | fp32 | fp64 |
+|---|---|---|
+| TurboMACE (default) | 221 kB/atom + 0.9 GB (16 MB) | 332 kB/atom + 2.5 GB (2.6 GB: not linear) |
+| Symmetrix 0.1.2, capacity profile | 62 kB/atom + 0.9 GB (66 MB) | 156 kB/atom + 1.2 GB (128 MB) |
+| Symmetrix 0.1.2, throughput profile | 62 kB/atom + 0.9 GB (70 MB) | 155 kB/atom + 1.2 GB (133 MB) |
+| mace-torch + cuEquivariance (to 60,835 / 29,160) | 1,365 kB/atom + 0.6 GB (0.3 GB) | 2,729 kB/atom + 0.7 GB (0.1 GB) |
+| mace-torch + OpenEquivariance (to 34,295 / 16,875) | 2,508 kB/atom + 1.9 GB (4.9 GB: not linear) | 4,950 kB/atom + 2.7 GB (4.6 GB: not linear) |
+
+- TurboMACE's slope is what its automatic choices take while the device has room, not its minimum: the per-edge
+  dE/dH rows (`TM_CONV_GHBUF`, 2 KiB per edge in fp32, about 150 kB/atom on SrTiO3) are used whenever they fit. At
+  40,000 atoms fp32 the bare engine peaks at 9.3 GB with them and 3.6 GB without (#121). Above about 200k atoms its
+  peak is not linear in N by design: the plan fills the device, then checkpoints and tiles (untiled capacity 52
+  kB/atom, tiled 3.3 kB/atom).
 
 ## 3. Batching (B1, D1, D4)
 
@@ -202,8 +225,7 @@ TurboMACE leads every competitor in every cell that the competitor ran, except i
 
 - **Not run:** ALCHEMI (published numbers only); multi-GPU (`domains=` and LAMMPS on 2-8 GPUs); MP-0a on a
   polycrystal; mace-million on MPA-0 water and in fp64; capacity sustained over 100 MD steps (three calls instead);
-  speed at 0.5 of capacity (the `w1w2-close` numbers: fp32 12.86M 3.11e5, fp64 6.53M 1.79e5); bytes/atom split into
-  slope and fixed part for the competitors; torch-sim with cuEquivariance; a per-atom force fidelity gate in LAMMPS.
+  torch-sim with cuEquivariance; a per-atom force fidelity gate in LAMMPS.
 - **Not verified:** Symmetrix's tiled-mode failure may come from our install or flags; the ML-IAP configuration;
   competitor rows are one run each (the X1 control agrees within 7%); torch-sim + mace-torch D4 failed once and was
   not retried; the cueq/oeq stack ran on torch 2.15 with CUDA 13.2 and TurboMACE on torch 2.7.1 with CUDA 12.6;
