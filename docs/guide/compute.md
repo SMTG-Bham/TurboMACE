@@ -325,7 +325,7 @@ On CUDA, a structure too large for the GPU is evaluated in tiles of atoms automa
 millions of atoms on one GPU at some cost in speed. For structures larger than one GPU can hold, see
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
 
-Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.
+Runtime preparation (#208/#220/#209) remains incomplete in draft279. The experimental generated CAdd forward candidate requires TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 vetoes it. Defaults remain generic and graph replay is separate. See [preparation contracts](hip-runtime-preparation.md) for cache controls and pending GPU/performance qualification.
 
 Tiled force and stress calls that build lazy sender lists or receiver sub-blocks during execution need
 host synchronization. They run directly instead of replaying a CUDA graph, including with `TM_GRAPH=1`,

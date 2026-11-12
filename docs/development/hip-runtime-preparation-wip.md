@@ -4,6 +4,8 @@ Saved for the user restart. Branch `codex/amd-runtime-preparation`, draft PR279.
 
 12 November follow-up: provider snapshots now bind the actual HIPRTC compile symbol, COMGR dependency symbol and runtime symbol to their loaded files, and hash the loaded ELF closure, executable/build bytes and explicit extra input files. Synthetic loader/resource tests pass (2 tests, WSL; no GPU). Current GPU smoke additionally exercises persistent cold/warm cache and two-worker preparation followed by actual module execution; that updated smoke is prepared, not GPU-qualified. See [preparation contracts](../guide/hip-runtime-preparation.md).
 
+Later follow-up on qualified main `87c2308`: an explicit `TM_HIP_RTC_ADD=1` candidate wires generated model-width CAdd forward into the engine, with per-engine provider/cache resources and checked generic recovery. `TM_JIT=0` disables it. Defaults remain generic; local host/failure/translation tests pass, and actual-SDK semantic/source checks are recorded locally. Actual-engine GPU accuracy, lifetime, failure and 3% timing/memory gates remain pending; this is not #208/#220 completion. Current r2 packet remains the frozen resource-only `ca2edbd` slice and must not be relabeled as this engine integration.
+
 Current files and exact working-byte SHA256 values: local ignored `build/runtime-preparation/HANDOFF.json` (13 source/test paths). Local raw logs/code objects remain under the same ignored directory. Do not add those artifacts to Git. The user requested preserving the running GPU reservations; Archer owns remote jobs/SSH and its restart handoff.
 
 Completed local checks:

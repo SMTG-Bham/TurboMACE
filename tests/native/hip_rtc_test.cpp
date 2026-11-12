@@ -63,6 +63,7 @@ struct TestHipModule { int device; TestHipFunction function; };
 namespace { std::set<hipModule_t> modules; }
 hipError_t hipStreamSynchronize(hipStream_t stream) {
   assert(stream && stream->device==hip_test::current_device);
+  if(failure=="launch_sync")return hipErrorInvalidValue;
   synchronized.push_back(stream);
   auto work=std::move(queued[stream]);queued[stream].clear();for(auto& f:work)f();return hipSuccess;
 }
@@ -83,10 +84,11 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f,unsigned,unsigned,unsigned,unsi
                                 hipStream_t stream,void**,void**) {
   assert(f->module->device==hip_test::current_device);++launches;
   queued[stream].push_back([=] { assert(modules.count(f->module)); });
-  return failure=="launch" ? hipErrorInvalidValue : hipSuccess;
+  return failure=="launch" || failure=="launch_sync" ? hipErrorInvalidValue : hipSuccess;
 }
 #include "hip_rtc_prepare.hpp"
 #include "hip_rtc_prewarm.hpp"
+#include "hip_rtc_add.hpp"
 
 int main() {
   using namespace turbomace::hip_detail;
@@ -207,6 +209,40 @@ int main() {
     cache::Store disabled({});
     assert(!disabled.load(key,unchanged) && !disabled.store(key,code.bytes));
     assert(cache::file_digest(store.path(key)).size()==64);
+    {
+      // Integration boundary: never select a partial-write fallback when its
+      // output aliases an input, and drain failed submissions before recovery.
+      AddContext context(library,fingerprints,cache::Store({}),"gfx90a",60342134);
+      PreparedAdd add(context,0,3,false);
+      Stream stream(0);
+      const void* a=reinterpret_cast<void*>(uintptr_t(0x1000));
+      const void* b=reinterpret_cast<void*>(uintptr_t(0x2000));
+      void* output=reinterpret_cast<void*>(uintptr_t(0x3000));
+      std::string diagnostic;
+      const int before_launches=launches;
+      assert(!add.launch(2,a,b,const_cast<void*>(a),stream.handle,diagnostic));
+      assert(launches==before_launches);
+      assert(add.launch(2,a,b,output,stream.handle,diagnostic));
+      assert(context.preparations==1 && context.launches==1);
+      failure="launch";
+      assert(!add.launch(2,a,b,output,stream.handle,diagnostic));
+      assert(!diagnostic.empty() && queued[stream.handle].empty() && context.fallbacks==1);
+      failure.clear();
+      const int after_failure=launches;
+      assert(!add.launch(2,a,b,output,stream.handle,diagnostic));
+      assert(launches==after_failure); // Failed module stays disabled.
+      {
+        PreparedAdd broken(context,0,3,false);
+        failure="launch_sync";
+        bool propagated=false;
+        try{(void)broken.launch(2,a,b,output,stream.handle,diagnostic);}
+        catch(const RuntimeError&){propagated=true;}
+        assert(propagated && !queued[stream.handle].empty());
+        failure.clear(); // Destructor can now drain; no generic work was selected.
+      }
+      setenv("TM_HIP_RTC_ADD","1",1);setenv("TM_JIT","0",1);
+      assert(!add_enabled());unsetenv("TM_JIT");assert(add_enabled());unsetenv("TM_HIP_RTC_ADD");
+    }
     {
       cache::Store no_disk({});
       PreparationQueue queue(library,fingerprints,no_disk,1,2,4096);

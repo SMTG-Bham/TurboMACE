@@ -53,6 +53,18 @@ def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     assert kinds(source) and kinds(source) == kinds(target)
 
 
+def test_opt_in_runtime_add_keeps_generic_backward_and_fallback(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    node = (tmp_path / "hip_node_ops.hip").read_text()
+    add = node[node.index("struct CAdd : COp {"):node.index("struct CAct : COp {")]
+    assert "!hip_detail::rtc::add_enabled()" in add
+    assert "std::make_shared<hip_detail::rtc::AddContext>(E.device)" in add
+    forward, backward = add.split("  void backward(")
+    assert "rtc_add->launch(E.gv.N" in forward and "k_add<<<" in forward
+    assert "rtc_add->launch" not in backward and "k_axpy<<<" in backward
+    assert "rtc_add_launches" in (tmp_path / "hip_engine.hip").read_text()
+
+
 def test_structural_source_changes_require_port_review(translator):
     original = (ROOT / "cpp/src/cuda/cuda_node_ops.cu").read_text()
     changed = original.replace("// ---------------------------------------------------------------- small-row linear",

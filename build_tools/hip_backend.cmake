@@ -80,7 +80,7 @@ target_compile_options(turbomace_hip PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-O3>)
 # consume the header-only interfaces without that compiler-driver workaround.
 target_include_directories(turbomace_hip PRIVATE $<TARGET_PROPERTY:hip::hipcub,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(turbomace_hip PUBLIC hip::host roc::hipblas BLAS::BLAS
-  PRIVATE roc::rocprim turbomace_hip_host_tables)
+  PRIVATE roc::rocprim turbomace_hip_host_tables ${CMAKE_DL_LIBS})
 if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_definitions(turbomace_hip PRIVATE TURBOMACE_OPENMP)
   target_compile_options(turbomace_hip PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-fopenmp>)

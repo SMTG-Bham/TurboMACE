@@ -1,8 +1,28 @@
 # Optional HIP runtime preparation contracts
 
-Draft PR279 contains private Linux preparation helpers for #208/#220. No engine
-includes these helpers or enables runtime compilation by default. Graph replay
+Draft PR279 contains Linux preparation helpers and an experimental generated
+node-add forward kernel for #208/#220. The engine uses its existing generic kernels
+by default. Graph replay
 (#209), generated-model integration and Radeon/wave32 execution remain unqualified.
+
+The representative engine path requires `TM_HIP_RTC_ADD=1` and an absolute
+`TM_HIP_RTC_LIBRARY` path. `TM_JIT=0` vetoes it. Optional `TM_HIP_RTC_CACHE` must be
+an absolute cache root; unset/empty disables persistent storage. These deliberately
+narrow experimental controls apply only to CAdd forward, specialized by model
+feature width. Backward, all other operations and all default execution stay on
+the generic implementation. A per-engine provider snapshot avoids hashing files
+for every operation; each prepared operation owns its module. This is an integration
+candidate, not an accepted optimization or completed #208 implementation.
+
+Preparation failure records one fallback notice per engine. Failed launches may
+select generic output overwrite only after checked module cleanup and caller-stream
+draining; a failed drain propagates. The optional kernel refuses overlapping
+input/output ranges so a partial write cannot damage the inputs needed for recovery.
+`engine.memory_report()` exposes `rtc_add_preparations`, `rtc_add_cache_hits`,
+`rtc_add_launches` and `rtc_add_fallbacks` (the latter counts recovered launch failures).
+Actual GPU tests must observe positive launch counts as well as numerical parity;
+silently falling back cannot qualify this path. Default/opt-in timing and peak-memory
+gates remain pending on controlled hardware.
 
 `provider_snapshot` verifies the HIPRTC compile symbol belongs to the explicitly
 opened provider, resolves COMGR through that provider's loader scope, and identifies
@@ -20,6 +40,10 @@ must be supplied explicitly as an absolute file path. Compiler dependencies load
 lazily must be initialized before snapshot/cache lookup. Do not qualify an unknown
 provider using a snapshot alone. Missing symbols, inaccessible files or a provider
 mismatch reject optional preparation; callers retain the checked generic fallback.
+The current engine-add integration supplies self-contained source and builtin types
+only, and has no interface for external compiler input files. Qualify it only with
+a pinned provider whose required inputs are embedded in the discovered libraries;
+the standalone resource helpers can additionally accept explicit input files.
 
 `PreparationOwner.cancel()` and owner destruction suppress publication of stale
 results. They do not interrupt a compiler or promise to wake blocked queue waiters.

@@ -4,7 +4,8 @@ Only this repository's own CUDA sources are inputs. This is a deliberately small
 checked adaptation, not a general CUDA translator. Structural edits fail closed
 when their anchors change. Generated files live in the build directory; changes
 to canonical GPU algorithms are therefore shared rather than copied indefinitely.
-NVIDIA-only linear kernels and runtime compilation/replay are excluded.
+NVIDIA-only linear kernels and runtime compilation/replay are excluded. The
+representative native HIPRTC add path is separate and explicitly opt-in.
 """
 from __future__ import annotations
 
@@ -44,6 +45,46 @@ def adapt(name: str, source: str) -> str:
         source = once(source, _function(source, "static bool local_ids()"),
                       "static bool local_ids() { return false; }\n")
     if name == "cuda_node_ops.cu":
+        source = once(source, "struct CAdd : COp {", """struct CAdd : COp {
+  bool rtc_attempted = false;
+  std::unique_ptr<hip_detail::rtc::PreparedAdd> rtc_add;
+  void prepare(CudaEngineImpl& E) override {
+    if (rtc_attempted || !hip_detail::rtc::add_enabled()) return;
+    rtc_attempted = true;
+    auto notice = [&](const std::string& reason) {
+      if (!E.rtc_add_notice) {
+        E.rtc_add_notice = true;
+        E.notices.push_back("experimental HIPRTC add uses generic fallback: " + reason);
+      }
+    };
+    if (!E.rtc_add_context_tried) {
+      E.rtc_add_context_tried = true;
+      try { E.rtc_add_context = std::make_shared<hip_detail::rtc::AddContext>(E.device); }
+      catch (const std::exception& error) { notice(error.what()); }
+    }
+    if (!E.rtc_add_context) return;
+    try {
+      rtc_add = std::make_unique<hip_detail::rtc::PreparedAdd>(*E.rtc_add_context, E.device,
+                                                            E.val(out).width(), sizeof(fp) == 4);
+    } catch (const std::exception& error) { notice(error.what()); }
+  }
+""")
+        add_begin = source.index("struct CAdd : COp {")
+        add_end = source.index("struct CAct : COp {")
+        add = source[add_begin:add_end]
+        forward = _function(add, "  void forward(")
+        generated = once(forward, "    const int64_t n = size(E);", """    const int64_t n = size(E);
+    if (rtc_add) {
+      std::string diagnostic;
+      if (rtc_add->launch(E.gv.N, E.val(in[0]).data.p, E.val(in[1]).data.p,
+                          E.val(out).data.p, E.stream, diagnostic)) return;
+      if (!diagnostic.empty() && !E.rtc_add_notice) {
+        E.rtc_add_notice = true;
+        E.notices.push_back("experimental HIPRTC add uses generic fallback: " + diagnostic);
+      }
+    }""")
+        add = once(add, forward, generated)
+        source = source[:add_begin] + add + source[add_end:]
         source = region(source, "// ---------------------------------------------------------------- small-row linear",
                         "// ============================================================================ ops",
                         "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
@@ -81,6 +122,10 @@ def adapt(name: str, source: str) -> str:
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
+                      '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations : 0;\n'
+                      '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits : 0;\n'
+                      '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches : 0;\n'
+                      '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks : 0;\n'
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
                       '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
                       '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'
@@ -115,6 +160,10 @@ def adapt(name: str, source: str) -> str:
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
+        source = '#include "hip_rtc_add.hpp"\n' + source
+        source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  bool rtc_add_context_tried = false, rtc_add_notice = false;
+  std::vector<std::unique_ptr<COp>> ops;""")
         source = once(source, '#include "cuda_compile.hpp"', '#include "hip_subgroup.hpp"')
         source = once(source, '#include "cuda_math_source.hpp"',
                       '')
