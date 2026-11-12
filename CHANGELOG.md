@@ -1,6 +1,6 @@
 # Changelog
 
-Unreleased, MI210 correctness/direct-copy checks pass, causal speedup confirmation pending (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
+Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
 
 - Resident ROCm first-order `torch_op.energy` qualification covers weighted batched VJPs and
   saved-force/caller-stream lifetime. Reject differentiable Cartesian shifts and preserve strict

@@ -1,6 +1,6 @@
 # TODO: what is still needed to publish TurboMACE
 
-- [ ] Finish #218 with minimal reversed-order warmed graph/ASE confirmation. MI210 lifecycle/copy and strict124 checks pass; current before/after medians include an unchanged-control timing shift. Do not close from copy counts or claim an isolated percentage speedup.
+- [x] Qualify #218 owned topology-upload reuse on MI210: lifecycle/copy and strict124 checks pass; graph/ASE medians improve in both phased orders. Retain the original negative-version control limitation and small-fixture scope; no universal percentage speedup is claimed.
 
 - #251: resident ROCm first-order energy VJPs qualified on MI210 in all four precision/radial modes,
   including weighted batches, independent finite differences and saved-force/caller-stream lifetime.

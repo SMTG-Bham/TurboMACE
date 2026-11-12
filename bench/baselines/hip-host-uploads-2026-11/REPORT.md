@@ -1,6 +1,6 @@
 # HIP host topology-upload reuse (#218)
 
-The real ROCm build, four changed-risk GPU tests and strict 124 comparison pass. The before/after measurements below show reduced cached-copy work and lower whole-call medians on one small fixture, with an explicit temporal-control limitation. No universal or causally isolated speedup is claimed. The implementation/direct-copy reduction is accepted; #218 remains open pending minimal reversed-order warmed graph/ASE confirmation.
+The real ROCm build, four changed-risk GPU tests and strict 124 comparison pass. The before/after measurements below show reduced cached-copy work and lower whole-call medians on one small fixture, with an explicit temporal-control limitation. No universal or causally isolated speedup is claimed. The implementation/direct-copy reduction, strict regression gate and minimal reversed-order warmed graph/ASE confirmation pass.
 
 The candidate starts from merged main 83ad849b5ebe9faef66c6b4ce9200ff4d5c048d8. Its only production change is `cpp/src/hip/hip_host_engine.hpp`, SHA256 `28904d93f964e0576442e889b166346969c98cbef1c9ccddb36dcb6c762eb3b9`. A successful synchronous host evaluation publishes the owned staging generation. Calls at unchanged nonnegative version/counts reuse species/system/sender/receiver device copies even when fresh equal-valued host arrays have new addresses. Positions and Cartesian shifts still upload on every call. Negative/new versions or changed dimensions rebuild; errors, workspace release and resident/prepared entry clear readiness. Feature and requested-output updates preserve their existing per-call behavior. Shape/type validation and the immutable graph-version contract are unchanged.
 
@@ -26,7 +26,16 @@ Separate baseline and candidate processes use one seeded 8-atom fp64/exact resid
 | compute | 4.754890 | 4.626201 | -2.706% | 1682.5 | 1729.3 |
 | ase | 4.899863 | 4.823683 | -1.555% | 1632.7 | 1658.5 |
 
-Baseline runs precede candidate runs; this is not an interleaved ABBA experiment. Full `compute` creates negative-version graphs on every call and does not skip topology uploads, so its 2.706% reduction is an control without upload reuse, not evidence of benefit from upload reuse. Temporal variation or other compilation/runtime effects prevent assigning the full graph/ASE differences to this cache. The measured ASE median is lower, but the magnitude is not causally isolated. These are small synthetic observations, not trained-model or medium-system speed promises.
+Minimal confirmation reverses the process order to **candidate then baseline**, with35 total warmed calls/path and no additional graph/ASE matrix:
+
+| Path | Baseline ms | Candidate ms | Observed wall change | Baseline atom-steps/s | Candidate atom-steps/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| compute_graph | 4.205132 | 4.115333 | -2.135% | 1902.4 | 1943.9 |
+| ase | 4.946855 | 4.853972 | -1.878% | 1617.2 | 1648.1 |
+
+Both reverse-process end source proofs pass, outputs match bitwise and native-owned peaks remain1,710,356bytes graph/2,019,004bytes ASE. Reverse RSS is2,046,916KiB baseline and2,045,888KiB candidate; its direction changes between pairs, so no host-memory saving is inferred. The lower graph/ASE medians in both phased orders support keeping the measured optimization. These are two order pairs, not a continuous interleaved ABBA design.
+
+In the initial pair baseline runs precede candidate runs; this is not an interleaved ABBA experiment. Full `compute` creates negative-version graphs on every call and does not skip topology uploads, so its 2.706% reduction is an control without upload reuse, not evidence of benefit from upload reuse. Temporal variation or other compilation/runtime effects prevent assigning the full graph/ASE differences to this cache. The reverse pair confirms lower graph/ASE medians after changing order, but the exact percentage still is not universally or causally isolated. These are small synthetic observations, not trained-model or medium-system speed promises.
 
 compute_graph sample MAD: baseline 5.991µs, candidate 6.281µs. compute sample MAD: baseline 7.735µs, candidate 12.334µs. ase sample MAD: baseline 5.229µs, candidate 7.544µs.
 
@@ -38,7 +47,7 @@ Native-owned capacity excludes Torch, hipBLAS/runtime/driver, pinned/external al
 
 ## Retention and reproduction
 
-[The compact index](evidence.json) records exact local archive sizes/SHA256, inventory checksums and component/helper pins. Full logs, traces, original reports, source inventories and failed diagnostic attempts remain ignored locally; no public download is promised. Model weights/native binaries are not in the raw archives. The first two archives also contain other next-set evidence; this report uses only their 218 and matched-baseline records and makes no claim for those other issues. The 31-file third archive contains the completed timing/trace evidence.
+[The compact index](evidence.json) records exact local archive sizes/SHA256, inventory checksums and component/helper pins. Full logs, traces, original reports, source inventories and failed diagnostic attempts remain ignored locally; no public download is promised. Model weights/native binaries are not in the raw archives. Shared archives also contain other next-set evidence; this report uses only their 218 and matched-baseline records and makes no claim for those other issues. The31-file third archive contains the first timing/trace evidence; the36-file fifth archive adds the minimal reverse confirmation and separate CBLAS investigations outside this issue.
 
 Restore each archive into its own ignored build directory, check its transport SHA256 against the index, then verify every indexed length/hash:
 

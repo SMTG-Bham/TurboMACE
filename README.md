@@ -1,6 +1,6 @@
 # TurboMACE
 
-HIP host-array topology upload reuse (#218) passes MI210 correctness, direct-copy and strict124 regression checks; causal whole-call speedup confirmation remains open. Nonnegative graph versions retain the existing immutable-topology contract; geometry and requested outputs remain synchronous per call. Observed graph/ASE medians and their temporal-control limitation are recorded in the [report](bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+HIP host-array topology upload reuse (#218) passes MI210 correctness, direct-copy and strict124 regression checks; minimal reversed-order warmed graph/ASE confirmation also passes. Nonnegative graph versions retain the existing immutable-topology contract; geometry and requested outputs remain synchronous per call. Observed graph/ASE medians in both orders and their scope limitations are recorded in the [report](bench/baselines/hip-host-uploads-2026-11/REPORT.md).
 
 `turbomace.torch_op.energy` uses resident ROCm inference for first-order position gradients;
 weighted batched energies are supported. Model weights, cell/charge gradients and higher derivatives

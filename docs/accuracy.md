@@ -1,6 +1,6 @@
 # Accuracy and validation
 
-HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; causal speedup confirmation remains open.
+HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; the minimal reversed-order graph/ASE confirmation also passes.
 
 Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
 compares weighted batched gradients exactly with negative native forces and with central differences

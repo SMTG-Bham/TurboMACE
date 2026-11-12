@@ -3,7 +3,7 @@
   "issue": 218,
   "helper_sha256": "78cc9536af345934e6df6f807fce6e379b153a3c332aa629943ffda461c1414b",
   "production_sha256": "28904d93f964e0576442e889b166346969c98cbef1c9ccddb36dcb6c762eb3b9",
-  "status": "implementation/direct-copy and strict124 accepted; issue218 open pending reversed-order warmed graph/ASE confirmation",
+  "status": "MI210 implementation/direct-copy,strict124 and minimal reversed-order warmed graph/ASE confirmation pass",
   "core_sha256": "c235bfec7417aba76c012fa1e968dd87ef99c87a2d378b0a83bcdd794309dddf",
   "base": "83ad849b5ebe9faef66c6b4ce9200ff4d5c048d8",
   "archives": [
@@ -30,6 +30,14 @@
       "inventory_sha256": "15e2eccdf86ea1960a6d8acfc0d2f7dd4fee80c4bfd4ce51eb55680c44aa5285",
       "transport_sha256": "303f2c903c5840a0d030af909e4a76f38398799ea6c2d8ac3eb68fd57af3ff08",
       "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next-set/evidence-r3/raw.tar.xz"
+    },
+    {
+      "scope": "218minimalcandidate-before-baselinegraph/ASEconfirmation35calls;standaloneCBLASvalidprivatebuffers:oneworkerPASS,twoFAIL,heap2FAIL,stack64MiBFAIL,two-withcalllockPASS.NoenginecallusedbyCBLASprobe.Noproductionserializationimplemented.",
+      "transport_sha256": "14fa8315ac9a452504f1dcc782b54ec247589a19ddcc73643c092d0308ddf0be",
+      "inventory_sha256": "b120539a1a221070dad9ac4cb54150f1eba0ff8bd9fafd6df6ad9f94665bdebe",
+      "bytes": 13264,
+      "verified_files": 36,
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next-set/evidence-r5/raw.tar.xz"
     }
   ],
   "strict_gate": [
@@ -132,5 +140,32 @@
   "source_inventory_sha256": {
     "baseline": "b6c1b8f24b1f44e014fbfc86ada4db6650a66fc009da942e9e6742388ab49149",
     "candidate": "a59eefc1ed1f415f92d74a821361edfd364e46792e0a09fe170e304cba91763f"
-  }
+  },
+  "reverse_observations": [
+    {
+      "path": "compute_graph",
+      "baseline_ms": 4.205132000000001,
+      "candidate_ms": 4.115333000000001,
+      "change_percent": -2.1354620972659055,
+      "baseline_atom_s": 1902.437307556576,
+      "candidate_atom_s": 1943.9496147699344,
+      "baseline_native": 1710356,
+      "candidate_native": 1710356,
+      "baseline_rss_kib": 2046916,
+      "candidate_rss_kib": 2045888
+    },
+    {
+      "path": "ase",
+      "baseline_ms": 4.946855,
+      "candidate_ms": 4.853972000000001,
+      "change_percent": -1.8776171931459307,
+      "baseline_atom_s": 1617.1891029755268,
+      "candidate_atom_s": 1648.1347646834383,
+      "baseline_native": 2019004,
+      "candidate_native": 2019004,
+      "baseline_rss_kib": 2046916,
+      "candidate_rss_kib": 2045888
+    }
+  ],
+  "reverse_helper_sha256": "dbea6d64c1b8adb6669f6a600ccffde0484c313440b6ba0f6be3409e50975a68"
 }
