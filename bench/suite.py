@@ -391,6 +391,49 @@ def _peak_rss_bytes():
         return None
 
 
+def profile_table(record, wall_ns, calls):
+    """Per-call means of an engine time record (``Engine.profile()``) over ``calls`` profiled run() calls (#284).
+
+    ``coverage`` is the recorded stages and ops over the wall time of run() measured here; the rest of a call is
+    Python, binding and output allocation outside the engine (``outside_engine_ms``).
+    """
+    per = 1.0 / calls
+    stages = {name: ms * per for name, ms in record["stages"].items()}
+    ops = [{"index": op["index"], "name": op["name"], "forward_ms": op["forward_ms"] * per,
+            "backward_ms": op["backward_ms"] * per} for op in record["ops"]]
+    parts = [{"op": p["op"], "part": p["part"], "ms": p["ms"] * per} for p in record["parts"]]
+    fwd, bwd = sum(op["forward_ms"] for op in ops), sum(op["backward_ms"] for op in ops)
+    recorded = sum(stages.values()) + fwd + bwd
+    wall = sum(wall_ns) * 1e-6 * per
+    engine = record["total_ms"] * per
+    return {"calls": calls, "engine_calls": record["calls"], "wall_ms": wall, "engine_ms": engine,
+            "recorded_ms": recorded, "coverage": recorded / wall if wall > 0 else None,
+            "outside_engine_ms": wall - engine, "op_forward_ms": fwd, "op_backward_ms": bwd,
+            "stages_ms": stages, "ops": ops, "parts": parts}
+
+
+def _profile_pass(model, run, sync, calls):
+    """Extra calls with the CPU engine's time record on, after the timed samples (which stay unprofiled)."""
+    engine = getattr(model, "engine", None)
+    if calls <= 0 or not hasattr(engine, "set_profiling"):
+        return None
+    engine.reset_profile()
+    engine.set_profiling(True)
+    wall_ns = []
+    try:
+        for _ in range(calls):
+            sync()
+            start = time.perf_counter_ns()
+            run()
+            sync()
+            wall_ns.append(time.perf_counter_ns() - start)
+        record = engine.profile()
+    finally:
+        engine.set_profiling(False)
+        engine.reset_profile()
+    return profile_table(record, wall_ns, calls) if record["calls"] else None
+
+
 def _worker(case):
     import numpy as np
     import torch
@@ -570,6 +613,7 @@ def _worker(case):
                                      "peak includes setup, cold call and timing, before the accuracy oracle; "
                                      "excludes hipBLAS workspace, runtime/driver, pinned host and external allocations")
     memory["process_peak_rss_before_validation_bytes"] = _peak_rss_bytes()
+    profile = _profile_pass(model, run, sync, int(os.environ.get("TM_BENCH_PROFILE_CALLS", "3")))
     # Validation happens after timings so the oracle cannot inflate warmed caches,
     # allocator state or the timed GPU memory snapshots.
     if scope == "neighbors":
@@ -617,7 +661,7 @@ def _worker(case):
             "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
             "timing": timing, "accuracy": accuracy, "memory": memory, "provenance": provenance,
-            "spline_error": model.spline_error}
+            "spline_error": model.spline_error, "profile": profile}
 
 
 def _comparable_provenance(row):
@@ -774,7 +818,7 @@ def _write_json(path, data):
     temporary.replace(path)
 
 
-def run_suite(config, output, timeout=300, require_all=False):
+def run_suite(config, output, timeout=300, require_all=False, profile_calls=3):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
     report = {"schema_version": SCHEMA_VERSION, "name": config["name"],
@@ -792,6 +836,7 @@ def run_suite(config, output, timeout=300, require_all=False):
             env.update({key: str(case["threads"]) for key in THREAD_VARIABLES})
             env["PYTHONHASHSEED"] = "0"
             env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+            env["TM_BENCH_PROFILE_CALLS"] = str(profile_calls)
             row = {"case_id": identity, "case": case}
             try:
                 proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_worker",
@@ -833,6 +878,8 @@ def main(argv=None):
             sub.add_argument("--output", required=True)
             sub.add_argument("--timeout", type=float, default=300, help="seconds per isolated case")
             sub.add_argument("--require-all", action="store_true", help="fail on unsupported/skipped cases too")
+            sub.add_argument("--profile-calls", type=int, default=3,
+                             help="CPU engine calls with the per-op time record on, after the timed samples (0: none)")
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
@@ -864,7 +911,7 @@ def main(argv=None):
             for case in config["cases"]:
                 print(f"{case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']} {case['outputs']}")
             return 0
-        return run_suite(config, args.output, args.timeout, args.require_all)
+        return run_suite(config, args.output, args.timeout, args.require_all, args.profile_calls)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
 

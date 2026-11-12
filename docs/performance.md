@@ -287,6 +287,14 @@ allocator; use `nvidia-smi` or `memory_report()`.
 - Compare like with like: the same outputs (energy, forces, stress), batch size, precision and device.
 - `TM_PROFILE=1` prints the time of every operation to standard error (it disables CUDA graph replay, so
   total times are slightly higher).
+- On the CPU, `model.engine.set_profiling(True)` records the time of every call by op (forward and backward)
+  and by stage outside the ops (graph build, spline preparation, geometry, buffer plan, spherical harmonics,
+  gradient zeroing, dE/dvec, forces, virial); `model.engine.profile()` returns the sums since
+  `reset_profile()`. The stages and ops tile the call, so they add up to the engine's call time; the
+  difference to a call timed in Python is the Python front end. With profiling off nothing is timed.
+  A `TURBOMACE_PROFILE_CONV=ON` build also splits the convolution (see {doc}`reference/configuration`).
+  `python -m bench.suite run` stores this record for three extra calls after the timed samples
+  (`--profile-calls`).
 
 ## Reproducing the benchmarks
 

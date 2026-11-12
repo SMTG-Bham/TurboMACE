@@ -7,6 +7,20 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: per-op and per-stage time record in the engine and in benchmark reports (#284)
+
+- `Engine.set_profiling(True)` / `profile()` / `reset_profile()` (both precisions): accumulated forward and
+  backward time of every op and of the stages outside the ops (graph, prepare, geometry, plan, harmonics, halo,
+  energy, zero_grad, dE_dvec, forces, virial). A lap clock on the calling thread charges every interval of the
+  call to one stage or op, so they add up to the engine's call time. Off (the default) nothing is timed; results
+  are bit-identical either way (tested). `TM_PROFILE=1` turns the record on and keeps its stderr lines.
+- `TURBOMACE_PROFILE_CONV=ON` (diagnostic build) splits the CPU conv into spline evaluation, receiver groups,
+  dE/dY scatter and sender part with per-thread clocks.
+- `bench.suite run` adds a `profile` table to every CPU case from three extra calls after the timed samples
+  (`--profile-calls`, 0 for none).
+- Profile of the current main (MACE-OMAT-0 medium, SrTiO3 40-10985 atoms, fp32/fp64, 1/16 threads):
+  `bench/baselines/cpu-profile-2026-11/`.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer

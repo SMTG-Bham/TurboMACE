@@ -477,6 +477,39 @@ def test_cpu_fp32_benchmark_runs_and_records_active_engine(tmp_path, benchmark_c
     assert runtime["cpu_isa"] == _isa.name
     assert runtime["cpu_extension_sha256"] == suite._file_hash(_isa.cpu.__file__)
     assert {"TM_ISA", "TM_PLAN"} <= runtime["environment"].keys()
+    # the profile pass after the timed samples (#284): per-op and per-stage means of 3 calls
+    profile = row["profile"]
+    assert profile["calls"] == 3 and profile["engine_calls"] == 3
+    assert {"graph", "geometry", "harmonics", "zero_grad", "dE_dvec", "forces", "virial"} <= profile["stages_ms"].keys()
+    assert profile["ops"] and all(op["forward_ms"] >= 0 and op["backward_ms"] >= 0 for op in profile["ops"])
+    assert 0 < profile["recorded_ms"] <= profile["engine_ms"] <= profile["wall_ms"]
+    assert profile["recorded_ms"] == pytest.approx(profile["engine_ms"], rel=0.02)
+
+
+def test_profile_pass_can_be_turned_off(tmp_path, monkeypatch, benchmark_config):
+    pytest.importorskip("torch")
+    pytest.importorskip("mace")
+    pytest.importorskip("ase")
+    benchmark_config["defaults"].update(warmup=1, samples=1, iterations=1)
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    output = tmp_path / "report.json"
+    assert suite.run_suite(config, output, timeout=60, profile_calls=0) == 0
+    assert json.loads(output.read_text())["results"][0]["profile"] is None
+
+
+def test_profile_table_reports_per_call_means_and_coverage():
+    record = {"calls": 2, "total_ms": 20.0, "stages": {"graph": 1.0, "geometry": 3.0},
+              "ops": [{"index": 0, "name": "conv", "forward_ms": 6.0, "backward_ms": 9.0}],
+              "parts": [{"op": 0, "part": "conv bwd: spline", "ms": 4.0}]}
+    table = suite.profile_table(record, [11_000_000, 13_000_000], 2)
+    assert table["wall_ms"] == pytest.approx(12.0)
+    assert table["engine_ms"] == pytest.approx(10.0)
+    assert table["stages_ms"] == {"graph": 0.5, "geometry": 1.5}
+    assert table["ops"][0]["forward_ms"] == 3.0 and table["ops"][0]["backward_ms"] == 4.5
+    assert table["recorded_ms"] == pytest.approx(9.5)
+    assert table["coverage"] == pytest.approx(9.5 / 12.0)
+    assert table["outside_engine_ms"] == pytest.approx(2.0)
+    assert table["parts"] == [{"op": 0, "part": "conv bwd: spline", "ms": 2.0}]
 
 
 @pytest.mark.parametrize("kind,count", [("bulk", 8), ("triclinic", 2), ("molecule", 4)])
