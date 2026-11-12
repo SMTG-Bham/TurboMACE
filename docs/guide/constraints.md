@@ -110,7 +110,7 @@ The temperature and the thermostats count `3n` minus the constrained degrees of 
 
 The fastest motions in organic and biological systems are the bonds to hydrogen. Constraining them and moving
 mass from each heavy atom onto its hydrogens (hydrogen mass repartitioning: Feenstra, Hess and Berendsen 1999;
-Hopkins et al. 2015) lets the time step grow from 0.5 fs to 2-5 fs:
+Hopkins et al. 2015) lets the time step grow from 0.5 fs to 4 fs (pure water to 5 fs; see the measurements below):
 
 ```python
 from turbomace.constraints import FixBondLengths, hydrogen_bonds
@@ -128,6 +128,8 @@ r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).r
   set is respected) and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and
   `domains=` both take the structure's masses.
 - Static properties do not depend on the masses; dynamical ones (diffusion, spectra) do.
+- Keep to 4 fs with organic molecules: repartitioning makes their heavy atoms light (a methyl carbon drops to
+  about 6 amu), so their C-C, C=O and C-N stretches get faster; 5 fs blew up with acetamide in water.
 
 Measured on water (216 molecules, MACE-OFF23 small, fp64, one A100, 2 ps per run; #42):
 
@@ -137,6 +139,17 @@ Measured on water (216 molecules, MACE-OFF23 small, fp64, one A100, 2 ps per run
 | 2 fs | plain | blows up | |
 | 2 fs | heavier H + rigid O-H | -0.0007 | 309.8 +- 12.0 |
 | 5 fs | heavier H + rigid O-H | +0.0009 | 304.7 +- 10.4 |
+
+With a peptide group (one acetamide, CH3CONH2, in 207 waters; rigid C-H, N-H and O-H):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.005 | 307.4 +- 11.0 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid X-H | +0.002 | 311.2 +- 11.7 |
+| 3 fs | heavier H + rigid X-H | -0.014 | 302.8 +- 11.8 |
+| 4 fs | heavier H + rigid X-H | -0.019 | 304.5 +- 12.1 |
+| 5 fs | heavier H + rigid X-H | blows up | |
 
 ### Hold a dihedral during a relaxation
 

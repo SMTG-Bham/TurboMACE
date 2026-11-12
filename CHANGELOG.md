@@ -14,7 +14,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - `turbomace.md.repartition_masses(atoms, hydrogen_mass=3.024)`: a copy with heavier hydrogens, the mass taken from
   their heavy atoms (total unchanged); works with `MD(...).run` and `domains=`.
 - Water with MACE-OFF23 small (216 molecules, fp64): 2 and 5 fs with both are stable (NVE drift -0.0007 and +0.0009
-  meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). Documented in `docs/guide/constraints.md`.
+  meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). With acetamide in water 2-4 fs are stable and
+  5 fs blows up (the repartitioned heavy atoms are light), so the docs recommend up to 4 fs for organic molecules.
+  Documented in `docs/guide/constraints.md`.
 
 ### CUDA graph replay with tiled host work
 
