@@ -7,6 +7,14 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### MD: a structure that blows up fails instead of stopping the run
+
+- When a structure's atoms run away (too large a time step: water at 2 fs without constraints, found while measuring
+  #42), the neighbour search raised `RuntimeError: neighbour list: periodic wrap count exceeds int32 range` and the
+  whole `MD.run` stopped. `MD` now marks systems with non-finite positions or positions beyond 1e7 A as non-finite when
+  the evaluation fails, so they finish with `failed=True` and the rest of the batch runs on (speculative chunks undo
+  the step and take it alone, as for a non-finite energy). Other errors are raised as before.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
