@@ -94,9 +94,9 @@ after capture cleanup. A graph-launch failure propagates rather than retrying
 potentially executed work. Invalidation drains captured work before storage is
 released; callback-triggered drops are deferred until the active helper returns.
 
-`memory_report()` exposes `hip_graph_warmups`, `hip_graph_captures`,
-`hip_graph_updates`, `hip_graph_reinstantiates`, `hip_graph_replays`,
-`hip_graph_fallbacks` and `hip_graph_unsupported` as dispatch diagnostics. Require
+`memory_report()` exposes `experimental_graph_warmups`, `experimental_graph_captures`,
+`experimental_graph_updates`, `experimental_graph_reinstantiates`, `experimental_graph_replays`,
+`experimental_graph_fallbacks` and `experimental_graph_unsupported` as dispatch diagnostics. Require
 positive captures/replays in hardware tests: setting the switch alone does not
 prove graph execution. Counter names do not imply timing or memory acceptance.
 
