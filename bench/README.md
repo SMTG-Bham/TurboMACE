@@ -1,4 +1,6 @@
 # Reproducible benchmarks
+
+For HIP topology-upload #218, the initial measured pair and strict124 pass. A minimal candidate-before-baseline warmed graph/ASE confirmation remains before closure; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

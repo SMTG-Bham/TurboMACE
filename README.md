@@ -1,5 +1,7 @@
 # TurboMACE
 
+HIP host-array topology upload reuse (#218) passes MI210 correctness, direct-copy and strict124 regression checks; causal whole-call speedup confirmation remains open. Nonnegative graph versions retain the existing immutable-topology contract; geometry and requested outputs remain synchronous per call. Observed graph/ASE medians and their temporal-control limitation are recorded in the [report](bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+
 HIP on MI210 supports explicit `engine.tile_rows`, `keep_tiles` and `lazy_tile_lists` (#214/#228/#230); automatic receiver tiling stays disabled. See [compute options](docs/guide/compute.md).
 
 On MI210 (#215), explicit `Dispersion(...)` on a HIP host-array model adds existing float64 host D3(BJ)/D4 after HIP result readback. MACE remains on HIP; dispersion is host work, not resident GPU dispersion. See [dispersion](docs/guide/dispersion.md).

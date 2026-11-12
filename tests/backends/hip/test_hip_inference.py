@@ -253,6 +253,55 @@ def test_zero_edges_empty_graphs_and_rejected_rebuild_recovery(hip_native, varia
     compare(graph)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_owned_host_topology_live_geometry_features_and_recovery(hip_native, variant_cases, precision, radial):
+    """A cache hit must not freeze live geometry, embedding inputs or outputs."""
+    from copy import deepcopy
+    from turbomace import Graph, load
+
+    program, _ = variant_cases("embedding")[0]
+    model = load(program, device="hip", precision=precision, radial=radial)
+    cpu = load(program, precision=precision, radial=radial)
+    graph = Graph(positions=np.array([[0., 0., 0.], [1., 0., 0.]]),
+                  species=np.zeros(2, dtype=np.int32), system=np.zeros(2, dtype=np.int32),
+                  sender=np.array([0, 1], dtype=np.int32), receiver=np.array([1, 0], dtype=np.int32),
+                  shifts=np.zeros((2, 3)), n_systems=1, version=19)
+    features = {"total_charge": np.array([1.]), "total_spin": np.array([1.])}
+    tolerance = 1e-9 if precision == "fp64" else 2e-5
+
+    def compare(**outputs):
+        reference = deepcopy(graph)
+        reference.version = -1  # The oracle must rebuild even when the candidate reuses topology.
+        expected = cpu.compute_graph(reference, features=features, **outputs)
+        actual = model.compute_graph(graph, features=features, **outputs)
+        for key in expected:
+            assert np.isfinite(actual[key]).all()
+            np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
+        return actual
+
+    compare(node_energy=True)
+    graph = deepcopy(graph)  # New host addresses under the same immutable topology version.
+    graph.positions[1, 0] += .03
+    graph.shifts[:, 0] = [.02, -.02]
+    features["total_charge"][0] = -1.
+    compare(node_energy=True)
+    compare(forces=False, virial=False)
+    before = compare(node_energy=True)
+    bad = deepcopy(graph)
+    bad.version += 1
+    bad.sender[0] = len(bad.positions)
+    with pytest.raises((ValueError, RuntimeError), match="sender|index|range"):
+        model.compute_graph(bad, features=features)
+    after = compare(node_energy=True)
+    for key in before:
+        np.testing.assert_array_equal(after[key], before[key])
+    model.engine.release_workspace()
+    compare(node_energy=True)
+    graph.version = -1
+    compare(node_energy=True)
+
+
 @pytest.mark.parametrize("bad_geometry", ["coincident", "nonfinite_position", "nonfinite_shift"])
 def test_invalid_geometry_is_rejected_synchronously(hip_native, variant_cases, bad_geometry):
     from turbomace import Graph, load

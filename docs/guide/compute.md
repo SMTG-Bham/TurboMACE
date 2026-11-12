@@ -1,4 +1,6 @@
 # Energies, forces and stress
+
+HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; reversed-order whole-call confirmation remains open. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
 MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

@@ -1,4 +1,6 @@
 # Performance
+
+HIP #218 avoids four redundant topology H2D submissions on stable host graph generations, while preserving per-call positions/shifts and output readback. Copy-count reductions alone are not a speed claim: the [MI210 report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) records whole-compute/ASE wall time, atom-steps/s, native peak/RSS and the unchanged124-case 3% gate. Observed ASE median falls1.555%, but the unaffected negative-version compute control also falls2.706%; causal magnitude is not isolated. Reversed-order graph/ASE confirmation remains open. Pinned staging and further batching remain separate alternatives until profiling justifies them.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

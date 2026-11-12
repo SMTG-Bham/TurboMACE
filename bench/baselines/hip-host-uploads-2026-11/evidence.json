@@ -1,0 +1,136 @@
+{
+  "native_sha256": "5682d127007ca2b1c74ba727e9d2e40cde3ed86f15c87652c02bb7bffeb4560c",
+  "issue": 218,
+  "helper_sha256": "78cc9536af345934e6df6f807fce6e379b153a3c332aa629943ffda461c1414b",
+  "production_sha256": "28904d93f964e0576442e889b166346969c98cbef1c9ccddb36dcb6c762eb3b9",
+  "status": "implementation/direct-copy and strict124 accepted; issue218 open pending reversed-order warmed graph/ASE confirmation",
+  "core_sha256": "c235bfec7417aba76c012fa1e968dd87ef99c87a2d378b0a83bcdd794309dddf",
+  "base": "83ad849b5ebe9faef66c6b4ce9200ff4d5c048d8",
+  "archives": [
+    {
+      "inventory_sha256": "755a77c7d027faddc881ddfeff98b81efa46455ba1d7577da6cedb501a134f5c",
+      "transport_sha256": "ddfb7c36559fead06b7964e061a3e8af8c9df5664a9ae29eaa696c055532eaba",
+      "bytes": 37448,
+      "scope": "completed build and focused correctness only; timing gates pending",
+      "verified_files": 41,
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next-set/evidence-r1/raw.tar.xz"
+    },
+    {
+      "verified_files": 47,
+      "transport_sha256": "c0c0569a9395349cdc99790738ad5a22c8f33542644ed8ee0e2cf75529ddaf57",
+      "bytes": 274244,
+      "inventory_sha256": "04641430d2ade6dcc4e3dbd005806c494672d1502ea988d83f18f1898e9e026a",
+      "scope": "218 strict124 and matched baseline;251 four rotatingA/B/direct35call timings andoneprofile; separate218cost/246scaling pending",
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next-set/evidence-r2/raw.tar.xz"
+    },
+    {
+      "scope": "218 completed35call baseline/candidate graph/compute/ASE and2fixedtraceworkers; failedtraceR2 preserved; no246acceptance",
+      "bytes": 110048,
+      "verified_files": 31,
+      "inventory_sha256": "15e2eccdf86ea1960a6d8acfc0d2f7dd4fee80c4bfd4ce51eb55680c44aa5285",
+      "transport_sha256": "303f2c903c5840a0d030af909e4a76f38398799ea6c2d8ac3eb68fd57af3ff08",
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next-set/evidence-r3/raw.tar.xz"
+    }
+  ],
+  "strict_gate": [
+    {
+      "name": "standard",
+      "cases": 116,
+      "percent_min": -2.966670700183349,
+      "percent_max": 2.9640473430820213,
+      "identical_native_peaks": 116,
+      "rss_ratio_min": 0.9987258417337573,
+      "rss_ratio_max": 1.0022865360997997
+    },
+    {
+      "name": "mixed",
+      "cases": 8,
+      "percent_min": -0.21791762562561878,
+      "percent_max": 0.7445247515842857,
+      "identical_native_peaks": 8,
+      "rss_ratio_min": 0.9996996223824236,
+      "rss_ratio_max": 1.0008794182969705
+    }
+  ],
+  "measured_observations": [
+    {
+      "path": "compute_graph",
+      "baseline_ms": 4.197714,
+      "candidate_ms": 4.081097000000001,
+      "change_percent": -2.7781073222234665,
+      "baseline_atom_s": 1905.7992040429624,
+      "candidate_atom_s": 1960.2572543607757,
+      "baseline_native": 1710356,
+      "candidate_native": 1710356,
+      "baseline_rss_kib": 2046468,
+      "candidate_rss_kib": 2047300,
+      "baseline_min": 0.004142791,
+      "baseline_max": 0.004233932,
+      "candidate_min": 0.004021074,
+      "candidate_max": 0.004127063,
+      "baseline_mad_seconds": 5.991000000000329e-06,
+      "candidate_mad_seconds": 6.281000000000342e-06
+    },
+    {
+      "path": "compute",
+      "baseline_ms": 4.7548900000000005,
+      "candidate_ms": 4.626201,
+      "change_percent": -2.706455880157066,
+      "baseline_atom_s": 1682.4784590179793,
+      "candidate_atom_s": 1729.2806776013408,
+      "baseline_native": 1710356,
+      "candidate_native": 1710356,
+      "baseline_rss_kib": 2046468,
+      "candidate_rss_kib": 2047300,
+      "baseline_min": 0.0047041750000000005,
+      "baseline_max": 0.004788714,
+      "candidate_min": 0.004569065000000001,
+      "candidate_max": 0.004677668,
+      "baseline_mad_seconds": 7.735000000000034e-06,
+      "candidate_mad_seconds": 1.233400000000013e-05
+    },
+    {
+      "path": "ase",
+      "baseline_ms": 4.899863,
+      "candidate_ms": 4.823683000000001,
+      "change_percent": -1.5547373467380554,
+      "baseline_atom_s": 1632.6987101476102,
+      "candidate_atom_s": 1658.4837768153502,
+      "baseline_native": 2019004,
+      "candidate_native": 2019004,
+      "baseline_rss_kib": 2046468,
+      "candidate_rss_kib": 2047300,
+      "baseline_min": 0.0048467020000000005,
+      "baseline_max": 0.0050048390000000005,
+      "candidate_min": 0.0047855020000000005,
+      "candidate_max": 0.004863107,
+      "baseline_mad_seconds": 5.2290000000006914e-06,
+      "candidate_mad_seconds": 7.5439999999999535e-06
+    }
+  ],
+  "trace_helper_sha256": "50b1481d1578407f18b296e4a66a21c3add3be41293a9ecfd272d80cddbcfaf1",
+  "source_files": [
+    {
+      "path": "cpp/src/hip/hip_host_engine.hpp",
+      "bytes": 19383,
+      "sha256": "28904d93f964e0576442e889b166346969c98cbef1c9ccddb36dcb6c762eb3b9",
+      "expected_baseline_sha256": "f8c168e164da29e3e6a31afbaadc97c2d636e2009206f3ae50b7fa47eab752af"
+    },
+    {
+      "path": "tests/native/hip_host_engine_test.cpp",
+      "bytes": 14671,
+      "sha256": "f450ee6d62ad7c6086364c017bc5d20d0bcd727006addf2a33f03f5b9413523a",
+      "expected_baseline_sha256": "ce183ef8ce43770325025e83a8c71ed810f8570691869f18291aa4b7612d9141"
+    },
+    {
+      "path": "tests/backends/hip/test_hip_inference.py",
+      "bytes": 17421,
+      "sha256": "092d7c565b06d303b891157fc683f71379efd6a7f5ad5ef985f9000669153d83",
+      "expected_baseline_sha256": "31ab83e8add3b4f32b7744d19915f4b8c1672d98dc53157c1f5b1dbdf5097dac"
+    }
+  ],
+  "source_inventory_sha256": {
+    "baseline": "b6c1b8f24b1f44e014fbfc86ada4db6650a66fc009da942e9e6742388ab49149",
+    "candidate": "a59eefc1ed1f415f92d74a821361edfd364e46792e0a09fe170e304cba91763f"
+  }
+}

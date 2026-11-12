@@ -1,4 +1,6 @@
 # FAQ and troubleshooting
+
+For repeated HIP host graphs, may fresh NumPy arrays share a version? Yes, when species/system/edge values and dimensions are unchanged; the version describes immutable topology values, not pointer identity. Change it when those values change. Positions and Cartesian shifts can change at the same version and are always uploaded. #218 passes MI210 correctness/direct-copy and strict124 checks; observed whole-call timing has a control-path limitation and needs reversed-order confirmation.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

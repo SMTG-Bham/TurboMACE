@@ -1,5 +1,7 @@
 # TODO: what is still needed to publish TurboMACE
 
+- [ ] Finish #218 with minimal reversed-order warmed graph/ASE confirmation. MI210 lifecycle/copy and strict124 checks pass; current before/after medians include an unchanged-control timing shift. Do not close from copy counts or claim an isolated percentage speedup.
+
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 
 MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
