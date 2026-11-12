@@ -1,4 +1,9 @@
 # Reproducible benchmarks
+MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+Receiver-tiling #214/#228/#230 has scoped MI210 evidence, separately from resident tensors: host-array parity for all 27 heads across four precision/radial modes, irregular receiver tiles with keep/replay and eager/lazy lists, with representative enabled timing/profiles and one calibrated physical fp64/exact capacity case; see the integrated report for the actual measured scope. Record actual tiled segments, exact full-graph weights, logical retained bytes separately from native-owned peak, host RSS, atom-steps/s and wall/event times. Use calibrated fresh-prepare typed-OOM bounds with reserve; retain failures and enforce the 3% comparison gate.
+HIP host-dispersion candidate #215 needs combined-vs-CPU accuracy and controlled timing before acceptance. Compare the same host-array graph, outputs, precision/radial mode and hardware with/without explicit D3/D4; record correction cost rather than claim acceleration. Cover ATM, charged D4, PBC, per-atom outputs, context reuse/charge/cell changes and chunked ASE charges. Retain host-stage profiles and transfer scope, 30+ steady-state calls, wall time, atom-steps/s, native GPU-owned peak and host RSS. No GPU results are claimed yet.
 
 Run the suite from the repository root after creating the Conda development
 environment described in [build_tools/README.md](../build_tools/README.md). The
@@ -7,8 +12,8 @@ need a foundation-model download.
 
 The experimental HIP backend has a host-array benchmark route. Its synthetic-model numerical suite
 passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Initial shared-allocation
-[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; controlled performance
-acceptance and Radeon/wave32 execution remain pending. Record a controlled same-device baseline for the 3% gate.
+[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; later controlled MI210
+host-workflow and host-table comparisons pass their scoped 3% gates. Radeon/wave32 remains unqualified.
 HIP reports include their own native build/runtime metadata;
 CUDA timings are not HIP results.
 
@@ -37,6 +42,17 @@ The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) include
 baseline/candidate JSON reports, the four-case comparison, profiles and exact
 build hashes. Its CPU timings are separate from AMD qualification.
 
+The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
+standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
+The [host-workflow candidate](baselines/hip-host-workflows-2026-11/REPORT.md) passes the matched 3% gate;
+the Radeon portion of #203 remains open. Its archive retains the rejected initial batching policy and
+environment mismatch, the revised-budget runs and paired confirmations.
+
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records separate
+correctness results for MP-0, OMAT and OFF23 small, including unresolved strict failures. Reproduce it with
+`python scripts/hip/qualify_foundation.py --checkpoint /path/to/trusted.model --checkpoint-sha256 <sha256> --device hip:0 --output <new-directory>`.
+This run is independent of timing and fails on missing native hardware, oracle dependencies or accuracy.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run
@@ -59,9 +75,37 @@ run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0
 scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
 CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
 
+The shared [workflow archive](baselines/hip-host-workflows-2026-11/REPORT.md) includes serial/batch-eight
+HIP Vibrations measurements, with CPU result parity, restart coverage and separate host/device memory.
+The fixture is synthetic constrained water; retain its scope when citing throughput gains.
+
+Reproduce both HIP displacement workflows with
+`python scripts/hip/bench_displacements.py --device hip:0 --batch-size 8 --max-atoms 128 --output build/hip-displacements`.
+The runner measures serial and batched synthetic Vibrations/Phonons in isolated workers, with CPU
+parity and batch-invariance checks. It records force-submission/full-workflow throughput, native owned
+GPU memory and process RSS. Both feature precisions and radial modes are included; it requires actual
+HIP hardware and does not qualify trained-model displacement convergence.
+
+For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
+including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
+`graph` cases bypass `compute` chunking and cannot establish its performance. Run allocation-pressure
+checks separately from timing, with all other workers stopped and resource cleanup verified before measurements.
+
 HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
 output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
 No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
+
+The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
+124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. Its largest host-RSS
+increase is 11.687% (+286.234 MiB), paired with an 11.09x first-call improvement; GPU owned peaks match.
+Retain that tradeoff and the phased old-before-new cold schedule when citing these results.
+
+For HIP host-table changes, compare fresh-process `first_call_seconds` as well as
+`setup_seconds`, warmed wall time, atom-steps/s and peak RSS. The first call includes
+lazy table construction. GNU hosts now use their C++ OpenMP runtime for this stage;
+run matched baseline/candidate cases at one and several allocated host threads.
+Profile column-scale/search/fill and layout/upload separately with `TM_PROFILE=1`;
+keep profiling disabled for the timing gate.
 
 Reports record `_hip`'s artifact hash, compiled HIP version, runtime version, target architectures,
 device architecture/wave size, and the exact build's HIP compiler flags/version and resolved AMD
@@ -79,6 +123,26 @@ is retained separately and includes overlapping categories and counts, so its va
 be summed. Host peak RSS is also recorded. Missing or inconsistent owned-allocation peaks or
 host RSS make HIP reports ineligible for comparison. Full device-memory qualification still
 requires hardware measurements with those exclusions accounted for.
+
+For HIP checkpointing (#213), compare explicit `engine.checkpointing=False/True` and
+`auto_checkpoint=0/1` with the same graph, outputs and model. The production HIP default remains
+off. Call `release_workspace()` between memory measurements so grow-only buffers do not hide
+the smaller checkpoint arena; retain `node_arena_used`, allocated `node_values`, native owned
+peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a separate run,
+then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
+recovery require a separately controlled memory-pressure run. The
+[MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
+pressure4 and profile8 passes. Opt-in replay costs 10.881–13.104%; arena savings of 36.066% yield
+only 3.518–3.535% total-owned savings in exact mode and 27.554–28.238% in spline mode. Its typed-OOM
+qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
+
+For the experimental resident cluster (#207/#217/#234/#233), retain one frozen qualified host baseline
+and report separate ordinary resident, reused-output, prepared/image and caller-stream cases. Reuse
+fixtures/oracles across the combined hardware build while retaining per-issue gates. Record actual
+HIP/Torch device mapping, imported runtime paths/hashes, graph rebuild copies, event and synchronous
+wall time, atom-steps/s, native owned peaks, Torch allocator counters and host RSS separately. An
+asynchronous enqueue time is not evaluation latency; use 30+ completed calls after warmup and profile
+in separate workers. MI210 resident acceptance is recorded in the integrated report; host mocks/offline builds alone are not execution evidence.
 
 ## Combined MACE and dispersion
 

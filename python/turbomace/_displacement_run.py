@@ -199,7 +199,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         for job, energy, forces in evaluate_displacements(
                 model, jobs(), max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats):
             if not np.isfinite(energy) or not np.isfinite(forces).all():
-                failed[job.parent] = ("nonfinite energy/forces or insufficient CUDA memory for "
+                failed[job.parent] = ("nonfinite energy/forces or insufficient device memory for "
                                       f"displacement {job.key}")
                 continue
             store.put(job.atoms, energy, forces, key=records[job.parent][job.key][0])

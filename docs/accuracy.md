@@ -1,4 +1,9 @@
 # Accuracy and validation
+MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+MI210 receiver-tiling qualification (#214/#228/#230) compares all model heads in fp64/fp32 exact/spline against the existing host path and oracle without relaxing tolerances, and checks eager/lazy fixed-shape keep/replay equality, skewed sender gathers, tail/empty tiles, species changes and optional outputs. Host fault injection checks partial exact-weight uploads and same-object retry; separate physical GPU recovery evidence covers one calibrated fp64/exact case. Radeon and the outstanding #202 accuracy findings remain unqualified.
+HIP host-dispersion #215 passes MI210 comparisons against independent HIP MACE plus CPU D3/D4 correction and combined CPU references. Checks cover both precisions/radial modes, energy/forces/virial/stress/per-atom outputs, ATM, charges, periodicity and cache/geometry changes. Existing oracle tolerances and #202 findings remain unchanged; Radeon remains unqualified.
 
 TurboMACE computes the same model as mace-torch. This page says how close the results are, what is checked,
 what the settings that trade accuracy for speed do, and which inputs are rejected with an error rather than
@@ -12,9 +17,75 @@ force/stress checks, deterministic repeats/workspace release and empty/invalid g
 acceptance tolerances were unchanged. This run does not qualify trained foundation models on HIP,
 Radeon/wave32 execution or performance.
 
+The ROCm resident cluster (#207/#217/#234/#233) passes MI210 parity, features/outputs, prepared graph
+invalidation, stream/event ordering, delayed geometry errors and failure/release/teardown checks.
+Final integration adds four cross-feature cases and a strict 124-case default regression comparison.
+Warmed cached untiled submission is asynchronous in the measured scope; topology setup may block.
+These results do not qualify Radeon. Existing
+#202 trained-model tolerances/findings remain unchanged.
+
+HIP checkpoint controls (#213) pass 24 MI210 native tests, covering all synthetic variants/heads,
+both precisions/radial modes, optional outputs, exact repeats and release/recompute. Four calibrated
+pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
+exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
+workers retain exact off/on output hashes. The
+[checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
+the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
+zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
+
 Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The script requires a working
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
+
+HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
+precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
+pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
+frequencies. Failed displacements remain isolated to their parent input; unexpected runtime errors propagate.
+
+HIP Phonons qualification uses a synthetic periodic carbon cell on MI210 in all four precision/radial
+modes. Force constants, band squared frequencies, DOS normalization, acoustic correction, rebatching,
+restart and failed-input isolation pass the existing finite-displacement tolerances. The supercell
+embedding restrictions remain unchanged; trained-model displacement convergence remains unqualified.
+
+HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
+graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
+interleaved species groups and variable atom counts exercise restoration of system/atom order,
+including a previously completed prefix. Host stand-ins
+test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
+qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
+the existing path tolerances; identical repeated batches retain the exact-output check.
+The [MI210 host-workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
+native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
+Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
+and recovery on the same model after external pressure is released. This does not qualify Radeon
+or alter the trained-model accuracy limits.
+
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
+cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
+pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.
+Five representative failures reproduce the same recorded error maxima on the original main HIP build;
+four also exceed limits on CPU. The report retains every failure and the exact scope. #202 remains open.
+Run `scripts/hip/qualify_foundation.py` with a trusted checkpoint and its SHA256 to reproduce these checks;
+missing hardware and exact-radial fallback cannot produce a passing qualification.
+
+The GNU-host spline preparation checks compare all coefficient bytes and the
+stored-error/interval-cap diagnostics at one and four OpenMP threads, for double
+and float table storage. Moving preparation to the host C++ compiler preserves
+the existing accuracy gates; these native checks do not replace HIP numerical
+qualification after a compiler change.
+The 12 standalone original/new serial/OpenMP fixture comparisons were byte-identical;
+they do not establish identity across compilers for every model. A richer seeded residual
+fixture compiled with AMD Clang 24 and GNU 11 differed in 17,847 of 7,576,576 fp64
+coefficients (maximum absolute difference 1.83e-15), with identical grid metadata and
+reported sampled error. Residual, NonLinear and OMAT host-table hashes remain invariant
+across one, four and sixteen threads within each compiler. Cross-compiler coefficient
+and output differences are recorded explicitly; the existing oracle limits are unchanged.
+
+The integrated MI210 run additionally passes 54 native tests, 108 cold workers and 36 host-table
+probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
+zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
+replace the separate compiler-rounding limitation above. See the
+[qualification report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
 
 ## How close to mace-torch
 
@@ -25,7 +96,7 @@ architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
 
-Largest errors measured on the trained models (absolute; E per atom):
+Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
 | --- | --- | --- | --- | --- |
@@ -34,7 +105,7 @@ Largest errors measured on the trained models (absolute; E per atom):
 | fp32 (CPU, CUDA, Metal) | 1e-7 | 3e-6 | 1e-8 | float32 rounding through the network |
 | fp32 with `model.engine.tf32 = True` (CUDA) | 5e-4 | 3e-3 | 4e-5 | TF32 tensor cores round matrix inputs to 10 bits |
 
-The tests pass with these tolerances (the measured errors above sit well inside them):
+The regression tests use these absolute tolerances. The unresolved ARCHER2 cases above exceed them; the limits remain unchanged:
 
 | Precision | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Per-atom energy (eV) |
 | --- | --- | --- | --- | --- |

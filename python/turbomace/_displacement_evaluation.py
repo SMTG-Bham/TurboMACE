@@ -11,7 +11,9 @@ import time
 
 import numpy as np
 
-from ._batching import _atom_budget, _halved_budget, _is_cuda_oom, _validate_batch_limits
+from ._batching import (
+    _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace, _validate_batch_limits,
+)
 
 
 _OOM = object()
@@ -31,12 +33,12 @@ class DisplacementStats:
     """Force-evaluation counters for one calculation run.
 
     ``batches`` counts public ``compute`` submissions, and ``evaluations`` counts
-    their geometries, including submissions repeated to isolate CUDA allocation
+    their geometries, including submissions repeated to isolate device allocation
     failures. Backend-internal chunking and retries are not exposed by that API
     and are not counted here. ``wall`` is time spent in those submissions.
     ``max_atoms`` is the initial atom target; a larger single geometry is admitted
     alone. ``cached`` counts jobs supplied by the caller's persistent force store;
-    ``failed`` counts jobs with nonfinite results or an unrecoverable CUDA OOM.
+    ``failed`` counts jobs with nonfinite results or an unrecoverable device OOM.
     """
 
     evaluations: int = 0
@@ -64,7 +66,7 @@ def _check_model_features(model):
 
 
 def _submit(model, jobs, budget, kind, stats):
-    """Return host results, or a sentinel after a CUDA allocation failure.
+    """Return host results, or a sentinel after a device allocation failure.
 
     Keep the failing compute frame and its device temporaries out of the retry
     loop, so releasing the allocator cache can actually recover their storage.
@@ -79,7 +81,7 @@ def _submit(model, jobs, budget, kind, stats):
             [job.atoms for job in jobs], forces=True, stress=False, max_atoms=budget
         )
     except RuntimeError as exc:
-        if not _is_cuda_oom(kind, exc):
+        if not _is_device_oom(kind, exc):
             raise
         return _OOM
     finally:
@@ -120,8 +122,8 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
 
     Native ``compute`` forwards supported graph embeddings and dispersion data
     from each job's ASE atoms. Forces are not modified by ASE constraints here.
-    Nonfinite results and a single geometry that cannot fit on CUDA yield NaNs;
-    unexpected model errors propagate. CUDA OOM isolation may repeat submissions
+    Nonfinite results and a single geometry that cannot fit on CUDA/HIP yield NaNs;
+    unexpected model errors propagate. Device OOM isolation may repeat submissions
     whose results the backend could not return.
     """
     _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
@@ -131,8 +133,11 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
 
     import torch
 
-    kind = "cuda" if getattr(model, "is_cuda", False) else "cpu"
-    device = torch.device(model.device if kind == "cuda" else "cpu")
+    kind = ("hip" if getattr(model, "is_hip", False)
+            else "cuda" if getattr(model, "is_cuda", False) else "cpu")
+    # HIP host inference needs neither a ROCm PyTorch build nor a torch device:
+    # its budget comes from the native HIP runtime, not the torch allocator.
+    device = model.device if kind == "hip" else torch.device(model.device if kind == "cuda" else "cpu")
     budget = _atom_budget(max_atoms, device, kind, model)
     stats.max_atoms = budget
     limit = None if max_batch is None else int(max_batch)
@@ -171,17 +176,14 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
                 del result
                 continue
 
-            engine = getattr(model, "engine", None)
-            if callable(getattr(engine, "release_workspace", None)):
-                engine.release_workspace()
-            torch.cuda.empty_cache()
+            _release_device_workspace(kind, model)
             if len(current) == 1:
                 yield _failed(current[0], stats)
                 continue
 
             budget = min(budget, _halved_budget(sum(len(job.atoms) for job in current)))
             # Split by geometry count to guarantee progress even for one unusually
-            # large geometry. compute also applies the reduced atom budget on CUDA.
+            # large geometry. compute also applies the reduced device atom budget.
             middle = len(current) // 2
             remaining.appendleft(current[middle:])
             remaining.appendleft(current[:middle])

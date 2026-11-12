@@ -37,7 +37,10 @@ files imported by other tests.
 Reuse identical reference calculations across parameter cases, while retaining
 all candidate configurations, scan points, trajectory lengths and accuracy
 criteria. The `slow` marker includes extended dynamics qualification as well as
-tests needing foundation models; run those explicitly for full qualification.
+tests needing foundation models; run those explicitly for full qualification. They find
+the checkpoints through environment variables and skip with the variable to set when it is
+missing: `TM_OMAT_TMACE` (MACE-OMAT-0 medium `.tmace`, `tests.support.helpers.omat_checkpoint`),
+`TM_MACE_OFF_DIR` (MACE-OFF23 small and medium) and `TM_MPA0_MODEL` (MACE-MPA-0 medium).
 
 Keep same-environment determinism checks exact. Historical trajectory fixtures
 also need fixed input atom identities and a documented allowance for platform

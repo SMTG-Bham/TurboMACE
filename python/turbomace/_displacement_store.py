@@ -99,7 +99,8 @@ def model_identity(model):
         native = {}
         for name, mod in sorted(sys.modules.copy().items()):
             path = getattr(mod, "__file__", None)
-            if name.startswith("turbomace._core") and path:
+            relevant = name.startswith("turbomace._core") or (model.is_hip and name == "turbomace._hip")
+            if relevant and path:
                 stat = os.stat(path)
                 native[name] = [stat.st_size, stat.st_mtime_ns]
         identity["native_build"] = native

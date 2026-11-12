@@ -223,3 +223,26 @@ def test_ghbuf_engine_property(precision, monkeypatch):
     assert tm.engine.conv_ghbuf_active
     with pytest.raises(ValueError):
         tm.engine.conv_ghbuf = 2
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ghbuf_skin_edges_past_the_cutoff(precision, monkeypatch):
+    """A skin list (pairs out to r_max + 1 A, as LAMMPS and turbomace.md pass them): the receiver writes no dE/dH row
+    for an edge past the cutoff and the sender sum skips it (TM_CONV_GHSKIP, with the location buffer); the results
+    agree with the sender kernels on the same list and with the exact list, to rounding."""
+    _setup()
+    from support.helpers import sample_structures
+    from turbomace.neighbors import build_graph
+
+    for name, radial in [("residual", ""), ("agnesi_zbl", ""), ("att", ""), ("residual", "exact")]:
+        off = _load(name, radial, precision, "0", monkeypatch)
+        skin, _, _ = build_graph(sample_structures(), off.r_max + 1.0, off.species_of)
+        exact, _, _ = build_graph(sample_structures(), off.r_max, off.species_of)
+        assert len(skin.sender) > len(exact.sender)
+        ref = off.compute_graph(skin, node_energy=True)
+        tm = _load(name, radial, precision, "1", monkeypatch)
+        out = tm.compute_graph(skin, node_energy=True)
+        assert tm.engine.memory_report()["conv_gh_edge"] > 0, name
+        assert np.array_equal(tm.compute_graph(skin, node_energy=True)["forces"], out["forces"]), name
+        _close(out, ref, precision, (name, radial, "skin vs sender kernels"))
+        _close(out, tm.compute_graph(exact, node_energy=True), precision, (name, radial, "skin vs exact list"))

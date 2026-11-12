@@ -1,16 +1,41 @@
 # TODO: what is still needed to publish TurboMACE
 
+MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
+
+MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
+
 Open work only, in the order to work through it. Finished items are in `CHANGELOG.md`.
 `CLAUDE.md` ("NEEDS TESTING", "Validation gotchas and contracts") has the rules behind
 several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the performance
 notebook up to early November 2026.
 
-## AMD engine (#125)
+## AMD engine (#198, initial implementation #125)
+
+The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
+tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
+controlled MI210 baseline (#203), trained-checkpoint qualification (#202), recoverable host batches
+(#219), vibrations (#235) and phonons (#236). Each completed issue needs its own correctness evidence;
+engine changes also need the same-hardware 3% comparison before acceptance.
+
+- [ ] Resolve the [trained-model accuracy findings](archive/reports/hip-foundation-2026-11.md) (#202)
+      without weakening the existing limits; OFF23-small selected cases pass, MP-0/OMAT remain incomplete.
+- [x] Qualify the resident ROCm dispatch/tensor/stream/prepared-graph cluster (#207/#217/#234/#233) on MI210;
+      cached untiled asynchronous submission is distinct from blocking topology setup. See the integrated report.
+- [x] Qualify opt-in HIP checkpointing (#213) on MI210: native24, default warm124, calibrated pressure4
+      and profile8 pass. Arena/total-owned savings and replay cost are archived separately; controls
+      remain off by default. Near-zero-memory HSA abort remains outside typed-OOM recovery.
 
 - [ ] Execute `scripts/hip/validate.py` on a Radeon/wave32 target; `gfx1100` has compile/link coverage only.
       The MI210 (`gfx90a`, ROCm 6.3.4) synthetic-model numerical suite passed on 11 November.
-- [ ] Record native allocation peaks and a controlled AMD timing baseline for the 3% gate.
-      Measure block-sender convolution, eager launches, host graph/staging and mixed-compiler serial spline setup.
+- [ ] Extend the [controlled MI210 baseline](bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)
+      (124 cases, 12 profiles, owned allocation peaks) to Radeon. The MI210 host-workflow candidate passes
+      its matched 3% gate; apply the same gate to each subsequent optimisation.
+      Use the profiles to measure block-sender convolution, eager launches and host graph/staging.
+- [x] Qualify host-compiled HIP spline preparation (#210) on MI210: fresh warm124 3% gate,
+      cold108/table36/profile36 pass; cold gains and measured host-RSS cost archived separately.
+- [x] Enable HIP host-batched Vibrations (#235): synthetic MI210 parity, constraints, rebatching and restart qualified.
+- [x] Enable HIP host-batched Phonons (#236): synthetic MI210 force constants, bands, DOS, acoustic correction and restart qualified.
+- [ ] Qualify trained-model HIP displacement convergence and Radeon execution separately.
 - [ ] Continue [the AMD development plan](build_tools/AMD_PLAN.md): resident tensors/neighbour search,
       HIPRTC, graph replay, checkpointing and tiling, then distributed workflows and integration extensions.
 
@@ -92,8 +117,8 @@ notebook up to early November 2026.
       register (24.1M first call 119 -> 89.9 s with the 1 GiB tile-growth reserve), counts-only MD graph (10M step 30.83 -> 28.99 s,
       MD at 20.1M atoms), indexing audit above 2^31 elements, the tiled regression tests. Closed in `merged-verify` (CHANGELOG): (1) the 16M "third `md()` call" failure was the speculative chunk snapshots (72 B per atom per step beside 1 GiB free), now capped by the free memory; (2) relax and NpT at 2^21+ atoms tested against stored edges (relax needed the optimiser-step release; stored edges cannot relax 2.1M atoms). Open: (3) fp32 repeated-call capacity is 25.0M atoms, 25.74M runs one call
       (the second is out of memory: only 0.5 GB free after the first, no regrow); (4) the first call at 24-25M atoms is still 17-20 s
-      above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) MD beyond about 22M atoms needs a smaller skin
-      (int32 edge count).
+      above the steady call (pinned allocation of 65 GB plus kernel and table setup); (5) done in #112: MD and compute() beyond 2^31 edges run on
+      the counts-only graph (tile-local ids in the lazy tile lists); a real-model MD run beyond 22M atoms is still to be timed.
 - [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) done in #114 (`engine.reserve_external`, the relax
       driver reserves the optimiser's memory, no release at 4.0M fp32 / 2.1M fp64; MD retries a single structure that runs out of
       memory). #122 also covers correctness at 2.16M atoms: counts-only FIRE/L-BFGS relaxation in fp64/fp32 and fp64 NpT
@@ -440,8 +465,11 @@ this section; the finished parts are in `CHANGELOG.md`.
 - make `libnvrtc` an optional `dlopen` dependency, falling back to the generic kernels;
 - the stored-monomial symcon kernels for L=0-only outputs (MACE-OFF23 small: walk symcon 0.17 vs 0.12 ms,
   +1.3% of the call; #23 corr follow-up);
-- CUDA exact radial (#23 follow-up): fuse the last radial layer into the conv `_wm` kernels so Wm/dWm are not
-  materialised (2 GB per call in fp64 on MACE-OMAT-0 medium 6^3); needs the att/residual kernel owners.
+- CUDA exact radial (#23 follow-up, #113): tiled consumers now compute weights per tile (`TM_REX_VIEW`).
+  Untiled consumers, including layers of partially tiled attention models, still need graph-sized weights;
+  the planner accounts for that limit. Untiled calls still materialise weights once. Fusing the last
+  radial layer into the conv `_wm` kernels (no per-edge weights at all) remains open, worth it only if the exact
+  path's speed matters (a per-edge GEMV of the last hidden layer in every conv pass).
 - the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
@@ -558,6 +586,15 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
   table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
   (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
+- #118 (partly done, branch `cuda-nl-118`, see CHANGELOG): the rebuild window is 1.16-1.34 ms (from 1.73-1.97), relax
+  2.8-4.6% and NPT MD 1.7-3.0% faster, NVT 1.0%. Left of the issue: a window below 1 ms and 3% on fixed-cell NVT. What
+  remains per rebuild (A100, 256 structures, cProfile and nsys): the search 0.62 ms (the numpy `NlSys` table, ~15
+  small numpy calls, four native launches and the status read), the skin reference 0.22 (two clones, one upload, an
+  `einsum`), `build_graph`'s own host copy of the cells (it waits for the step's queued GPU work) and Python 0.32,
+  `prepare_graph` 0.19 (two syncs: graph check and host copies of `elem_ptr`/`row_ptr`). Levers: build the `NlSys` table on the
+  device from uploaded host inverses (bin counts and `bin_off` must round exactly as numpy does, or the edge order
+  changes; `total_bins` sizes `bin_start`, so bound it by the cap `8 N + 64 S` to avoid a read); fold the graph check
+  into the build's final synchronisation (the build must then be safe on bad indices before the check is read).
 - Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
   (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
   so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate

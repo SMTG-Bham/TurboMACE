@@ -1,0 +1,45 @@
+{
+  "git_head": "948abad7b33389ce358f44d55f108604ca030dee",
+  "pr_base": "2cf975bc18d08abb5593fbf14f6d00afba090704",
+  "archive_bytes": 27387378,
+  "archive_sha256": "c10d05956da8df970657c8b21a40acb1b17721c44d45e650b9a81fe87a31c818",
+  "full_index_sha256": "c40331cbbd5e9d5317e40e47b5a9caace772f717c8b1c5a06b6f3fa3c3d32e96",
+  "verified_git_blobs_and_tar_members": 1604,
+  "raw_bytes": 126860290,
+  "groups": [
+    {
+      "archive_scope": "cpu-host-tables-2026-11",
+      "raw_files": 147,
+      "raw_bytes": 1564109
+    },
+    {
+      "archive_scope": "hip-checkpoint-2026-11",
+      "raw_files": 177,
+      "raw_bytes": 52641831
+    },
+    {
+      "archive_scope": "hip-foundation-2026-11",
+      "raw_files": 5,
+      "raw_bytes": 360751
+    },
+    {
+      "archive_scope": "hip-host-tables-2026-11",
+      "raw_files": 1040,
+      "raw_bytes": 37586422
+    },
+    {
+      "archive_scope": "hip-host-workflows-2026-11",
+      "raw_files": 198,
+      "raw_bytes": 30492273
+    },
+    {
+      "archive_scope": "hip-mi210-controlled-2026-11",
+      "raw_files": 37,
+      "raw_bytes": 4214904
+    }
+  ],
+  "storage": "Ignored local archive; raw benchmark bytes are intentionally absent from the merged tree",
+  "local_archive": "D:/TurboMACE/wt/amd-engine-plan/build/pr271-evidence-cleanup/pr271-raw-evidence-948abad.tar.gz",
+  "embedded_full_index": "RAW-EVIDENCE-MANIFEST.json",
+  "restoration": "AMD_EVIDENCE_2026-11.md"
+}

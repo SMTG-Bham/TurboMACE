@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,14 @@ enum hipError_t { hipSuccess = 0, hipErrorInvalidValue = 1, hipErrorOutOfMemory 
 enum hipMemcpyKind { hipMemcpyHostToDevice, hipMemcpyDeviceToHost };
 struct TestHipStream { int device; };
 using hipStream_t = TestHipStream*;
+using hipDevice_t = int;
+using hipDeviceptr_t = void*;
+enum hipMemoryType { hipMemoryTypeHost = 1, hipMemoryTypeDevice = 2 };
+struct hipPointerAttribute_t { hipMemoryType type; int device; int isManaged; };
+struct TestHipEvent { int device; hipStream_t stream; bool recorded; };
+using hipEvent_t = TestHipEvent*;
+inline constexpr unsigned hipEventDisableTiming = 2;
+hipError_t hipStreamSynchronize(hipStream_t stream);
 inline constexpr unsigned hipStreamNonBlocking = 1;
 struct hipDeviceProp_t {
   char name[256];
@@ -27,6 +36,8 @@ namespace hip_test {
 struct Allocation { size_t bytes; int device; };
 inline std::unordered_map<void*, Allocation> allocations;
 inline std::unordered_map<hipStream_t, int> streams;
+inline std::unordered_map<hipEvent_t, int> events;
+inline size_t event_waits = 0;
 inline size_t malloc_calls = 0, free_calls = 0, stream_creates = 0, stream_destroys = 0;
 inline int current_device = 0;
 inline int device_count = 2;
@@ -82,6 +93,12 @@ inline hipError_t hipSetDevice(int device) {
   hip_test::current_device = device;
   return hipSuccess;
 }
+inline hipError_t hipMemGetInfo(size_t* free, size_t* total) {
+  if (const auto result = hip_test::maybe_fail("hipMemGetInfo"); result != hipSuccess) return result;
+  *total = size_t(16) << 30;
+  *free = size_t(8 + hip_test::current_device) << 30;
+  return hipSuccess;
+}
 inline hipError_t hipMalloc(void** pointer, size_t bytes) {
   ++hip_test::malloc_calls;
   if (const auto result = hip_test::maybe_fail("hipMalloc"); result != hipSuccess) return result;
@@ -122,5 +139,60 @@ inline hipError_t hipStreamDestroy(hipStream_t stream) {
   hip_test::streams.erase(stream);
   delete stream;
   ++hip_test::stream_destroys;
+  return hipSuccess;
+}
+inline hipError_t hipStreamGetDevice(hipStream_t stream, hipDevice_t* device) {
+  if (const auto result = hip_test::maybe_fail("hipStreamGetDevice"); result != hipSuccess) return result;
+  if (stream && !hip_test::streams.count(stream)) return hipErrorInvalidValue;
+  *device = stream ? stream->device : hip_test::current_device;
+  return hipSuccess;
+}
+inline hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attributes, const void* pointer) {
+  if (const auto result = hip_test::maybe_fail("hipPointerGetAttributes"); result != hipSuccess) return result;
+  for (const auto& [base, allocation] : hip_test::allocations) {
+    const auto offset = uintptr_t(pointer) - uintptr_t(base);
+    if (uintptr_t(pointer) >= uintptr_t(base) && offset < allocation.bytes) {
+      *attributes = {hipMemoryTypeDevice, allocation.device, 0};
+      return hipSuccess;
+    }
+  }
+  return hipErrorInvalidValue;
+}
+inline hipError_t hipMemGetAddressRange(hipDeviceptr_t* base, size_t* bytes, hipDeviceptr_t pointer) {
+  for (const auto& [start, allocation] : hip_test::allocations)
+    if (uintptr_t(pointer) >= uintptr_t(start) && uintptr_t(pointer) - uintptr_t(start) < allocation.bytes) {
+      *base = start; *bytes = allocation.bytes;
+      return hipSuccess;
+    }
+  return hipErrorInvalidValue;
+}
+inline hipError_t hipEventCreateWithFlags(hipEvent_t* event, unsigned flags) {
+  assert(flags == hipEventDisableTiming);
+  if (const auto result = hip_test::maybe_fail("hipEventCreateWithFlags"); result != hipSuccess) return result;
+  *event = new TestHipEvent{hip_test::current_device, nullptr, false};
+  hip_test::events[*event] = hip_test::current_device;
+  return hipSuccess;
+}
+inline hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream) {
+  if (const auto result = hip_test::maybe_fail("hipEventRecord"); result != hipSuccess) return result;
+  assert(event->device == hip_test::current_device);
+  event->stream = stream; event->recorded = true;
+  return hipSuccess;
+}
+inline hipError_t hipEventSynchronize(hipEvent_t event) {
+  assert(event->device == hip_test::current_device);
+  return event->recorded ? hipStreamSynchronize(event->stream) : hipSuccess;
+}
+inline hipError_t hipStreamWaitEvent(hipStream_t, hipEvent_t event, unsigned) {
+  ++hip_test::event_waits;
+  return hipEventSynchronize(event);
+}
+inline hipError_t hipEventDestroy(hipEvent_t event) {
+  assert(hip_test::events.erase(event) == 1);
+  delete event;
+  return hipSuccess;
+}
+inline hipError_t hipMemsetAsync(void* pointer, int value, size_t bytes, hipStream_t) {
+  std::memset(pointer, value, bytes);
   return hipSuccess;
 }

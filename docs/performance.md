@@ -1,15 +1,85 @@
 # Performance
+MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+HIP receiver tiling on MI210 (#214/#228/#230): explicit receiver slices can reduce tile-arena intermediates; keep trades retained backward values for less recomputation, while lazy lists trade list memory for per-tile rebuilding and synchronization. Exact radial Wm/dWm, geometry and virials remain full-graph, so no whole-device memory reduction is promised. Kept-value logical bytes overlap node_values and must not be added to owned totals. Required hardware evidence includes same-node 30+ call wall/event time, atom-steps/s, owned peak and host RSS against untiled/keep/replay baselines with the unchanged 3% gate; measured costs and memory tradeoffs are recorded in the integrated report.
+
+HIP host dispersion on MI210 (#215): the explicit correction runs synchronously on the host after ordinary HIP host-array readback. It reuses existing host geometry and adds no geometry download; total call time includes native host D3/D4 and its cache/EEQ work. `TM_PROFILE=1` separates host dispersion stages. The integrated report records controlled wall time, atom-steps/s, native GPU-owned peak and host RSS, profile staging/readback/host work, and scopes >3% cost against the same uncorrected HIP workload.
 
 This page gives typical speeds, the published comparison with other tools, and how to choose settings for
 speed and memory. All numbers are indicative: each comes from one machine, one model and one kind of
 structure.
 
-Initial HIP measurements are recorded below; controlled performance acceptance remains pending.
+The [controlled HIP host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes the 3% gate on MI210 for 124 recorded graph/e2e/ASE and batch cases. Radeon timing remains unqualified.
 The generic engine uses eager execution, host-built graphs, strict hipBLAS and GPU kernels adapted
-from the existing CUDA implementation. JIT, graph replay and tiling are disabled; the convolution
+from the existing CUDA implementation. JIT and graph replay remain disabled; receiver tiling is explicit and off by default; the convolution
 sender uses block barriers. The synthetic-model numerical suite passed on MI210 (`gfx90a`,
 ROCm 6.3.4). Compiler/host checks are not inference benchmarks, and CUDA-versus-AMD timings on
 different hardware do not satisfy the 3% regression gate.
+
+A [controlled MI210 baseline](../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) now records
+124 graph/e2e/ASE cases and 12 per-op profiles on an exclusive ARCHER2 node. Its measurements
+provide the reference for the matched host-workflow comparison above.
+
+HIP `compute` batches use an automatic native-memory budget, or an explicit `max_atoms` limit.
+Budgeting adds one free-memory query to a multi-structure submission; single structures avoid it.
+The bound limits retained workspace but can add launches and host graph construction. Benchmark
+both small and large batches in `e2e` scope when changing it; graph-scope timings bypass this policy.
+An initial 4096-atom cap cut owned GPU memory roughly in half but slowed 8192-atom batches by 4-8%.
+The accepted budget instead reserves 20% of free memory, with the conservative per-atom estimate and
+typed allocation recovery. An explicit `max_atoms` remains available for a lower memory target.
+
+The [workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) also measures HIP
+Vibrations using a synthetic constrained-water model, comparing serial and batch-eight force
+submissions on the same candidate. It records workflow/force wall time, atom-steps/s and host/device
+peak memory. These measurements do not predict trained-model throughput or displacement convergence.
+
+The same archive covers HIP Phonons on a synthetic periodic carbon cell. Across both workflows,
+batch-eight force submissions improve atom-steps/s by 5.47-5.67x and full-workflow throughput by
+3.86-4.08x versus serial submissions on the same candidate. This is not a comparison against a
+previous HIP displacement release. Existing CPU parity and batch-invariance gates pass; raw reports
+retain wall times, atom-steps/s, owned device peaks and process RSS.
+
+HIP host spline construction now uses the C++ compiler's OpenMP runtime on GNU
+as well as Clang hosts. Set `OMP_NUM_THREADS` within the allocated CPU count.
+Tables are prepared lazily: compare fresh-process `first_call_seconds`, alongside
+`setup_seconds` and peak host RSS, at the same thread count. `TM_PROFILE=1` reports
+column-scale, grid-search and fill phases separately from device layout/upload.
+The [controlled MI210 extraction report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) passes
+all 124 fresh matched warm cases (largest slowdown 1.493%) and 18 cold comparisons. Cold first-call
+medians improve 0.921–94.244%; at 16 threads NonLinear fp64 falls from 13.309124 to 0.766104 s.
+OMAT fp32 at 16 threads falls from 6.701963 to 0.604263 s while pre-validation peak host RSS rises
+from 2449.195 to 2735.430 MiB (+286.234 MiB / 11.687%). Owned GPU peaks match in all pairs.
+RSS includes libraries, workspace and allocator retention; this is an explicit measured host-memory
+tradeoff, not a table-only allocation claim. Cold runs are phased old-before-new, with temporal drift
+as a limitation; separate profiles explain table phases without replacing unprofiled timing.
+
+The [CPU extraction report](../bench/baselines/cpu-host-tables-2026-11/REPORT.md) records 2,086 passes,
+561 skips and a matched four-case warmed 3% gate on portable base ISA. Its startup diagnostics
+retain the initial exact-fp64 outlier and interleaved recheck; this is CPU preservation evidence,
+separate from the integrated HIP results above. Radeon execution remains unqualified.
+
+HIP interaction-layer checkpointing is available explicitly through
+`model.engine.checkpointing=True`, or by opting into `auto_checkpoint=-1` for memory-based
+selection. Both remain off by default on HIP. It reduces retained node intermediates by
+replaying their producers before backward; graph and radial buffers are unchanged. Measure
+`node_arena_used` and fresh allocated capacities after `release_workspace()`, alongside owned
+device peak, host RSS and 30+ warmed wall-time calls. AMD savings and recomputation cost are
+recorded in the [MI210 checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md):
+10.881–13.104% replay overhead, 36.066% arena reduction, but only 3.518–3.535% total-owned savings
+in exact mode or 27.554–28.238% in spline mode. Exact radial buffers retain most of the footprint.
+This opt-in cost exceeds 3% and is justified by measured memory reduction and calibrated automatic
+success where the off path raises typed OOM; the independent default-off warm124 gate passes.
+Host RSS is a same-process lifetime peak, not independent off/on host allocation measurement.
+The 512 MiB-reserve pressure cases do not qualify recovery from a process-aborting HSA exhaustion.
+
+Experimental ROCm resident tensors, reusable outputs, caller streams and prepared graphs are
+MI210-qualified. The integrated report separates copy/latency/memory measurements for
+host arrays, ordinary resident inputs, reused outputs and prepared topology, including first/rebuild
+cost and steady-state calls. Graph rebuild currently uses the host sorter, which reads indices back;
+prepared repeated calls avoid edge-array submissions. Features validate scalar values on the caller
+stream; no feature-array readback is used. Warmed untiled cached topology has no traced copy/sync/allocation API calls over30 calls; first/new/default-negative topology setup may block. Representative host/prepared timing is reported separately from final default regression checks.
 
 ## Initial MI210 measurements
 
@@ -106,6 +176,7 @@ On CUDA, `turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebr
 few bucket shapes, so refills reuse them (`TM_PY_GRAPH`, `TM_PY_GRAPH_PAD`): 256 mixed structures with L-BFGS and a
 variable cell relax at 2413 instead of 1906 structure steps per second in fp32 on an A100 (FIRE 5118 instead of 4771).
 The neighbour-list rebuilds of `turbomace.relax` (a variable cell cannot reuse the search's host preparation) got 3 ms cheaper at ~100 systems per batch (`TM_NL_PREP`, identical edges): 256 structures with a variable cell relax 2-6% faster (FIRE fp32 6128 to 6479 structure steps per second, L-BFGS 2977 to 3100).
+A rebuild's host window then fell from 1.7-2.0 to 1.2-1.3 ms (#118: the drivers' batches take the fused search, the skin reference uses the search's host inverses, and `prepare_graph` lost its own synchronisation; identical results): 256 structures relax 2.8-4.6% faster (FIRE with a variable cell, L-BFGS at a fixed cell, fp32 and fp64), NPT MD of 64 small cells 1.7-3.0% faster, fixed-cell NVT 1.0%.
 Refills of `turbomace.relax` got cheaper and deterministic (`TM_REFILL_FAST`, `TM_REFILL_RULE`; A100, 256 mixed structures with a variable cell, interleaved A/B, median of three runs): the refill path alone (identical results bit for bit) is 1.9-2.9% faster at one batch and 3.9-6.4% faster when a 1200-atom budget makes the queue refill (FIRE and L-BFGS, fp32 and fp64), the modelled `refill="auto"` rule (same batches in every run; refills 95 -> 21 in FIRE, 81 -> 18 in L-BFGS) adds up to 5% (one batch) and 10% (budget), the two together are +1.7 to +5.6% and +4.1 to +11.3% on structure steps per second. The automatic atom budget of `relax`, `md` and `compute()` was 13.5k atoms in both precisions (the model had no `precision` attribute, and the constants were 12x and 5x the measured working set of 0.205 MB/atom in fp32 and about 0.85 MB/atom in fp64); with the measured values 2048 mixed structures relax 6-9% faster in fp32 and 2-5% in fp64, 4096 structures 16% (L-BFGS) to 68% (FIRE) faster, and `compute()` of 4096 structures 13% (fp32) and 7% (fp64) faster.
 The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so identical runs repeat bit
 for bit (`TM_DET_SUM=0` restores the atomic sums for comparisons); at a fixed amount of work this costs at most 1.1% per
@@ -189,9 +260,16 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
   elements in one structure grow them. Over budget, CPU and CUDA fall back to `radial="exact"` with a warning
-  (slower; on CUDA it also limits the system size), and Metal raises an error. Raise `spline_tol` or the
-  budget, or use fewer distinct elements.
-- `model.engine.memory_report()` lists device memory by category.
+  (slower), and Metal raises an error. On CUDA, tiled convolutions and density sums compute radial weights
+  per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
+  for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
+  budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before
+  uploading the tables, while retaining the shared radial scratch.
+- `model.engine.memory_report()` lists device memory by category. On CUDA, `radial_exact_held` includes exact
+  weight-buffer capacities and shared scratch; `radial_exact_planned` reports the current plan's raw byte
+  requirement, with actual maximum tile edges and full-graph needs for untiled consumers. Held bytes can be
+  higher due to retained capacity and allocation headroom. These diagnostics overlap `op_workspaces` and
+  `radial_exact_scratch`, so do not add them to the category totals.
 - Beyond one GPU, use {doc}`guide/large-systems`.
 
 `torch.cuda.max_memory_allocated` does not see TurboMACE's memory, which is allocated outside torch's

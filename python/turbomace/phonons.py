@@ -127,6 +127,7 @@ class Phonons(_SimulationConfig):
     """
 
     _run_options = frozenset(("return_stats", "checkpoint_dir"))
+    _hip_host_compute = True
     _stats_type = PhononStats
     _result_type = PhononResult
 

@@ -78,6 +78,7 @@ class Vibrations(_SimulationConfig):
     """
 
     _run_options = frozenset(("indices", "return_stats", "checkpoint_dir"))
+    _hip_host_compute = True
     _stats_type = VibrationStats
     _result_type = VibrationResult
 

@@ -1,5 +1,8 @@
 # Changelog
 
+Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
+Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
+
 Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLAUDE.md`.
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
@@ -13,6 +16,167 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   atom-steps/s.
 - C table version 5 adds `set_option(state, "conv_ghbuf", -1|0|1)`; plugins must be rebuilt.
   The CUDA engines gain the `conv_ghbuf` and `conv_ghbuf_active` properties.
+
+### CUDA: no per-edge dE/dH rows for edges past the cutoff (`cuda-ghskip-121`, #121)
+
+- With the per-edge dE/dH rows (`TM_CONV_GHBUF`) and the spline location buffer, the conv receiver
+  pass no longer writes a zero row for an edge beyond the cutoff, and `k_conv_gh_sum` skips the
+  edge (`TM_CONV_GHSKIP=0` restores the zero rows). Skin lists carry many such edges: the LAMMPS
+  plugin at 40,000 atoms passes 4.11M pairs within 6.5 A against 2.96M within the 6 A cutoff, and
+  its profile put about 6 ms of the 3.3% gap to the bare engine in the conv passes over them.
+  Bare engine on that skin list (A100-40, MACE-OMAT-0 medium): fp32 94.39 -> 92.32 ms per call,
+  fp64 183.61 -> 181.24 ms, energies and forces bit-identical. Test:
+  `test_ghbuf_skin_edges_past_the_cutoff` (skin list against the sender kernels and the exact list).
+
+### Real-model CUDA regressions find the checkpoint through `TM_OMAT_TMACE` (`cuda-ckpt-182`, #182)
+
+- The slow CUDA tests on MACE-OMAT-0 medium (`test_rattled_replica_matches_the_small_cell` in fp32 and fp64,
+  `test_indexing_above_two_to_the_31_flat_feature_elements`, `test_cuda_exact_large_system_runs_in_tiles`)
+  hardcoded the BlueBEAR path of the checkpoint and skipped everywhere else. They now read it from `TM_OMAT_TMACE`,
+  as the NpT and reader tests already did, through `tests.support.helpers.omat_checkpoint`, which skips with the
+  variable to set when it is unset or not a file. Accuracy checks unchanged.
+
+### Exact radial MLP in tiled calls: weights per tile (`cuda-rex-tiles-113`, #113)
+
+- `radial="exact"` (and the fallback when the spline tables exceed `spline_mem_budget`) used to materialise the
+  weights and dW/dr of every edge before the call (14 KB per edge fp32, 28 KB fp64 on MACE-OMAT-0 medium), so
+  systems past about 30k (fp64) or 60k (fp32) atoms ran out of GPU memory however the call was tiled. In a tiled
+  call the radial op now materialises nothing; each conv and edge_sum computes the radial groups covering its
+  own columns for the edges of its current view (`rex_view`, cached per view and forward pass). Tiled consumers
+  use tile edges; consumers outside tiled segments, including some attention layers, still need graph-sized
+  weights. The planner accounts for both and can tile geometry when all its consumers tile. Untiled calls are
+  unchanged. `TM_REX_VIEW=0` restores the graph-sized weights (A/B).
+- Switching from tiled exact evaluation back to splines releases the per-view weights before uploading the
+  tables; the shared radial scratch remains allocated. CUDA `memory_report()` exposes `radial_exact_held`
+  (allocated weight buffers plus shared scratch) and `radial_exact_planned` (raw bytes required by the current
+  plan). These diagnostics overlap the existing memory categories and must not be added to them.
+- Budgeting and spline-transition checks: 36 selected GPU cases pass on an A100 40 GB, including fp32/fp64
+  attention with partial tiling and the disabled-planner/per-view switches. On eight 1,728-atom synthetic
+  workloads, interleaved before/after timings differ by less than 1% and energies, forces and virials are
+  bit-identical. Switching density models back to splines releases 8.48 MiB (fp32) / 16.96 MiB (fp64) of
+  per-view weights that were previously retained; the shared scratch is unchanged.
+- A100, OMAT-0 medium, SrTiO3 98,415 atoms (7.3M edges; graph-sized weights would need 103 GB fp32, 205 GB
+  fp64): fp32 815 ms per call (spline 206 ms), fp64 1.35 s (spline 417 ms), 36-37 GB in use; energy within
+  6e-9 (fp32) and 6e-10 (fp64) eV/atom of the spline result. Before: out of memory. 1,080 and 10,985 atoms
+  (untiled) unchanged. Per-tile and graph-sized weights agree to rounding on every variant tested, kept or
+  replayed tiles. The tile's weights are recomputed per pass, so exact stays 3-4x slower than splines at this
+  size (fusing the MLP into the conv remains open in `TODO.md`).
+
+### Graphs beyond 2^31 edges on CUDA (`cuda-int64-112`, #112)
+
+- **Counts-only graphs past the int32 edge range.** Large `compute()` calls and MD/relax batches from 2^21 atoms use the
+  counts-only graph, whose tiles regenerate their edges. Three things capped it at 2^31 edges, and all three are fixed:
+  - `build_graph_counts_device` summed the degrees in an int32 scan. It now uses int64.
+  - The lazily built tile sender lists stored each edge's global id as int32. They now hold the id within the tile,
+    and the view carries one base (`GView::send_base`). Every sender-side consumer adds it back: the conv sender
+    kernels (generic and NVRTC), the gH sums and their receiver blocks, the attention edge MLP and the tile forces.
+    The same edges are read, so results are the same bit for bit (`TM_TILE_LOCAL_IDS=0` restores global ids).
+  - Python's `prepare_graph_counts` and `compute_torch` refused more than 2^31 edges.
+- **Clear errors where int32 ids remain.** Graphs given as edge arrays, and the lists that hold global edge ids (sender
+  transpose, per-system edge lists, kept tile lists, receiver chunks), raise a clear error beyond 2^31 edges instead of
+  wrapping. `compute()` picks the counts-only graph by itself there.
+- **Tested** (A100-80; jobs 61499820, and the slow tests in `tests/backends/cuda/test_cuda_int64_edges.py`): a synthetic
+  carbon model with a 10 A cutoff on a rattled 64-atom diamond cell replicated to 3.24M atoms (~2.4e9 edges). Every
+  replica atom's energy and force equal the small cell's to rounding in fp32 and fp64 (20 s per test). MD of the same
+  system (skin list ~2.8e9 edges) runs. The tile-local ids are bit-identical to global ids in fresh processes,
+  including the gH receiver blocks, and the tiling, gH, owned-graph and memory suites pass (83 tests).
+### MI210 resident API cluster (#207, #217, #234, #233)
+
+- Add capability-aware ROCm tensor dispatch, reusable resident outputs and feature embedding, caller-stream
+  ordering and explicit geometry checks, and engine-owned topology with integer image shifts/current cells.
+- Native HIP checks pointer device/type/alignment/allocation range and output overlaps. Python additionally
+  checks logical tensor storage and registers allocator ownership before queued consumers, including errors.
+- Host-array calls remain synchronous and do not import Torch. Model calls share a fail-fast instance gate;
+  direct engine controls must be externally serialized. Event failures drain the actual submission stream.
+- MI210 resident correctness, stream/lifetime and controlled copy/time/memory checks pass; the final integration
+  has four cross-feature checks and a strict matched 124-case default comparison. Async evidence covers warmed
+  untiled cached topology; setup may block. Radeon and #202 accuracy findings stay open.
+
+### Opt-in HIP interaction-layer checkpoint controls (#213)
+
+- Expose `checkpointing`, `auto_checkpoint` and read-only `checkpoint_active` through
+  the HIP host boundary, preserving the existing default-off behavior and restoring
+  the caller's current HIP device. Workspace release refreshes automatic memory decisions.
+- Reuse the canonical checkpoint scheduler and backward-read declarations without
+  changing CUDA kernels or enabling HIP JIT, graph replay or receiver tiling.
+- MI210 replay qualification passes 24 native tests, all four calibrated pressure/recovery cases and
+  eight profile workers. The separate default-off 124-case warm 3% gate passes. Measured replay
+  costs 10.881–13.104%; its 36.066% arena reduction yields 3.518–3.535% total-owned savings in exact
+  mode and 27.554–28.238% in spline mode. This is an explicit opt-in memory/performance tradeoff.
+- Pressure qualification retains a 512 MiB reserve and proves typed OOM, same-allocation automatic
+  success, same-model decision refresh and recovery. An earlier zero-free-memory HSA process abort
+  remains a limitation; universal exhaustion recovery is not claimed. See the
+  [archived report](bench/baselines/hip-checkpoint-2026-11/REPORT.md).
+
+### HIP host spline preparation (#210)
+
+- Moved host spline construction into a non-inline C++ translation unit. GNU HIP
+  builds use the host OpenMP runtime already selected for CPU code, without
+  adding libomp or changing HIP device kernels and layout/upload code.
+- Preserved CPU fp64/fp32 storage and CUDA/Metal host callers. Native tests require
+  identical coefficient bytes and accuracy/cap notices across one/four threads.
+  These simple fixtures do not imply cross-compiler bit identity; richer model tables show small
+  AMD Clang/GNU coefficient rounding differences (see `docs/accuracy.md`).
+  Integrated MI210 native54, cold108 workers/table36 and profile36 gates pass; the fresh matched
+  124-case warm comparison passes the 3% gate. All 18 cold first-call medians improve (0.921–94.244%).
+  Worst pre-validation host RSS grows 11.687% (+286.234 MiB) for OMAT fp32 at 16 threads, alongside
+  an 11.09x shorter first call; owned GPU peaks match. This measured host-memory tradeoff is explicit.
+  See [the report](bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
+
+### HIP host supercell phonons (#236)
+
+- Enable native HIP models in host-batched Phonons while preserving periodic-cell, constraint and
+  embedding restrictions. ASE assembles force constants, bands, DOS and acoustic corrections on the host.
+- Synthetic carbon-cell MI210 checks pass force constants, bands, DOS normalization, acoustic
+  correction, rebatching, restart and failed-input isolation in all four precision/radial modes.
+- Add `scripts/hip/bench_displacements.py` for both finite-displacement workflows. The archived
+  serial/batch-eight comparisons report 5.47-5.67x force-submission throughput and 3.86-4.08x full-workflow
+  throughput, with unchanged existing parity gates and separate host/device memory. These synthetic
+  fixtures do not qualify trained-model convergence or Radeon execution.
+
+### HIP host finite-displacement vibrations (#235)
+
+- Enable native HIP models in host-batched Vibrations, with native memory budgeting and typed OOM
+  isolation. Host geometry and ASE analysis preserve existing constraint and feature restrictions.
+- Synthetic constrained-water MI210 checks cover Hessians, squared frequencies, modes, constraints,
+  rebatching and persistent restart in fp64/fp32 and exact/spline modes. Saved-force checkpoints
+  fingerprint the HIP extension build. Trained-model displacement convergence and Radeon remain unqualified.
+- The shared [workflow archive](bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
+  throughput and host/device memory for these synthetic cases; MD/relaxation remain rejected.
+
+### HIP host batching and allocation recovery (#219)
+
+- Host `compute` honours `max_atoms` at every batch size, preserves input/output order and graph
+  features, and returns shaped float64 outputs for an empty list. A single oversized structure runs alone.
+- Native free-memory queries provide the initial conservative budget. Typed HIP allocation failures
+  release workspace and shrink the batch; both atom and structure counts shrink so empty structures
+  cannot cause an endless retry. Remaining structures are grouped by species, with results restored to
+  their original system and atom order. Retry chunks drop unused species tables; a single structure
+  gets one retry before its failure propagates. Unrelated runtime errors propagate immediately.
+- Input-upload failures invalidate cached embedding rows before retry. HIP allocation handling does
+  not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
+  and `OutOfMemoryError` type.
+- MI210 qualification passes real allocation-failure/recovery checks in fp64/fp32 and exact/spline
+  modes. The [archived comparison](bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
+  3% gate across 124 cases using the complete matrix and scoped reruns after the budget adjustment.
+  Radeon execution and the separate trained-model accuracy findings remain open.
+
+### HIP trained-model qualification investigation (#202)
+
+- Added a strict offline checkpoint runner with checksum/source provenance, all heads and precision/radial
+  combinations, independent float64 MACE checks, repeated/workspace-release checks and derivative sweeps.
+- Archived 60 MI210 geometry/mode cases: OFF23 small passes 20/20; MP-0 and OMAT medium each pass 13/20.
+  Existing accuracy limits remain unchanged. Five selected failures reproduce the same error maxima on
+  original main HIP; four also fail on CPU. #202 remains open; see `archive/reports/hip-foundation-2026-11.md`.
+
+### Controlled MI210 baseline (#203)
+
+- Archived 124 graph/e2e/ASE benchmark cases, including homogeneous and mixed-size batches, on an
+  exclusive ARCHER2 MI210. Every case passes independent MACE accuracy and bitwise repeat checks;
+  12 per-op profiles and exact build/library/source metadata accompany the reports.
+- The archive provides the reference for candidate 3% comparisons. Radeon profiling and candidate
+  acceptance remain open; owned device peaks retain their documented runtime/hipBLAS exclusions.
+  See `bench/baselines/hip-mi210-controlled-2026-11/REPORT.md`.
 
 ### CPU planner and historical trajectory regression checks (#198 prerequisites)
 
@@ -86,6 +250,40 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Initial MI210 graph-scope measurements for a 512-atom synthetic residual model passed accuracy and
   bitwise-repeat checks in all four precision/radial combinations; see `docs/performance.md`. The shared
   allocation measurements do not satisfy the controlled 3% regression gate, which remains open.
+### Cheaper neighbour-list rebuilds in batched relaxation and MD on CUDA (`cuda-nl-118`, #118)
+
+- **Fused search for driver batches (`TM_NL_TRUSTED`).** The relax and MD drivers build the system index themselves,
+  so `_driver_graph.build_graph` passes `trusted_system=True` like `compute()`: batches of up to 4096 atoms take the fused
+  search (4 launches and one synchronisation instead of ~30 launches and two). Same edges bit for bit.
+- **Skin reference on the host (`TM_SKIN_HOST`).** `build_graph` copies the cells and periodic flags to the host once
+  (one transfer), takes their determinants and inverses once with stacked LAPACK calls (`_host_cell_lin`) and shares
+  them with the search (`lin=`, the same per-matrix values, so the same edges) and the skin reference, which used to
+  take them on the GPU (~37 small launches and a synchronisation). The inverses round differently from
+  `torch.linalg.inv_ex`, so the skin bound can differ at rounding level; every run measured kept its rebuild counts and
+  results bit for bit. Fixed-cell MD keeps its cached reference and is unchanged.
+- **`prepare_graph` without its own synchronisation (`TM_GRAPH_PREP`).** On graphs built on the GPU the graph check,
+  which already synchronises, also reads the width of the image indices (`k_graph_check(..., sh)`,
+  `DGraph::shift_width`), so packing them needs no flag, synchronisation or allocation; `edge_perm`'s buffer is kept
+  for the next build of graphs up to 2^19 edges (`DGraph::edge_perm_keep`) instead of freed (`cudaFree` waits for the
+  device). 0.30-0.38 to 0.18-0.19 ms per rebuild. Bit-identical.
+- **Measured** (job 61493056, A100-80, MACE-OMAT-0 medium, one node, old = all three switches 0, interleaved, median of
+  three; relaxations of 256 mixed 2-40-atom structures, fmax 0.05, 500 steps, `refill="eager"`; MD of 64 such
+  structures, 600 steps, 600 K, 1 fs). Rebuild host window (`build_graph` + `prepare_graph`) 1.73-1.97 to 1.16-1.34 ms.
+
+  | Run | old (ms) | new (ms) | |
+  |---|---|---|---|
+  | fp32 FIRE + ExpCell | 2867 | 2734 | -4.6% |
+  | fp32 L-BFGS, NoCell | 1948 | 1872 | -3.9% |
+  | fp64 FIRE + ExpCell | 4056 | 3942 | -2.8% |
+  | fp64 L-BFGS, NoCell | 2596 | 2493 | -4.0% |
+  | fp32 NVT Langevin | 2091 | 2070 | -1.0% |
+  | fp32 NPT C-rescale | 2080 | 2018 | -3.0% |
+  | fp64 NPT C-rescale | 3417 | 3358 | -1.7% |
+
+  Energies, step counts and rebuild counts are identical in every run. Tests: `test_driver_rebuild_host_reference_and_trusted_search`,
+  `test_owned_graph_packing_modes_device_build` (memcheck clean). Not reached: #118's window below 1 ms (left: the
+  search's numpy table build and launches 0.62 ms, skin reference 0.22, `build_graph`'s own copies 0.32,
+  `prepare_graph` 0.19), and 3% on fixed-cell NVT MD, whose rebuilds were already cached.
 
 ### Monte-Carlo barostat without a virial (`md-mcbarostat-117`, #117)
 

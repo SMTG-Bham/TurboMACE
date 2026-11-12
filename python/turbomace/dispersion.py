@@ -1,4 +1,4 @@
-"""Optional native D3(BJ)/D4 corrections (CUDA, or host OpenMP float64 on the CPU), in the same call as MACE.
+"""Optional D3(BJ)/D4 corrections (CUDA, or host OpenMP float64 with CPU/HIP inference).
 
 Public geometry and cutoffs use Angstrom. Damping parameters retain the
 published atomic-unit convention (in particular, ``a2`` is in bohr).
@@ -63,7 +63,7 @@ def _method_key(name: str, model: str) -> str:
 
 @dataclass(frozen=True)
 class Dispersion:
-    """Configure an additive dispersion correction (CUDA and CPU models).
+    """Configure an additive correction (CUDA, CPU, or HIP host-array models).
 
     ``model`` is ``"d3"`` (BJ damping) or ``"d4"``. Supply a functional
     ``method``, or a complete ``parameters`` mapping in atomic units. With a

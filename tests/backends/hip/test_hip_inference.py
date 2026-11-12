@@ -25,6 +25,91 @@ def hip_native():
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("variant", ["residual", "embedding"])
+def test_host_batch_budget_preserves_native_results(hip_native, variant_cases, precision, radial, variant):
+    from support.helpers import FEATURES, sample_structures
+    from turbomace import load
+
+    program, _ = variant_cases(variant)[0]
+    model = load(program, device="hip", precision=precision, radial=radial)
+    structures = sample_structures()
+    if variant == "embedding":
+        for index, atoms in enumerate(structures):
+            atoms.info.update({key: values[index] for key, values in FEATURES.items()})
+    structures = [structures[index].copy() for index in (2, 0, 1, 2, 1)]
+    tolerance = 1e-10 if precision == "fp64" else 2e-6
+    for forces, stress, node_energy in ((True, True, True), (False, False, False),
+                                        (True, False, True), (False, True, True)):
+        options = dict(forces=forces, stress=stress, node_energy=node_energy)
+        expected = model.compute(structures, max_atoms=1000, **options)
+        actual = model.compute(structures, max_atoms=7, **options)
+        repeated = model.compute(structures, max_atoms=7, **options)
+        assert actual.keys() == expected.keys() == repeated.keys()
+        for key in expected:
+            np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
+            np.testing.assert_array_equal(actual[key], repeated[key])
+        automatic = model.compute(structures, **options)
+        for key in expected:
+            np.testing.assert_allclose(automatic[key], expected[key], rtol=tolerance, atol=tolerance)
+        empty = model.compute([], **options)
+        assert empty["energy"].shape == (0,)
+        if forces:
+            assert empty["forces"].shape == (0, 3)
+        if stress:
+            assert empty["stress"].shape == (0, 3, 3)
+        if node_energy:
+            assert empty["node_energy"].shape == (0,)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("variant", ["residual", "embedding"])
+def test_grouped_retry_restores_native_outputs_and_features(
+        hip_native, variant_cases, monkeypatch, precision, radial, variant):
+    """Inject one routing error; all successful evaluations use the real HIP engine.
+
+    Actual allocation-pressure qualification is scripts/hip/qualify_batching.py.
+    This test isolates grouped result/feature ownership from available GPU memory.
+    """
+    from support.helpers import FEATURES, sample_structures
+    from turbomace import load
+
+    program, _ = variant_cases(variant)[0]
+    model = load(program, device="hip", precision=precision, radial=radial)
+    examples = sample_structures()
+    structures = []
+    for index, (source, species) in enumerate(((2, 1), (0, 6), (1, 1), (2, 6))):
+        atoms = examples[source].copy()
+        atoms.numbers[:] = species
+        atoms.info["batch_test_index"] = index
+        if variant == "embedding":
+            atoms.info.update({key: values[index % len(values)] for key, values in FEATURES.items()})
+        structures.append(atoms)
+    expected = model.compute(structures, max_atoms=1000, node_energy=True)
+    original = model._compute_built
+    calls = []
+    failed = False
+
+    def once(chunk, *args):
+        nonlocal failed
+        ids = [atoms.info["batch_test_index"] for atoms in chunk]
+        if not failed:
+            failed = True
+            raise hip_native.OutOfMemoryError("test-only first-call routing failure")
+        calls.append(ids)
+        return original(chunk, *args)
+
+    monkeypatch.setattr(model, "_compute_built", once)
+    actual = model.compute(structures, max_atoms=1000, node_energy=True)
+    assert [index for chunk in calls for index in chunk] == [0, 2, 1, 3]
+    assert all(len({int(structures[index].numbers[0]) for index in chunk}) == 1 for chunk in calls)
+    tolerance = 1e-10 if precision == "fp64" else 2e-6
+    for key in expected:
+        np.testing.assert_allclose(actual[key], expected[key], rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
 def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial):
     # Imports stay after the HIP fixture so CPU-only discovery needs neither
     # mace-torch nor a numerical stand-in for the native AMD implementation.
