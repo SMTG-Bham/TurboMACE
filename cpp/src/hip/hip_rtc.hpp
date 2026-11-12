@@ -90,6 +90,14 @@ class CompilerLibrary {
   CompilerLibrary& operator=(const CompilerLibrary&) = delete;
   ~CompilerLibrary() noexcept { if (handle_) dlclose(handle_); }
 
+  // Inspect dependencies through this provider's loader scope, not RTLD_DEFAULT.
+  void* symbol(const char* name) const {
+    if (!handle_) throw std::invalid_argument("provider inspection requires a loaded HIPRTC library");
+    void* address = dlsym(handle_, name);
+    if (!address) throw std::runtime_error(std::string("HIPRTC dependency symbol unavailable: ") + name);
+    return address;
+  }
+
  private:
   void* handle_ = nullptr;
 };

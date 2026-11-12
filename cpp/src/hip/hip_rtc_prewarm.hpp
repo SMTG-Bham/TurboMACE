@@ -18,6 +18,8 @@ class PreparationOwner {
   PreparationOwner(PreparationOwner&&)=default;
   PreparationOwner& operator=(PreparationOwner&& other) noexcept {cancel();state_=std::move(other.state_);return *this;}
   ~PreparationOwner(){cancel();}
+  // Suppress publication of this owner's results. A running compiler cannot be
+  // interrupted; use queue.drop(owner) to wake queue waiters immediately.
   void cancel() noexcept {if(state_)state_->canceled=true;}
  private:
   inline static std::atomic<uint64_t> next_{1};

@@ -14,7 +14,7 @@ notebook up to early November 2026.
 Next parallel group: HIP runtime preparation (#208/#220) and graph replay (#209).
 Implement HIPRTC compilation/module ownership with deterministic generic fallback, then
 target- and ABI-specific persistent code-object caching with atomic publication and bounded
-preparation. Develop graph capture/replay separately with stable inputs, complete invalidation
+preparation. Provider/loaded-ELF/build identity snapshots and synthetic loader tests are implemented; non-DSO input completeness and updated cache/parallel-worker GPU smoke remain to qualify. See docs/guide/hip-runtime-preparation.md. Develop graph capture/replay separately with stable inputs, complete invalidation
 keys and eager recovery after capture/update failure. Keep generic execution available.
 Start with source audits, resource/failure tests and offline compilation; PR #277 has GPU
 priority. Hardware qualification follows its pending correctness and timing work, with no

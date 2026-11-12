@@ -1,6 +1,8 @@
 // Optional runtime preparation smoke. This does not enable inference JIT.
 #include "hip_rtc_probe.hpp"
-#include "hip_rtc_module.hpp"
+#include "hip_rtc_prepare.hpp"
+#include "hip_rtc_prewarm.hpp"
+#include "hip_rtc_identity.hpp"
 #include <chrono>
 #include <iostream>
 #include <iomanip>
@@ -22,7 +24,8 @@ __global__ void generic_probe(T* output) {
 }
 
 template<class T>
-void run_probe(const std::shared_ptr<rtc::CompilerLibrary>& compiler,int runtime,const hipDeviceProp_t& properties) {
+void run_probe(const std::shared_ptr<rtc::CompilerLibrary>& compiler,int runtime,const hipDeviceProp_t& properties,
+               const rtc::cache::ProviderSnapshot& providers,const rtc::cache::Store& store) {
   Stream stream(0);
   DeviceBuffer<T> output(0);
   output.ensure_exact(2);
@@ -69,6 +72,34 @@ void run_probe(const std::shared_ptr<rtc::CompilerLibrary>& compiler,int runtime
   catch(const RuntimeError&){missing_rejected=true;}
   if(!missing_rejected)throw std::runtime_error("missing function unexpectedly resolved");
   module.reset();
+  // Exercise current persistent cache and bounded worker preparation, then load
+  // and execute their actual code objects on the caller stream. A separate
+  // process using the same cache root establishes persistent warm reuse.
+  const auto cached=rtc::prepare_cached(compiler,request,providers.fingerprints,store,module);
+  module.launch("tm_rtc_probe",1,1,1,64,1,1,0,arguments,stream.handle);
+  module.reset();verify();
+  const auto warm=rtc::prepare_cached(compiler,request,providers.fingerprints,store,module);
+  if(!warm.cache_hit || warm.refreshed)throw std::runtime_error("warm persistent code object not reused");
+  module.launch("tm_rtc_probe",1,1,1,64,1,1,0,arguments,stream.handle);
+  module.reset();verify();
+  rtc::PreparationQueue queue(compiler,providers.fingerprints,store,2,4,size_t(32)<<20);
+  rtc::PreparationOwner owner;
+  auto async_request=request;async_request.name+=".async";
+  auto ticket=queue.submit(owner,async_request);
+  auto other_request=async_request;other_request.name+=".other";
+  auto other_ticket=queue.submit(owner,other_request);
+  if(!ticket || !other_ticket)throw std::runtime_error("bounded preparation unexpectedly rejected probe");
+  auto asynchronous=queue.take(*ticket);
+  auto other=queue.take(*other_ticket);
+  if(!asynchronous.prepared || !asynchronous.error.empty() || !other.prepared || !other.error.empty())
+    throw std::runtime_error("asynchronous preparation failed");
+  module.load(asynchronous.prepared->object);
+  module.launch("tm_rtc_probe",1,1,1,64,1,1,0,arguments,stream.handle);
+  module.reset();verify();
+  module.load(other.prepared->object);
+  module.launch("tm_rtc_probe",1,1,1,64,1,1,0,arguments,stream.handle);
+  module.reset();verify();queue.drop(owner);queue.drain(owner);
+  if(queue.retained_bytes())throw std::runtime_error("async preparation retained consumed code");
   int notices=0,generic_calls=0;
   rtc::Fallback fallback([&](const std::string& log){++notices;std::cerr<<log<<'\n';});
   auto invalid=request;invalid.source+="\ninvalid source for expected fallback;\n";
@@ -83,11 +114,16 @@ void run_probe(const std::shared_ptr<rtc::CompilerLibrary>& compiler,int runtime
            <<",\"compiler_api_major\":"<<code.identity.compiler_major<<",\"compiler_api_minor\":"<<code.identity.compiler_minor
            <<",\"compile_seconds\":"<<compile_seconds<<",\"load_seconds\":"<<load_seconds
            <<",\"logical32_AOT_RTC_parity\":true,\"queued_release\":true,\"target_rejected\":true,\"truncated_rejected\":true"
-           <<",\"missing_function_rejected\":true,\"fallback_calls\":"<<generic_calls<<",\"notices\":"<<notices<<"}\n";
+           <<",\"missing_function_rejected\":true,\"first_cache_hit\":"<<(cached.cache_hit?"true":"false")
+           <<",\"persistent_warm_execution\":true,\"async_parallel_execution\":true"
+           <<",\"async_first_cache_hit\":"<<(asynchronous.prepared->from_cache?"true":"false")
+           <<",\"provider_closure_sha256\":"<<std::quoted(providers.fingerprints.dependencies)
+           <<",\"provider_files\":"<<providers.files.size()
+           <<",\"fallback_calls\":"<<generic_calls<<",\"notices\":"<<notices<<"}\n";
 }
 
 int main(int argc,char** argv) {
-  if(argc!=2){std::cerr<<"usage: rtc_smoke ABSOLUTE_HIPRTC_PROVIDER\n";return 2;}
+  if(argc<4){std::cerr<<"usage: rtc_smoke ABSOLUTE_HIPRTC_PROVIDER CACHE_ROOT PINNED_COMGR [EXTRA_INPUT_FILES...]\n";return 2;}
   try {
     int count=0;check_hip(hipGetDeviceCount(&count),"hipGetDeviceCount");
     if(!count)throw std::runtime_error("actual AMD GPU required");
@@ -96,8 +132,16 @@ int main(int argc,char** argv) {
     hipDeviceProp_t properties{};check_hip(hipGetDeviceProperties(&properties,0),"device0 properties");
     int runtime=0;check_hip(hipRuntimeGetVersion(&runtime),"runtime version");
     auto compiler=rtc::CompilerLibrary::open(argv[1]);
-    run_probe<double>(compiler,runtime,properties);
-    run_probe<float>(compiler,runtime,properties);
+    std::vector<std::filesystem::path> inputs;
+    for(int i=4;i<argc;++i)inputs.emplace_back(argv[i]);
+    const auto providers=rtc::cache::provider_snapshot(compiler,reinterpret_cast<void*>(&hipRuntimeGetVersion),inputs);
+    if(providers.comgr!=std::filesystem::canonical(argv[3]).string())
+      throw std::runtime_error("loaded COMGR differs from pinned provider");
+    for(const auto& file:providers.files)
+      std::cerr<<"provider_file "<<std::quoted(file.path)<<' '<<file.sha256<<'\n';
+    rtc::cache::Store store(std::filesystem::absolute(argv[2]));
+    run_probe<double>(compiler,runtime,properties,providers,store);
+    run_probe<float>(compiler,runtime,properties,providers,store);
     int after=-1;check_hip(hipGetDevice(&after),"caller device restored");
     if(after!=caller)throw std::runtime_error("module boundary changed caller device");
   }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
