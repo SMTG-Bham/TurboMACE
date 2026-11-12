@@ -571,6 +571,16 @@ warm cache: 864 atoms call 4 8.3 ms (1.45x the step, all calls after the first w
 ms (was 7.5) and call 2 4.2 ms, still 3.6-4x the 1.26 ms step: there the rest is Python work of plan recording and
 fusion (about 2 ms each), not file reads.
 
+**Fuse on ready (12 November, #166).** On a slow day for scratch (BeeGFS 95% full, about 80 ms per recipe file) the
+prefetch started at call 2 had not landed by call 4, which then waited 326 ms at 108 atoms. A key now replays its
+unfused plan (under 2x the fused step) until its prefetch has landed (`Runtime.prefetch_ready`: memos read, and
+`tmg_rcache_pending()` is 0), then fuses; after `FUSE_WAIT_MAX` = 64 replays it fuses anyway, and without a memo
+(cold cache) it fuses at call 4 as before. Memos are kept in memory once read: re-reading the memo at fusion cost
+another 1 ms. Fresh process, warm cache (gaudi003): 864 atoms fuses at call 4, 6.9-7.9 ms (1.3-1.5x the 5.5 ms step);
+108 atoms fuses at call 6, 2.6 ms (2.0x the 1.28 ms step; it was 4.1 ms with the memo re-read). The one call left above 2x
+is call 2 at 108 atoms (4.2-4.7 ms), the eager step that records the plan: 106 separate launches. Call 1 records too,
+but its plan is discarded because the first uploads are staged copies (6 in segment A, 2 in B), which cannot be replayed.
+
 **Model coverage (11 November, #187-#189, #158-#162).** The generators and `GaudiModel` now take the
 program features of MACE-MH-1 and MACE-OFF23: correlation orders 2-4 (`gen_symcon` reads the width from the
 block), hidden irreps up to l = 2, any number of layers, agnostic contractions (per-element copies of the

@@ -508,20 +508,25 @@ class Runtime:
             return None
         return os.path.join(rc, "plan-%016x-%d.json" % (int(self.L.tmg_plan_hash(plan)), min_run))
 
-    @staticmethod
-    def _read_memo(memo):
-        """(runs, recipe paths) from a plan memo; (None, []) if missing. Older memos hold only the runs."""
+    def _read_memo(self, memo):
+        """(runs, recipe paths) from a plan memo; (None, []) if missing. Older memos hold only the runs. Memos read
+        or written by this process are kept in memory (the prefetch thread reads them first; reading the file
+        again at fusion cost about 1 ms on a busy scratch file system, #166)."""
+        cache = self.__dict__.setdefault("_memo_cache", {})
+        hit = cache.get(memo)
+        if hit is not None:
+            return hit[0], list(hit[1])
         try:
             with open(memo) as fh:
                 d = json.load(fh)
         except (OSError, ValueError, TypeError):
             return None, []
-        if isinstance(d, dict):
-            return d.get("runs"), list(d.get("paths") or [])
-        return d, []
+        out = (d.get("runs"), list(d.get("paths") or [])) if isinstance(d, dict) else (d, [])
+        cache[memo] = out
+        return out[0], list(out[1])
 
-    @staticmethod
-    def _write_memo(memo, runs, paths) -> None:
+    def _write_memo(self, memo, runs, paths) -> None:
+        self.__dict__.setdefault("_memo_cache", {})[memo] = (runs, list(paths))
         try:
             tmp = memo + ".tmp%d" % os.getpid()
             with open(tmp, "w") as fh:
