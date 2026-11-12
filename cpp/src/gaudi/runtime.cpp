@@ -39,7 +39,8 @@ std::mutex g_pf_m;
 std::condition_variable g_pf_cv;
 std::map<std::string, synRecipeHandle> g_pf_ready;
 std::set<std::string> g_pf_pending;
-std::vector<std::thread> g_pf_threads;
+std::vector<std::thread> g_pf_threads;  // guarded by g_pf_m
+bool g_pf_closed = false;               // set by tmg_shutdown: no prefetch after it
 std::string g_last_rc_path;
 std::unique_ptr<Device> g_dev;
 void* g_stage = nullptr;  // pinned staging buffer for host copies
@@ -1611,8 +1612,9 @@ __attribute__((visibility("default"))) int tmg_rcache_prefetch(const char* paths
   return guard([&] {
     if (g_rcache.empty() || !paths) return;
     std::vector<std::string> todo;
+    std::lock_guard<std::mutex> lk(g_pf_m);
+    if (g_pf_closed) return;  // a late caller (Python prefetch thread) after shutdown
     {
-      std::lock_guard<std::mutex> lk(g_pf_m);
       std::string all(paths);
       size_t at = 0;
       while (at < all.size()) {
@@ -1645,9 +1647,14 @@ __attribute__((visibility("default"))) int tmg_shutdown() {
   return guard([&] {
     g_rc_writer.drain();  // queued recipe files refer to live recipes
     g_rc_writer.join();
-    for (auto& t : g_pf_threads)
+    std::vector<std::thread> pf;
+    {
+      std::lock_guard<std::mutex> lk(g_pf_m);
+      g_pf_closed = true;
+      pf.swap(g_pf_threads);
+    }
+    for (auto& t : pf)
       if (t.joinable()) t.join();
-    g_pf_threads.clear();
     for (auto& kv : g_pf_ready)
       if (kv.second) synRecipeDestroy(kv.second);
     g_pf_ready.clear();
