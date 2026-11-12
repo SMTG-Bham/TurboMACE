@@ -749,8 +749,18 @@ coefficients per edge.
   1-2%; 8 threads fp64 -4 to -5% in the combined tree; 4 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
   loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
   `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
-  Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in
-  registers), skipping the dE/dweights zero fill when the instructions cover every column.
+- Conv receiver kernel (#287, done: `recv_block`, `TM_CONV_RECV`, CHANGELOG): an instruction's pairs grouped by
+  the side with fewer components, blocks of up to 10 pairs in one channel loop with dE/dweights in a register,
+  each row loaded once, no dE/dweights zero fill when the instructions cover every column. Exclusive Ice Lake
+  node, MACE-OMAT-0 medium SrTiO3, three interleaved rounds against main (job 61595507): 320-1080 atoms fp32 -8.7
+  to -9.7%, fp64 -10.8 to -13.5% (1 and 16 threads); 40 atoms -8 to -11%; the conv backward itself -16 to -22%.
+  Not measured on an exclusive node: the parts on their own. On a shared node (job 61595218, 320 atoms, three
+  interleaved rounds whose medians spread by up to 11%, so indicative only) the single loads were worth 3-4% of
+  the call and the choice of hub side 2% or more; blocks of several hubs instead of one, and the store without
+  the zero fill, were within the noise. Open here: one transposed reduction for all accumulators of a block instead
+  of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
+  pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
+  accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
