@@ -14,6 +14,18 @@ namespace turbomace {
 TM_PREC_BEGIN
 namespace {
 
+// g[i] *= c act'(z[i]) for n elements (blocked, parallel; act_eval in ops_common.hpp)
+void act_scale_grad(int fn, real c, const real* z, real* g, int64_t n) {
+  const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
+  TM_PARALLEL_FOR
+  for (int64_t b = 0; b < nb; ++b) {
+    const int64_t i0 = b * ACT_BLOCK, m = std::min(ACT_BLOCK, n - i0);
+    real d[ACT_BLOCK];
+    act_eval(fn, c, z + i0, (real*)nullptr, d, m);
+    for (int64_t k = 0; k < m; ++k) g[i0 + k] *= d[k];
+  }
+}
+
 struct EdgeMlpOp : Op {
   RadialOp basis;  // basis / cutoff / transform only (no groups)
   std::vector<std::vector<real>> W;  // W[0] = W_r [nb, H]; W[j] [H_j, H_{j+1}]
@@ -142,7 +154,7 @@ struct EdgeMlpOp : Op {
           for (int64_t k = 0; k < w; ++k) z[k] += a[k] + b[k];
         }
         if (fn >= 0)
-          for (int64_t k = 0; k < w; ++k) h[k] = cj * act_f(fn, z[k]);
+          act_eval(fn, cj, z, h, (real*)nullptr, w);
         else
           std::copy(z, z + w, h);
         if (masked) {
@@ -179,14 +191,28 @@ struct EdgeMlpOp : Op {
         const real* p = Gp.data() + e * wl;
         const real* z = Z[L - 2].data() + e * wl;
         real* gg = G0 + e * wl;
-        if (on && !ac) {
+        // c act(z) (when the cutoff term needs it) and c act'(z) of the row
+        thread_local std::vector<real> fa, da;
+        const bool need_f = on && !ac;
+        if (fn >= 0) {
+          fa.resize(size_t(wl));
+          da.resize(size_t(wl));
+          act_eval(fn, cj, z, need_f && act_simd_enabled() ? fa.data() : nullptr, da.data(), wl);
+        }
+        if (need_f) {
           real acc = 0;
-          for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+          if (fn >= 0 && act_simd_enabled()) {
+            for (int64_t k = 0; k < wl; ++k) acc += p[k] * fa[size_t(k)];
+          } else {
+            // the previous loop as it was: without the library call in it GCC vectorises the products and adds
+            // them in order, so FMA builds (v3, v4) would no longer contract them and TM_ACT_SIMD=0 would change
+            for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+          }
           gr[e] += dcut[e] * acc;
         }
         for (int64_t k = 0; k < wl; ++k) {
           real v = m * p[k];
-          if (fn >= 0) v *= cj * act_df(fn, z[k]);
+          if (fn >= 0) v *= da[size_t(k)];
           gg[k] = v;
         }
       }
@@ -200,9 +226,7 @@ struct EdgeMlpOp : Op {
         const real cj = cst[j - 1];
         const real* z = Z[j - 1].data();
         real* gg = G0;
-        const int64_t n = E * wp;
-        TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) gg[i] *= cj * act_df(fn, z[i]);
+        act_scale_grad(fn, cj, z, gg, E * wp);
       }
     }
     backward_tail(eng, g, G0, gF);
@@ -264,8 +288,16 @@ struct EdgeMlpOp : Op {
       Hs[j].resize(size_t(E * w));
       const int64_t n = E * w;
       if (act[j] >= 0) {
+        const int fn = act[j];
+        const real cj = cst[j];
+        const real* z = Z[j].data();
+        real* h = Hs[j].data();
+        const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
         TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) Hs[j][i] = cst[j] * act_f(act[j], Z[j][i]);
+        for (int64_t b = 0; b < nb; ++b) {
+          const int64_t i0 = b * ACT_BLOCK;
+          act_eval(fn, cj, z + i0, h + i0, (real*)nullptr, std::min(ACT_BLOCK, n - i0));
+        }
       } else {
         std::copy(Z[j].begin(), Z[j].begin() + n, Hs[j].begin());
       }
@@ -302,11 +334,7 @@ struct EdgeMlpOp : Op {
     }
     for (size_t j = L; j-- > 0;) {
       const int64_t w = width[j];
-      if (act[j] >= 0) {
-        const int64_t n = E * w;
-        TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) G[i] *= cst[j] * act_df(act[j], Z[j][i]);
-      }
+      if (act[j] >= 0) act_scale_grad(act[j], cst[j], Z[j].data(), G.data(), E * w);
       if (j == 0) break;
       std::vector<real> Gp(size_t(E * width[j - 1]));
       blas::gemm_rows(true, E, width[j - 1], w, 1.0, G.data(), w, W[j].data(), w, 0.0,
