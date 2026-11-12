@@ -425,7 +425,8 @@ and as throughput in atom-steps/s (`--metric speedup|atom-steps|both`; `--plot f
 Both default to a seeded synthetic 128-channel model (`--model synthetic:small|medium|large`, no download) or take
 a pickled mace-torch model (`--model path/to/model.model`, a trusted local file). Structures are rattled diamond
 cells of about the requested atom counts with up to three elements; every step displaces the atoms slightly and
-evaluates energy, forces and stress (stress only for periodic cells). Tools are written `name[:device[:precision]]`
+evaluates energy, forces and stress (stress only for periodic cells). The random displacements are drawn before
+each step's clock starts (#108: drawing them took about 40 ns per atom, 4 ms of a 210 ms call at 102k atoms). Tools are written `name[:device[:precision]]`
 with device `cpu` or `gpu` (CUDA if present, else the Apple GPU, fp32).
 
 **Serial speedup** (`bench/compare_serial.py`): one structure per call through ASE calculators, mace-torch as the

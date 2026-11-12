@@ -19,6 +19,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Benchmarks: random displacements drawn outside the timed step (#108)
+
+- `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's
+  random displacements inside the timed step, which added about 40 ns per atom to every tool (4 ms of the 210 ms
+  call at 102k atoms, so the measured times were about 2% high there). They are now drawn before the clock starts,
+  with the same random sequence, so the positions and results are unchanged.
+- The plan harness's Symmetrix-XL ASE runner (`bench/plan/common.py`) drew new displacements in every timed call
+  while the TurboMACE ASE runner evaluates an unchanged structure. It now draws one displacement per structure up
+  front and flips its sign each call.
+- Published numbers from earlier runs include the draw; rerun before quoting large-system differences of a few
+  percent.
+
 ### A second MD run at capacity no longer runs out of memory (#123)
 
 - A counts-only graph (`prepare_graph_counts`) whose edges the host offload filled in to count each tile's senders
