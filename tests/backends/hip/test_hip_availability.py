@@ -132,7 +132,7 @@ def test_validation_precedes_hip_availability(monkeypatch, frontend, options, me
         model.load(program, **options)
 
 
-def test_existing_backends_do_not_import_hip():
+def test_existing_backends_do_not_import_native_or_resident_hip():
     from support.process_helpers import run_python
 
     run_python(r'''
@@ -141,7 +141,7 @@ import sys
 
 class NoHipImports(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname in ("turbomace._hip", "turbomace._hip_backend"):
+        if fullname in ("turbomace._hip", "turbomace._hip_torch"):
             raise AssertionError("existing backend imported HIP: " + fullname)
 
 sys.meta_path.insert(0, NoHipImports())
@@ -163,5 +163,7 @@ for device, message in (("cuda", "without CUDA support"), ("metal", "without Met
     else:
         raise AssertionError("unavailable backend was accepted: " + device)
 assert "turbomace._hip" not in sys.modules
-assert "turbomace._hip_backend" not in sys.modules
+# The shared serialization decorator is pure Python; CPU/CUDA/Metal calls
+# must never cross its lazy boundary into native or resident HIP resources.
+assert "turbomace._hip_torch" not in sys.modules
 ''')
