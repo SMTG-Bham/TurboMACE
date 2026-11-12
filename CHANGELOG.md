@@ -7,6 +7,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: parallel host graph build (#299)
+
+- `build_graph_host` (index checks, the stable counting sorts of nodes by species and edges by receiver, the
+  sender transpose) runs on all OpenMP threads from 32768 atoms or edges: per-chunk bucket counts, prefix sums,
+  a stable scatter by bucket and one key range per thread, so `node_perm`, `row_ptr`, `edge_perm` and the
+  transpose are identical bit for bit to the serial build on any thread count, and a bad index raises the same
+  error. `TM_PARALLEL_GRAPH=0` keeps the serial build (A/B). Shared with the GPU engines' host graph build.
+- MACE-OMAT-0 medium, SrTiO3, `compute()` (graph rebuilt every call), Ice Lake 8360Y (job 61592692): the build
+  took 3.4% of the fp32 call at 16 threads and 5-9% at 64 threads; 192 -> 11 ms at 98415 atoms and 20.6 -> 1.6 ms
+  at 10985 atoms on 64 threads. The other serial passes of the executor (finite checks, the copy of `r`, the
+  energy sums and per-atom scatter, the image-shift scan of `prepare_graph`) stay serial: each is under 0.4%
+  of the call at 64 threads.
+
 ### CUDA graph replay with tiled host work
 
 - Repeated calls with a cached graph and lazy tile sender lists or per-tile receiver sub-blocks no longer
