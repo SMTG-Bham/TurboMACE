@@ -89,7 +89,14 @@ bits and valid logical storage extents. Geometry and outputs are float64 in both
 `out=(energy, forces, virial)` reuses those outputs; an optional fourth `node_energy` tensor reuses that
 output too. With three entries, requested node energies are allocated separately. Disabled outputs
 must be `None`. Output buffers cannot overlap inputs, features or one another, and cannot require gradients.
-This API does not implement first-order autograd (#251).
+`compute_torch` returns detached engine outputs. For first-order position derivatives on resident
+ROCm tensors, use `turbomace.torch_op.energy(model, positions, species, system, sender, receiver,
+shifts, n_systems, version=version)` with `positions.requires_grad_(True)`. Its backward multiplies
+the saved negative forces by each system's incoming energy gradient, including weighted batches.
+Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
+that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
+`create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
+(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.

@@ -43,6 +43,9 @@ experimental resident `cuda:N` tensors, reusable outputs, caller streams and pre
 behind `resident_api_version=1`, `has_resident`, `has_caller_streams`, `has_prepared_graph` gates.
 These new capabilities await GPU qualification; older extensions reject them explicitly.
 Resident calls require ROCm PyTorch and matching native/runtime major/minor; see {doc}`../guide/compute`.
+`torch_op.energy` also uses this resident route for first-order position derivatives. Geometry and
+forces remain float64 in both feature precisions; the returned energy/position gradient follow the
+position tensor's dtype. Shifts/cells/charges are fixed inputs; higher derivatives are rejected.
 HIP uses eager, untiled execution without JIT, TF32 or graph replay. Checkpointing is opt-in;
 its HIP default remains off. MI210 qualification covers the recorded 512 MiB-reserve typed-OOM windows; extreme-exhaustion HSA abort is outside recovery.
 Other CUDA-specific engine options are not exposed by the HIP binding. Portable fusion/spline controls and

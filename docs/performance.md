@@ -1,6 +1,13 @@
 # Performance
 
 HIP #218 avoids four redundant topology H2D submissions on stable host graph generations, while preserving per-call positions/shifts and output readback. Copy-count reductions alone are not a speed claim: the [MI210 report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) records whole-compute/ASE wall time, atom-steps/s, native peak/RSS and the unchanged124-case 3% gate. Observed ASE median falls1.555%, but the unaffected negative-version compute control also falls2.706%; causal magnitude is not isolated. Reversed-order graph/ASE confirmation remains open. Pinned staging and further batching remain separate alternatives until profiling justifies them.
+
+Resident `torch_op.energy` requests energy and forces during forward, saves its own force output,
+then performs a Torch gather/multiply in backward. Compare forward-plus-backward with direct resident
+energy/force inference on the same graph; include Torch-owned saved outputs separately from native
+capacity. It introduces no new native kernel or implicit host staging; first/new topology may block.
+The four MI210 wrapper comparisons pass the unchanged 3% cutoff (-0.256% to +0.199%);
+see the [cost and ownership scope](../bench/baselines/hip-autograd-2026-11/REPORT.md).
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 

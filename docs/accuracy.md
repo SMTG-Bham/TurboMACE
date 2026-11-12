@@ -1,6 +1,12 @@
 # Accuracy and validation
 
 HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; causal speedup confirmation remains open.
+
+Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
+compares weighted batched gradients exactly with negative native forces and with central differences
+of independent public MACE float64 energies, across fp64/fp32 and exact/spline modes. This avoids
+treating fp32 energy quantization as a derivative; existing force accuracy gates remain unchanged.
+All four MI210 cases pass; see the [scoped report](../bench/baselines/hip-autograd-2026-11/REPORT.md).
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
