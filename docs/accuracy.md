@@ -135,6 +135,11 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 - **Batches, tiles, several GPUs.** Batching structures together, receiver tiling of large systems,
   {doc}`guide/multi-gpu` and {doc}`guide/large-systems` change only the summation order: about 1e-15
   relative in fp64 and 1e-6 in fp32.
+- **CUDA counts-only graph transitions.** `test_counts_graph_offload_switches_geometry_on_same_graph`
+  in `tests/backends/cuda/test_cuda_tiling.py` checks fp64/fp32 synthetic models through geometry modes
+  `1 -> 0 -> 1 -> 0` with one prepared graph version. After offload planning materialises edges, subsequent
+  calls drop and restore them; energies, forces and virials must match stored-edge runs bit for bit in each
+  matching geometry mode. This checks the graph lifecycle on small systems, not production-scale capacity.
 - **Very large cells.** Positions, the neighbour search and the edge vectors are float64 on CUDA in both precisions,
   so fp32 does not lose accuracy far from the origin: a rattled 135-atom SrTiO3 cell replicated up to 25.0M atoms
   (a 668 Å cube) reproduces the small cell's forces within 4.0e-6 eV/Å and per-atom energies within 3.7e-6 eV at

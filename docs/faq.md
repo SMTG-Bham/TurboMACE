@@ -16,6 +16,13 @@ graph. TurboMACE runs these schedules directly and warns once, including when `T
 The selected memory plan and numerical work are retained. Ordinary stored-list tiles and energy-only
 calls can still replay; `TM_GRAPH=0` explicitly selects direct execution without this warning.
 
+### Can a CUDA counts-only graph switch geometry modes without rebuilding?
+
+Yes. With its cell list retained and topology unchanged, a graph from `prepare_graph_counts` can use the
+same version while `engine.tile_geometry` switches between `1` and `0`. Edges discarded after host-offload
+planning are materialised again when graph-sized geometry needs them. Changes to topology, species or system
+assignments still need a new version. See {doc}`guide/compute`.
+
 ### Can I run on AMD GPUs or native Windows?
 
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and

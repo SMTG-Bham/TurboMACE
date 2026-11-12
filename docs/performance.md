@@ -256,6 +256,10 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
   call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; one call of 25.7 million fits, a second does not). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
   for that much host memory.
+  An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
+  guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
+  state; later calls using the same graph materialise them again if their geometry plan needs stored edges.
+  `memory_report()["graph_counts_only"]` reports the current state, not how the graph was originally built.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
   about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
   call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0

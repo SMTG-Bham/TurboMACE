@@ -60,6 +60,13 @@ receiver blocks and host-offload debug statistics require direct execution for g
 those repaired schedules against `TM_GRAPH=0` on the baseline; retain ordinary replay cases as the
 performance regression gate. `TM_PROFILE=1` disables replay, so keep profiles separate from wall timings.
 
+For counts-only graph state changes, run
+`python -m pytest -q tests/backends/cuda/test_cuda_tiling.py -k counts_graph`.
+The same-version geometry-switch regression covers fp64/fp32 after the dry offload estimate materialises
+edges; it does not require actual offload to fit in host memory. Benchmark stored/counts-only paths separately
+with matching tile, geometry and offload settings, recording wall time, atom-steps/s and peak memory before
+`bench.suite compare`. Small synthetic checks do not establish repeated MD capacity at 19.7 million atoms.
+
 ## Experimental HIP host calls
 
 After installing a HIP build on a supported AMD allocation, record its exact build directory, run
