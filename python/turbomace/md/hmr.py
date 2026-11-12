@@ -4,7 +4,8 @@ The fastest motions of organic and biological systems are the X-H bond stretches
 mass from each heavy atom onto the hydrogens bonded to it (Feenstra, Hess and Berendsen, J. Comput. Chem. 20, 786
 (1999); Hopkins et al., J. Chem. Theory Comput. 11, 1864 (2015)) slows them while keeping each molecule's total mass,
 centre of mass and therefore its translational and slow conformational dynamics. With the X-H bonds also constrained
-(``FixBondLengths(hydrogen_bonds(atoms))``) time steps of 4-5 fs become usable where 0.5-1 fs were needed.
+(``FixBondLengths(hydrogen_bonds(atoms))``) time steps up to 4 fs become usable where 0.5-1 fs were needed (pure water
+to 5 fs; with organic molecules 5 fs blew up, their repartitioned heavy atoms being light).
 Equilibrium (static) properties do not depend on the masses; dynamical ones (diffusion, vibrational spectra) do.
 """
 
