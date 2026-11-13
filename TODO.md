@@ -794,6 +794,13 @@ coefficients per edge.
   of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
+- Packed-weight linear kernel (#302, done: `linear_kernel.hpp`, `TM_LIN_KERNEL`, CHANGELOG): same bits at any thread
+  count, rounding-level against OpenBLAS; job 61649770: -8.5 to -9.4% per call at 40 atoms and 16 threads, -2.3 to
+  -3.1% at 320-1080, -1.3 to -2.1% at one thread. Open here: the `v3` build (256-bit vectors) is 15-50% slower than
+  OpenBLAS's AVX-512 kernels from 64 rows when it runs on an AVX-512 CPU (microbenchmark, job 61646968), which only
+  matters with `TM_ISA=v3` forced there; a size-based fallback to BLAS would make the bits depend on the chunking, so
+  none was added. Not tried: other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135
+  and 10985 atoms, 4 and 8 threads.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "linear_kernel.hpp"
 #include "ops_common.hpp"
 
 namespace turbomace {
@@ -67,6 +68,49 @@ struct LinearOp : Op {
     }
     bias_of.assign(ir_out.b.size(), -1);
     for (size_t i = 0; i < bias.size(); ++i) bias_of[size_t(bias[i].first)] = int(i);
+    kern_ = kernel_on();
+    for (const auto& v : by_out) kern_ = kern_ && v.size() <= size_t(lin::kMaxSrc);
+    for (const auto& v : by_in) kern_ = kern_ && v.size() <= size_t(lin::kMaxSrc);
+    if (kern_) {
+      bias_pk_.resize(bias.size());
+      for (size_t i = 0; i < bias.size(); ++i)
+        lin::pack_bias(bias[i].second.data(), ir_out.b[size_t(bias[i].first)].mul, bias_pk_[i]);
+    }
+  }
+  // Packed-weight kernel (linear_kernel.hpp, #302; TM_LIN_KERNEL=0: the OpenBLAS paths below). Each task of the
+  // task list writes its rows with one lin::gemm call over every path into its block: zero start, paths in order,
+  // then the bias (forward), or the old gradient added last unless this op is its first writer (backward). The
+  // arithmetic per output element does not depend on the row split, so the tasks are cut at any multiple of the
+  // kernel's row tile and the results are the same at every thread count (rounding-level against OpenBLAS).
+  // The weights of a (path, element) are packed on first use, forward and transposed, so models with many
+  // elements pack only the elements their graphs hold.
+  static bool kernel_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_LIN_KERNEL"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  bool kern_ = false;
+  std::vector<lin::Packed> pk_[2];  // [0] backward (transposed), [1] forward: [path * n_el + element]
+  std::vector<lin::Packed> bias_pk_;
+  int n_w() const { return per_elem ? n_el : 1; }
+  void pack_used(const Graph& g, bool fwd) {  // serial, before the task loop
+    auto& P = pk_[fwd ? 1 : 0];
+    const int ne = n_w();
+    if (P.empty()) P.resize(paths.size() * size_t(ne));
+    auto pack = [&](int e) {
+      for (size_t k = 0; k < paths.size(); ++k) {
+        lin::Packed& d = P[k * size_t(ne) + size_t(e)];
+        if (!d.empty()) continue;
+        const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+        const real* Wk = W[k].data() + (per_elem ? int64_t(e) * mi * mo : 0);
+        if (fwd)
+          lin::pack_panels(Wk, mi, mo, mo, 1, d);
+        else
+          lin::pack_panels(Wk, mo, mi, 1, mo, d);
+      }
+    };
+    if (!per_elem) return pack(0);
+    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
+      if (std::min(g.elem_ptr[r + 1], g.NA) > g.elem_ptr[r]) pack(int(r % size_t(g.n_el)));
   }
   std::vector<std::vector<int>> by_out, by_in;  // path ids writing each output block / reading each input block
   std::vector<int> bias_of;                     // output block -> index into bias, or -1
@@ -142,17 +186,18 @@ struct LinearOp : Op {
     }
     for (const auto& G : grp) total += double(G.b - G.a) * G.w;
     tasks_.clear();
-    // about three tasks per thread (none split at one thread), at least kMinRows rows each: with OpenBLAS 0.3.27
+    // about three tasks per thread (none split at one thread), at least kMinRows rows each. OpenBLAS: with 0.3.27
     // GEMMs of 16 rows and more mostly round as the whole block (SrTiO3 40/320 atoms bit for bit; the last fp32
-    // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster
-    constexpr int64_t kMinRows = 16;
+    // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster.
+    // Packed kernel: any split gives the same bits, so chunks of one row tile and up, cut at whole tiles.
+    const int64_t kMinRows = kern_ ? lin::kMR : 16, q = kern_ ? lin::kMR : 1;
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
       const int64_t rows = G.b - G.a;
       int64_t nc = target > 0 ? int64_t(std::ceil(rows * G.w / target)) : 1;
       nc = std::max<int64_t>(1, std::min(nc, rows / kMinRows));
-      for (int64_t c = 0; c < nc; ++c)
-        tasks_.push_back({G.blk, G.e, G.a + rows * c / nc, G.a + rows * (c + 1) / nc});
+      auto cut = [&](int64_t c) { return c == nc ? rows : rows * c / nc / q * q; };
+      for (int64_t c = 0; c < nc; ++c) tasks_.push_back({G.blk, G.e, G.a + cut(c), G.a + cut(c + 1)});
     }
   }
   template <class F>
@@ -214,16 +259,54 @@ struct LinearOp : Op {
     }();
     (void)once;
   }
-  // one thread: the per-path loop below (the same GEMM calls, nothing to split)
+  void kernel_fwd(const std::vector<LinTask>& tasks_, const real* x, real* y, int64_t N) {
+    const int ne = n_w();
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bo = ir_out.b[size_t(t.blk)];
+      lin::Src s[lin::kMaxSrc];
+      int ns = 0;
+      for (int k : by_out[size_t(t.blk)]) {
+        const auto& Bi = ir_in.b[size_t(paths[size_t(k)].first)];
+        s[ns++] = {x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, pk_[1][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bi.mul};
+      }
+      const int bx = bias_of[size_t(t.blk)];
+      lin::gemm(s, ns, t.r1 - t.r0, Bo.mul, bx >= 0 ? bias_pk_[size_t(bx)].data() : nullptr,
+                y + N * Bo.off + t.r0 * Bo.mul, Bo.mul, false);
+    });
+  }
+  void kernel_bwd(const std::vector<LinTask>& tasks_, const real* gy, real* gx, int64_t N, bool overwrite) {
+    const int ne = n_w();
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bi = ir_in.b[size_t(t.blk)];
+      lin::Src s[lin::kMaxSrc];
+      int ns = 0;
+      for (int k : by_in[size_t(t.blk)]) {
+        const auto& Bo = ir_out.b[size_t(paths[size_t(k)].second)];
+        s[ns++] = {gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, pk_[0][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bo.mul};
+      }
+      lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul, !overwrite);
+    });
+  }
+  // OpenBLAS, one thread: the per-path loop below (the same GEMM calls, nothing to split)
   void forward(Engine& eng, const Graph& g) override {
+    if (kern_) {
+      pack_used(g, true);
+      return kernel_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N);
+    }
     if (!tasks_on() || tm_max_threads() == 1) return forward_rows(eng, g);
     blas_serial();
     run_tasks_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N, g.NA);
   }
   void backward(Engine& eng, const Graph& g) override {
-    if (!tasks_on() || tm_max_threads() == 1) return backward_rows(eng, g);
     Value& X = eng.val(in[0]);
     if (!X.needs_grad) return;
+    if (kern_) {
+      pack_used(g, false);
+      return kernel_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
+    }
+    if (!tasks_on() || tm_max_threads() == 1) return backward_rows(eng, g);
     blas_serial();
     run_tasks_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
   }
