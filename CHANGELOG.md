@@ -73,6 +73,76 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   a batch of different size may go through another OpenBLAS kernel, so the reused rows could differ from a fresh
   evaluation in the last bit; the tables would then be rounding-level, not bit-identical, for an estimated 10% of the cold
   build at best.
+### CPU: instruction-level forward kernel of the convolution (#288)
+
+- The conv forward pass runs each instruction as a few blocks of up to 10 (output component, input component)
+  pairs (`fwd_block` in `conv_host.hpp`), with the channel vector outermost: the weights are loaded once per
+  vector, the weighted inputs h * w are formed in registers instead of a scratch row per input component, and each
+  accumulator row is read and written once per vector and block. Output components that read the same input
+  components share their weighted inputs; instructions whose output components have one pair each are grouped by
+  input component.
+- Bit-identical to the previous loops: the sums keep their terms and order (groups of up to 3 pairs as one sum
+  added to the accumulator, larger groups one term at a time). `tests/native/conv_fwd_block_test.cpp` checks every
+  block shape bit for bit against the previous loops and to rounding against long double, base / v3 / v4 flags,
+  fp32 and fp64 (job 61646573); `test_cpu_conv_fwd_blocks_bit_identical` compares whole models.
+- `TM_CONV_FWD=0` (or `TM_CONV_SIMD=0`) keeps the previous loops for A/B. The model-level test passed under the default
+  ISA, base and v3, fp32 and fp64, 1 and 4 threads (job 61649725).
+- MACE-OMAT-0 medium on SrTiO3, energy + forces + virial, exclusive Ice Lake node, one socket, three interleaved
+  rounds (job 61649726), per call against main: fp64 -4.6 to -4.8% (1 thread) and -3.8 to -4.1% (16 threads), fp32
+  -3.6 to -3.7% (1 thread) and -2.9 to -3.2% (16 threads) at 320 and 1080 atoms; against `TM_CONV_FWD=0` in the same
+  build 3.6-4.9% faster. Conv forward (TM_PROFILE) 99.6 -> 82.4 ms (fp64, 320 atoms, 1 thread), 20.8 -> 18.0 ms
+  (fp64, 1080 atoms, 16 threads), 11.4 -> 10.0 ms (fp32, 1080, 16): 11-17% less; conv backward unchanged.
+
+### CPU conv backward: reverse edge's T by parity, one reverse-edge map per engine (#289)
+
+- The fused sender pass took the reverse edge's T from a second `pair_T` over that edge's row of harmonics. The
+  engine's Y is a sum of degree-l monomials of the unit vector, and the reverse-edge map already requires the
+  reverse vector to be the exact negation, so Y of the reverse edge is (-1)^l Y bit for bit: its T is now 0 - T
+  for odd l and T for even l. This applies when the conv's second input is the engine's own Y and each instruction
+  reads one whole l block; otherwise the old path runs.
+- The conv ops of an engine share one reverse-edge map (`Engine::conv_rev`), built once per graph and checked once
+  per compute call instead of once per op and call.
+- Outputs are identical bit for bit to the old path (`TM_CONV_REVT=0`): energy, node energies, forces and virial
+  compared byte for byte under `TM_ISA` default, `base` and `v3`, fp32 and fp64, 1, 4 and 16 threads, on one
+  engine over a symmetric list (with periodic self-images), an asymmetric one and moved atoms. A native check of
+  the identity (base, v3, v4) found that under FMA contraction an exactly zero sum can come out -0 on one side and
+  +0 on the other (l = 5); a zero T adds nothing to the gradient, so this cannot change a result.
+- Exclusive Ice Lake node, MACE-OMAT-0 medium on SrTiO3, three interleaved rounds against main (job 61649278),
+  median of the round medians in ms:
+
+  | prec | atoms | threads | main | #289 | change |
+  | --- | --- | --- | --- | --- | --- |
+  | fp32 | 40 | 1 | 23.77 | 23.20 | -2.4% |
+  | fp32 | 40 | 16 | 2.517 | 2.508 | -0.4% |
+  | fp32 | 320 | 1 | 191.0 | 187.2 | -2.0% |
+  | fp32 | 320 | 16 | 14.50 | 14.08 | -3.0% |
+  | fp32 | 1080 | 1 | 649.0 | 633.2 | -2.4% |
+  | fp32 | 1080 | 16 | 45.63 | 44.37 | -2.7% |
+  | fp64 | 40 | 1 | 40.72 | 40.05 | -1.6% |
+  | fp64 | 40 | 16 | 4.233 | 4.190 | -1.0% |
+  | fp64 | 320 | 1 | 330.3 | 324.8 | -1.7% |
+  | fp64 | 320 | 16 | 24.27 | 24.11 | -0.7% |
+  | fp64 | 1080 | 1 | 1145.3 | 1125.3 | -1.7% |
+  | fp64 | 1080 | 16 | 78.57 | 77.81 | -1.0% |
+
+  The conv backward itself is 2.4-5.4% faster (per-op profiles, one run each); `TM_CONV_REVT=0` timed as main.
+  Under the usual 3% bar, kept because it is exact. Tests: `test_cpu_conv_reverse_t_parity_bit_identical` and
+  `test_cpu_sph_parity_native` in `tests/backends/test_kernel_conv_fuse.py`.
+
+### Neighbour-search bin table in one host call (#118)
+
+- `_cuda_nl_search` builds its per-system bin table (`NlSys`) with one native call, `_core.nl_table`, instead of about
+  40 small numpy operations (0.17-0.27 ms per call whatever the batch size). The C++ code repeats the numpy arithmetic
+  operation for operation (volatile stores keep it from contracting into FMAs; when the bins are capped by the atom
+  count, numpy's own cube root is passed in, since numpy may use another `cbrt` than libm), so tables and edges are
+  bit-identical. `TM_NL_TABLE=0` keeps the numpy code (`_nl_table_numpy`) for A/B. Test:
+  `test_host_bin_table_matches_numpy` (periodic, mixed, sparse with the cap, skewed cells; both error paths).
+- A100-80, MACE-OMAT-0 medium fp32, 256 mixed structures, interleaved `TM_NL_TABLE=0`/default, two repeats (job
+  61664983): search 0.62 -> 0.46 ms (FIRE + ExpCell) and 0.55 -> 0.40 ms (L-BFGS + NoCell) per rebuild; the rebuild
+  window (`build_graph` + `prepare_graph`) 1.33 -> 1.17 and 1.17 -> 1.02 ms; wall time -0.8% (FIRE; its second
+  repeat of the numpy path had a 1.2 s outlier in `compute_torch`) and -1.0 to -1.3% (L-BFGS). Energies, step counts,
+  convergence and rebuild counts identical. A search alone (`_cuda_nl_core`, same edges): 16 systems 0.48 -> 0.35 ms,
+  256 systems 0.87 -> 0.69 ms.
 
 ### Dependencies: NumPy 2
 

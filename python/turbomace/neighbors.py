@@ -76,6 +76,68 @@ def _nl_raise(flags: int, bad_pair: int, N: int) -> None:
         raise RuntimeError("neighbour list: image shift exceeds int32 range")
 
 
+def _nl_table_numpy(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
+    """The search's bin table with numpy (``TM_NL_TABLE=0``; the reference of :func:`_nl_table`)."""
+    S = cinv.shape[0]
+    # bin grid per system: half-cutoff bins along the lattice directions (a full cutoff scans about
+    # 6.5x more candidates than needed); the number of bins is capped by the number of atoms
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        h = 1.0 / np.linalg.norm(cinv, axis=1)  # distance between lattice planes, (S, 3)
+        extent = np.where(used[:, None], np.where(pbc_np, 1.0, np.maximum(fmax_h - fmin_h, 0.0)), 0.0)
+        length = extent * h
+    if not (np.isfinite(h).all() and (h > 0).all() and np.isfinite(length).all()):
+        raise RuntimeError("neighbour list: coordinate range cannot represent a finite search box")
+    n = np.clip(np.floor(length / (cutoff / 2.0)), 1, 1024).astype(np.int64)
+    total = float(n.prod(axis=1).sum())
+    max_bins = 8.0 * N + 64.0 * S
+    if total > max_bins:
+        n = np.maximum(1, (n * np.cbrt(max_bins / total)).astype(np.int64))
+    width = length / n
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
+    reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
+    if (reach > (1 << 20)).any():
+        raise RuntimeError("neighbour list: periodic image count exceeds integer range")
+    scaled = ~pbc_np & (extent > 0) & (n > 1)
+    fscale = np.where(scaled, n / np.where(scaled, extent, 1.0), 0.0)
+    nbins = n.prod(axis=1)
+    tab = np.zeros(S, dtype=_NLSYS)
+    tab["cell"], tab["cinv"] = frame.reshape(S, 9), cinv.reshape(S, 9)
+    tab["fmin"] = np.where(used[:, None] & ~pbc_np, fmin_h, 0.0)
+    tab["fscale"], tab["n"], tab["reach"], tab["periodic"] = fscale, n, reach.astype(np.int64), pbc_np
+    tab["bin_off"] = np.concatenate([[0], np.cumsum(nbins)[:-1]])
+    total_bins = int(nbins.sum())
+    return tab, total_bins
+
+
+def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
+    """``(tab, total_bins)``: one ``_NLSYS`` row per system and the number of bins.
+
+    ``frame``/``cinv`` (S, 3, 3), ``pbc_np`` (S, 3) bool, ``fmin_h``/``fmax_h`` (S, 3) the fractional extent of the atoms
+    on non-periodic axes, ``used`` (S,) bool: systems with atoms. Built by ``_core.nl_table`` in one call (#118: about
+    40 small numpy operations cost 0.15-0.25 ms per rebuild), operation for operation the numpy code of
+    :func:`_nl_table_numpy`, so the table is bit-identical; ``TM_NL_TABLE=0`` uses the numpy code (A/B)."""
+    from . import _core
+
+    if os.environ.get("TM_NL_TABLE", "") == "0" or not hasattr(_core, "nl_table"):
+        return _nl_table_numpy(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff, N)
+    S = cinv.shape[0]
+    tab = np.zeros(S, dtype=_NLSYS)
+    args = (np.ascontiguousarray(frame, dtype=np.float64), np.ascontiguousarray(cinv, dtype=np.float64),
+            np.ascontiguousarray(pbc_np, dtype=bool).view(np.uint8), np.ascontiguousarray(fmin_h, dtype=np.float64),
+            np.ascontiguousarray(fmax_h, dtype=np.float64), np.ascontiguousarray(used, dtype=bool).view(np.uint8),
+            float(cutoff), int(N))
+    raw = tab.view(np.uint8)
+    code, total_bins = _core.nl_table(*args, 0.0, raw)
+    if code == 3:  # more bins than 8 N + 64 S: scale them down by numpy's cube root, as the numpy code does
+        code, total_bins = _core.nl_table(*args, float(np.cbrt((8.0 * N + 64.0 * S) / float(total_bins))), raw)
+    if code == 1:
+        raise RuntimeError("neighbour list: coordinate range cannot represent a finite search box")
+    if code == 2:
+        raise RuntimeError("neighbour list: periodic image count exceeds integer range")
+    return tab, int(total_bins)
+
+
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                   receiver_limit: int = -1, counts_only: bool = False, prep=None,
                   trusted_system: bool = False, lin=None):
@@ -206,34 +268,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 used = count_h > 0
                 if not (np.isfinite(fmin_h[used]).all() and np.isfinite(fmax_h[used]).all()):
                     raise RuntimeError("neighbour list: nonfinite position")
-            # bin grid per system: half-cutoff bins along the lattice directions (a full cutoff scans about
-            # 6.5x more candidates than needed); the number of bins is capped by the number of atoms
-            with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-                h = 1.0 / np.linalg.norm(cinv, axis=1)  # distance between lattice planes, (S, 3)
-                extent = np.where(used[:, None], np.where(pbc_np, 1.0, np.maximum(fmax_h - fmin_h, 0.0)), 0.0)
-                length = extent * h
-            if not (np.isfinite(h).all() and (h > 0).all() and np.isfinite(length).all()):
-                raise RuntimeError("neighbour list: coordinate range cannot represent a finite search box")
-            n = np.clip(np.floor(length / (cutoff / 2.0)), 1, 1024).astype(np.int64)
-            total = float(n.prod(axis=1).sum())
-            max_bins = 8.0 * N + 64.0 * S
-            if total > max_bins:
-                n = np.maximum(1, (n * np.cbrt(max_bins / total)).astype(np.int64))
-            width = length / n
-            with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-                reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
-            reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
-            if (reach > (1 << 20)).any():
-                raise RuntimeError("neighbour list: periodic image count exceeds integer range")
-            scaled = ~pbc_np & (extent > 0) & (n > 1)
-            fscale = np.where(scaled, n / np.where(scaled, extent, 1.0), 0.0)
-            nbins = n.prod(axis=1)
-            tab = np.zeros(S, dtype=_NLSYS)
-            tab["cell"], tab["cinv"] = frame.reshape(S, 9), cinv.reshape(S, 9)
-            tab["fmin"] = np.where(used[:, None] & ~pbc_np, fmin_h, 0.0)
-            tab["fscale"], tab["n"], tab["reach"], tab["periodic"] = fscale, n, reach.astype(np.int64), pbc_np
-            tab["bin_off"] = np.concatenate([[0], np.cumsum(nbins)[:-1]])
-            total_bins = int(nbins.sum())
+            tab, total_bins = _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff, N)
             tab_t = torch.from_numpy(tab.view(np.uint8)).to(dev)
             if prep is not None and cells is None and all_periodic:
                 prep["search"] = (key, safe, bad_sys, total_bins, tab_t)

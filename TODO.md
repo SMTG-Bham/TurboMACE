@@ -610,15 +610,17 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
   table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
   (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
-- #118 (partly done, branch `cuda-nl-118`, see CHANGELOG): the rebuild window is 1.16-1.34 ms (from 1.73-1.97), relax
-  2.8-4.6% and NPT MD 1.7-3.0% faster, NVT 1.0%. Left of the issue: a window below 1 ms and 3% on fixed-cell NVT. What
-  remains per rebuild (A100, 256 structures, cProfile and nsys): the search 0.62 ms (the numpy `NlSys` table, ~15
-  small numpy calls, four native launches and the status read), the skin reference 0.22 (two clones, one upload, an
+- #118 (partly done, see CHANGELOG): the rebuild window is 1.02-1.17 ms (from 1.73-1.97; FIRE + ExpCell 1.17, L-BFGS
+  + NoCell 1.02), relax 2.8-4.6% faster from the first round and 0.8-1.3% from the host bin table (`TM_NL_TABLE`), NPT
+  MD 1.7-3.0%, NVT 1.0%. Left of the issue: a window below 1 ms and 3% on fixed-cell NVT. What remains per rebuild
+  (A100, 256 structures): the search 0.40-0.46 ms (four native launches, the status read and the GPU time the host waits
+  for; the table itself is one `_core.nl_table` call), the skin reference 0.19-0.21 (two clones, one upload, an
   `einsum`), `build_graph`'s own host copy of the cells (it waits for the step's queued GPU work) and Python 0.32,
-  `prepare_graph` 0.19 (two syncs: graph check and host copies of `elem_ptr`/`row_ptr`). Levers: build the `NlSys` table on the
-  device from uploaded host inverses (bin counts and `bin_off` must round exactly as numpy does, or the edge order
-  changes; `total_bins` sizes `bin_start`, so bound it by the cap `8 N + 64 S` to avoid a read); fold the graph check
-  into the build's final synchronisation (the build must then be safe on bad indices before the check is read).
+  `prepare_graph` 0.18-0.19 (two syncs: graph check and host copies of `elem_ptr`/`row_ptr`). Levers: fold the graph
+  check into the build's final synchronisation (the build must then be safe on bad indices before the check is read);
+  move the skin reference's per-system algebra to the host call that builds the table. A device-side table was not
+  needed: the host table costs about 10 us, and building it on the device would need a bound for `total_bins` (which
+  sizes `bin_start`) or a read.
 - Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
   (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
   so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate
@@ -827,6 +829,36 @@ coefficients per edge.
   of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
+- Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
+  channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
+  loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job
+  61649725). Exclusive Ice Lake node, MACE-OMAT-0 medium SrTiO3, three interleaved rounds (job 61649726): per call
+  -2.9 to -4.8% against main at 320-1080 atoms (fp32 16 threads -2.9 / -3.2%, the rest -3.6 to -4.8%), 3.6-4.9%
+  faster than `TM_CONV_FWD=0` in the same build; conv forward 11-17% less, backward unchanged. Open: the spline
+  evaluation is now a larger share of the forward (not split in this job; a `TURBOMACE_PROFILE_CONV` build would
+  tell), and blocks of more than 10 pairs or 512-bit vectors in the `v4` build were not tried.
+- Reverse edge's T by parity in the fused sender pass, and one reverse-edge map per engine verified once per call
+  instead of per conv op (#289, done: `TM_CONV_REVT`, CHANGELOG; kept by the maintainer although under the 3% bar,
+  as it is bit-identical). The engine's Y is a sum of degree-l
+  monomials of the unit vector, which is exactly negated on the reverse edge, so the reverse edge's T is 0 - T for
+  odd l and T for even l: no second `pair_T` and no gather of the reverse edge's Y row. Outputs were byte-identical
+  to the old path (energy, node energies, forces, virial; `TM_ISA` default/base/v3, fp32 and fp64, 1, 4 and 16
+  threads, symmetric, asymmetric and moved-atom calls on one engine; jobs 61649241, 61651027). A zero sum can
+  differ in sign under FMA contraction (seen at l = 5 in a native check), which cannot change a result. Exclusive
+  Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds against main (job 61649278): fp32 -2.0 to -3.0%
+  at 320-1080 atoms (1 and 16 threads), fp64 -0.7 to -1.7%, 40 atoms -0.4 to -2.4%; conv backward -2.4 to -5.4%;
+  the old path (`TM_CONV_REVT=0`) timed as main.
+- Tried and not kept (#290): dE/dr of an edge straight from its spline rows in the conv receiver pass, without
+  the dweights/dr array (`RadialOp::spline_dr`: each column's derivative formed from the table row and
+  accumulated at once, in the lane order of `dot8`; switch `TM_SPLINE_DR=0` in the trial build). Bit-identical
+  to the old path (tested: fp64 and fp32, default, `base` and `v3` modules, 1 and 4 threads, fused and separate
+  sender pass, both table grids, attention and exact radial cases; job 61649245). Exclusive Ice Lake node, MACE-
+  OMAT-0 medium SrTiO3, three interleaved rounds against main (job 61649654), change of the call: fp32 320 / 1080
+  atoms t1 +0.4 / +0.2%, t16 -0.1 / +0.1%; fp64 t1 +0.5 / +0.7%, t16 +1.3 / +1.4% (ranges overlap except fp64
+  t16, where the new path is slower); the old path in the same build (`ALT_ENV`) was 0.5-0.6% slower in fp32 and
+  0.2-0.6% faster in fp64; conv backward in the one-run profiles within 1-2% either way. Removing the 8-16 KB
+  write and re-read per edge saves nothing measurable (not profiled further; presumably the array stays in L1, and
+  re-reading the B, C, D planes after the receiver kernels costs as much). Patch: `scratch/2026-11/cpu-wave1/cpu-290-spline-grad/spline_dr.patch`.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
