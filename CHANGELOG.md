@@ -19,6 +19,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### MD: a structure that blows up fails instead of stopping the run
+
+- When a structure's atoms run away (too large a time step: water at 2 fs without constraints, found while measuring
+  #42), the neighbour search raised `RuntimeError: neighbour list: periodic wrap count exceeds int32 range` and the
+  whole `MD.run` stopped. `MD` now marks systems with non-finite positions or positions beyond 1e7 A when the
+  evaluation fails, so they finish with `failed=True` (a warning names them and quotes the error) and the rest of the
+  batch goes on from before the step, also when the structure arrives already blown up. A speculative chunk goes
+  back to its start and takes single steps up to the failing one, so the others' trajectories are those of one sync
+  per step. With `noise="hash"` the others match their runs without the failed structure; with torch noise their
+  batch is requeued with a new generator stream, as after any dropped structure. Other errors are raised as before;
+  a blow-up that keeps positions finite and in range (an NpT cell collapse) still stops the run (`TODO.md`).
 ### MD: rigid bonds to hydrogen and hydrogen mass repartitioning (#42)
 
 - `turbomace.constraints.hydrogen_bonds(atoms, scale=1.2)`: the (heavy atom, hydrogen) pairs for
