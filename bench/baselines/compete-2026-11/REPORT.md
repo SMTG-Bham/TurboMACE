@@ -155,6 +155,9 @@ B1, fp32, atom-steps/s (job 61290448; competitor columns from 61139618):
 - D1 MD, fp32 (job 61293896): 1080 atoms `turbomace.md` 3.33e5 (53 ns/day at 2 fs); torch-sim driving TurboMACE
   2.18e5 (1.53x less); torch-sim + mace-torch 8.9e3 (37x less). 98,415 atoms: 4.82e5 against 4.51e5 and out of
   memory.
+- torch-sim + mace-torch converted to cuEquivariance 0.13 (`ts-mt-cueq13`, #123, job 61689729; torch 2.15, CUDA 13.2):
+  1080 atoms 1.45e4 (NVE) and 1.47e4 (NVT Langevin), 1.7x torch-sim + mace-torch and 23x less than `turbomace.md`;
+  fidelity gate passed. 98,415 atoms: out of memory (a 34.7 GiB allocation on the 80 GB A100).
 - D4, 500 structures of 2-120 atoms, L-BFGS + cell, fmax 0.05:
 
 | case | wall time |
@@ -165,8 +168,13 @@ B1, fp32, atom-steps/s (job 61290448; competitor columns from 61139618):
 | torch-sim driving TurboMACE | 16.3 s |
 | torch-sim + mace-torch | failed this run (`NeighborOverflowError`) |
 | torch-sim + mace-torch, plan run of 7 Nov | 162 s |
+| torch-sim + mace-torch on cuEquivariance (#123, job 61692927) | 135 s (3.7 structures per second, 112 evaluations per structure) |
 
-  So tm is about 30x faster than torch-sim + mace-torch. It was not retried.
+  So tm is about 30x faster than torch-sim + mace-torch, and 25x faster than it on cuEquivariance. The torch-sim +
+  mace-torch row was not retried. The cuEquivariance row first failed the same way (`NeighborOverflowError`, 194 >
+  192 neighbours, job 61689729) and passed on the second run, after vesin 0.6.2 was added to its environment to
+  match the torch-sim environment. The torch-sim environment has vesin and still failed once, so whether vesin is
+  the fix is not established: the overflow may depend on how torch-sim batches the structures.
 
 ## 4. First call (S1, job 61293895 for tm; 61181295 for Symmetrix)
 
@@ -232,7 +240,7 @@ TurboMACE leads every competitor in every cell that the competitor ran, except i
 
 - **Not run:** ALCHEMI (published numbers only); multi-GPU (`domains=` and LAMMPS on 2-8 GPUs); MP-0a on a
   polycrystal; mace-million on MPA-0 water and in fp64; fp64 capacity over 100 MD steps (fp32 above);
-  torch-sim with cuEquivariance; a per-atom force fidelity gate in LAMMPS.
+  a per-atom force fidelity gate in LAMMPS.
 - **Not verified:** Symmetrix's tiled-mode failure may come from our install or flags; the ML-IAP configuration;
   competitor rows are one run each (the X1 control agrees within 7%); torch-sim + mace-torch D4 failed once and was
   not retried; the cueq/oeq stack ran on torch 2.15 with CUDA 13.2 and TurboMACE on torch 2.7.1 with CUDA 12.6;

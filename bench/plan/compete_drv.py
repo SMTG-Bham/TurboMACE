@@ -47,9 +47,9 @@ def go(c, timeout=3600):
     return rec
 
 
-def d1():
+def d1(pkgs=("tm", "ts-tm", "ts-mt")):
     """MD throughput: NVE and Langevin at 1080 and 98,415 atoms (fp32)."""
-    for pkg in ["tm", "ts-tm", "ts-mt"]:
+    for pkg in pkgs:
         dead = set()
         for spec in [6, 27]:
             for e in ["nve", "nvt_langevin"]:
@@ -67,6 +67,13 @@ def d4():
         go(case("D4", "tm", 0, {**v, "policy": pol}))
     for pkg in ["ts-tm", "ts-mt"]:
         go(case("D4", pkg, 0, {**v, "policy": "default"}))
+
+
+def ts_cueq():
+    """#123: torch-sim with mace-torch on cuEquivariance (``ts-mt-cueq13``), the D1 and D4 rows of ``ts-mt``."""
+    d1(("ts-mt-cueq13",))
+    go(case("D4", "ts-mt-cueq13", 0, dict(optimizer="lbfgs", cell=True, fmax=0.05, n=500, repeats=1, max_atoms=120,
+                                          policy="default")))
 
 
 if __name__ == "__main__":
