@@ -10,12 +10,18 @@ std::vector<std::function<void()>> pending;
 bool fail_compute = false;
 int allocation_failures = 0;
 bool roomy = true;
+int host_uploads = 0, fail_upload_in = 0;
+bool fail_geometry = false;
 }
 
 // Deliberately defer host-pointer access until synchronization, so this test can
 // detect a boundary returning while a host transfer still owns the user's array.
 hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKind direction, hipStream_t stream) {
   assert(stream && stream->device == hip_test::current_device);
+  if (direction == hipMemcpyHostToDevice) {
+    ++host_uploads;
+    if (fail_upload_in && !--fail_upload_in) return hipErrorOutOfMemory;
+  }
   pending.push_back([=] { assert(hipMemcpy(dst, src, bytes, direction) == hipSuccess); });
   return hipSuccess;
 }
@@ -37,6 +43,10 @@ struct BoundaryNative {
   int64_t rows = 0;
   int keep_mode = -1, keep_cached = -1, keep_selected = 0, keep_queries = 0, lazy_mode = 0;
   bool automatic_tiles = false;
+  std::vector<int32_t> last_species, last_sender;
+  std::vector<double> last_shifts;
+  void set_image_cells(uintptr_t) {}
+  template <class... Args> void prepare_graph(Args...) {}
   void set_tile_rows(int64_t v) { assert(hip_test::current_device == 0); rows = v; }
   int64_t tile_rows() const { assert(hip_test::current_device == 0); return rows; }
   void set_keep_tiles(int v) { assert(hip_test::current_device == 0); keep_mode = v; keep_cached = -1; }
@@ -61,9 +71,9 @@ struct BoundaryNative {
   void release_workspace() { assert(hip_test::current_device == 0); }
   void set_input_ptr(int, uintptr_t pointer, int64_t size, bool) { input = pointer; input_size = size; }
   void add_op(const std::string&, std::vector<int>, int, const turbomace::Params&) {}
-  void check_geometry() {}
-  void compute(int64_t n, int64_t, int64_t s, uintptr_t x, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
-               uintptr_t, int64_t, bool want_forces, bool want_virial, uintptr_t en, uintptr_t fo,
+  void check_geometry() { if (fail_geometry) throw std::invalid_argument("injected geometry failure"); }
+  void compute(int64_t n, int64_t e, int64_t s, uintptr_t x, uintptr_t sp, uintptr_t, uintptr_t sn, uintptr_t,
+               uintptr_t sh, int64_t, bool want_forces, bool want_virial, uintptr_t en, uintptr_t fo,
                uintptr_t vi, uintptr_t ne, uintptr_t stream) {
     ++compute_calls;
     if (fail_compute) throw std::runtime_error("injected compute failure before input synchronization");
@@ -71,6 +81,9 @@ struct BoundaryNative {
     if (keep_mode == -1 && keep_cached == -1) { keep_cached = roomy ? 1 : 0; ++keep_queries; }
     keep_selected = keep_mode == -1 ? keep_cached : keep_mode;
     assert(hipStreamSynchronize(reinterpret_cast<hipStream_t>(stream)) == hipSuccess);
+    last_species.assign(reinterpret_cast<int32_t*>(sp), reinterpret_cast<int32_t*>(sp) + n);
+    last_sender.assign(reinterpret_cast<int32_t*>(sn), reinterpret_cast<int32_t*>(sn) + e);
+    last_shifts.assign(reinterpret_cast<double*>(sh), reinterpret_cast<double*>(sh) + 3 * e);
     for (int64_t i = 0; i < s; ++i) reinterpret_cast<double*>(en)[i] = 7;
     if (want_forces)
       for (int64_t i = 0; i < 3 * n; ++i) reinterpret_cast<double*>(fo)[i] = reinterpret_cast<double*>(x)[i];
@@ -125,6 +138,66 @@ int main() {
     for (int i = 0; i < 3; ++i) assert(force[i] == x[i]);
     for (double v : virial) assert(v == 8);
     assert(hip_test::current_device == 1);
+    // Stable topology owns its device copies, independent of temporary host addresses.
+    // Position and Cartesian shift values remain live on every call.
+    {
+      double live_x[] = {2, 3, 4}, live_sh[] = {5, 6, 7};
+      int32_t fresh[] = {0};
+      auto cached = [&](int64_t version = 10) {
+        const int before = host_uploads;
+        engine.compute(1, 1, 1, live_x, fresh, fresh, fresh, fresh, live_sh, version,
+                       true, true, &energy, force, virial, &node);
+        return host_uploads - before;
+      };
+      assert(cached() == 6);
+      live_x[0] = 19; live_sh[1] = 23;
+      assert(cached() == 2 && force[0] == 19 && engine.native->last_shifts[1] == 23);
+      const int32_t replacement[] = {0};
+      int before = host_uploads;
+      engine.compute(1, 1, 1, live_x, replacement, replacement, replacement, replacement, live_sh,
+                     10, true, true, &energy, force, virial, &node);
+      assert(host_uploads - before == 2);
+      const double changed_features[] = {31, 37};
+      engine.set_input(3, changed_features, 2, false);
+      assert(cached() == 2 && reinterpret_cast<double*>(engine.native->input)[0] == 31);
+      before = host_uploads;
+      engine.compute(1, 1, 1, live_x, fresh, fresh, fresh, fresh, live_sh, 10,
+                     false, false, &energy, nullptr, nullptr, nullptr);
+      assert(host_uploads - before == 2 && energy == 7);
+      fresh[0] = 1;
+      assert(cached(11) == 6 && engine.native->last_species[0] == 1 && engine.native->last_sender[0] == 1);
+      fresh[0] = 0;
+      assert(cached(-1) == 6 && cached(-1) == 6 && cached() == 6);
+      engine.release_workspace();
+      assert(cached() == 6 && cached() == 2);
+      fail_compute = true;
+      try { cached(); assert(false); } catch (const std::runtime_error&) {}
+      fail_compute = false;
+      assert(pending.empty() && cached() == 6);
+      fail_geometry = true;
+      try { cached(); assert(false); } catch (const std::invalid_argument&) {}
+      fail_geometry = false;
+      assert(pending.empty() && cached() == 6);
+      fail_geometry = true;
+      try { engine.check_geometry(); assert(false); } catch (const std::invalid_argument&) {}
+      fail_geometry = false;
+      assert(cached() == 6);
+      try {
+        engine.compute(1, 1, 1, nullptr, fresh, fresh, fresh, fresh, live_sh, 10,
+                       false, false, &energy, nullptr, nullptr, nullptr);
+        assert(false);
+      } catch (const std::invalid_argument&) {}
+      assert(cached() == 6);
+      engine.release_workspace(); fail_upload_in = 3;
+      try { cached(); assert(false); } catch (const OutOfMemory&) {}
+      assert(pending.empty() && cached() == 6);
+      try { engine.prepare_graph(-1, 0, 1, 0, 0, 0, 0, 0, 10, 0); assert(false); }
+      catch (const std::invalid_argument&) {}
+      assert(cached() == 6);
+      try { engine.compute_ptr(-1, 0, 1, 0, 0, 0, 0, 0, 0, 10, false, false, 0, 0, 0, 0, 0); assert(false); }
+      catch (const std::invalid_argument&) {}
+      assert(cached() == 6);
+    }
     fail_compute = true;
     try {
       engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, -1, true, true,
@@ -136,8 +209,16 @@ int main() {
     const double x2[] = {1, 2, 3, 4, 5, 6}, sh2[] = {0, 0, 0, 0, 0, 0};
     const int32_t idx2[] = {0, 1}, sys2[] = {0, 0};
     double f2[6]{}, n2[2]{};
-    auto compute2 = [&] { engine.compute(2, 2, 1, x2, idx2, sys2, idx2, idx2, sh2, -1,
-                                         true, true, &energy, f2, virial, n2); };
+    auto compute2 = [&](int64_t version = -1) {
+      const int before = host_uploads;
+      engine.compute(2, 2, 1, x2, idx2, sys2, idx2, idx2, sh2, version,
+                     true, true, &energy, f2, virial, n2);
+      return host_uploads - before;
+    };
+    assert(compute2(10) == 6 && compute2(10) == 2);
+    engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
+                   &energy, force, virial, &node);
+    assert(compute2(10) == 6);  // Counts changed even though the public version did not.
     engine.set_tile_rows(1);
     assert(engine.tile_rows() == 1 && !engine.auto_tile());
     for (int invalid : {-2, 2}) {

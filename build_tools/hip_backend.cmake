@@ -50,6 +50,8 @@ add_library(turbomace_hip_host_tables OBJECT "${PROJECT_SOURCE_DIR}/cpp/src/cpu/
 set_target_properties(turbomace_hip_host_tables PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_include_directories(turbomace_hip_host_tables PRIVATE "${PROJECT_SOURCE_DIR}/cpp/include")
 target_compile_options(turbomace_hip_host_tables PRIVATE -O3)
+target_compile_definitions(turbomace_hip_host_tables PRIVATE TM_HIP_HOST_TABLES)
+target_link_libraries(turbomace_hip_host_tables PUBLIC BLAS::BLAS ${CMAKE_DL_LIBS})
 if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND)
   target_compile_definitions(turbomace_hip_host_tables PRIVATE TM_RADIAL_TABLE_OPENMP)
   target_link_libraries(turbomace_hip_host_tables PUBLIC OpenMP::OpenMP_CXX)

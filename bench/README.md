@@ -1,4 +1,15 @@
 # Reproducible benchmarks
+
+For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
+
+For resident ROCm autograd (#251), measure energy/force forward and forward-plus-backward separately,
+against the existing wrapper and direct resident inference. Use the same model/graph/modes and caller
+stream, warmed 30+ call blocks, wall time, atom-steps/s, native capacity, Torch memory and host RSS.
+Do not describe the saved Torch force tensors as native arena memory or claim higher derivatives.
+
+HIP multi-GPU qualification (#246, MI210-qualified) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. The [MI210 report](baselines/hip-multigpu-2026-11/REPORT.md) records 1.800x/2.066x scaling, cold diagnostics and accounting scope. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
+
+Run a genuinely cold parallel first call before warming any shard: dynamic LibSci HIP table evaluation now shares a narrow host lock. Report cold preparation separately, then measure cached-table scaling with the same source and runtime for both device counts. Include a multi-thread host OpenMP cold build; warming the reference engine first misses concurrent preparation failures.
 MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
@@ -59,6 +70,13 @@ Record the actual replay eligibility when comparing CUDA schedules. Lazy tile se
 receiver blocks and host-offload debug statistics require direct execution for gradient calls. Compare
 those repaired schedules against `TM_GRAPH=0` on the baseline; retain ordinary replay cases as the
 performance regression gate. `TM_PROFILE=1` disables replay, so keep profiles separate from wall timings.
+
+For counts-only graph state changes, run
+`python -m pytest -q tests/backends/cuda/test_cuda_tiling.py -k counts_graph`.
+The same-version geometry-switch regression covers fp64/fp32 after the dry offload estimate materialises
+edges; it does not require actual offload to fit in host memory. Benchmark stored/counts-only paths separately
+with matching tile, geometry and offload settings, recording wall time, atom-steps/s and peak memory before
+`bench.suite compare`. Small synthetic checks do not establish repeated MD capacity at 19.7 million atoms.
 
 ## Experimental HIP host calls
 
@@ -407,7 +425,8 @@ and as throughput in atom-steps/s (`--metric speedup|atom-steps|both`; `--plot f
 Both default to a seeded synthetic 128-channel model (`--model synthetic:small|medium|large`, no download) or take
 a pickled mace-torch model (`--model path/to/model.model`, a trusted local file). Structures are rattled diamond
 cells of about the requested atom counts with up to three elements; every step displaces the atoms slightly and
-evaluates energy, forces and stress (stress only for periodic cells). Tools are written `name[:device[:precision]]`
+evaluates energy, forces and stress (stress only for periodic cells). The random displacements are drawn before
+each step's clock starts (#108: drawing them took about 40 ns per atom, 4 ms of a 210 ms call at 102k atoms). Tools are written `name[:device[:precision]]`
 with device `cpu` or `gpu` (CUDA if present, else the Apple GPU, fp32).
 
 **Serial speedup** (`bench/compare_serial.py`): one structure per call through ASE calculators, mace-torch as the
