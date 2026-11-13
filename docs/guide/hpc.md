@@ -109,8 +109,13 @@ source scripts/cluster/env.sh
 source .venv-cluster/bin/activate
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun python run_md.py
+srun --export=ALL python run_md.py
 ```
+
+`--export=ALL` passes the job's environment (modules, venv) to the tasks. Some sites, BlueBEAR among them, submit
+jobs with `--export=NONE`, which also gives a plain `srun` step an empty environment: the tasks then cannot even
+find `python`. The same applies to `mpirun` across nodes, whose remote daemons start through `srun`; there, set
+`export SLURM_EXPORT_ENV=ALL` before `mpirun`.
 
 In the script, {func}`~turbomace.domain_decomposition.init_from_slurm` reads `SLURM_PROCID`,
 `SLURM_NTASKS` and `SLURM_LOCALID` (or `RANK`, `WORLD_SIZE` and `LOCAL_RANK` under `torchrun`), selects the
