@@ -790,11 +790,7 @@ coefficients per edge.
   channels (fp32 8: +21 to +28% per call on correlation 4; fp64 64: +3 to +16%, its backward 1.5-1.7x slower).
   Open: the backward walk still accumulates dE/dX in memory (16 input components for max_ell 3, too many for
   registers) and is now the larger half of the symcon (fp32 2x the forward); the widths were timed only in the
-  `v4` build (Ice Lake), not in `v3` or on AMD. ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`;
-  below 1% of the call).
-  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%). Next: #306
-  (chunk width per precision; the default 32 was chosen with the strided table, so re-measure 16/64 now). ZBL
-  now sizes its grain from the node count (#307, below).
+  `v4` build (Ice Lake), not in `v3` or on AMD. ZBL now sizes its grain from the node count (#307, below).
 - Node-operation clean-ups (#307, done, no switches, bit-identical, `tests/backends/cpu/test_cpu_node_ops.py`; jobs
   61650761 (base against candidate, bitwise), 61651625 (timing, per-op profiles, one run each)): unfused `GateOp`
   backward in contiguous rows with first-writer store (320 atoms fp64 1 thread 7.8 -> 4.0 ms), per-op scratch for

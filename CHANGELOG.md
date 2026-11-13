@@ -53,6 +53,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   agreement with OpenBLAS on four model cases including the CPU halo; the OpenBLAS task test now sets
   `TM_LIN_KERNEL=0`) and `tests/native/linear_kernel_test.cpp` (every row tail and panel shape against long double,
   and bit identity of other row splits, compiled with each ISA build's flags in both precisions).
+
 ### CPU symmetric contraction: chunk width per precision and register accumulators (`cpu-306-symcon-width`, #306)
 
 - **Register accumulators** (`TM_SYMCON_REGACC=0` for the previous path): the forward walk added every (monomial,
@@ -76,6 +77,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   Confirmation of the defaults without switches (job 61656326, same setup): correlation-4 fp32 -0.9% / -2.7%, fp64
   -3.1% / -3.3% (`v3` build: fp32 -2.9% / -0.1%, fp64 -5.1% / -6.4%); MACE-OMAT-0 medium -0.3 to +0.2% (within the
   noise); `TM_SYMCON_REGACC=0 TM_SYMCON_CHUNK=32` times as the baseline (0 to +1.9%).
+
 ### CPU: node-operation clean-ups (#307)
 
 - The unfused `gate` op's backward (models without the `nl_gate` fusion, or `TM_NL_FUSE=0`) walks each gated block in
