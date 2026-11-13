@@ -19,6 +19,22 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: thread scaling beyond 16 threads explained (#285)
+
+- Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.
+- Setup: one exclusive two-socket Ice Lake 8360Y node (job 61650069); MACE-OMAT-0 medium, SrTiO3 at 1080, 10985
+  and 98415 atoms, fp64 and fp32, 1-72 threads, three memory policies.
+- Efficiency at 72 threads (graph mode, local memory): 54% at 1080 atoms and 59% at 10985 atoms (fp64; 52% and
+  67% in fp32).
+- Causes, as shares of the lost core-time at 64-72 threads:
+  - memory and cross-socket contention: 30-71%, inferred;
+  - idle threads: 45-60% at 1080 atoms, 15-25% at 10985;
+  - clock drop under the package power limit: 8-15%;
+  - memory placement: 0-3%.
+- Local first touch already spreads the arena over both sockets and equals `--interleave=all` within 3%.
+  Binding all memory to one socket costs up to 23%.
+- 36 threads as 18 + 18 cores are 9-18% faster than one full socket, which runs at its 250 W limit.
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,

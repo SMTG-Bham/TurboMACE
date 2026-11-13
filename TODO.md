@@ -758,6 +758,24 @@ coefficients per edge.
   receiver groups 37-46%, fused sender 18-27%, spline evaluation 17-28%, dE/dY scatter 2-4%; forward spline
   25-40%, products the rest. The 40-atom call at 16 threads is bimodal per process (fp64 4.58 or 4.9 ms,
   fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293): time small cases over several processes.
+- Thread scaling beyond 16 threads (#285, done, job 61650069,
+  `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`; Ice Lake 8360Y, 2 x 36 cores, SrTiO3 1080 to
+  98415 atoms, fp64/fp32). Efficiency at 72 threads: 52-67%.
+  - Lost core-time at 64-72 threads:
+    - memory and cross-socket contention: 30-71% (inferred, no `perf`), mostly in the conv at 10k atoms and
+      above; the node ops (linear 2.6x, node_div 6x core-time) scale worst per unit of work;
+    - idle threads (passive-wait CPU time): 45-60% at 1080 atoms, 15-25% at 10985;
+    - clock drop: 8-15%. A full socket at 24-36 threads is at its 250 W limit and drops to about 2.7 GHz, so 36
+      threads as 18 + 18 are 9-18% faster than one socket;
+    - placement: 0-3%.
+  - Consequences for the follow-up issues:
+    - #298: local first touch already equals interleave (pages split 55/45 since #297), so first touch alone is
+      expected under 3%. The inferred bound for owner-local placement is 5-10% at 10k atoms and above in fp64,
+      and needs a static spatial partition and per-socket tables.
+    - #300: supported for 1000 atoms on 64-72 threads (18-29% idle thread time).
+    - #301: the bound still has to be measured (these supercells are already in cell order).
+    - Docs to add: spread runs below 36 threads over both sockets, and never `--membind` a two-socket run to one
+      node.
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
   receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
