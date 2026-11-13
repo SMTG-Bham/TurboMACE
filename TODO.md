@@ -117,6 +117,19 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       att follow-up).
 - [x] CPU attention edge MLP: vectorisable activations (#304, `TM_ACT_SIMD`, CHANGELOG; measured on an
       exclusive node).
+- [x] CPU attention edge MLP buffers and passes (#308): tried and not kept. The lean path (the production one;
+      the non-lean path only runs with `TM_ATT_MLP=0`) was fused into one parallel loop over blocks of 64-256
+      edges (all layers per block, activation / A+B add / mask on the block in cache, no hidden-activation
+      buffer, no second gradient buffer, no basis-gradient array). Synthetic attention model (128x0e+128x1o, 8/22/38,
+      r_max 6), shared node, so noisy. Edge MLP is 85% of the call there (fp64, 1 thread, 320 atoms: forward
+      1621 ms, backward 1627 ms of 3832). One thread, 320 atoms, call median fp64 / fp32: old 3643 / 1842 ms,
+      block 64 +4.9% / +6.7%, 128 +1.8% / +3.1%, 256 +0.2% / +1.5% (all slower). 16 threads, 320 / 1080 atoms,
+      fp64: 128 -2.5% / -4.9%, 256 -2.3% / -4.5%; fp32: 128 +2.9% / +2.7%, 256 -2.0% / -2.8% (mixed signs;
+      3 interleaved rounds, node load about 15, so not conclusive; no exclusive-node run was made). Results: forward bit-identical, backward at rounding level (OpenBLAS picks another kernel for a
+      small row count: 128-row blocks differ by 3e-9 of the largest force in fp32; one block of all edges is
+      bit-identical to the old path). The fused result is thread-count independent. The activations and masks
+      are cheap next to the GEMMs, so removing their passes does not pay. Not tried: the dE/dR aliasing (needs
+      `conv_host.hpp`) and per-chunk R in the conv.
 - [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the
   materialised-weight
       conv) so neither R nor dE/dR is materialised (#23 att follow-up).
