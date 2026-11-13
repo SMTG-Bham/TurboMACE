@@ -95,7 +95,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       for (int v : touched) {
         if (!planned(v) || producer[size_t(v)] < 0) continue;
         const int p = producer[size_t(v)];
-        bool local = p >= a && p <= b && !conv_input[size_t(v)];
+        bool local = p >= a && p <= b && !conv_input[size_t(v)] &&
+                     std::find(out_values.begin(), out_values.end(), v) == out_values.end();
         for (int i = 0; i < n_ops && local; ++i)
           for (int u : ops[size_t(i)]->in) local = local && (u != v || (i >= a && i <= b));
         (local ? ts.local : ts.proxied).push_back(v);
@@ -104,6 +105,14 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       for (int i = a; i <= b; ++i) tseg_of[size_t(i)] = int(tsegs.size());
       tsegs.push_back(std::move(ts));
     }
+  // A partially tiled program (for example, attention with edge_mlp between convolutions) can still
+  // request a full-graph radial view. Record that per provider before estimating this candidate plan.
+  for (DValue& v : values)
+    if (auto* r = static_cast<CudaRadial*>(v.provider)) r->view_full = false;
+  for (int i = 0; i < n_ops; ++i)
+    if (tseg_of[size_t(i)] < 0)
+      for (int v : ops[size_t(i)]->in)
+        if (auto* r = static_cast<CudaRadial*>(values[size_t(v)].provider)) r->view_full = true;
   auto is_local = [&](int i, int v) {  // value v is tile-local in the tiled segment of op i
     const int t = tseg_of[size_t(i)];
     if (t < 0) return false;
@@ -437,6 +446,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           read(k, b_lo[size_t(j)]);
           read(k, b_hi[size_t(j)]);
         }
+  for (int k : out_values)  // read back after the call (node_output)
+    if (planned(k) && producer[size_t(k)] >= 0) read(k, t);  // t: after the last event
   energy_tiled = E_id < n_val && local_any[size_t(E_id)];
   geo_tiled = false;
   y_tiled = !tsegs.empty();
@@ -452,8 +463,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   for (int i = 0; i < n_ops && geo_tiled; ++i) {
     const COp& op = *ops[size_t(i)];
     bool reads = geometry_ops.count(op.tag) > 0;
-    // radial only provides spline tables; the exact MLP (#23) materialises its weights from graph-sized geometry
-    for (int v : op.in) reads = reads || (v == r_id && (op.tag != "radial" || radial_exact(op)));
+    // radial only provides spline tables; the exact MLP (#23) materialises its weights from graph-sized geometry,
+    // except in a tiled plan with per-view weights (TM_REX_VIEW, #113), where its consumers do it per view
+    const bool rex_graph = radial_exact(op) && !(rex_view_on() && !tsegs.empty());
+    for (int v : op.in) reads = reads || (v == r_id && (op.tag != "radial" || rex_graph));
     if (reads && tseg_of[size_t(i)] < 0) geo_tiled = false;
   }
   if (grads && E_id < n_val && values[size_t(E_id)].needs_grad && !energy_tiled) g[size_t(E_id)].add(T0);
@@ -634,6 +647,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         gr.ish8 = DBuf<int8_t>();
         gr.ish32 = DBuf<int32_t>();
       }
+      // Host-offload planning may have materialised a counts-built graph. Once its edges are dropped again,
+      // a later plan using this graph version must be able to materialise them again (for example, tile_geometry=0).
+      if (gr.counts_built) gr.counts_only = true;
     }
   }
 
@@ -1168,10 +1184,11 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   // virial unless the tiles sum per system (w_node; est_wnode_free, set by choose_tile_rows) and the tile's virials
   const int64_t geo =
       geo_tiled ? N * ((est_f_given ? 0 : 24) + (est_wnode_free ? 0 : 72)) + 72 * rows : Ne * (56 + 2 * fsz);
-  // the exact radial MLP's per-edge weights are graph-sized whatever the tiles (rex_need, #23)
+  // the exact radial MLP's per-edge weights: per view of the tile's edges (TM_REX_VIEW, #113), else graph-sized
+  // whatever the tiles (rex_need, #23)
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
          (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
-         rex_need(*this, Ne) + conv_loc_bytes(*this, tile_edges) +
+         (rex_view_on() ? rex_view_need(*this, Ne, tile_edges) : rex_need(*this, Ne)) + conv_loc_bytes(*this, tile_edges) +
          h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 

@@ -225,6 +225,8 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
     const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
+    if (L.long_range)  // the pair style has no per-system cells, charge, spin or field for the electrostatics
+      throw std::invalid_argument("polar (long-range electrostatic) models are not supported by pair_style turbomace");
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
@@ -321,6 +323,32 @@ void tm_info(void* state, tm_model_info* out) {
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
 }
 
+int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!name || std::string(name) != "conv_ghbuf")
+      throw std::invalid_argument(std::string("unknown option ") + (name ? name : "(null)"));
+    if (value < -1 || value > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
+    switch (s.kind) {
+#ifdef TURBOMACE_CUDA
+      case kCuda64:
+        cudaSetDevice(s.device);
+        static_cast<turbomace::CudaEngine*>(s.engine)->set_conv_ghbuf(int(value));
+        break;
+      case kCuda32:
+        cudaSetDevice(s.device);
+        static_cast<turbomace::CudaEngineF32*>(s.engine)->set_conv_ghbuf(int(value));
+        break;
+#endif
+      default: break;  // the CPU engines have no per-edge dE/dH buffer
+    }
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
+}
+
 int tm_cuda_devices(void) {
 #ifdef TURBOMACE_CUDA
   int n = 0;
@@ -331,7 +359,8 @@ int tm_cuda_devices(void) {
 #endif
 }
 
-const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices};
+const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
+                         tm_set_option};
 
 }  // namespace
 

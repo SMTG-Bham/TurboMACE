@@ -65,8 +65,9 @@ class _DomainState(MDState):
 
     S = 1
 
-    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref):
+    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref, kt_schedule=None):
         f64 = torch.float64
+        self.kt_schedule = kt_schedule  # before the components' init_state, which may check the ramp's end (#127)
         self.dom, self.comm = dom, dom.comm
         dev = dom.atoms.device
         self.n_total, self.ndof = int(n_total), int(dof)
@@ -154,6 +155,8 @@ class _DomainMDRun:
     checkpoint_interval: int = 0
     trajectory_dir: object = None
     balance: object = None
+    constraints: object = None
+    log_stress: bool = False
 
     def run(self):
         """:class:`turbomace.md.MD` with ``domains``; see there."""
@@ -164,7 +167,9 @@ class _DomainMDRun:
         self.units = units
 
         from .._warn import TurboMACEWarning
-        from ..md.driver import LOG_DTYPE, MDFrame, MDResult, MDStats
+        from ..md.driver import LOG_DTYPE, LOG_STRESS_DTYPE, MDFrame, MDResult, MDStats
+        from .. import constraints as cons_mod
+        from .constraints import DomainConstraints, domain_constraints
 
         self.MDFrame = MDFrame
         from ..md.ensembles import NVE, as_ensemble
@@ -201,13 +206,19 @@ class _DomainMDRun:
             tag == "atom" for c in self.ensemble.components for tag in c.state_tags.values()
         ):
             raise ValueError("checkpoints do not store per-atom thermostat or barostat state yet")
-        if np.ndim(self.temperature) != 0:
-            if np.size(self.temperature) != 1:
+        from ..md.schedule import is_schedule, resolve, warn_unfollowed
+
+        temp = self.temperature
+        if not is_schedule(temp) and np.ndim(temp) != 0:
+            vals = list(temp) if isinstance(temp, (list, tuple)) else list(np.asarray(temp).reshape(-1))
+            if len(vals) != 1:
                 raise ValueError("domains= runs one structure: give one temperature")
-            self.temperature = float(np.asarray(self.temperature).reshape(-1)[0])
-        self.temperature = float(self.temperature)
-        if not math.isfinite(self.temperature) or self.temperature < 0:
-            raise ValueError("temperature must be finite and non-negative")
+            temp = vals[0]
+        # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
+        (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
+        warn_unfollowed(t1 != t0, self.ensemble)
+        self.temperature = float(t0)
+        self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
         self.kt = float(self.units.kB * self.temperature)
         t_start = time.perf_counter()
@@ -223,9 +234,11 @@ class _DomainMDRun:
             self.halo_buffer_mb,
             True,
             resume_dir=self.checkpoint_dir,
+            constraints=self.constraints,
         )
         if at_in is not None:
             self.ensemble.check_structure(0, at_in.pbc)
+        bound, constrained = domain_constraints(self.constraints, at_in, "md")
         gathering = want_gather(self.gather, n_total)
         if self.trajectory_interval and not gathering and self.trajectory_dir is None:
             raise ValueError(
@@ -235,6 +248,16 @@ class _DomainMDRun:
         self.at = self.dom.atoms
         self.f64 = torch.float64
         self.dof = max(3 * n_total - 3, 0) if self.fix_com else 3 * n_total
+        if constrained:
+            from ..md.driver import check_npt_constraints
+
+            check_npt_constraints(self.ensemble, [bound])
+            com = self.fix_com and not cons_mod.anchors(bound)
+            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(at_in.get_masses(), dtype=np.float64))
+            if com and not cons_mod.fixes_com(bound):
+                self.dof -= cons_mod.free_translations(bound)
+            self.dof = max(self.dof, 0)
+            self.fix_com = com
         self.stepper = MDStepper(self.ensemble)
         stats = MDStats(batches=1, max_atoms=n_total, batch_atoms=[n_total])
         self.log, frames, frame_steps = [], [], []
@@ -255,6 +278,12 @@ class _DomainMDRun:
         if self.balance is not None:
             self.dom.rebalance("edges")
             self.dom.reset_timing()
+        kt_schedule = None
+        if self.kt_schedule_args is not None:  # a moving target temperature (#127)
+            from ..md.schedule import KtSchedule
+
+            kt1, hold, length = self.kt_schedule_args
+            kt_schedule = KtSchedule([self.kt], [kt1], [hold], [length], self.dev)
         self.st = _DomainState(
             self.dom,
             self.ensemble.components,
@@ -267,7 +296,12 @@ class _DomainMDRun:
             float(self.timestep) * self.units.fs,
             float(self.timestep),
             cell_ref,
+            kt_schedule=kt_schedule,
         )
+        if constrained:
+            self.st.constraints = DomainConstraints(bound, self.at, n_total, self.comm, unit_weights=False, wrapped=True)
+            self.st.constraints.adjust_positions(self.st, self.st.pos.clone(), self.st.pos)
+            self.st.constraints.project(self.st, self.st.vel, self.st.pos)
         if step0 and self.checkpoint_dir is not None:  # resumed: the saved ensemble and its per-system state
             saved = read_checkpoint_ensemble(self.checkpoint_dir)
             if saved is not None:
@@ -357,10 +391,12 @@ class _DomainMDRun:
             frames,
             frame_steps,
             gathering,
-            LOG_DTYPE,
+            LOG_STRESS_DTYPE if self.log_stress else LOG_DTYPE,
             MDResult,
             velocities=True,
         )
+        if constrained and result.atoms is not None:
+            cons_mod.annotate_symmetry([result], [at_in], [bound])
         out_r = result if single else [result]
         return (out_r, stats) if self.return_stats else out_r
 
@@ -385,6 +421,13 @@ class _DomainMDRun:
         bad = bad + (~torch.isfinite(f)).any().to(self.f64).reshape(1)
         self.comm.allreduce(bad)
         self.st.forces, self.st.W = f, (out["w"][None] if "w" in out else None)
+        if self.st.constraints is not None:
+            self.st.energy = torch.zeros(1, dtype=self.f64, device=self.dev)
+            self.stepper.constrain_forces(self.st)
+            out["energy"] = out["energy"] + float(self.st.energy.item())
+            if self.st.W is not None:
+                out["w"] = self.st.W[0]
+                out["tr_w"] = float(torch.diagonal(out["w"]).sum())
         return out, bool(bad.item() > 0)
 
     def record(self, step, out):
@@ -397,7 +440,15 @@ class _DomainMDRun:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
         conserved = out["energy"] + k + (0.0 if ext is None else float(ext[0]))
-        self.log.append((step, out["energy"], k, temp, pres, vol, conserved))
+        target = float(self.st.kt[0]) / self.units.kB  # the thermostat target of this step (#127)
+        row = (step, out["energy"], k, temp, pres, vol, conserved, target)
+        if self.log_stress:
+            if "w" in out:
+                stress = ((out["w"] - 2 * self.st.kinetic_tensor()[0]) / vol / self.units.GPa).cpu().numpy()
+            else:
+                stress = np.full((3, 3), np.nan)
+            row += (stress,)
+        self.log.append(row)
         if self.callback is not None:
             self.callback(
                 self.MDFrame(
@@ -409,6 +460,7 @@ class _DomainMDRun:
                     np.array([pres]),
                     np.array([vol]),
                     np.array([conserved]),
+                    np.array([target]),
                 )
             )
 

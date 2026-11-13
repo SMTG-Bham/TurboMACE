@@ -90,12 +90,14 @@ class _DomainRelaxRun:
     gather: object = "auto"
     halo_buffer_mb: float = 256.0
     balance: object = None
+    constraints: object = None
 
     def run(self):
         """:class:`turbomace.relax.Relaxation` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
         from ase.calculators.singlepoint import SinglePointCalculator
 
         from .driver import _migrate
+        from .constraints import DomainConstraints, domain_constraints
         from .execution import SkinRule, gather_rows, setup, unwrapped, want_gather
         from .._evaluation import DistributedEvaluator
         from ..relax.driver import BFGS_BUDGET, RelaxResult, RelaxStats
@@ -139,6 +141,7 @@ class _DomainRelaxRun:
         self.at = self.dom.atoms
         self.f64 = torch.float64
         self.rank0 = self.comm.rank == 0
+        bound, constrained = domain_constraints(self.constraints, at_in, "relax", variable_cell=self.relax_cell)
         self.n_cell = 3 if self.relax_cell else 0
         self.dense = any(tag == "dense" for tag in self.optimizer.tags.values())
         if self.dense and 8 * (3 * (self.n_total + self.n_cell)) ** 2 > BFGS_BUDGET:
@@ -162,6 +165,13 @@ class _DomainRelaxRun:
         self.x_cell = torch.zeros((3, 3), dtype=self.f64, device=self.dev)
         self.s = unwrapped(self.at)  # positions in the starting frame
 
+        cons = None
+        if constrained:
+            from types import SimpleNamespace
+
+            cons = DomainConstraints(bound, self.at, self.n_total, self.comm, unit_weights=True, wrapped=False)
+            cref = SimpleNamespace(cell=self.ref_cell[None])
+
         self.st = self.opt.new_state(self.rows_now(), 1, self.rows_now(), self.s)
 
         rule = SkinRule(self.dom, tm.r_max + self.dom.skin)
@@ -171,6 +181,9 @@ class _DomainRelaxRun:
         while True:
             out = evaluator.evaluate(virial=self.relax_cell)
             forces = out["forces"]
+            if cons is not None:
+                e_c = cons.forces(cref, self.s @ self.deformation().T, forces, None)
+                out["energy"] = out["energy"] + float(e_c.item())
             fa = (
                 torch.linalg.vector_norm(forces, dim=-1).max().reshape(1)
                 if len(self.at)
@@ -186,6 +199,8 @@ class _DomainRelaxRun:
                     self.x_cell[None], self.cf, w[None], torch.tensor([vol], dtype=self.f64, device=self.dev)
                 )
                 cell_f, f_def = cell_f[0], f_def[0]
+                if cons is not None and cons.has_cell:
+                    cell_f = self.cellf.project(cons.cell(cref, cell_f[None]))[0]
                 fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
                 f_atoms = forces @ f_def
             else:
@@ -267,7 +282,13 @@ class _DomainRelaxRun:
             if not self.at_limit:
                 n_steps += 1
                 stats.steps += 1
-            self.s = self.s + dx_atoms
+            s_new = self.s + dx_atoms
+            if cons is not None:
+                cons.adjust_positions(cref, self.s, s_new)
+                dx_atoms = s_new - self.s
+                if self.relax_cell and cons.has_cell:
+                    dx_cell = cons.cell(cref, dx_cell[None])[0]
+            self.s = s_new
             if self.relax_cell:
                 x_new = self.cellf._project_step(self.x_cell[None], dx_cell[None], cell_row_scale)[0]
                 # Keep the distributed guard's host exp and inclusive boundaries, including NaN rejection.
@@ -330,6 +351,10 @@ class _DomainRelaxRun:
                     )
                 atoms.calc = SinglePointCalculator(atoms, **props)
         result = RelaxResult(atoms, energy_out, converged, failed, n_steps, self.dom)
+        if constrained and atoms is not None:
+            from ..constraints import annotate_symmetry
+
+            annotate_symmetry([result], [at_in], [bound])
         res = result if single else [result]
         return (res, stats) if self.return_stats else res
 

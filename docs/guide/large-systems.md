@@ -18,7 +18,8 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
   a small cell raises `ValueError` naming the domain thickness.
-- No constraints (`NotImplementedError`; pass `constraints=[]` if the structure carries ASE constraints).
+- Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
+  field on every rank, see {doc}`constraints`.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 
@@ -46,9 +47,10 @@ Launch it with one task per GPU, for example on two nodes with four GPUs each:
 ```bash
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
+srun --export=ALL --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
 ```
 
+(`--export=ALL` keeps the job's environment in the tasks where the site submits with `--export=NONE`; see {doc}`hpc`.)
 On one node, `torchrun --nproc-per-node=4 run_md.py` works too. {doc}`hpc` has complete job scripts.
 
 `md` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),

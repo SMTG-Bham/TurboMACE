@@ -1,11 +1,15 @@
 #include "radial_host.hpp"
 
 #include <cassert>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#ifdef TM_RADIAL_TABLE_OPENMP
+#include <omp.h>
+#endif
 
-// Only parameter lookup is out of line; this harness exercises the production
-// table builder/evaluator without linking or constructing a complete engine.
+// This harness links the production table builder without constructing a
+// complete engine; only parameter lookup and BLAS helpers need local stubs.
 namespace turbomace {
 const std::vector<int64_t>& Params::ints(const std::string& k) const { return I.at(k); }
 const std::vector<double>& Params::reals(const std::string& k) const { return F.at(k); }
@@ -43,9 +47,11 @@ void gemm_rows(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const flo
 using namespace turbomace;
 #ifdef TM_CPU_F32
 using Radial = turbomace::f32::RadialOp;
+using turbomace::f32::TRANSFORM_AGNESI;
 #else
 using Radial = turbomace::RadialOp;
 #endif
+std::string coefficient_dump_prefix;
 
 Params parameters(double weight = 1.123456789) {
   Params p;
@@ -72,6 +78,12 @@ void check_storage_and_continuity(bool rounded_float) {
   opt.spline_tol = 1e-12;
   double reported = 0;
   radial.prepare_tables(1, opt, {0}, reported, rounded_float);
+  if (!coefficient_dump_prefix.empty()) {
+    std::ofstream stream(coefficient_dump_prefix + (rounded_float ? "-float.bin" : "-double.bin"), std::ios::binary);
+    stream.write(reinterpret_cast<const char*>(radial.table.data()),
+                 std::streamsize(radial.table.size() * sizeof(radial.table[0])));
+    assert(stream.good());
+  }
   assert(radial.accuracy_notice.empty());
   const double scale = scale_of(radial);
   double observed = 0, jump_y = 0, jump_d = 0, runtime_y = 0, runtime_d = 0;
@@ -122,15 +134,61 @@ void check_storage_and_continuity(bool rounded_float) {
             << " runtime_derivative_jump=" << runtime_d << '\n';
 }
 
-int main() {
+void check_pair_grids(bool rounded_float) {
+  auto p = parameters();
+  p.I["transform"] = {TRANSFORM_AGNESI};
+  p.F["t_q"] = {4};
+  p.F["t_p"] = {1};
+  p.F["t_a"] = {1};
+  p.F["radii"] = {1, 1, 2};
+  Radial radial(p);
+  Options opt;
+  double error = 0;
+  radial.prepare_tables(3, opt, {0, 1, 2}, error, rounded_float, true);
+  assert(radial.use_spline && radial.per_pair);
+  assert(radial.pair_table[0] == radial.pair_table[1]);
+  assert(radial.pair_table[0] == radial.pair_table[4]);
+  assert(radial.pair_table[2] == radial.pair_table[5]);
+  assert(*std::max_element(radial.pair_table.begin(), radial.pair_table.end()) == 2);
+  assert(std::isfinite(error) && radial.fallback_notice.empty());
+  if (!coefficient_dump_prefix.empty()) {
+    std::ofstream stream(coefficient_dump_prefix + (rounded_float ? "-pairs-float.bin" : "-pairs-double.bin"),
+                         std::ios::binary);
+    auto dump = [&](const auto& values) {
+      stream.write(reinterpret_cast<const char*>(values.data()),
+                   std::streamsize(values.size() * sizeof(values[0])));
+    };
+    dump(radial.table);
+    dump(radial.pair_table);
+    dump(radial.pseg_start);
+    dump(radial.pseg_n);
+    dump(radial.pseg_inv_h);
+    assert(stream.good());
+  }
+  std::cout << "pair grids " << (rounded_float ? "float" : "double") << " error=" << error
+            << " rows=" << radial.n_int << '\n';
+}
+
+int main(int argc, char** argv) {
+  if (argc == 2) coefficient_dump_prefix = argv[1];
+#ifdef TM_RADIAL_TABLE_OPENMP
+  // This target deliberately leaves TURBOMACE_OPENMP unset, matching GNU-host
+  // HIP headers, while the out-of-line table implementation uses OpenMP.
+  int workers = 0;
+#pragma omp parallel reduction(+ : workers)
+  ++workers;
+  assert(workers == omp_get_max_threads());
+#endif
   std::cout << std::setprecision(17);
 #ifdef TM_CPU_F32
   static_assert(std::is_same_v<decltype(Radial::table)::value_type, float>);
 #else
   static_assert(std::is_same_v<decltype(Radial::table)::value_type, double>);
   check_storage_and_continuity(false);
+  check_pair_grids(false);
 #endif
   check_storage_and_continuity(true);
+  check_pair_grids(true);
   Radial capped(parameters());
   Options opt;
   opt.spline_tol = 1e-30;

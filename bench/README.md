@@ -1,9 +1,49 @@
 # Reproducible benchmarks
 
+## PIMD neighbour strategy (#138)
+
+```bash
+python -m bench.pimd --model MODEL.tmace --device cuda --precision fp32 \
+  --molecules 16 64 --beads 8 32 --steps 200 --repeat 3 \
+  --neighbor-list bead --output bench/results/pimd-bead.json
+```
+
+Repeat with `--neighbor-list centroid` and a separate output file for shared centroid candidates
+(`TM_PIMD_CENTROID=1`). Use the same model, skin, hardware and thread counts. The benchmark records the strategy,
+full step time, throughput, rebuild count and separate stage profiles. Process peak RSS is a process-wide
+high-water mark, including earlier cases; CUDA engine and Torch memory have separate scopes. Extra pairs can
+offset rebuild savings, so compare full-step time before enabling the option. See the
+[measured scope and limitations](baselines/pimd-neighbors-2026-11/REPORT.md).
+
+## Backend qualification notes
+
+For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
+
+For resident ROCm autograd (#251), measure energy/force forward and forward-plus-backward separately,
+against the existing wrapper and direct resident inference. Use the same model/graph/modes and caller
+stream, warmed 30+ call blocks, wall time, atom-steps/s, native capacity, Torch memory and host RSS.
+Do not describe the saved Torch force tensors as native arena memory or claim higher derivatives.
+
+HIP multi-GPU qualification (#246, MI210-qualified) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. The [MI210 report](baselines/hip-multigpu-2026-11/REPORT.md) records 1.800x/2.066x scaling, cold diagnostics and accounting scope. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
+
+Run a genuinely cold parallel first call before warming any shard: dynamic LibSci HIP table evaluation now shares a narrow host lock. Report cold preparation separately, then measure cached-table scaling with the same source and runtime for both device counts. Include a multi-thread host OpenMP cold build; warming the reference engine first misses concurrent preparation failures.
+MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+Receiver-tiling #214/#228/#230 has scoped MI210 evidence, separately from resident tensors: host-array parity for all 27 heads across four precision/radial modes, irregular receiver tiles with keep/replay and eager/lazy lists, with representative enabled timing/profiles and one calibrated physical fp64/exact capacity case; see the integrated report for the actual measured scope. Record actual tiled segments, exact full-graph weights, logical retained bytes separately from native-owned peak, host RSS, atom-steps/s and wall/event times. Use calibrated fresh-prepare typed-OOM bounds with reserve; retain failures and enforce the 3% comparison gate.
+HIP host-dispersion candidate #215 needs combined-vs-CPU accuracy and controlled timing before acceptance. Compare the same host-array graph, outputs, precision/radial mode and hardware with/without explicit D3/D4; record correction cost rather than claim acceleration. Cover ATM, charged D4, PBC, per-atom outputs, context reuse/charge/cell changes and chunked ASE charges. Retain host-stage profiles and transfer scope, 30+ steady-state calls, wall time, atom-steps/s, native GPU-owned peak and host RSS. No GPU results are claimed yet.
+
 Run the suite from the repository root after creating the Conda development
 environment described in [build_tools/README.md](../build_tools/README.md). The
 suite uses seeded synthetic MACE models by default, so the standard cases do not
 need a foundation-model download.
+
+The experimental HIP backend has a host-array benchmark route. Its synthetic-model numerical suite
+passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Initial shared-allocation
+[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; later controlled MI210
+host-workflow and host-table comparisons pass their scoped 3% gates. Radeon/wave32 remains unqualified.
+HIP reports include their own native build/runtime metadata;
+CUDA timings are not HIP results.
 
 ```bash
 conda activate "$PWD/.conda/dev"
@@ -25,6 +65,158 @@ Activation is optional when using the environment's Python directly:
 configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
+
+## Path-integral MD
+
+`bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
+`turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
+host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
+`--skin` sets the Verlet skin. Memory comes in three figures:
+- `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
+- `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
+  but not the engine;
+- `device_used_since_start_bytes`: the device-wide change since before the model was loaded. It includes spline
+  tables and workspaces, and also anything other processes did.
+
+```bash
+python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
+    --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
+```
+
+## Polar models (MACE-POLAR)
+
+`bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
+cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
+and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+
+```bash
+python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
+    --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
+```
+
+mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
+still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+For an A/B of an engine change pass `--no-mace` and alternate the two builds.
+
+The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
+baseline/candidate JSON reports, the four-case comparison, profiles and exact
+build hashes. Its CPU timings are separate from AMD qualification.
+
+The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
+standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
+The [host-workflow candidate](baselines/hip-host-workflows-2026-11/REPORT.md) passes the matched 3% gate;
+the Radeon portion of #203 remains open. Its archive retains the rejected initial batching policy and
+environment mismatch, the revised-budget runs and paired confirmations.
+
+The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records separate
+correctness results for MP-0, OMAT and OFF23 small, including unresolved strict failures. Reproduce it with
+`python scripts/hip/qualify_foundation.py --checkpoint /path/to/trusted.model --checkpoint-sha256 <sha256> --device hip:0 --output <new-directory>`.
+This run is independent of timing and fails on missing native hardware, oracle dependencies or accuracy.
+
+## CUDA graph-capture changes
+
+Record the actual replay eligibility when comparing CUDA schedules. Lazy tile sender lists, per-tile
+receiver blocks and host-offload debug statistics require direct execution for gradient calls. Compare
+those repaired schedules against `TM_GRAPH=0` on the baseline; retain ordinary replay cases as the
+performance regression gate. `TM_PROFILE=1` disables replay, so keep profiles separate from wall timings.
+
+For counts-only graph state changes, run
+`python -m pytest -q tests/backends/cuda/test_cuda_tiling.py -k counts_graph`.
+The same-version geometry-switch regression covers fp64/fp32 after the dry offload estimate materialises
+edges; it does not require actual offload to fit in host memory. Benchmark stored/counts-only paths separately
+with matching tile, geometry and offload settings, recording wall time, atom-steps/s and peak memory before
+`bench.suite compare`. Small synthetic checks do not establish repeated MD capacity at 19.7 million atoms.
+
+## Experimental HIP host calls
+
+After installing a HIP build on a supported AMD allocation, record its exact build directory, run
+the hardware qualification, then use the standard report and comparison formats:
+
+```bash
+python build_tools/record_build.py --build-dir build/hip
+python scripts/hip/validate.py
+python -m bench.hip --list
+python -m bench.hip --output bench/results/hip-baseline.json
+# Rebuild the candidate with the same compiler, architectures and libraries; record its build too.
+python -m bench.hip --output bench/results/hip-candidate.json
+python -m bench.suite compare bench/results/hip-baseline.json bench/results/hip-candidate.json
+```
+
+The default HIP matrix has eight graph cases: fp64/fp32, spline/exact, and two bulk sizes. Each case
+runs 35 steady-state calls after warm-up. `--scopes graph e2e ase`, `--variants`, `--repeats`,
+`--no-cache`, and `--model /trusted/local/model.tmace` change the matrix. All requested cases must
+run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0"` for these three
+scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
+CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
+
+The shared [workflow archive](baselines/hip-host-workflows-2026-11/REPORT.md) includes serial/batch-eight
+HIP Vibrations measurements, with CPU result parity, restart coverage and separate host/device memory.
+The fixture is synthetic constrained water; retain its scope when citing throughput gains.
+
+Reproduce both HIP displacement workflows with
+`python scripts/hip/bench_displacements.py --device hip:0 --batch-size 8 --max-atoms 128 --output build/hip-displacements`.
+The runner measures serial and batched synthetic Vibrations/Phonons in isolated workers, with CPU
+parity and batch-invariance checks. It records force-submission/full-workflow throughput, native owned
+GPU memory and process RSS. Both feature precisions and radial modes are included; it requires actual
+HIP hardware and does not qualify trained-model displacement convergence.
+
+For host-batching changes, include `e2e` cases with the case's `batch` field greater than one,
+including batches above the automatic atom limit. Record both owned GPU peak and process RSS;
+`graph` cases bypass `compute` chunking and cannot establish its performance. Run allocation-pressure
+checks separately from timing, with all other workers stopped and resource cleanup verified before measurements.
+
+HIP graph timing includes host-to-device geometry staging, GPU execution, device-to-host outputs,
+output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
+No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
+
+The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
+124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. Its largest host-RSS
+increase is 11.687% (+286.234 MiB), paired with an 11.09x first-call improvement; GPU owned peaks match.
+Retain that tradeoff and the phased old-before-new cold schedule when citing these results.
+
+For HIP host-table changes, compare fresh-process `first_call_seconds` as well as
+`setup_seconds`, warmed wall time, atom-steps/s and peak RSS. The first call includes
+lazy table construction. GNU hosts now use their C++ OpenMP runtime for this stage;
+run matched baseline/candidate cases at one and several allocated host threads.
+Profile column-scale/search/fill and layout/upload separately with `TM_PROFILE=1`;
+keep profiling disabled for the timing gate.
+
+Reports record `_hip`'s artifact hash, compiled HIP version, runtime version, target architectures,
+device architecture/wave size, and the exact build's HIP compiler flags/version and resolved AMD
+runtime/BLAS library hashes. `record_build.py` writes manifests for both `_core` and `_hip` on HIP
+builds; ordinary builds do not import `_hip`. A report with missing HIP provenance is ineligible
+for the 3% comparison gate. Shared-library hashes do not cover separately installed rocBLAS kernel
+data; preserve the matching ROCm installation/package manifest alongside the reports.
+
+`memory.hip_owned_device` reports retained bytes and the peak allocated capacity of native
+`DeviceBuffer` allocations in the isolated worker on the selected device, including host-array
+staging buffers. The peak covers setup, cold execution and timing, before the accuracy oracle.
+It excludes hipBLAS workspace, runtime/driver allocations, pinned host memory, external buffers
+and allocation padding; **it is not a complete device-memory peak**. The raw engine breakdown
+is retained separately and includes overlapping categories and counts, so its values must not
+be summed. Host peak RSS is also recorded. Missing or inconsistent owned-allocation peaks or
+host RSS make HIP reports ineligible for comparison. Full device-memory qualification still
+requires hardware measurements with those exclusions accounted for.
+
+For HIP checkpointing (#213), compare explicit `engine.checkpointing=False/True` and
+`auto_checkpoint=0/1` with the same graph, outputs and model. The production HIP default remains
+off. Call `release_workspace()` between memory measurements so grow-only buffers do not hide
+the smaller checkpoint arena; retain `node_arena_used`, allocated `node_values`, native owned
+peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a separate run,
+then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
+recovery require a separately controlled memory-pressure run. The
+[MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
+pressure4 and profile8 passes. Opt-in replay costs 10.881–13.104%; arena savings of 36.066% yield
+only 3.518–3.535% total-owned savings in exact mode and 27.554–28.238% in spline mode. Its typed-OOM
+qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
+
+For the experimental resident cluster (#207/#217/#234/#233), retain one frozen qualified host baseline
+and report separate ordinary resident, reused-output, prepared/image and caller-stream cases. Reuse
+fixtures/oracles across the combined hardware build while retaining per-issue gates. Record actual
+HIP/Torch device mapping, imported runtime paths/hashes, graph rebuild copies, event and synchronous
+wall time, atom-steps/s, native owned peaks, Torch allocator counters and host RSS separately. An
+asynchronous enqueue time is not evaluation latency; use 30+ completed calls after warmup and profile
+in separate workers. MI210 resident acceptance is recorded in the integrated report; host mocks/offline builds alone are not execution evidence.
 
 ## Combined MACE and dispersion
 
@@ -217,6 +409,109 @@ a regression or an improvement. The threshold is a project policy, not a
 statistical-significance test. Do not select only the fastest repetition or combine
 results from different hardware into one apparent speedup.
 
+## Controlled CPU timing gate
+
+The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
+job, on an idle node, with the threads pinned, interleaved so that drift hits both alike. One command does that
+(on BlueBEAR; the site-specific lines are at the top of the script):
+
+```bash
+sbatch --export=ALL,BASE=<worktree or git ref>,CAND=<worktree or git ref> scripts/cluster/cpu_gate.slurm
+```
+
+`CAND` defaults to the directory `sbatch` runs from and `BASE` to `origin/main`. A worktree is built in place (its
+own `.venv-cluster`, CPU-only build in `build/cpu`); a git ref gets a detached worktree and a venv made from
+`REQS`, a pip requirements file. The job needs an exclusive node (`--exclusive`; the script sets it, with one
+socket pinned by `numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores` and `OMP_PROC_BIND=close`). Cases with
+more threads than a socket has cores (the 64-thread sweep point) run on the whole node. Other variables: `CONFIGS`
+(colon-separated names in `bench/configs/`), `ROUNDS` (3 or more), `THRESHOLD`, `ONLY` and `SKIP` (regular
+expressions on case names), `MODEL`, `OUT`, `REQUIRE_CONTROLLED=1`, `PREPARE_ONLY=1`; the header of the script lists
+them all. `BASE=CAND` times one build against itself and measures the noise of the node.
+
+`bench/cpu_gate.py` does the timing. For every case it starts a fresh interpreter per build and round
+(`bench.suite`'s worker, so the cases, the accuracy check, the provenance and the report schema are the suite's),
+running the two builds in alternating order, `ROUNDS` times over. The accuracy oracle runs in round 1 only; later
+rounds check that the output is finite and repeats bitwise. Likewise only round 1 runs the per-op profile pass
+after its timed samples (see "Results and optional capabilities"; a build without the engine's time record stores
+`null`, `TM_BENCH_PROFILE_CALLS=0` skips it), so each report keeps round 1's `profile`. It writes into `OUT` (default `build/cpu-gate/<job>` of the candidate checkout):
+
+| File | Content |
+|---|---|
+| `base.json`, `cand.json` | one `bench.suite` report per build; `timing.round_medians_seconds` holds every round's median and `timing.median_seconds` is their median |
+| `compare.json` | `bench.suite compare` of the two, with the noise rule below |
+| `table.txt`, `table.md` | per case: base and candidate median (ms), the spread of the round medians, the change, the verdict, flags |
+| `gate.json` | verdict, regressions, inconclusive and incomparable cases, the cases too noisy to gate on, whether both sides are the same binary, whether the run was controlled |
+| `runs.jsonl`, `environment.txt` | one line per worker run; the node and the two revisions |
+
+The exit status is 0 only when every case passes.
+
+Cases (`bench/configs/`, all CPU, synthetic 16x0e+16x1o model with diamond-lattice cells of 8 r^3 atoms; the first
+four files make the default `CONFIGS`):
+
+| Config | Cases |
+|---|---|
+| `cpu.json` | the 23 existing one-thread cases (fp64, 8 to 1000 atoms, variants, e2e, ASE, neighbour lists) |
+| `cpu-fp32.json` | fp32 twins of the main graph cases (8, 64, 216, 512, 1000 atoms, one thread) |
+| `cpu-16t.json` | 16 threads, fp64 and fp32, at 64, 216, 512, 1000 and 10648 atoms (the nearest cubes to the 40 / 135 / 320 / 1080 / 10985 atoms of the SrTiO3 baseline table) |
+| `cpu-sweep.json` | thread sweep 1, 2, 4, 8, 16, 32, 64 at 1000 atoms, fp64 and fp32 |
+| `cpu-large.json` | one 97336-atom case, 16 threads, fp32 (no accuracy oracle: `"validate": "repeat"`) |
+| `cpu-real.json` | the SrTiO3 matrix of the roadmap's baseline table for a real checkpoint, see below |
+
+**A real checkpoint.** `cpu-real.json` holds 40 / 135 / 320 / 1080 / 10985-atom cubic SrTiO3 cells (a = 3.905 A,
+rattled by 0.02 A, `"kind": "perovskite"`), fp64 and fp32 at 1 and 16 threads, plus the thread sweep at 1080 atoms.
+It needs a model with Sr, Ti and O, so pass one with `--model`/`MODEL` (the file is never downloaded; MACE-OMAT-0
+medium exported as `omat.tmace`, or a trusted checkpoint):
+
+```bash
+sbatch --export=ALL,BASE=<base>,CAND=<cand>,CONFIGS=cpu-real,MODEL=/path/to/omat.tmace scripts/cluster/cpu_gate.slurm
+```
+
+Without a model the `perovskite` cases are skipped and the gate reports them as incomparable. With a program the
+accuracy reference of a `"validate": "oracle"` case is the exact-radial CPU path of the same program; cases above
+320 atoms use `"validate": "repeat"`. Use `ONLY='real-(40|320)-t16'` for a subset.
+
+**Reading the table.** Verdicts, per case:
+
+- `pass`: the candidate's median is within the threshold of the base's, or faster.
+- `regression`: more than 3% slower and every candidate round slower than every base round (for 3 + 3 rounds a
+  one-sided permutation test at p = 1/20).
+- `inconclusive`: more than 3% slower but the rounds overlap. Neither a pass nor a failure: rerun that case with
+  more rounds (`ROUNDS=5 ONLY=<case>`) before concluding anything. The gate's exit status is not 0.
+- `incomparable`: a case missing, failed or changed, or provenance that differs (as for any `compare`).
+
+Flags: `noisy` marks a case whose round medians spread by more than the threshold on either side
+((max - min) / median): too noisy to gate a 3% limit on. It is still compared, but a pass on such a case says little.
+`uncontrolled` marks a case whose run reported a problem (next paragraph). `gate.json` lists the flagged cases as `spread_flagged_cases`. When the base and
+candidate are the same binary, any case whose change exceeds the threshold is listed under `too_noisy_cases`: two
+runs of one build must agree within 3% on every case that is used to gate.
+
+The rule is in `bench.suite.compare_reports`, so `python -m bench.suite compare base.json cand.json` applies it to
+any two reports that carry round medians (those of `cpu_gate.py`); `--strict` restores the plain median rule, and
+reports of a single process per case (`bench.suite run`) always use it. The within-process `mad_seconds` of one
+worker does not decide anything: it cannot see the variation between processes (memory layout, page placement),
+which is the main source of noise between two builds.
+
+**Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
+above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
+restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
+processes using more than half a core, measured from the node's `/proc/stat` busy time minus the worker's own CPU
+time, over 0.5 s before the timed calls and over the timed calls themselves. (The 1-minute load average is recorded
+but does not decide: it still holds the previous case's threads when cases run back to back.) These are flags, not
+failures: `bench.suite run --require-controlled` fails the run, and `compare --require-controlled`,
+`REQUIRE_CONTROLLED=1` or `cpu_gate.py --require-controlled` make such a case incomparable. A report from a shared
+node is therefore recognisable as one.
+
+`TM_BENCH_ENGINE_ROOT` (the checkout whose git revision and build provenance are recorded) is how one harness
+measures two builds so that their reports carry the same runner hash; `TM_BENCH_VALIDATE=repeat` skips the accuracy
+oracle of every case. Both are set by `cpu_gate.py`.
+
+**Recording a baseline.** Run the gate with `BASE=CAND` on an exclusive node, check `gate.json` (`controlled`,
+`too_noisy_cases`), and archive `base.json` as the reference together with a manifest under
+`bench/baselines/<set>/` (node, job, revision, build hashes, configs); keep the files small. The set recorded for
+#283 is described in [baselines/README.md](baselines/README.md). A later candidate is gated against it with
+`python -m bench.suite compare <set>/base.json <candidate>.json` only if both come from the same node type and build
+settings; otherwise rerun the base in the same job, which is what the gate script is for.
+
 ## Results and optional capabilities
 
 The JSON report preserves per-sample seconds, median/minimum/p95 seconds,
@@ -252,6 +547,14 @@ that case an error even if timing completed.
 Some wider or density-model fixtures explicitly tighten `spline_tol` to meet these
 same accuracy targets. Preserve this interpolation setting when reproducing them.
 
+CPU cases also carry a `profile`: after the timed samples (which stay unprofiled) the worker makes three
+more calls with the engine's time record on (`--profile-calls N`, 0 for none) and stores per-call means of
+every stage (graph, prepare, geometry, plan, harmonics, halo, energy, zero_grad, dE_dvec, forces, virial),
+every op's forward and backward time, the engine's own call time, the call's wall time measured in Python
+and `coverage`, the recorded stages and ops over that wall time (the rest is Python, binding and output
+allocation). Other devices store `null`. `TM_PROFILE` itself is still refused in benchmark runs. The CPU gate
+(`bench/cpu_gate.py`) runs this pass in its first round only.
+
 Case statuses distinguish `success`, `skipped`, `error` and `timeout`. Optional
 features can be skipped when unavailable. Use `--require-all` for a complete
 baseline or regression run; otherwise a successful command can still contain
@@ -282,7 +585,8 @@ and as throughput in atom-steps/s (`--metric speedup|atom-steps|both`; `--plot f
 Both default to a seeded synthetic 128-channel model (`--model synthetic:small|medium|large`, no download) or take
 a pickled mace-torch model (`--model path/to/model.model`, a trusted local file). Structures are rattled diamond
 cells of about the requested atom counts with up to three elements; every step displaces the atoms slightly and
-evaluates energy, forces and stress (stress only for periodic cells). Tools are written `name[:device[:precision]]`
+evaluates energy, forces and stress (stress only for periodic cells). The random displacements are drawn before
+each step's clock starts (#108: drawing them took about 40 ns per atom, 4 ms of a 210 ms call at 102k atoms). Tools are written `name[:device[:precision]]`
 with device `cpu` or `gpu` (CUDA if present, else the Apple GPU, fp32).
 
 **Serial speedup** (`bench/compare_serial.py`): one structure per call through ASE calculators, mace-torch as the

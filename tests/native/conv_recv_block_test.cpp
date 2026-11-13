@@ -1,0 +1,102 @@
+// Every shape of the instruction-level conv receiver kernel (recv_block in cpp/src/cpu/conv_host.hpp, #287)
+// against a plain reference in long double: channel counts with whole vectors, an odd number of vectors and a
+// scalar tail, with and without the first-writer store. tests/backends/test_kernel_conv_fuse.py compiles it per
+// precision (-DTM_CPU_F32) and with the flags of each ISA build.
+#include "conv_host.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+namespace turbomace {
+TM_PREC_BEGIN
+
+static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
+  const RecvFn fn = st ? recv_block_fn<true>(nh, np) : recv_block_fn<false>(nh, np);
+  if (!fn) {
+    std::printf("no kernel for %d hubs x %d partners\n", nh, np);
+    return 1;
+  }
+  // more rows and pairs than the block uses: hubs in reverse row order, partner rows repeat, pair ids scattered
+  const int nk = nh * np, nx = nh + 2, ny = np + 3, npair = nk + 4;
+  std::uniform_real_distribution<double> uni(-1.0, 1.0);
+  auto fill = [&](std::vector<real>& v) {
+    for (auto& a : v) a = real(uni(rng));
+  };
+  std::vector<real> xb(size_t(nx * C)), yb(size_t(ny * C)), wb(static_cast<size_t>(C)), gw(static_cast<size_t>(C));
+  std::vector<real> T(static_cast<size_t>(npair)), gt(static_cast<size_t>(npair), real(-77));
+  fill(xb);
+  fill(yb);
+  fill(wb);
+  fill(gw);
+  fill(T);
+  const std::vector<real> gw0 = gw;
+  std::vector<int32_t> hub(static_cast<size_t>(nh)), part(static_cast<size_t>(nk)), pid(static_cast<size_t>(npair));
+  for (int h = 0; h < nh; ++h) hub[size_t(h)] = int32_t((nx - 1 - h) * C);
+  for (int k = 0; k < nk; ++k) part[size_t(k)] = int32_t(((k * 2 + k / np) % ny) * C);
+  for (int k = 0; k < npair; ++k) pid[size_t(k)] = k;
+  std::shuffle(pid.begin(), pid.end(), rng);
+  fn(xb.data(), yb.data(), hub.data(), part.data(), pid.data(), T.data(), wb.data(), gw.data(), gt.data(), C);
+
+  const long double tol = sizeof(real) == 4 ? 2e-5L : 1e-13L;
+  int bad = 0;
+  for (int64_t u = 0; u < C; ++u) {  // dE/dweights
+    long double ref = st ? 0.0L : (long double)gw0[size_t(u)], scale = std::fabs(ref);
+    for (int h = 0; h < nh; ++h) {
+      const long double x = xb[size_t(hub[size_t(h)] + u)];
+      for (int i = 0; i < np; ++i) {
+        const int k = h * np + i;
+        const long double term = x * (long double)T[size_t(pid[size_t(k)])] * (long double)yb[size_t(part[size_t(k)] + u)];
+        ref += term;
+        scale += std::fabs(term);
+      }
+    }
+    if (std::fabs((long double)gw[size_t(u)] - ref) > tol * (scale + 1)) ++bad;
+  }
+  for (int k = 0; k < nk; ++k) {  // dE/dT of each pair
+    long double ref = 0, scale = 0;
+    for (int64_t u = 0; u < C; ++u) {
+      const long double term = (long double)wb[size_t(u)] * (long double)xb[size_t(hub[size_t(k / np)] + u)] *
+                               (long double)yb[size_t(part[size_t(k)] + u)];
+      ref += term;
+      scale += std::fabs(term);
+    }
+    if (std::fabs((long double)gt[size_t(pid[size_t(k)])] - ref) > tol * (scale + 1)) ++bad;
+  }
+  for (int k = nk; k < npair; ++k)  // pairs outside the block are not written
+    if (gt[size_t(pid[size_t(k)])] != real(-77)) ++bad;
+  if (bad) std::printf("%d hubs x %d partners, store %d, %lld channels: %d wrong values\n", nh, np, int(st), (long long)C, bad);
+  return bad;
+}
+
+static int run() {
+  std::mt19937 rng(287);
+  int bad = 0, shapes = 0;
+  for (int np = 1; np <= kRecvMaxPartners; ++np)
+    for (int nh = 1; nh * np <= kRecvMaxPairs; ++nh) {
+      ++shapes;
+      for (int st = 0; st < 2; ++st)
+        for (int64_t C : {1, 3, 4, 7, 8, 12, 16, 20, 33, 128}) bad += check_shape(nh, np, st != 0, C, rng);
+    }
+  // the schedule only forms blocks of these shapes; anything else has no kernel
+  if (recv_block_fn<true>(kRecvMaxPairs + 1, 1) || recv_block_fn<false>(1, kRecvMaxPartners + 1) ||
+      recv_block_fn<false>(2, 6)) {
+    std::printf("a kernel exists outside the block limits\n");
+    ++bad;
+  }
+  std::printf("%d shapes, %d failures (%d-byte reals, %d lanes)\n", shapes, bad, int(sizeof(real)), simd::Vec<real>::W);
+  return bad || shapes != 25 ? 1 : 0;
+}
+
+TM_PREC_END
+}  // namespace turbomace
+
+int main() {
+#ifdef TM_CPU_F32
+  return turbomace::f32::run();
+#else
+  return turbomace::run();
+#endif
+}

@@ -24,3 +24,17 @@ def test_grid_and_checkpoint_bounds(cuts):
             np.testing.assert_array_equal(hi, expected_hi)
         volume += np.prod(hi - lo)
     assert volume == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("dims", [(1, 1, 1), (1, 1, 2)])
+def test_neighbour_images_are_rows_of_three(dims):
+    """One domain has no directions; its image array must still be (0, 3) so ``image @ cell`` works (#120)."""
+    cell = np.eye(3) * 70.0
+    grid = Grid(cell, int(np.prod(dims)), 6.5, dims=dims)
+    for rank in range(grid.P):
+        send, recv, image = grid.neighbours(rank)
+        assert image.shape == (len(grid.directions), 3) == (len(send), 3)
+        assert len(recv) == len(send)
+        assert (image.astype(np.float64) @ cell).shape == (len(send), 3)
+    if grid.P == 1:
+        assert image.shape == (0, 3)

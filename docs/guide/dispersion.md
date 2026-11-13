@@ -1,4 +1,12 @@
 # Dispersion corrections (D3, D4)
+MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+On MI210 (#215), `load(program, device="hip", dispersion=Dispersion(model="d4", method="pbe"))` enables an explicit host correction alongside HIP host-array inference. `compute`, `compute_graph` and CPU-tensor `compute_torch` finish HIP output readback, then synchronously add float64 host energy, requested forces/virials and supported per-atom energies. No extra position download is needed because geometry already lives on the host; HIP staging/readback remains the ordinary host-array path. The correction is not included in a native HIP evaluation or executed on AMD kernels.
+
+The selected CPU extension must include `TURBOMACE_DISPERSION=ON`; otherwise construction fails. Charges, ATM, element/system context reuse, per-call cells/PBC and existing optional-output behavior are unchanged. D3 accepts partial PBC; D4 requires full or no PBC. ASE total charges follow each structure through host batching. Host D4 retains the dense EEQ memory/time limits. Resident tensor requests raise instead of copying to host or returning MACE-only outputs. This support does not enable HIP MD/relax, GPU graphs or torch-sim.
+
+MI210 combined HIP-plus-correction accuracy passes independent host correction and CPU combined references. Controlled cost and host/transfer profiles are recorded in the integrated qualification report. Radeon remains unqualified.
 
 TurboMACE can add a D3(BJ) or D4 dispersion correction to the energy, forces, stress and per-atom energies
 of a model, in the same call as MACE. You configure it once, when loading the model; every front end
@@ -7,7 +15,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 | | |
 | --- | --- |
 | Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
-| Devices | CUDA (on the GPU) and CPU (float64, OpenMP). Not Metal: `ValueError`. |
+| Devices | CUDA (on the GPU), CPU and explicit HIP host-array correction (float64, OpenMP; MI210-qualified). Not Metal: `ValueError`. |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
 

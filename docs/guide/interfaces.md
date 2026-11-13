@@ -21,8 +21,9 @@ print(atoms.get_stress())                  # Voigt 6-vector, eV/Å³
 print(atoms.get_potential_energies()[:3])  # per-atom energies, eV
 ```
 
-The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom). Use it
-with any ASE tool: optimisers, filters, MD integrators, NEB, phonons.
+The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom), and for polar
+models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers, filters, MD integrators, NEB,
+phonons.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |

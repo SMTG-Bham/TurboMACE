@@ -268,6 +268,8 @@ class FixInternals(Constraint):
 
 
 class _PackedInternals(_Packed):
+    internal = True  # internal constraint forces: in a barostat's virial
+
     def __init__(self, kinds, key_con, key_atom, target, periodic, masks, tol, maxiter):
         self.kinds, self.key_con, self.key_atom = kinds, key_con, key_atom
         self.target, self.periodic, self.masks, self.tol, self.maxiter = target, periodic, masks, tol, maxiter

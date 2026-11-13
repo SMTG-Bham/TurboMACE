@@ -34,7 +34,7 @@ def _validate_batch_limits(**limits):
 
 
 def _atom_budget(max_atoms, dev, kind, tm) -> int:
-    """Atoms per batch: ``max_atoms`` if given, else the device default (from free memory on CUDA)."""
+    """Atoms per batch: ``max_atoms`` if given, else the device default (native free memory on CUDA/HIP)."""
     return int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
 
 
@@ -44,19 +44,59 @@ def _is_cuda_oom(kind, exc: BaseException) -> bool:
     return kind == "cuda" and _is_oom(exc)
 
 
+def _is_device_oom(kind, exc: BaseException) -> bool:
+    """Recognise allocation errors without mistaking other HIP runtime failures for OOM."""
+    if kind == "hip":
+        from ._hip_backend import load_backend
+
+        return isinstance(exc, getattr(load_backend(), "OutOfMemoryError", ()))
+    return _is_cuda_oom(kind, exc)
+
+
+def _release_device_workspace(kind, model):
+    """Release retryable workspace using the owning backend's allocator."""
+    engine = getattr(model, "engine", None)
+    release = getattr(engine, "release_workspace", None)
+    if callable(release):
+        release()
+    if kind == "hip" and hasattr(model, "_hx_cache"):
+        model._hx_cache = None
+    if kind == "cuda":
+        import torch
+
+        torch.cuda.empty_cache()
+
+
 def _halved_budget(n_atoms: int) -> int:
     """Atom budget after a batch of ``n_atoms`` ran out of memory."""
     return max(1, n_atoms // 2)
 
 
-def _dispersion_inputs(tm, charges, cell, pbc, items):
-    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
+def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
+    """Extra ``compute_torch`` arguments for a dispersion-corrected or polar model: cells, periodicity and the
     systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
-    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
-    if getattr(tm, "dispersion", None) is None:
-        return {}
-    q = None if charges is None else charges[[it.index for it in items]]
-    return dict(cells=cell, pbc=pbc, total_charges=q)
+    by ``_Item.index``), plus a polar model's charges, spin multiplicities and external fields (``polar``:
+    :func:`_polar_inputs`). Empty for a model with neither, which may not accept them."""
+    kw = {}
+    idx = [it.index for it in items]
+    if getattr(tm, "dispersion", None) is not None:
+        kw = dict(cells=cell, pbc=pbc, total_charges=None if charges is None else charges[idx])
+    if polar is not None:
+        q = polar["total_charge"][idx]
+        if kw.get("total_charges") is not None and not np.array_equal(np.asarray(kw["total_charges"]), q):
+            raise ValueError("the D4 total charge and the polar model's total charge differ")
+        kw.update(cells=cell, pbc=pbc, total_charges=q, total_spins=polar["total_spin"][idx],
+                  external_fields=polar["external_field"][idx])
+    return kw
+
+
+def _polar_inputs(tm, structures):
+    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise)."""
+    if not getattr(tm, "is_polar", False):
+        return None
+    from .polar import inputs_from_atoms
+
+    return inputs_from_atoms(structures)
 
 
 def _dispersion_charges(tm, structures):

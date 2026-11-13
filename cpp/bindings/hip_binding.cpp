@@ -1,0 +1,78 @@
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
+
+#include "turbomace/hip_runtime.hpp"
+#include "../src/hip/hip_errors.hpp"
+#include "../src/hip/hip_memory.hpp"
+
+namespace nb = nanobind;
+namespace hip = turbomace::hip_backend;
+void bind_hip_engines(nb::module_& m);
+
+NB_MODULE(_hip, m) {
+  m.doc() = "Experimental AMD HIP generic inference; qualified targets are listed in docs/accuracy.md.";
+  m.attr("has_inference") = true;
+  m.attr("has_receiver_tiling") = true;
+  m.attr("has_tile_keep_replay") = true;
+  m.attr("has_lazy_tile_lists") = true;
+  m.attr("resident_api_version") = 1;
+  m.attr("has_resident") = true;
+  m.attr("has_prepared_graph") = true;
+  m.attr("has_caller_streams") = true;
+  nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
+  bind_hip_engines(m);
+  m.def("build_info", [] {
+    nb::dict info;
+    info["backend"] = "hip";
+    info["has_inference"] = true;
+    info["has_receiver_tiling"] = true;
+    info["has_tile_keep_replay"] = true;
+    info["has_lazy_tile_lists"] = true;
+    info["resident_api_version"] = 1;
+    info["has_resident"] = true;
+    info["has_prepared_graph"] = true;
+    info["has_caller_streams"] = true;
+    info["compiled_hip_version"] = hip::compiled_hip_version();
+    info["architectures"] = TM_HIP_TARGETS;
+    info["fp64_feature_bytes"] = hip::fp64_feature_bytes();
+    info["fp32_feature_bytes"] = hip::fp32_feature_bytes();
+    info["memory_accounting"] = turbomace::hip_detail::memory_scope;
+    info["memory_exclusions"] = turbomace::hip_detail::memory_exclusions;
+    return info;
+  });
+  m.def("device_count", &hip::device_count, nb::call_guard<nb::gil_scoped_release>());
+  m.def("runtime_version", &hip::runtime_version, nb::call_guard<nb::gil_scoped_release>());
+  m.def("mem_get_info", [](int index) {
+    hip::MemoryInfo info;
+    {
+      nb::gil_scoped_release release;
+      info = hip::mem_get_info(index);
+    }
+    return nb::make_tuple(info.free, info.total);
+  }, nb::arg("index") = 0);
+  m.def("memory_stats", [](int device) {
+    const auto stats = turbomace::hip_detail::memory_stats(device);
+    nb::dict result;
+    result["current_bytes"] = stats.current_bytes;
+    result["peak_bytes"] = stats.peak_bytes;
+    result["scope"] = turbomace::hip_detail::memory_scope;
+    result["exclusions"] = turbomace::hip_detail::memory_exclusions;
+    result["failed_frees"] = "remain counted until process exit";
+    return result;
+  }, nb::arg("device") = 0);
+  m.def("reset_peak_memory_stats", &turbomace::hip_detail::reset_peak_memory_stats, nb::arg("device") = 0);
+  m.def("device_info", [](int index) {
+    hip::DeviceInfo device;
+    {
+      nb::gil_scoped_release release;
+      device = hip::device_info(index);
+    }
+    nb::dict info;
+    info["index"] = device.index;
+    info["name"] = device.name;
+    info["architecture"] = device.architecture;
+    info["wave_size"] = device.wave_size;
+    info["total_memory"] = device.total_memory;
+    return info;
+  }, nb::arg("index") = 0);
+}

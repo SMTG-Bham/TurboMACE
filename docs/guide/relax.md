@@ -118,7 +118,7 @@ and mostly match ASE's. The same object can be reused for several runs.
 | `MDMin(dt=0.2, maxstep=0.2)` | Quick-min damped dynamics |
 | `GradientDescent(lr=0.01, cell_lr=0.1)` | A simple baseline |
 | `RFO(...)`, `TrustRegionQuasiNewton(...)` | Small structures near saddle regions; dense Hessian, up to a few hundred atoms |
-| `GPMin(...)` | Gaussian-process minimiser for small structures (tens of atoms) with expensive models |
+| `GPMin(...)`, `GPMin(update_hyperparams=True)` | Gaussian-process minimiser for small structures (tens of atoms) with expensive models; with `update_hyperparams` the kernel length scale is refitted by maximum likelihood every `update_every` (5) steps (off by default: on our test structures it did not reduce, and sometimes increased, the step count) |
 | `PreconLBFGS(...)`, `PreconFIRE(...)` | Large, elongated or soft cells, slabs and defects (below) |
 
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of

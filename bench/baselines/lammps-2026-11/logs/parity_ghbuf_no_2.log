@@ -1,0 +1,120 @@
+--------------------------------------------------------------------------
+PRTE has detected that the head of the session directory tree (where
+scratch files and shared memory backing storage will be placed)
+resides on a shared file system:
+
+   Directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/cache/tmp
+   File system type: gpfs
+
+For performance reasons, it is strongly recommended that the session
+directory be located on a local file system. This can be controlled by
+setting the system temporary directory to be used by PRTE using either
+the TMPDIR envar or the "prte_tmpdir_base" MCA param.
+
+If you need the temporary directory to be different on remote nodes
+from the local one where prterun is running (e.g., when a login node is
+being employed), then you can set the local temporary directory using
+the "prte_local_tmpdir_base" MCA param and the one to be used on all
+other nodes using the "prte_remote_tmpdir_base" param.
+
+This is only a warning advisory and your job will continue. You can
+disable this warning in the future by setting the
+"prte_silence_shared_fs" MCA param to "1".
+--------------------------------------------------------------------------
+--------------------------------------------------------------------------
+PRTE has detected that the head of the session directory tree (where
+scratch files and shared memory backing storage will be placed)
+resides on a shared file system:
+
+   Directory: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/cache/tmp
+   File system type: gpfs
+
+For performance reasons, it is strongly recommended that the session
+directory be located on a local file system. This can be controlled by
+setting the system temporary directory to be used by PRTE using either
+the TMPDIR envar or the "prte_tmpdir_base" MCA param.
+
+If you need the temporary directory to be different on remote nodes
+from the local one where prterun is running (e.g., when a login node is
+being employed), then you can set the local temporary directory using
+the "prte_local_tmpdir_base" MCA param and the one to be used on all
+other nodes using the "prte_remote_tmpdir_base" param.
+
+This is only a warning advisory and your job will continue. You can
+disable this warning in the future by setting the
+"prte_silence_shared_fs" MCA param to "1".
+--------------------------------------------------------------------------
+LAMMPS (30 Sep 2026 - Update 1)
+KOKKOS mode with Kokkos version 5.2.1 is enabled
+  using double precision
+  using view layout = legacy
+  will use up to 1 GPU(s) per node
+  using 1 OpenMP thread(s) per MPI task
+Reading data file ...
+  orthogonal box = (0 0 0) to (78.1 78.1 78.1)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  40000 atoms
+  read_data CPU = 0.123 seconds
+Loading plugin: TurboMACE MACE potentials on CUDA (native .tmace reader, per-layer ghost exchange) by TurboMACE developers
+Loading plugin: TurboMACE MACE potentials, KOKKOS device-resident variant by TurboMACE developers
+Loading plugin: TurboMACE MACE potentials, KOKKOS device-resident variant by TurboMACE developers
+TurboMACE: /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace (fp32), cutoff 6 A, 89 elements, CUDA device 0 on rank 0, KOKKOS gpu/aware exchange
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+- KOKKOS package: https://doi.org/10.1145/3731599.3767498
+The log file lists these citations in BibTeX format.
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 6.5
+  ghost atom cutoff = 6.5
+  binsize = 6.5, bins = 13 13 13
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair turbomace/kk, perpetual
+      attributes: full, newton on, kokkos_device
+      pair build: full/bin/kk/device
+      stencil: full/bin/3d
+      bin: kk/device
+Setting up Verlet run ...
+  Unit style    : metal
+  Current step  : 0
+  Time step     : 0.001
+Per MPI rank memory allocation (min/avg/max) = 11.53 | 11.53 | 11.53 Mbytes
+   Step          Temp          E_pair         E_mol          TotEng         Press     
+         0   300           -319581.96      0             -318030.88      49753.363    
+       100   163.06302     -318873.29      0             -318030.21      56078.746    
+Loop time of 9.57216 on 1 procs for 100 steps with 40000 atoms
+
+Performance: 0.903 ns/day, 26.589 hours/ns, 10.447 timesteps/s, 417.879 katom-step/s
+99.5% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 9.552      | 9.552      | 9.552      |   0.0 | 99.79
+Neigh   | 0.0015393  | 0.0015393  | 0.0015393  |   0.0 |  0.02
+Comm    | 0.01033    | 0.01033    | 0.01033    |   0.0 |  0.11
+Output  | 0.00038561 | 0.00038561 | 0.00038561 |   0.0 |  0.00
+Modify  | 0.0020677  | 0.0020677  | 0.0020677  |   0.0 |  0.02
+Other   |            | 0.005789   |            |       |  0.06
+
+Nlocal:          40000 ave       40000 max       40000 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          25735 ave       25735 max       25735 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:  3.96246e+06 ave 3.96246e+06 max 3.96246e+06 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 3962456
+Ave neighs/atom = 99.0614
+Neighbor list builds = 4
+Dangerous builds = 0
+Total wall time: 0:00:12

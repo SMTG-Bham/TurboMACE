@@ -13,9 +13,13 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/embedding` | Charge and spin features |
 | {doc}`modules/relax` | Batched relaxation: optimisers and cell filters |
 | {doc}`modules/md` | Batched molecular dynamics: ensembles, thermostats and barostats |
+| {doc}`modules/pimd` | Batched path-integral MD, PLUMED centroid biases, umbrella sampling; `turbomace.units` |
+| {doc}`modules/vibrations` | Molecular and selected-atom vibrations, with ASE result data |
+| {doc}`modules/phonons` | Periodic phonons, bands and DOS, with ASE analysis |
 | {doc}`modules/search` | Global search |
 | {doc}`modules/constraints` | Constraints and restraints |
 | {doc}`modules/dispersion` | D3/D4 dispersion |
+| {doc}`modules/polar` | Inputs of polar (long-range electrostatic) models |
 | {doc}`modules/multi_gpu` | Batches over several GPUs |
 | {doc}`modules/domain_decomposition` | One structure over many GPUs |
 | {doc}`modules/export` | Model export and the `turbomace-export` command |
@@ -34,9 +38,13 @@ modules/neighbors
 modules/embedding
 modules/relax
 modules/md
+modules/pimd
+modules/vibrations
+modules/phonons
 modules/search
 modules/constraints
 modules/dispersion
+modules/polar
 modules/multi_gpu
 modules/domain_decomposition
 modules/export

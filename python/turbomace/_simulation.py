@@ -14,6 +14,9 @@ class _SimulationConfig:
     """Read-only options and lazy, backend-aware model resolution."""
 
     _run_options = frozenset()
+    # Finite-displacement workflows submit host arrays through compute(). The
+    # resident MD/relaxation drivers must remain gated until their HIP paths exist.
+    _hip_host_compute = False
 
     def _configure(self, model, options):
         options = dict(options)
@@ -53,6 +56,9 @@ class _SimulationConfig:
                     from .model import as_model
 
                     model = as_model(model)
+            if getattr(model, "is_hip", False) and not self._hip_host_compute:
+                raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
+                                          "calculator for host-driven simulations")
             object.__setattr__(self, "_resolved_model", model)
         return self._resolved_model
 

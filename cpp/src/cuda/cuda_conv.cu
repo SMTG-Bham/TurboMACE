@@ -81,10 +81,13 @@ struct ConvDev {
 
 // Sender pass from the per-edge dE/dH rows the receiver pass wrote (TM_CONV_GHBUF): dE/dH[s] += the rows of s's
 // edges in sender-list order (fixed order, no atomics). Block x = sender, threads over the row's nci * C values
-// (each 4 consecutive values of one component when the row allows it).
+// (each 4 consecutive values of one component when the row allows it). With lq (the per-edge spline rows,
+// TM_CONV_LOC), edges past the cutoff (-1) are skipped: the receiver wrote no row for them (TM_CONV_GHSKIP; the
+// test is uniform per block).
 template <int V>
 __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restrict__ snodes,
                               const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                              const int32_t* __restrict__ lq,
                               const fp* __restrict__ GE, const int64_t* __restrict__ ic_off,
                               const int32_t* __restrict__ ic_d, const int32_t* __restrict__ ic_m,
                               fp* __restrict__ GH) {
@@ -98,7 +101,9 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
   const int64_t q1 = send_ptr[b_ + 1];
 #pragma unroll 4
   for (int64_t q = send_ptr[b_]; q < q1; ++q) {
-    const fp* src = GE + int64_t(send_edges[q]) * W + k;
+    const int32_t e = send_edges[q];
+    if (lq && lq[e] < 0) continue;  // past the cutoff: the receiver wrote no row (TM_CONV_GHSKIP)
+    const fp* src = GE + int64_t(e) * W + k;
     if constexpr (V == 4 && sizeof(fp) == 4) {
       const float4 x = *reinterpret_cast<const float4*>(src);
       acc[0] += x.x; acc[1] += x.y; acc[2] += x.z; acc[3] += x.w;
@@ -265,7 +270,7 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
 __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int32_t* __restrict__ snodes,
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
-                                const int32_t* __restrict__ send_edges,
+                                const int32_t* __restrict__ send_edges, int64_t sbase,
                                 const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
                                 const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -279,7 +284,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
   for (int64_t k = u; k < c.in_dim; k += B) acc[k] = 0;
   int par = 0;
   for (int64_t q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
-    const int64_t e = send_edges[q0];
+    const int64_t e = sbase + send_edges[q0];
     const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -318,7 +323,7 @@ __global__ void k_conv_bwd_send_blk(int64_t N, int64_t NH, int64_t n0, const int
 __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t* __restrict__ snodes,
                                 ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ send_ptr,
-                                const int32_t* __restrict__ send_edges,
+                                const int32_t* __restrict__ send_edges, int64_t sbase,
                                 const int32_t* __restrict__ rcv, const int64_t* __restrict__ vrow,
                                 const int32_t* __restrict__ species,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -338,7 +343,7 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
   for (int i = 0; i < nci; ++i) acc[i * 32 + lane] = 0;
   int par = 0;
   for (int64_t q0 = send_ptr[b_] + wid; q0 < send_ptr[b_ + 1]; q0 += 4) {
-    const int64_t e = send_edges[q0];
+    const int64_t e = sbase + send_edges[q0];
     const int64_t n = rcv ? int64_t(rcv[e]) : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -584,7 +589,7 @@ using turbomace::cuda_detail::csr_row;
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
     const fp2* __restrict__ lt)SRC";
     if (fused) o << ", fp* __restrict__ GH, fp* __restrict__ GHp, const int* __restrict__ symf";
-    if (gh) o << ", fp* __restrict__ GE, long long gn0";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
+    if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
     o << R"SRC() {
   // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
   // the next RB edges fill the other half (#34: one barrier per RB edges instead of per edge).
@@ -633,9 +638,10 @@ using turbomace::cuda_detail::csr_row;
     fp t = 0, ih = 0;
     const long long s = snd[e];
 )SRC";
-    if (!wm && gh) {  // an edge past the cutoff still gets its (zero) dE/dH row: the sender sum reads every edge
+    if (!wm && gh) {  // an edge past the cutoff gets a zero dE/dH row only when the sender sum reads every edge (no
+      // location buffer, or TM_CONV_GHSKIP=0: ghz); with lq the sum skips it (TM_CONV_GHSKIP)
       std::ostringstream z;
-      z << "{\n      if (u < UC)\n#pragma unroll\n"
+      z << "{\n      if (u < UC && (ghz || !lq))\n#pragma unroll\n"
            "        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n          for (int k = 0; k < " << nci_gh
         << "; ++k) GE[e * (" << nci_gh << "LL * C) + k * C + u + cc * UC] = (fp)0;\n      continue;\n    }";
       o << gen_locate("species_r[n]", z.str());
@@ -921,7 +927,7 @@ using turbomace::cuda_detail::csr_row;
     const int* __restrict__ send_edges, const int* __restrict__ rcv, const long long* __restrict__ vrow,
     const int* __restrict__ species,
     const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH,
-    const int* __restrict__ skip, const int* __restrict__ lq, const fp2* __restrict__ lt) {
+    const int* __restrict__ skip, const int* __restrict__ lq, const fp2* __restrict__ lt, long long sbase) {
   if (skip && *skip) return;  // the fused receiver pass formed dE/dH (#23 residual)
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -937,7 +943,7 @@ using turbomace::cuda_detail::csr_row;
 #pragma unroll
     for (int k = 0; k < NCI; ++k) acc[cc][k] = 0;
   for (long long q0 = send_ptr[b_]; q0 < send_ptr[b_ + 1]; ++q0) {
-    const long long e = send_edges[q0];
+    const long long e = sbase + send_edges[q0];
     const long long n = rcv ? (long long)rcv[e] : n0 + csr_row(vrow, N, e);
     const fp* row = nullptr;
     fp t = 0, ih = 0;
@@ -1185,6 +1191,10 @@ using turbomace::cuda_detail::csr_row;
     return {q, t};
   }
   void prepare(CudaEngineImpl& E) override {
+    if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
+      const auto [lo, hi] = w_cols();
+      rex_register(*R, lo, hi);
+    }
     {
       const DValue& v = E.val(in[2]);
       int readers = 0;
@@ -1241,6 +1251,15 @@ using turbomace::cuda_detail::csr_row;
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
   }
+  // the radial-weight columns the conv reads
+  std::pair<int64_t, int64_t> w_cols() const {
+    int64_t lo = INT64_MAX, hi = 0;
+    for (const auto& I : host.ins) {
+      lo = std::min<int64_t>(lo, I.w_off);
+      hi = std::max<int64_t>(hi, I.w_off + host.C);
+    }
+    return {std::min(lo, hi), hi};
+  }
   WSrc wsrc(CudaEngineImpl& E) {
     WSrc w;
     DValue& v = E.val(in[2]);
@@ -1249,7 +1268,10 @@ using turbomace::cuda_detail::csr_row;
       w.gWm = v.needs_grad ? v.grad.p : nullptr;
       w.wstride = v.cols;
       w.ovw = v.grad_overwrite ? 1 : 0;
-    } else if (const auto* R = static_cast<const CudaRadial*>(v.provider); R->exact) {
+    } else if (auto* R = static_cast<CudaRadial*>(v.provider); R->exact && R->lazy) {
+      const auto [lo, hi] = w_cols();  // this view's weights of the conv's columns (TM_REX_VIEW, #113)
+      w = rex_view(E, *R, lo, hi);
+    } else if (R->exact) {
       w.Wm = R->Wm.p;  // exact radial MLP (#23): materialised weights and dW/dr
       w.dWm = R->dWm.p;
       w.wstride = R->host.n_out;
@@ -1391,6 +1413,7 @@ using turbomace::cuda_detail::csr_row;
       const int64_t* sptr;
       const int32_t* se;
       int64_t e0;
+      int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids, #112)
     };
     std::vector<GhBlock> ghb;
     bool gh = E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r');
@@ -1399,19 +1422,19 @@ using turbomace::cuda_detail::csr_row;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
       if (whole && !E.chunks.empty() && rp) {
         for (const auto& ch : E.chunks)
-          ghb.push_back({ch.n0, ch.n1, ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0});
+          ghb.push_back({ch.n0, ch.n1, ch.nsnd, E.c_snodes.p + ch.snode_off, E.c_sptr.p + ch.sptr_off, E.c_sedges.p, 0, 0});
       } else if (!whole && E.gh_chunk > 0 && E.active_tile_rows > 0 && rp && E.gv.N > E.gh_chunk) {
         // a tile in receiver blocks of gh_chunk rows: the block lists come from the tile's own (kept lists: its slice
         // of the global array, lazy: local)
         const int64_t n0 = E.gv.n0, n1 = n0 + E.gv.N;
         const int32_t* sed = E.gv.send_edges32.p + (E.lazy_lists ? 0 : E.row_ptr_h[size_t(n0)]);
         std::vector<CudaEngineImpl::GhSub> subs;
-        E.gh_sub_build(n0, n1, sed, E.gh_chunk, subs);
+        E.gh_sub_build(n0, n1, sed, E.gh_chunk, subs, E.gv.send_base);
         for (const auto& s : subs)
           ghb.push_back({s.n0 - n0, s.n1 - n0, s.ns, E.gs_snodes.p + s.snode_off, E.gs_sptr.p + s.sptr_off,
-                         E.gs_sedges.p, 0});
+                         E.gs_sedges.p, 0, E.gv.send_base});
       } else {
-        ghb.push_back({0, E.gv.N, E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0});
+        ghb.push_back({0, E.gv.N, E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0, E.gv.send_base});
       }
       for (auto& b : ghb) {
         int64_t ne = -1;
@@ -1424,22 +1447,26 @@ using turbomace::cuda_detail::csr_row;
         if (ne < 0 || E.gh_edge.n < size_t(ne) * size_t(c.in_dim)) gh = false;  // (sized for other blocks: as before)
       }
     }
+    const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
+    // TM_CONV_GHSKIP (default on): with the location buffer, no dE/dH rows for edges past the cutoff (skin lists)
+    const bool ghskip = gh && loc.first && conv_ghskip_env();
+    const int32_t* const gh_lq = ghskip ? static_cast<const int32_t*>(loc.first) : nullptr;
     const int ghW = int(c.in_dim);
     auto gh_sum = [&](const GhBlock& b) {  // dE/dH[s] += the rows of s's edges, in sender-list order
       const int Ci = int(c.C), tpb = 128;
       const int V = sizeof(fp) == 4 ? (Ci % 4 == 0 ? 4 : 1) : (Ci % 2 == 0 ? 2 : 1);
       if (b.ns <= 0) return;
       const dim3 grid(unsigned(b.ns), unsigned((ghW / V + tpb - 1) / tpb));
-      fp* const base = E.gh_edge.p - b.e0 * ghW;
+      fp* const base = E.gh_edge.p - (b.e0 - b.sb) * ghW;  // (row of id q: q + sb - e0)
+      const int32_t* const lq = gh_lq ? gh_lq + b.sb : nullptr;  // (location of id q: global edge q + sb)
 #define TM_GHSUM(VV)                                                                                          \
-  k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, base, c.ic_off, c.ic_d, \
+  k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, lq, base, c.ic_off, c.ic_d, \
                                                 c.ic_m, Hv.grad.p)
       if (V == 4) TM_GHSUM(4);
       else if (V == 2) TM_GHSUM(2);
       else TM_GHSUM(1);
 #undef TM_GHSUM
     };
-    const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
     if (CUfunction kr = fz ? jit_recv_fused : gh ? kgh : k_recv(E)) {  // NVRTC-specialised kernel
       long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C), Ji = J;
@@ -1453,6 +1480,7 @@ using turbomace::cuda_detail::csr_row;
       void* a_GH = Hv.grad.p; void* a_GHp = fz && J > 1 ? ghp.p : nullptr; const void* a_sym = symf.p;
       void* a_GE = nullptr;
       long long a_gn0 = 0;
+      int a_ghz = ghskip ? 0 : 1;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
                       &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
@@ -1460,7 +1488,7 @@ using turbomace::cuda_detail::csr_row;
       const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0};
+                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
         for (const auto& b : ghb) {
           a_GE = E.gh_edge.p - b.e0 * ghW;
           a_gn0 = b.n0;
@@ -1513,8 +1541,9 @@ using turbomace::cuda_detail::csr_row;
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
       const void* a_skip = fz ? symf.p : nullptr;  // the fused receiver pass did this (if the graph is symmetric)
       const void* a_lq = loc.first; const void* a_lt = loc.second;
+      long long sb = E.gv.send_base;  // (#112: tile-local ids of lazy lists)
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &ws, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
-                      &a_GH, &a_skip, &a_lq, &a_lt};
+                      &a_GH, &a_skip, &a_lq, &a_lt, &sb};
       const int slabs = int((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
       const std::vector<CUfunction> kss = fz ? std::vector<CUfunction>{ks} : pass_kernels(E, 's', ks);
       auto launch = [&] {
@@ -1530,6 +1559,7 @@ using turbomace::cuda_detail::csr_row;
           a_sn = E.c_snodes.p + ch.snode_off;
           a_sptr = E.c_sptr.p + ch.sptr_off;
           a_se = E.c_sedges.p;
+          sb = 0;  // (the chunks' lists hold global ids)
           launch();
         }
       } else {
@@ -1538,12 +1568,12 @@ using turbomace::cuda_detail::csr_row;
     } else if (Hv.needs_grad) {
       if (E.gv.n_snd < 5 * E.n_sm)  // small systems: (sender, slab) blocks fill the GPU
         k_conv_bwd_send<<<unsigned(E.gv.n_snd * c.slabs), 128, sh_send(), E.stream>>>(
-            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
+            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base,
             E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
             Hv.grad.p);
       else
         k_conv_bwd_send_blk<<<unsigned(E.gv.n_snd), threads, sh_send_blk(), E.stream>>>(
-            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p,
+            E.gv.N, E.gv.NH, E.gv.n0, E.gv.snodes.p, c, spl(E), wsrc(E), E.gv.send_ptr.p, E.gv.send_edges32.p, E.gv.send_base,
             E.gv.receiver.p, E.gv.row_ptr.p, E.gv.species_all.p, E.gv.r.p, Yv.data.p, nY, E.val(out).grad.p,
             Hv.grad.p);
     }
@@ -1559,6 +1589,11 @@ int conv_gw_full_input(const COp& op) {
 
 bool conv_loc_env() {
   static const bool on = [] { const char* v = std::getenv("TM_CONV_LOC"); return !(v && std::string(v) == "0"); }();
+  return on;
+}
+
+bool conv_ghskip_env() {
+  static const bool on = [] { const char* v = std::getenv("TM_CONV_GHSKIP"); return !(v && std::string(v) == "0"); }();
   return on;
 }
 
