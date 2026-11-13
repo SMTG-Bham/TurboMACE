@@ -73,6 +73,88 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   a batch of different size may go through another OpenBLAS kernel, so the reused rows could differ from a fresh
   evaluation in the last bit; the tables would then be rounding-level, not bit-identical, for an estimated 10% of the cold
   build at best.
+### CPU linear layers: packed-weight small-GEMM kernel (#302)
+
+- `linear` and `elem_linear` run on TurboMACE's own kernel (`cpp/src/cpu/linear_kernel.hpp`) instead of one OpenBLAS GEMM
+  per path, element range and row chunk. Each (path, element) weight matrix is packed on first use into column panels
+  (forward and transposed, only for elements present in a graph); a register tile of 6 rows by 4 vectors (v4, 64-byte
+  vectors), 2 vectors (v3) or 1 vector (base) sums every path into a block in one accumulator, with the zero fill and
+  the bias folded in, and the backward adds the old gradient last unless the op is its first writer. Each output
+  element has one fixed order of operations, so the row chunks no longer need 16 rows (they are cut at multiples of 6)
+  and the results are the same bits at every thread count and chunking, in both precisions and every ISA module.
+  Against OpenBLAS the results change at rounding level. `TM_LIN_KERNEL=0` restores the OpenBLAS paths (and with them
+  `TM_LIN_TASKS`).
+- Single-core microbenchmark, 128 x 128 weights, 1-256 rows, Ice Lake 8360Y, shared node (job 61646968; indicative
+  only): the v4 kernel takes 0.23-0.87 of OpenBLAS's time at every row count in both precisions and both passes; the
+  v3 build (256-bit vectors) is faster up to 48 rows and 15-50% slower from 64 rows, where OpenBLAS uses AVX-512.
+  With 32-byte vectors in the v4 build the kernel was also slower from 64 rows (job 61645880), hence its 64-byte
+  vectors.
+- MACE-OMAT-0 medium on SrTiO3, graph-only energy + forces + virial, exclusive Ice Lake 8360Y node, one socket
+  pinned, five interleaved rounds against main 007aaee (`wt/cpu-w2-base`, job 61649770; v4 module), median of the
+  round medians, ms: 16 threads fp32 40 atoms 2.508 -> 2.271 (-9.4%), 320 14.432 -> 13.991 (-3.1%), 1080 45.410 ->
+  44.269 (-2.5%); fp64 4.198 -> 3.841 (-8.5%), 24.268 -> 23.514 (-3.1%), 78.838 -> 77.024 (-2.3%); one thread -1.3 to
+  -2.1% at every size and precision. The rounds' ranges do not overlap at any case; `TM_LIN_KERNEL=0` in the same
+  build was within 0.8% of main in every case. The four linear ops together (`TM_PROFILE`, one run each), base -> kernel: 16
+  threads fp32 0.58 -> 0.35 / 2.05 -> 1.64 / 5.32 -> 4.05 ms at 40 / 320 / 1080 atoms, fp64 1.13 -> 0.69 / 3.43 ->
+  2.70 / 9.33 -> 7.65 ms; one thread fp32 2.62 -> 2.02 / 15.6 -> 12.8 / 52.5 -> 42.9 ms, fp64 4.41 -> 3.75 / 29.3 ->
+  25.5 / 101.2 -> 88.7 ms.
+- Accuracy (job 61651819; default, `v3` and `base` modules; 1 and 16 threads bit for bit in every case): largest
+  difference against `TM_LIN_KERNEL=0` on MACE-OMAT-0 medium SrTiO3 40 and 320 atoms, fp64: energy 3e-15 eV/atom,
+  forces 8e-15 eV/A, stress 3e-17 eV/A^3; fp32: 2e-7 eV/atom, 3e-6 eV/A, 2e-8 eV/A^3. On seven synthetic variants
+  (residual, hidden_l2, corr4, att, nonlinear, bias_readout_multihead, embedding; 216 C/H/O atoms) the force differences
+  are at most 2.2e-6 of the largest force in fp32 (nonlinear, `base` module; 1e-6 or less elsewhere) and 1e-14 in fp64. q1 CPU parity passes.
+- Tests: `tests/backends/cpu/test_cpu_linear_tasks.py` (bit identity at 1, 4 and 16 threads and rounding-level
+  agreement with OpenBLAS on four model cases including the CPU halo; the OpenBLAS task test now sets
+  `TM_LIN_KERNEL=0`) and `tests/native/linear_kernel_test.cpp` (every row tail and panel shape against long double,
+  and bit identity of other row splits, compiled with each ISA build's flags in both precisions).
+- Default per ISA module (group merge, #281): the kernel in the `v3` and `v4` modules, OpenBLAS in the baseline
+  x86-64 module and on other architectures; `TM_LIN_KERNEL=1` / `0` force either. In the baseline module (no FMA, each
+  product rounded on its own) the kernel moved the fp32 stress of `test_cpu_engine[fp32-exact-1e-07-agnesi_zbl]`
+  against mace-torch from 3.9e-7 to 1.05e-6, above its 1e-6 limit, and made calls 9-34% slower than OpenBLAS (job
+  61664240, Ice Lake 8360Y, same build with `TM_LIN_KERNEL=0`). `v3` module on the same node, where OpenBLAS uses
+  AVX-512 whatever TurboMACE's module: 16 threads 0 to 20% faster per call (40/320/1080 atoms, fp32 and fp64), one
+  thread 2-4% faster at 40 atoms and 0.9-2.9% slower at 320 and 1080 atoms; kept on. An AVX2-only CPU was not
+  measured. `test_cpu_linear_kernel_default_per_isa_build` pins the default; the thread-count test forces the kernel
+  in every module.
+
+### CPU symmetric contraction: chunk width per precision and register accumulators (`cpu-306-symcon-width`, #306)
+
+- **Register accumulators** (`TM_SYMCON_REGACC=0` for the previous path): the forward walk added every (monomial,
+  output) pair to an accumulator row in memory, a load and a store per pair with a store-to-load chain between pairs
+  to the same output. An op with at most 4 output components (`128x0e+128x1o`, a scalar last layer) now keeps each
+  output's chunk sum in registers, from a per-node table of the coefficient row of each output (`wrow`, CPU only),
+  and stores it straight to the output row. The walk keeps one call site per instantiation.
+- **Chunk width per precision**: the walk's default is 32 channels in fp32 and 16 in fp64 (was 32 in both;
+  `TM_SYMCON_CHUNK=32` restores it). Measured at 8, 16, 32 and 64 channels with and without register accumulators,
+  1 and 16 threads, `v4` build: fp32 is fastest at 32 either way; fp64 at 16 only with register accumulators (without
+  them 16 was 2-3% slower per call than 32 on the correlation-4 model); 8 and 64 are slower in both precisions.
+- Same bits: every channel's arithmetic is lane-wise and in the same order at every width, and each output adds its
+  pairs in walk order either way (`test_cpu_symcon_chunk_width_is_bit_identical` at 8/16/32/64 channels with and
+  without register accumulators, `test_cpu_symcon_register_accumulators_are_bit_identical`; both precisions, default,
+  `base` and `v3` builds).
+- Ice Lake Xeon 8360Y, exclusive node, one socket pinned, SrTiO3, graph-only energy + forces + virial, base 007aaee,
+  three interleaved rounds (job 61650008, median of the round medians). Per call at the new defaults: correlation-4
+  synthetic model (128x0e+128x1o, max_ell 3) fp32 -3.0% (320 atoms, 1 thread) / -2.9% (1080 atoms, 16 threads), fp64
+  -4.5% / -3.7%; MACE-OMAT-0 medium fp32 -0.9% / -0.4%, fp64 -1.6% / -0.7% (under 3%). Forward symcon -24 to -37% in
+  fp32 and -8 to -16% in fp64; backward unchanged in fp32 (within 1%) and -3 to -12% in fp64 (16 channels).
+  Confirmation of the defaults without switches (job 61656326, same setup): correlation-4 fp32 -0.9% / -2.7%, fp64
+  -3.1% / -3.3% (`v3` build: fp32 -2.9% / -0.1%, fp64 -5.1% / -6.4%); MACE-OMAT-0 medium -0.3 to +0.2% (within the
+  noise); `TM_SYMCON_REGACC=0 TM_SYMCON_CHUNK=32` times as the baseline (0 to +1.9%).
+
+### CPU: node-operation clean-ups (#307)
+
+- The unfused `gate` op's backward (models without the `nl_gate` fusion, or `TM_NL_FUSE=0`) walks each gated block in
+  contiguous rows of channels and stores into the input gradient when it is the first writer, as `nl_gate` does;
+  `gate` and `nl_gate` keep their per-thread scratch in the op (indexed by thread, counted in `workspace_bytes`,
+  freed by `release_workspace`) instead of `thread_local` vectors. ZBL keeps dV/dr from its forward pass for the
+  backward (8 bytes per edge, freed with the workspace) and sizes its parallel grain from the node count. The
+  energy op sums each node in one pass, and the executor caches the index of the first conv instead of comparing
+  op names on every call. No switches; results are bit-identical to the previous code (energy, forces and virial,
+  fp64 and fp32, default, `TM_ISA=base` and `v3`, 1 and 4 threads, fused and unfused gate; job 61650761).
+  Exclusive Ice Lake node, job 61651625: `bwd gate` on an OMAT-sized nonlinear model with ZBL (`TM_NL_FUSE=0`,
+  SrTiO3 320 atoms) 7.8 -> 4.0 ms (fp64, 1 thread), 0.60 -> 0.30 ms (fp64, 16 threads), 2.6 -> 1.5 ms (fp32, 1
+  thread); the whole call -0.3% to -3.8% (320 atoms fp64: -1.5% at 1 thread, -2.4% at 16). MACE-OMAT-0 per call
+  within noise (-0.6% to +0.2% at 320 and 1080 atoms), because it has no gate op.
 
 ### CPU: instruction-level forward kernel of the convolution (#288)
 

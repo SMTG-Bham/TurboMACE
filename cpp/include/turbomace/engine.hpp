@@ -409,6 +409,7 @@ class Engine {
   std::vector<int> out_values;  // add_output: data live to the end of the call
   bool outputs_ready = false;   // the last call's outputs can be read (node_output)
   std::vector<std::unique_ptr<Op>> ops;
+  size_t first_conv_ = size_t(-1);  // index of the first "conv" op (set by add_op), or -1
   Graph g;
   int64_t graph_version = -1;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal

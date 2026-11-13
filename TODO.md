@@ -117,6 +117,19 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       att follow-up).
 - [x] CPU attention edge MLP: vectorisable activations (#304, `TM_ACT_SIMD`, CHANGELOG; measured on an
       exclusive node).
+- [x] CPU attention edge MLP buffers and passes (#308): tried and not kept. The lean path (the production one;
+      the non-lean path only runs with `TM_ATT_MLP=0`) was fused into one parallel loop over blocks of 64-256
+      edges (all layers per block, activation / A+B add / mask on the block in cache, no hidden-activation
+      buffer, no second gradient buffer, no basis-gradient array). Synthetic attention model (128x0e+128x1o, 8/22/38,
+      r_max 6), shared node, so noisy. Edge MLP is 85% of the call there (fp64, 1 thread, 320 atoms: forward
+      1621 ms, backward 1627 ms of 3832). One thread, 320 atoms, call median fp64 / fp32: old 3643 / 1842 ms,
+      block 64 +4.9% / +6.7%, 128 +1.8% / +3.1%, 256 +0.2% / +1.5% (all slower). 16 threads, 320 / 1080 atoms,
+      fp64: 128 -2.5% / -4.9%, 256 -2.3% / -4.5%; fp32: 128 +2.9% / +2.7%, 256 -2.0% / -2.8% (mixed signs;
+      3 interleaved rounds, node load about 15, so not conclusive; no exclusive-node run was made). Results: forward bit-identical, backward at rounding level (OpenBLAS picks another kernel for a
+      small row count: 128-row blocks differ by 3e-9 of the largest force in fp32; one block of all edges is
+      bit-identical to the old path). The fused result is thread-count independent. The activations and masks
+      are cheap next to the GEMMs, so removing their passes does not pay. Not tried: the dE/dR aliasing (needs
+      `conv_host.hpp`) and per-chunk R in the conv.
 - [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the
   materialised-weight
       conv) so neither R nor dE/dR is materialised (#23 att follow-up).
@@ -805,9 +818,22 @@ coefficients per edge.
 - `compute(atoms)` host copies (#310, done, `TM_NL_IMAGES=0` for A/B): int32 indices and image indices kept from the native list to the engine; bit-identical, build_graph 0.30 -> 0.22 (40 atoms) to 74 -> 48 ms (10985), call -1 to -3% at 16 threads (job 61592695).
 - symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
   CHANGELOG), and so is the chunk-major coefficient table of the walk (#305, `TM_SYMCON_TABLE`, job 61594902:
-  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%). Next: #306
-  (chunk width per precision; the default 32 was chosen with the strided table, so re-measure 16/64 now). ZBL
-  still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
+  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%), and so are
+  #306's register accumulators and per-precision chunk width (`TM_SYMCON_REGACC`, `TM_SYMCON_CHUNK`, job
+  61650008 and 61656326: correlation 4 -1 to -4.5% per call, OMAT-0 0 to -1.6%, under 3% and within the noise in
+  the second job). Measured there and not kept: 8 and 64
+  channels (fp32 8: +21 to +28% per call on correlation 4; fp64 64: +3 to +16%, its backward 1.5-1.7x slower).
+  Open: the backward walk still accumulates dE/dX in memory (16 input components for max_ell 3, too many for
+  registers) and is now the larger half of the symcon (fp32 2x the forward); the widths were timed only in the
+  `v4` build (Ice Lake), not in `v3` or on AMD. ZBL now sizes its grain from the node count (#307, below).
+- Node-operation clean-ups (#307, done, no switches, bit-identical, `tests/backends/cpu/test_cpu_node_ops.py`; jobs
+  61650761 (base against candidate, bitwise), 61651625 (timing, per-op profiles, one run each)): unfused `GateOp`
+  backward in contiguous rows with first-writer store (320 atoms fp64 1 thread 7.8 -> 4.0 ms), per-op scratch for
+  `GateOp` and `NlGateOp`, ZBL keeps dV/dr from the forward, one-pass `EnergyOp`, cached first-conv index. Tried and
+  not done: parallel `EnergyOp` (under 0.4% of a call, #299); the energy sum over systems in `compute_impl` cannot be
+  parallel without changing the summation order, and the per-atom scatter is a copy; `NodeInputOp` lives in
+  `edge_mlp.cpp` (#308). Not measured: a fused per-row readout (overlaps the linear layers, #302); `nl_gate` was
+  not timed (no model of the timing set runs it), only tested bit-identical.
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
   fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
   12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
@@ -829,6 +855,17 @@ coefficients per edge.
   of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
+- Packed-weight linear kernel (#302, done: `linear_kernel.hpp`, `TM_LIN_KERNEL`, CHANGELOG): same bits at any thread
+  count, rounding-level against OpenBLAS; job 61649770: -8.5 to -9.4% per call at 40 atoms and 16 threads, -2.3 to
+  -3.1% at 320-1080, -1.3 to -2.1% at one thread. Default per ISA module (group gates, job 61664240, kernel against
+  `TM_LIN_KERNEL=0` in the same build, Ice Lake 8360Y): `base` OpenBLAS (the kernel was 9-34% slower per call and,
+  without FMA, less accurate: fp32 `agnesi_zbl` stress against mace-torch 3.9e-7 -> 1.05e-6, limit 1e-6); `v3`
+  kernel (16 threads 0 to -20% per call; one thread +0.9 to +2.9% slower at 320-1080 atoms, -2 to -4% at 40, where
+  OpenBLAS uses AVX-512 on this CPU whatever the module). Open here: the `v3` default on an AVX2-only CPU (not
+  measured; OpenBLAS has no AVX-512 there); FMA-free accuracy of the base kernel (e.g. two partial sums or a wider
+  accumulator) if the base module should use it; ARM/Apple builds (OpenBLAS/Accelerate by default, kernel not
+  measured). A size-based fallback to BLAS would make the bits depend on the chunking, so none was added. Not tried:
+  other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135 atoms, 4 and 8 threads.
 - Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
   channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
   loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job
