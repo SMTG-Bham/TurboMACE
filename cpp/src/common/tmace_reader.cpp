@@ -643,6 +643,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       // CPU fp32 polar source maps need wider accumulation before charge normalization.
       // Backends with their own accumulation policy may ignore this lowering hint.
       if (polar_linears.count(op.at("output").s())) B.i1("accumulate_f64", 1);
+      if (meta.has("polar")) B.i1("stable_rows", 1);
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);

@@ -50,7 +50,7 @@ int main() {
           }
         }
 #ifdef __AVX2__
-        if (m >= 2 && n >= 64) assert(mix.workspace_bytes() > 0);
+        if (m >= 2 && m <= 9 && n >= 64) assert(mix.workspace_bytes() > 0);
 #endif
         mix.release_workspace();
         assert(mix.workspace_bytes() == 0);

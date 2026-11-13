@@ -396,7 +396,8 @@ struct UvuOp : Op {
   std::string name() const override { return dot ? "dot_uvu" : "scale_uvu"; }
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
   size_t workspace_bytes() const override {
-    size_t b = (z.capacity() + mix_input.capacity() + output.capacity() + gz.capacity() + dx1.capacity() + dx2.capacity()) * sizeof(double);
+    size_t b = (z.capacity() + mix_input.capacity() + output.capacity() + gz.capacity() +
+                dx1.capacity() + dx2.capacity()) * sizeof(double);
     for (const auto& v : zs) b += v.capacity() * sizeof(double);
     for (const auto& mix : mixes) b += mix.workspace_bytes();
     return b;
@@ -548,7 +549,7 @@ struct NodeMlpOp : Op {
     double eps = -1;  // < 0: no LayerNorm
   };
   std::vector<Layer> L;
-  std::vector<std::vector<double>> H, Z, Yv, rstd;  // input, pre-LN, activation derivative, 1/std
+  std::vector<std::vector<double>> H, Z, Yv, rstd;  // per layer: input, pre-LN, pre-activation, 1/std
   std::vector<double> dh, dz, dprev;
   explicit NodeMlpOp(const Params& p) : widths(p.ints("widths")) {
     const auto& acts = p.ints("acts");
@@ -645,15 +646,8 @@ struct NodeMlpOp : Op {
       }
       H[size_t(j + 1)].resize(size_t(N * y.out));
       double* h = H[size_t(j + 1)].data();
-      // Keep the derivative instead of the pre-activation: backward needs only it.
-      // Value and derivative share one exponential, evaluated in double precision.
-      const int64_t nb = (N * y.out + ACT_BLOCK - 1) / ACT_BLOCK;
       TM_PARALLEL_FOR
-      for (int64_t b = 0; b < nb; ++b) {
-        const int64_t i = b * ACT_BLOCK;
-        act_eval(y.act, y.act >= 0 ? y.cst : 1.0, Y.data() + i, h + i, Y.data() + i,
-                 std::min(ACT_BLOCK, N * y.out - i));
-      }
+      for (int64_t i = 0; i < N * y.out; ++i) h[i] = y.act >= 0 ? y.cst * act_f(y.act, Y[size_t(i)]) : Y[size_t(i)];
     }
     std::copy(H[size_t(nl)].begin(), H[size_t(nl)].end(), eng.val(out).data.data());
   }
@@ -669,7 +663,8 @@ struct NodeMlpOp : Op {
       for (int64_t n = 0; n < N; ++n) {
         double* d = dz.data() + n * y.out;
         for (int64_t c = 0; c < y.out; ++c) {
-          d[c] = dh[size_t(n * y.out + c)] * Y[size_t(n * y.out + c)];
+          const double v = Y[size_t(n * y.out + c)];
+          d[c] = y.act >= 0 ? dh[size_t(n * y.out + c)] * y.cst * act_df(y.act, v) : dh[size_t(n * y.out + c)];
         }
         if (y.eps >= 0) {  // LayerNorm: dz = rstd (dxh - mean(dxh) - xh mean(dxh xh)), dxh = dy g
           const double* zr = Z[size_t(j)].data() + n * y.out;

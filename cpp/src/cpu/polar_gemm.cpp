@@ -51,7 +51,9 @@ void PolarGemm::run(bool trans, int64_t m, int64_t n, int64_t k, const double* a
     const char* v = std::getenv("TM_POLAR_PACK");
     return !(v && std::string(v) == "0");
   }();
-  if (enabled && m >= 2 && n >= 64 && k >= 64) {
+  // For larger serial products BLAS is at least as fast, without retaining packed weights.
+  // Short molecular batches and column-parallel work benefit from the compact tile layout.
+  if (enabled && (tm_max_threads() > 1 || m <= 9) && m >= 2 && n >= 64 && k >= 64) {
     auto& e = packed[trans ? 1 : 0];
     const int64_t blocks = (n + 15) / 16;
     if (e.cols != n || e.inner != k || e.source != b || e.stride != ldb) {
