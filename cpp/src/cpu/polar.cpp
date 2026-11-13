@@ -489,17 +489,19 @@ struct UvuOp : Op {
 };
 
 // --------------------------------------------------------------------------------------------- node MLP
+// Charge equilibration amplifies field-update rounding. Keep the weights, hidden layers and
+// adjoints in double; the surrounding feature and gradient buffers retain the engine precision.
 struct NodeMlpOp : Op {
   std::vector<int64_t> widths;
   struct Layer {
-    std::vector<real> w, b, lng, lnb;
+    std::vector<double> w, b, lng, lnb;
     int64_t in = 0, out = 0;
     int act = -1;
-    real cst = 1;
+    double cst = 1;
     double eps = -1;  // < 0: no LayerNorm
   };
   std::vector<Layer> L;
-  std::vector<std::vector<real>> H, Z, Yv, rstd;  // per layer: input, pre-LN, pre-activation, 1/std
+  std::vector<std::vector<double>> H, Z, Yv, rstd;  // per layer: input, pre-LN, pre-activation, 1/std
   explicit NodeMlpOp(const Params& p) : widths(p.ints("widths")) {
     const auto& acts = p.ints("acts");
     const auto& csts = p.reals("csts");
@@ -508,18 +510,18 @@ struct NodeMlpOp : Op {
     for (size_t j = 0; j < acts.size(); ++j) {
       Layer y;
       const std::string js = std::to_string(j);
-      y.w = cvt<real>(p.reals("w" + js));
+      y.w = p.reals("w" + js);
       const auto& sh = p.shape.at("w" + js);
       y.in = sh.at(0);
       y.out = sh.at(1);
-      if (flags[2 * j]) y.b = cvt<real>(p.reals("b" + js));
+      if (flags[2 * j]) y.b = p.reals("b" + js);
       if (flags[2 * j + 1]) {
-        y.lng = cvt<real>(p.reals("lng" + js));
-        y.lnb = cvt<real>(p.reals("lnb" + js));
+        y.lng = p.reals("lng" + js);
+        y.lnb = p.reals("lnb" + js);
         y.eps = eps[j];
       }
       y.act = int(acts[j]);
-      y.cst = real(csts[j]);
+      y.cst = csts[j];
       L.push_back(std::move(y));
     }
   }
@@ -528,11 +530,11 @@ struct NodeMlpOp : Op {
   size_t workspace_bytes() const override {
     size_t b = 0;
     for (auto* v : {&H, &Z, &Yv, &rstd})
-      for (auto& x : *v) b += x.capacity() * sizeof(real);
+      for (auto& x : *v) b += x.capacity() * sizeof(double);
     return b;
   }
   void release_workspace() override {
-    for (auto* v : {&H, &Z, &Yv, &rstd}) std::vector<std::vector<real>>().swap(*v);
+    for (auto* v : {&H, &Z, &Yv, &rstd}) std::vector<std::vector<double>>().swap(*v);
   }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
@@ -560,34 +562,34 @@ struct NodeMlpOp : Op {
     for (int64_t j = 0; j < nl; ++j) {
       const Layer& y = L[size_t(j)];
       Z[size_t(j)].resize(size_t(N * y.out));
-      real* z = Z[size_t(j)].data();
+      double* z = Z[size_t(j)].data();
       blas::gemm_rows(false, N, y.out, y.in, 1.0, H[size_t(j)].data(), y.in, y.w.data(), y.out, 0.0, z, y.out);
       if (!y.b.empty()) {
         TM_PARALLEL_FOR
         for (int64_t n = 0; n < N; ++n)
           for (int64_t c = 0; c < y.out; ++c) z[n * y.out + c] += y.b[size_t(c)];
       }
-      std::vector<real>& Y = Yv[size_t(j)];
+      std::vector<double>& Y = Yv[size_t(j)];
       Y.resize(size_t(N * y.out));
       if (y.eps >= 0) {
         rstd[size_t(j)].resize(size_t(N));
         TM_PARALLEL_FOR
         for (int64_t n = 0; n < N; ++n) {
-          const real* zr = z + n * y.out;
+          const double* zr = z + n * y.out;
           double mu = 0, var = 0;
-          for (int64_t c = 0; c < y.out; ++c) mu += double(zr[c]);
+          for (int64_t c = 0; c < y.out; ++c) mu += zr[c];
           mu /= double(y.out);
-          for (int64_t c = 0; c < y.out; ++c) var += (double(zr[c]) - mu) * (double(zr[c]) - mu);
+          for (int64_t c = 0; c < y.out; ++c) var += (zr[c] - mu) * (zr[c] - mu);
           const double rs = 1.0 / std::sqrt(var / double(y.out) + y.eps);
-          rstd[size_t(j)][size_t(n)] = real(rs);
+          rstd[size_t(j)][size_t(n)] = rs;
           for (int64_t c = 0; c < y.out; ++c)
-            Y[size_t(n * y.out + c)] = real((double(zr[c]) - mu) * rs) * y.lng[size_t(c)] + y.lnb[size_t(c)];
+            Y[size_t(n * y.out + c)] = (zr[c] - mu) * rs * y.lng[size_t(c)] + y.lnb[size_t(c)];
         }
       } else {
         std::copy(z, z + N * y.out, Y.begin());
       }
       H[size_t(j + 1)].resize(size_t(N * y.out));
-      real* h = H[size_t(j + 1)].data();
+      double* h = H[size_t(j + 1)].data();
       TM_PARALLEL_FOR
       for (int64_t i = 0; i < N * y.out; ++i) h[i] = y.act >= 0 ? y.cst * act_f(y.act, Y[size_t(i)]) : Y[size_t(i)];
     }
@@ -596,39 +598,39 @@ struct NodeMlpOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const int64_t N = g.N, nl = int64_t(L.size());
     const real* go = eng.val(out).grad.data();
-    std::vector<real> dh(go, go + N * L.back().out), dz, dprev;
+    std::vector<double> dh(go, go + N * L.back().out), dz, dprev;
     for (int64_t j = nl - 1; j >= 0; --j) {
       const Layer& y = L[size_t(j)];
-      const std::vector<real>& Y = Yv[size_t(j)];
+      const std::vector<double>& Y = Yv[size_t(j)];
       dz.resize(size_t(N * y.out));
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
-        real* d = dz.data() + n * y.out;
+        double* d = dz.data() + n * y.out;
         for (int64_t c = 0; c < y.out; ++c) {
-          const real v = Y[size_t(n * y.out + c)];
+          const double v = Y[size_t(n * y.out + c)];
           d[c] = y.act >= 0 ? dh[size_t(n * y.out + c)] * y.cst * act_df(y.act, v) : dh[size_t(n * y.out + c)];
         }
         if (y.eps >= 0) {  // LayerNorm: dz = rstd (dxh - mean(dxh) - xh mean(dxh xh)), dxh = dy g
-          const real* zr = Z[size_t(j)].data() + n * y.out;
-          const double rs = double(rstd[size_t(j)][size_t(n)]);
+          const double* zr = Z[size_t(j)].data() + n * y.out;
+          const double rs = rstd[size_t(j)][size_t(n)];
           double mu = 0;
-          for (int64_t c = 0; c < y.out; ++c) mu += double(zr[c]);
+          for (int64_t c = 0; c < y.out; ++c) mu += zr[c];
           mu /= double(y.out);
           double m1 = 0, m2 = 0;
           for (int64_t c = 0; c < y.out; ++c) {
-            const double xh = (double(zr[c]) - mu) * rs, dx = double(d[c]) * double(y.lng[size_t(c)]);
+            const double xh = (zr[c] - mu) * rs, dx = d[c] * y.lng[size_t(c)];
             m1 += dx;
             m2 += dx * xh;
           }
           m1 /= double(y.out);
           m2 /= double(y.out);
           for (int64_t c = 0; c < y.out; ++c) {
-            const double xh = (double(zr[c]) - mu) * rs, dx = double(d[c]) * double(y.lng[size_t(c)]);
-            d[c] = real(rs * (dx - m1 - xh * m2));
+            const double xh = (zr[c] - mu) * rs, dx = d[c] * y.lng[size_t(c)];
+            d[c] = rs * (dx - m1 - xh * m2);
           }
         }
       }
-      dprev.assign(size_t(N * y.in), real(0));
+      dprev.assign(size_t(N * y.in), 0.0);
       blas::gemm_rows(true, N, y.in, y.out, 1.0, dz.data(), y.out, y.w.data(), y.out, 0.0, dprev.data(), y.in);
       dh.swap(dprev);
     }

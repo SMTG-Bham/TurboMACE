@@ -296,6 +296,83 @@ struct LinearOp : Op {
   }
 };
 
+#ifdef TM_CPU_F32
+// Polar charge normalization can amplify the rounding of a linear source map. Keep its
+// weights and sums in double, rounding only the feature/gradient values at the op boundary.
+struct PolarLinearOp : LinearOp {
+  std::vector<std::vector<double>> weights;
+  std::vector<std::pair<int, std::vector<double>>> biases;
+  std::vector<double> input, output;
+  PolarLinearOp(const Params& p, bool elem) : LinearOp(p, elem) {
+    for (size_t k = 0; k < paths.size(); ++k) weights.push_back(p.reals("w" + std::to_string(k)));
+    if (p.has("bias_blocks"))
+      for (auto bo : p.ints("bias_blocks")) biases.push_back({int(bo), p.reals("b" + std::to_string(bo))});
+    decltype(W)().swap(W);
+    decltype(bias)().swap(bias);
+  }
+  size_t workspace_bytes() const override { return (input.capacity() + output.capacity()) * sizeof(double); }
+  void release_workspace() override {
+    std::vector<double>().swap(input);
+    std::vector<double>().swap(output);
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const auto& x = eng.val(in[0]).data;
+    auto& y = eng.val(out).data;
+    input.assign(x.begin(), x.end());
+    output.assign(y.size(), 0.0);
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& Bi = ir_in.b[size_t(paths[k].first)];
+      const auto& Bo = ir_out.b[size_t(paths[k].second)];
+      const int64_t d = 2 * Bi.l + 1;
+      auto run = [&](int64_t a, int64_t b, int64_t e) {
+        blas::gemm_rows(false, (b - a) * d, Bo.mul, Bi.mul, 1.0,
+                        input.data() + g.N * Bi.off + a * d * Bi.mul, Bi.mul,
+                        weights[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                        output.data() + g.N * Bo.off + a * d * Bo.mul, Bo.mul);
+      };
+      if (!per_elem) run(0, g.NA, 0);
+      else
+        for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {
+          const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], g.NA);
+          if (b > a) run(a, b, int64_t(r % size_t(g.n_el)));
+        }
+    }
+    for (const auto& bb : biases) {
+      const auto& Bo = ir_out.b[size_t(bb.first)];
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int u = 0; u < Bo.mul; ++u) output[size_t(g.N * Bo.off + n * Bo.mul + u)] += bb.second[size_t(u)];
+    }
+    std::copy(output.begin(), output.end(), y.begin());
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    auto& x = eng.val(in[0]);
+    if (!x.needs_grad) return;
+    const auto& gy = eng.val(out).grad;
+    input.assign(gy.begin(), gy.end());
+    if (ovw(0)) output.assign(x.grad.size(), 0.0);
+    else output.assign(x.grad.begin(), x.grad.end());
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& Bi = ir_in.b[size_t(paths[k].first)];
+      const auto& Bo = ir_out.b[size_t(paths[k].second)];
+      const int64_t d = 2 * Bi.l + 1;
+      auto run = [&](int64_t a, int64_t b, int64_t e) {
+        blas::gemm_rows(true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
+                        input.data() + g.N * Bo.off + a * d * Bo.mul, Bo.mul,
+                        weights[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
+                        output.data() + g.N * Bi.off + a * d * Bi.mul, Bi.mul);
+      };
+      if (!per_elem) run(0, g.NA, 0);
+      else
+        for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {
+          const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], g.NA);
+          if (b > a) run(a, b, int64_t(r % size_t(g.n_el)));
+        }
+    }
+    std::copy(output.begin(), output.end(), x.grad.begin());
+  }
+};
+#endif
+
 // ---------------------------------------------------------------- add
 struct AddOp : Op {
   std::string name() const override { return "add"; }
@@ -947,6 +1024,10 @@ struct EnergyOp : Op {
 
 std::unique_ptr<Op> make_basic_op(const std::string& kind, const Params& p) {
   if (kind == "embed") return std::make_unique<EmbedOp>(p);
+#ifdef TM_CPU_F32
+  if ((kind == "linear" || kind == "elem_linear") && p.has("accumulate_f64") && p.i("accumulate_f64"))
+    return std::make_unique<PolarLinearOp>(p, kind == "elem_linear");
+#endif
   if (kind == "linear") return std::make_unique<LinearOp>(p, false);
   if (kind == "elem_linear") return std::make_unique<LinearOp>(p, true);
   if (kind == "add") return std::make_unique<AddOp>();
