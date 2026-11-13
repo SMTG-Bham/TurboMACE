@@ -279,7 +279,8 @@ def test_polar_models_and_partial_pbc_are_rejected():
 
 
 @pytest.mark.cuda
-def test_bead_forces_cuda_tiled_match_cpu(synthetic):
+@pytest.mark.parametrize("max_atoms", [None, 50])
+def test_bead_forces_cuda_tiled_match_cpu(synthetic, max_atoms):
     """CUDA (untiled and with receiver tiles) agrees with the CPU engine bead by bead."""
     import turbomace._core as core
     from turbomace import load
@@ -295,7 +296,7 @@ def test_bead_forces_cuda_tiled_match_cpu(synthetic):
         tm.engine.tile_rows = tile
         gstate = state_from(structures, P=4, device="cuda")
         gstate.q.copy_(state.q)
-        E, F, _ = BeadForces(tm, gstate)(gstate)
+        E, F, _ = BeadForces(tm, gstate, max_atoms=max_atoms)(gstate)
         scale = max(1.0, float(np.abs(E0.numpy()).max()))
         np.testing.assert_allclose(E.cpu().numpy(), E0.numpy(), rtol=1e-9, atol=1e-9 * scale)
         np.testing.assert_allclose(F.cpu().numpy(), F0.numpy(), rtol=1e-8, atol=1e-8)

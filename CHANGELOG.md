@@ -19,6 +19,11 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### PIMD neighbour-list follow-up (#138)
+
+- Fix CUDA force microbatches: compact neighbour searches omit per-edge system ids, so recover them from
+  the sender atoms before forming Cartesian image shifts. Tiled and untiled microbatches match CPU forces.
+
 ### Path-integral and polar merge integration (#193)
 
 - Integrate main's CPU profiling, HIP host support and fixed-input gradient checks with polar models.
