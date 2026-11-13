@@ -761,6 +761,7 @@ coefficients per edge.
   N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
   threads; a fixed 1 was 1-3.5% slower on a 10k-atom water box, hence the clamp);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- `compute(atoms)` host copies (#310, done, `TM_NL_IMAGES=0` for A/B): int32 indices and image indices kept from the native list to the engine; bit-identical, build_graph 0.30 -> 0.22 (40 atoms) to 74 -> 48 ms (10985), call -1 to -3% at 16 threads (job 61592695).
 - symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
   CHANGELOG). ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
@@ -780,10 +781,26 @@ coefficients per edge.
   thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
   lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
   After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
+- Serial O(N + E) passes (#299, job 61592692, SrTiO3 1080-98415 atoms, 16 and 64 threads): the host graph build is
+  parallel (`TM_PARALLEL_GRAPH`, CHANGELOG). Left serial because each is under 1% of a `compute()` call even at 64
+  threads: the finite check of positions (<0.03%), the copy of `r` (<0.4%), the energy sum and per-atom energy
+  scatter (<0.1%; a chunked energy sum would also change its rounding), `prepare_graph`'s image-shift min/max
+  scan (<0.4%), the halo key and `halo_map` (O(N)). The zero-filling `resize` of the edge geometry costs nothing on
+  repeated calls (same size). Still serial in the parallel build: the node sort below 32768 atoms (<0.1 ms).
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
   removing table reads (saved 5-12%).
+- Tried and not kept (#309, under the 3% bar): engine-owned image shifts on the ASE calculator's CPU path (on a skin
+  rebuild `prepare_graph` takes the int32 image indices, other calls pass only positions and cell; `compute_graph`
+  accepted a graph without edge arrays). Bit-identical to `S @ cell` from numpy in every case probed (SrTiO3 40 atoms
+  cubic and sheared, synthetic triclinic cells, fp32/fp64, `TM_ISA` base/v3/default; job 61593845); targeted tests
+  passed (job 61592001). Exclusive Ice Lake 8360Y node, MACE-OMAT-0 medium, SrTiO3, energy + forces + stress, job
+  61592157: host overhead of the ASE call over the engine call on the same skin list (ase minus graphskin, 16
+  threads, fp32) 0.80 -> 0.76 ms at 40 atoms, 0.80 -> 0.72 at 135, 1.66 -> 0.91 at 1080, 4.3 -> 0.6 at 10985
+  (fp64 1080: 1.5 -> 0.8, 10985: 4.5 -> 1.2), i.e. at most 1.4% of the call (1080 atoms fp32 t16, 54.5 -> 54.0 ms);
+  at 40-135 atoms within noise. The ASE-scope gap at small sizes is not the shift path: 135 atoms fp32 t16 ASE 8.3
+  ms against 7.8 ms for the engine call alone. Patch: `scratch/2026-11/cpu-wave1/cpu-309-ase-images/owned-graph-309.patch`.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
@@ -801,6 +818,15 @@ coefficients per edge.
   process-exit crash was the reason for the drain) would remove it. Warm first calls from 8192 nodes are about 0.02-0.03 s (3%) slower than
   before (the multi-node sources are generated and hashed twice, once for the prefetch and once in `build_parts`): keep the sources from
   `prefetch_jit`.
+- CPU neighbour list (#311, `TM_NL_PAR`, CHANGELOG): setup, output and batches are parallel, same edge order.
+  `build_graph` (the `neighbors` benchmark scope and `compute(atoms)` batches) makes one
+  `_core.neighbor_list_batch` call for two or more structures (host group merge of #299/#310/#311; same arrays
+  bit for bit as the per-structure loop, which `TM_NL_PAR=0` keeps; 64 x 8 atoms 5.5 -> 1.15 ms on 16 threads,
+  job 61599401). Open: the counting sort of the
+  in-box image points is still serial (its share was not measured separately).
+  Tried and not kept (job 61593841): full-cutoff bins, 27 scanned instead of 125: 5-20% slower than half-cutoff bins
+  (nl 3456 atoms 7.2 -> 8.9 ms at one thread) and a different edge order. Not built: finding each pair once (the
+  mirrored edges would have to be merged back into the present order per atom).
 - Neighbour list: the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list
   is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic
   order; torch-sim signature, ASE `neighbor_backend="cuda"`), the `TorchSimModel` default on CUDA models. Not

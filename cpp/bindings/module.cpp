@@ -1,6 +1,8 @@
 #include "engine_binding.hpp"
 #include "lowering_binding.hpp"
 
+#include <limits>
+
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
@@ -19,17 +21,18 @@ void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
 void bind_metal_engine(nb::module_& m);  // metal_binding.cpp
 #endif
 
-// A 1-D (or [n, 3]) int32 NumPy array that takes ownership of ``v``. The first entry of ``shape``
+// A 1-D (or [n, 3]) NumPy array that takes ownership of the vector ``v``. The first entry of ``shape``
 // is replaced by the number of rows.
-static nb::ndarray<nb::numpy, int32_t> own_array(std::vector<int32_t>&& v,
-                                                std::initializer_list<size_t> shape) {
-  auto* owner_vec = new std::vector<int32_t>(std::move(v));
+template <class Vec>
+static nb::ndarray<nb::numpy, typename Vec::value_type> own_array(Vec&& v, std::initializer_list<size_t> shape) {
+  using T = typename Vec::value_type;
+  auto* owner_vec = new Vec(std::move(v));
   if (owner_vec->capacity() == 0) owner_vec->reserve(1);  // a non-null data pointer for empty arrays
-  nb::capsule owner(owner_vec, [](void* p) noexcept { delete static_cast<std::vector<int32_t>*>(p); });
+  nb::capsule owner(owner_vec, [](void* p) noexcept { delete static_cast<Vec*>(p); });
   const size_t cols = shape.size() > 1 ? *(shape.begin() + 1) : 1;
   const size_t rows = owner_vec->size() / cols;
-  if (shape.size() > 1) return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows, cols}, owner);
-  return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows}, owner);
+  if (shape.size() > 1) return nb::ndarray<nb::numpy, T>(owner_vec->data(), {rows, cols}, owner);
+  return nb::ndarray<nb::numpy, T>(owner_vec->data(), {rows}, owner);
 }
 
 #ifdef TURBOMACE_CUDA
@@ -257,7 +260,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       throw nb::value_error("neighbour list: cell must have shape [3, 3]");
     if (pbc.size() != 3)
       throw nb::value_error("neighbour list: pbc must contain exactly three flags");
-    std::vector<int32_t> s, r, sh;
+    NlVec s, r, sh;
     bool p[3] = {pbc.at(0), pbc.at(1), pbc.at(2)};
     {
       nb::gil_scoped_release release;
@@ -267,6 +270,35 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     // list and back cost more than the search itself)
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
+  });
+  // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
+  // turbomace.neighbors.batched_neighbor_list on the CPU. Returns sender, receiver (atom indices of `pos`),
+  // shifts [E, 3] and the edge offsets [S + 1] of the systems.
+  m.def("neighbor_list_batch", [](F64 pos, F64 cells, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc,
+                                  double cutoff, nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu> atom_off) {
+    if (pos.ndim() != 2 || pos.shape(1) != 3)
+      throw nb::value_error("neighbour list: positions must have shape [N, 3]");
+    if (cells.ndim() != 3 || cells.shape(1) != 3 || cells.shape(2) != 3)
+      throw nb::value_error("neighbour list: cells must have shape [S, 3, 3]");
+    const int64_t nsys = int64_t(cells.shape(0));
+    if (pbc.ndim() != 2 || int64_t(pbc.shape(0)) != nsys || pbc.shape(1) != 3)
+      throw nb::value_error("neighbour list: pbc must have shape [S, 3]");
+    if (atom_off.ndim() != 1 || int64_t(atom_off.shape(0)) != nsys + 1)
+      throw nb::value_error("neighbour list: atom offsets must have shape [S + 1]");
+    const int64_t* off = atom_off.data();
+    for (int64_t k = 0; k < nsys; ++k)
+      if (off[k] < 0 || off[k + 1] < off[k])
+        throw nb::value_error("neighbour list: atom offsets must be nondecreasing and nonnegative");
+    if (off[nsys] > int64_t(pos.shape(0)) || off[nsys] > std::numeric_limits<int32_t>::max() || off[0] < 0)
+      throw nb::value_error("neighbour list: atom offsets exceed the positions or the int32 index range");
+    NlVec s, r, sh;
+    std::vector<int64_t> eoff;
+    {
+      nb::gil_scoped_release release;
+      neighbor_list_batch(nsys, off, pos.data(), cells.data(), pbc.data(), cutoff, s, r, sh, eoff);
+    }
+    return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
+                           own_array(std::move(sh), {size_t(0), size_t(3)}), own_array(std::move(eoff), {size_t(0)}));
   });
 
   bind_engine(m, "Engine");
