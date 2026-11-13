@@ -30,7 +30,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Results are bit-identical to the old path (tested in fp64 and fp32, single and batched, including a triclinic cell and a
   molecule). Bare `build_graph` on SrTiO3 (job 61592695, Ice Lake, one thread): 40 atoms 0.30 -> 0.22 ms, 320 2.16 -> 1.8,
   1080 5.9 -> 5.0, 10985 74 -> 48 ms. Per `compute` call that is 0 to 1% at one thread and 1 to 3% at 16 threads
-  (10985 atoms fp32 -3.1%).
+  (10985 atoms fp32 -3.1%). With #299 and #311 merged (job 61599401, `compute` mode, 5 interleaved rounds against
+  `TM_NL_IMAGES=0`), the share grows as the rest of the host path gets faster: 1.5-3.7% of a call at 16 threads
+  (one socket) and 4.5-12% at 64 threads (both sockets) at 1080 and 10985 atoms; energies unchanged.
 
 ### CPU neighbour list: parallel setup and batches of small systems (#311)
 
@@ -48,7 +50,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   one `_core.neighbor_list` per structure. Every graph array is bit for bit the per-structure loop's
   (`tests/interfaces/test_build_graph_batch.py`, with and without image indices); on any error the loop runs
   again, so the error and its order (a list error or `species_of`) are unchanged. `TM_NL_PAR=0` keeps the loop.
-  NLTIMING
+  64 eight-atom Si cells (job 61599401, 5 interleaved rounds): `build_graph` 5.52 -> 3.48 ms on one thread and
+  5.54 -> 1.15 ms on 16; with image indices (the `compute(atoms)` path) 4.10 -> 3.00 and 4.11 -> 0.59 ms against
+  `TM_NL_PAR=0`.
 - Same edges in the same order as before, at every thread count, and the same errors (coincident atoms including
   periodic images, non-finite positions, wrap and shift range) naming the same atoms and systems:
   `tests/interfaces/test_neighbors_order.py` checks hashes recorded at 43d2fdf for cubic, unwrapped, triclinic,

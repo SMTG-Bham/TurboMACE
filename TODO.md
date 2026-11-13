@@ -798,7 +798,8 @@ coefficients per edge.
 - CPU neighbour list (#311, `TM_NL_PAR`, CHANGELOG): setup, output and batches are parallel, same edge order.
   `build_graph` (the `neighbors` benchmark scope and `compute(atoms)` batches) makes one
   `_core.neighbor_list_batch` call for two or more structures (host group merge of #299/#310/#311; same arrays
-  bit for bit as the per-structure loop, which `TM_NL_PAR=0` keeps; NLTIMING). Open: the counting sort of the
+  bit for bit as the per-structure loop, which `TM_NL_PAR=0` keeps; 64 x 8 atoms 5.5 -> 1.15 ms on 16 threads,
+  job 61599401). Open: the counting sort of the
   in-box image points is still serial (its share was not measured separately).
   Tried and not kept (job 61593841): full-cutoff bins, 27 scanned instead of 125: 5-20% slower than half-cutoff bins
   (nl 3456 atoms 7.2 -> 8.9 ms at one thread) and a different edge order. Not built: finding each pair once (the
