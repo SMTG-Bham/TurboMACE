@@ -31,7 +31,13 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   added to the accumulator, larger groups one term at a time). `tests/native/conv_fwd_block_test.cpp` checks every
   block shape bit for bit against the previous loops and to rounding against long double, base / v3 / v4 flags,
   fp32 and fp64 (job 61646573); `test_cpu_conv_fwd_blocks_bit_identical` compares whole models.
-- `TM_CONV_FWD=0` (or `TM_CONV_SIMD=0`) keeps the previous loops for A/B. Not yet timed on an exclusive node.
+- `TM_CONV_FWD=0` (or `TM_CONV_SIMD=0`) keeps the previous loops for A/B. The model-level test passed under the default
+  ISA, base and v3, fp32 and fp64, 1 and 4 threads (job 61649725).
+- MACE-OMAT-0 medium on SrTiO3, energy + forces + virial, exclusive Ice Lake node, one socket, three interleaved
+  rounds (job 61649726), per call against main: fp64 -4.6 to -4.8% (1 thread) and -3.8 to -4.1% (16 threads), fp32
+  -3.6 to -3.7% (1 thread) and -2.9 to -3.2% (16 threads) at 320 and 1080 atoms; against `TM_CONV_FWD=0` in the same
+  build 3.6-4.9% faster. Conv forward (TM_PROFILE) 99.6 -> 82.4 ms (fp64, 320 atoms, 1 thread), 20.8 -> 18.0 ms
+  (fp64, 1080 atoms, 16 threads), 11.4 -> 10.0 ms (fp32, 1080, 16): 11-17% less; conv backward unchanged.
 
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
