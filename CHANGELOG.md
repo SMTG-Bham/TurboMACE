@@ -72,7 +72,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
   same `Ramp` and `steps`. `tests/domain_decomposition/test_md_ramp_domains.py` checks that a run checkpointed in
   the middle of the ramp and resumed equals the unbroken run (positions and velocities within 1e-8, equal logged
-  targets).
+  targets). `tests/md/test_md_ramp.py` also follows a ramp under the Andersen, G-JF and VEC Langevin
+  thermostats and in NpT under C-rescale, isotropic and full MTK, Melchionna and the Langevin piston.
 ### Benchmarks: random displacements drawn outside the timed step (#108)
 
 - `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's

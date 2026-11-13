@@ -954,8 +954,7 @@ coefficients per edge.
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
   - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
     step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
-    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); NpT ramps (MTK, C-rescale, Melchionna) and
-    Andersen/G-JF/VEC under a ramp in tests.
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked).
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports

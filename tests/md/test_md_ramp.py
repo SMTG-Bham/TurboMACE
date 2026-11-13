@@ -3,7 +3,8 @@
 The target of step n is start + (end - start) clamp((n - hold) / steps, 0, 1), a function of the step number alone.
 Checks: the schedule arithmetic and its argument checks; a flat ramp reproduces a constant temperature bit for bit;
 the log's ``target_temperature`` follows the schedule; the measured temperature follows a ramp for the Langevin,
-Bussi, Berendsen and Nose-Hoover chain thermostats; structures with different ramps batched give their single runs
+Bussi, Berendsen, Nose-Hoover chain, Andersen, G-JF and VEC Langevin thermostats, and in NpT under the C-rescale,
+MTK, Melchionna and Langevin-piston barostats; structures with different ramps batched give their single runs
 (counter-based noise, to the stand-in's rounding); speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
 a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and runs under Langevin; the plateau is
 exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
@@ -16,7 +17,8 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
-from turbomace.md import MD, NVT, Berendsen, Bussi, Langevin, NoseHooverChain, Ramp
+from turbomace.md import (GJF, MD, MTK, NPT, NVT, Andersen, Berendsen, Bussi, CRescale, IsotropicMTK, Langevin,
+                          LangevinPiston, Melchionna, MelchionnaThermostat, NoseHooverChain, Ramp, VECLangevin)
 
 torch.set_default_dtype(torch.float64)
 
@@ -67,7 +69,8 @@ def test_logged_target_follows_the_schedule():
     assert np.allclose(r.log["target_temperature"], want, rtol=0, atol=1e-9), (r.log["target_temperature"], want)
 
 
-@pytest.mark.parametrize("thermo", [Langevin(0.05), Bussi(tau=40.0), Berendsen(tau=40.0), NoseHooverChain(tau=80.0)],
+@pytest.mark.parametrize("thermo", [Langevin(0.05), Bussi(tau=40.0), Berendsen(tau=40.0), NoseHooverChain(tau=80.0),
+                                    Andersen(collision_frequency=0.02), GJF(friction=0.05), VECLangevin(friction=0.05)],
                          ids=repr)
 def test_measured_temperature_follows_a_ramp(thermo):
     """40 K -> 120 K over 1500 steps of 4 fs (6 ps), coupling times of 20-80 fs: the mean measured temperature over a
@@ -81,6 +84,31 @@ def test_measured_temperature_follows_a_ramp(thermo):
     for lo, hi in ((600, 900), (1100, 1500), (1700, 2000)):  # middle, end of the ramp, plateau
         sel = (step > lo) & (step <= hi)
         assert abs(temp[sel].mean() / target[sel].mean() - 1) < 0.1, (lo, hi, temp[sel].mean(), target[sel].mean())
+
+
+@pytest.mark.parametrize("ens", [NPT(Bussi(tau=40.0), CRescale(pressure=0.05, compressibility=0.3, tau=200.0)),
+                                 NPT(Bussi(tau=40.0), IsotropicMTK(pressure=0.05, tau=400.0)),
+                                 NPT(Bussi(tau=40.0), MTK(pressure=0.05, tau=400.0)),
+                                 NPT(MelchionnaThermostat(tau=40.0),
+                                     Melchionna(pressure=0.05, compressibility=0.3, tau=200.0)),
+                                 NPT(GJF(friction=0.05),
+                                     LangevinPiston(pressure=0.05, compressibility=0.3, tau=500.0, friction=0.01))],
+                         ids=repr)
+def test_npt_temperature_follows_a_ramp(ens):
+    """The NpT ensembles under the same 40 K -> 120 K ramp as above (at 0.05 GPa): no run fails, the measured
+    temperature follows the target and the volume stays finite and positive."""
+    ramp = Ramp(40.0, 120.0, steps=1500)
+    res = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=5, seed=7, noise="hash").run(
+        [argon((3, 3, 3), temperature=40.0, seed=s) for s in range(4)], temperature=ramp, steps=2000)
+    assert not any(r.failed for r in res)
+    temp = np.mean([r.log["temperature"] for r in res], axis=0)
+    target = res[0].log["target_temperature"]
+    step = res[0].log["step"]
+    for lo, hi in ((600, 900), (1100, 1500), (1700, 2000)):
+        sel = (step > lo) & (step <= hi)
+        assert abs(temp[sel].mean() / target[sel].mean() - 1) < 0.1, (lo, hi, temp[sel].mean(), target[sel].mean())
+    for r in res:
+        assert np.all(np.isfinite(r.log["volume"])) and np.all(r.log["volume"] > 0)
 
 
 def test_batched_ramps_equal_single_runs():
