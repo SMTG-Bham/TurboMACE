@@ -50,7 +50,8 @@ np.savez(sys.argv[1], **out)
 
 # TM_PLAN=0: every value in its own vectors (and no first-writer overwrite); TM_OVERWRITE=0: the planned arena
 # with every gradient zeroed and accumulated
-@pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1")])
+# TM_ALIGN=0: the allocator of the arena, the tables and owned buffers changes addresses only (#297)
+@pytest.mark.parametrize("switch,on", [("TM_PLAN", "1"), ("TM_OVERWRITE", "1"), ("TM_ALIGN", "1")])
 @pytest.mark.parametrize("names", [list(VARIANTS)[i::4] for i in range(4)], ids=lambda n: n[0])
 def test_planned_arena_is_bit_identical(tmp_path, names, switch, on):
     script = PLAN_SCRIPT.replace("NAMES", repr(names))
@@ -73,3 +74,30 @@ def test_planned_arena_is_bit_identical(tmp_path, names, switch, on):
             continue
         else:
             assert np.array_equal(planned[key], own[key]), key
+
+
+ALIGN_SCRIPT = r'''
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+model = make_model(**VARIANTS[NAME])
+for precision in ("fp64", "fp32"):
+    tm = load(export_model(model), precision=precision)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    tm.compute_graph(g)
+'''
+
+
+def test_arena_and_tables_are_64_byte_aligned():
+    name = next(iter(VARIANTS))
+    proc_env = python_env()
+    proc_env["TM_DEBUG"] = "1"
+    err = run_python(ALIGN_SCRIPT.replace("NAME", repr(name)), cwd=ROOT, env=proc_env, timeout=1800).stderr
+    arenas = [ln for ln in err.splitlines() if "arena base" in ln]
+    tables = [ln for ln in err.splitlines() if "radial: table base" in ln]
+    assert arenas, err
+    for ln in arenas + tables:
+        assert "mod 64 = 0" in ln, ln

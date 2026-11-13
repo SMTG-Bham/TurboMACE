@@ -20,7 +20,8 @@ and {doc}`lammps` cover using TurboMACE from other software.
 
 **Simulating:** {doc}`relax`, {doc}`md` and {doc}`search` are TurboMACE's own batched drivers. They
 run many structures at once on one device, without ASE or torch-sim in the loop.
-{doc}`constraints` and {doc}`dispersion` work with all of them.
+{doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
+electrostatics (MACE-POLAR). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
 
 **Vibrational analysis:** {doc}`vibrations` batches molecular and periodic displacement forces through
 TurboMACE, uses ASE for the analysis, and passes the results to ASE thermochemistry.
@@ -36,10 +37,12 @@ interfaces
 lammps
 relax
 md
+pimd
 vibrations
 search
 constraints
 dispersion
+polar
 multi-gpu
 large-systems
 hpc

@@ -11,6 +11,10 @@ option(TURBOMACE_HIP "Build the experimental AMD HIP generic inference backend" 
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend and host spline preparation" ON)
 option(TURBOMACE_NATIVE "Compile with -march=native (local builds only)" OFF)
 option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, and CUDA with the CUDA backend)" ON)
+option(TURBOMACE_PROFILE_CONV "Diagnostic build: split the CPU conv's time in the engine profile (slows the conv)" OFF)
+if(TURBOMACE_PROFILE_CONV)
+  add_compile_definitions(TM_PROFILE_CONV)
+endif()
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)

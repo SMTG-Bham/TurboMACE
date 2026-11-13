@@ -105,6 +105,29 @@ optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}
 For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
 or one large MD run, {doc}`guide/large-systems` (one process per GPU).
 
+### How many beads, and what timestep, for path-integral MD?
+
+The number of beads needed grows with `beta hbar omega_max`, the highest vibrational frequency over `kB T`. For
+O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-8 beads are enough for heavy
+atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
+ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
+({doc}`guide/pimd`).
+
+For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
+It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
+`bench.pimd --neighbor-list bead` and `--neighbor-list centroid`.
+
+### Is path-integral MD time physical time?
+
+No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
+grows, but the bead dynamics (and its thermostat) is a sampling device. Use it for static properties such as
+energies, radii of gyration, structure and free energies, not for time correlation functions. For approximate
+quantum dynamics use `turbomace.pimd.rpmd` (RPMD or TRPMD, {doc}`guide/pimd`): it starts from canonical samples,
+runs the ring polymer with the physical masses and no thermostat on the centroid, and returns Kubo-transformed
+centroid correlation functions in fs. A free-energy profile along a CV of the centroid
+(an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
+evaluated on the beads.
+
 ## Errors and warnings
 
 ### I see a `TurboMACEWarning`
@@ -180,8 +203,9 @@ rest of the batch carries on. This usually means the starting geometry is unphys
 
 ### Exporting fails
 
-Only `MACE` and `ScaleShiftMACE` models with the supported blocks can be exported; the error names the part
-that is not supported. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
+Only `MACE`, `ScaleShiftMACE` and `PolarMACE` models with the supported blocks can be exported; the error names
+the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
+a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
 or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
 you. See {doc}`guide/export`.
 

@@ -1,5 +1,22 @@
 # Reproducible benchmarks
 
+## PIMD neighbour strategy (#138)
+
+```bash
+python -m bench.pimd --model MODEL.tmace --device cuda --precision fp32 \
+  --molecules 16 64 --beads 8 32 --steps 200 --repeat 3 \
+  --neighbor-list bead --output bench/results/pimd-bead.json
+```
+
+Repeat with `--neighbor-list centroid` and a separate output file for shared centroid candidates
+(`TM_PIMD_CENTROID=1`). Use the same model, skin, hardware and thread counts. The benchmark records the strategy,
+full step time, throughput, rebuild count and separate stage profiles. Process peak RSS is a process-wide
+high-water mark, including earlier cases; CUDA engine and Torch memory have separate scopes. Extra pairs can
+offset rebuild savings, so compare full-step time before enabling the option. See the
+[measured scope and limitations](baselines/pimd-neighbors-2026-11/REPORT.md).
+
+## Backend qualification notes
+
 For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 
 For resident ROCm autograd (#251), measure energy/force forward and forward-plus-backward separately,
@@ -48,6 +65,38 @@ Activation is optional when using the environment's Python directly:
 configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
+
+## Path-integral MD
+
+`bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
+`turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
+host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
+`--skin` sets the Verlet skin. Memory comes in three figures:
+- `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
+- `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
+  but not the engine;
+- `device_used_since_start_bytes`: the device-wide change since before the model was loaded. It includes spline
+  tables and workspaces, and also anything other processes did.
+
+```bash
+python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
+    --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
+```
+
+## Polar models (MACE-POLAR)
+
+`bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
+cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
+and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+
+```bash
+python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
+    --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
+```
+
+mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
+still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+For an A/B of an engine change pass `--no-mace` and alternate the two builds.
 
 The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
 baseline/candidate JSON reports, the four-case comparison, profiles and exact
@@ -360,6 +409,109 @@ a regression or an improvement. The threshold is a project policy, not a
 statistical-significance test. Do not select only the fastest repetition or combine
 results from different hardware into one apparent speedup.
 
+## Controlled CPU timing gate
+
+The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
+job, on an idle node, with the threads pinned, interleaved so that drift hits both alike. One command does that
+(on BlueBEAR; the site-specific lines are at the top of the script):
+
+```bash
+sbatch --export=ALL,BASE=<worktree or git ref>,CAND=<worktree or git ref> scripts/cluster/cpu_gate.slurm
+```
+
+`CAND` defaults to the directory `sbatch` runs from and `BASE` to `origin/main`. A worktree is built in place (its
+own `.venv-cluster`, CPU-only build in `build/cpu`); a git ref gets a detached worktree and a venv made from
+`REQS`, a pip requirements file. The job needs an exclusive node (`--exclusive`; the script sets it, with one
+socket pinned by `numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores` and `OMP_PROC_BIND=close`). Cases with
+more threads than a socket has cores (the 64-thread sweep point) run on the whole node. Other variables: `CONFIGS`
+(colon-separated names in `bench/configs/`), `ROUNDS` (3 or more), `THRESHOLD`, `ONLY` and `SKIP` (regular
+expressions on case names), `MODEL`, `OUT`, `REQUIRE_CONTROLLED=1`, `PREPARE_ONLY=1`; the header of the script lists
+them all. `BASE=CAND` times one build against itself and measures the noise of the node.
+
+`bench/cpu_gate.py` does the timing. For every case it starts a fresh interpreter per build and round
+(`bench.suite`'s worker, so the cases, the accuracy check, the provenance and the report schema are the suite's),
+running the two builds in alternating order, `ROUNDS` times over. The accuracy oracle runs in round 1 only; later
+rounds check that the output is finite and repeats bitwise. Likewise only round 1 runs the per-op profile pass
+after its timed samples (see "Results and optional capabilities"; a build without the engine's time record stores
+`null`, `TM_BENCH_PROFILE_CALLS=0` skips it), so each report keeps round 1's `profile`. It writes into `OUT` (default `build/cpu-gate/<job>` of the candidate checkout):
+
+| File | Content |
+|---|---|
+| `base.json`, `cand.json` | one `bench.suite` report per build; `timing.round_medians_seconds` holds every round's median and `timing.median_seconds` is their median |
+| `compare.json` | `bench.suite compare` of the two, with the noise rule below |
+| `table.txt`, `table.md` | per case: base and candidate median (ms), the spread of the round medians, the change, the verdict, flags |
+| `gate.json` | verdict, regressions, inconclusive and incomparable cases, the cases too noisy to gate on, whether both sides are the same binary, whether the run was controlled |
+| `runs.jsonl`, `environment.txt` | one line per worker run; the node and the two revisions |
+
+The exit status is 0 only when every case passes.
+
+Cases (`bench/configs/`, all CPU, synthetic 16x0e+16x1o model with diamond-lattice cells of 8 r^3 atoms; the first
+four files make the default `CONFIGS`):
+
+| Config | Cases |
+|---|---|
+| `cpu.json` | the 23 existing one-thread cases (fp64, 8 to 1000 atoms, variants, e2e, ASE, neighbour lists) |
+| `cpu-fp32.json` | fp32 twins of the main graph cases (8, 64, 216, 512, 1000 atoms, one thread) |
+| `cpu-16t.json` | 16 threads, fp64 and fp32, at 64, 216, 512, 1000 and 10648 atoms (the nearest cubes to the 40 / 135 / 320 / 1080 / 10985 atoms of the SrTiO3 baseline table) |
+| `cpu-sweep.json` | thread sweep 1, 2, 4, 8, 16, 32, 64 at 1000 atoms, fp64 and fp32 |
+| `cpu-large.json` | one 97336-atom case, 16 threads, fp32 (no accuracy oracle: `"validate": "repeat"`) |
+| `cpu-real.json` | the SrTiO3 matrix of the roadmap's baseline table for a real checkpoint, see below |
+
+**A real checkpoint.** `cpu-real.json` holds 40 / 135 / 320 / 1080 / 10985-atom cubic SrTiO3 cells (a = 3.905 A,
+rattled by 0.02 A, `"kind": "perovskite"`), fp64 and fp32 at 1 and 16 threads, plus the thread sweep at 1080 atoms.
+It needs a model with Sr, Ti and O, so pass one with `--model`/`MODEL` (the file is never downloaded; MACE-OMAT-0
+medium exported as `omat.tmace`, or a trusted checkpoint):
+
+```bash
+sbatch --export=ALL,BASE=<base>,CAND=<cand>,CONFIGS=cpu-real,MODEL=/path/to/omat.tmace scripts/cluster/cpu_gate.slurm
+```
+
+Without a model the `perovskite` cases are skipped and the gate reports them as incomparable. With a program the
+accuracy reference of a `"validate": "oracle"` case is the exact-radial CPU path of the same program; cases above
+320 atoms use `"validate": "repeat"`. Use `ONLY='real-(40|320)-t16'` for a subset.
+
+**Reading the table.** Verdicts, per case:
+
+- `pass`: the candidate's median is within the threshold of the base's, or faster.
+- `regression`: more than 3% slower and every candidate round slower than every base round (for 3 + 3 rounds a
+  one-sided permutation test at p = 1/20).
+- `inconclusive`: more than 3% slower but the rounds overlap. Neither a pass nor a failure: rerun that case with
+  more rounds (`ROUNDS=5 ONLY=<case>`) before concluding anything. The gate's exit status is not 0.
+- `incomparable`: a case missing, failed or changed, or provenance that differs (as for any `compare`).
+
+Flags: `noisy` marks a case whose round medians spread by more than the threshold on either side
+((max - min) / median): too noisy to gate a 3% limit on. It is still compared, but a pass on such a case says little.
+`uncontrolled` marks a case whose run reported a problem (next paragraph). `gate.json` lists the flagged cases as `spread_flagged_cases`. When the base and
+candidate are the same binary, any case whose change exceeds the threshold is listed under `too_noisy_cases`: two
+runs of one build must agree within 3% on every case that is used to gate.
+
+The rule is in `bench.suite.compare_reports`, so `python -m bench.suite compare base.json cand.json` applies it to
+any two reports that carry round medians (those of `cpu_gate.py`); `--strict` restores the plain median rule, and
+reports of a single process per case (`bench.suite run`) always use it. The within-process `mad_seconds` of one
+worker does not decide anything: it cannot see the variation between processes (memory layout, page placement),
+which is the main source of noise between two builds.
+
+**Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
+above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
+restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
+processes using more than half a core, measured from the node's `/proc/stat` busy time minus the worker's own CPU
+time, over 0.5 s before the timed calls and over the timed calls themselves. (The 1-minute load average is recorded
+but does not decide: it still holds the previous case's threads when cases run back to back.) These are flags, not
+failures: `bench.suite run --require-controlled` fails the run, and `compare --require-controlled`,
+`REQUIRE_CONTROLLED=1` or `cpu_gate.py --require-controlled` make such a case incomparable. A report from a shared
+node is therefore recognisable as one.
+
+`TM_BENCH_ENGINE_ROOT` (the checkout whose git revision and build provenance are recorded) is how one harness
+measures two builds so that their reports carry the same runner hash; `TM_BENCH_VALIDATE=repeat` skips the accuracy
+oracle of every case. Both are set by `cpu_gate.py`.
+
+**Recording a baseline.** Run the gate with `BASE=CAND` on an exclusive node, check `gate.json` (`controlled`,
+`too_noisy_cases`), and archive `base.json` as the reference together with a manifest under
+`bench/baselines/<set>/` (node, job, revision, build hashes, configs); keep the files small. The set recorded for
+#283 is described in [baselines/README.md](baselines/README.md). A later candidate is gated against it with
+`python -m bench.suite compare <set>/base.json <candidate>.json` only if both come from the same node type and build
+settings; otherwise rerun the base in the same job, which is what the gate script is for.
+
 ## Results and optional capabilities
 
 The JSON report preserves per-sample seconds, median/minimum/p95 seconds,
@@ -394,6 +546,14 @@ Each report records the achieved errors and tolerances; an accuracy failure make
 that case an error even if timing completed.
 Some wider or density-model fixtures explicitly tighten `spline_tol` to meet these
 same accuracy targets. Preserve this interpolation setting when reproducing them.
+
+CPU cases also carry a `profile`: after the timed samples (which stay unprofiled) the worker makes three
+more calls with the engine's time record on (`--profile-calls N`, 0 for none) and stores per-call means of
+every stage (graph, prepare, geometry, plan, harmonics, halo, energy, zero_grad, dE_dvec, forces, virial),
+every op's forward and backward time, the engine's own call time, the call's wall time measured in Python
+and `coverage`, the recorded stages and ops over that wall time (the rest is Python, binding and output
+allocation). Other devices store `null`. `TM_PROFILE` itself is still refused in benchmark runs. The CPU gate
+(`bench/cpu_gate.py`) runs this pass in its first round only.
 
 Case statuses distinguish `success`, `skipped`, `error` and `timeout`. Optional
 features can be skipped when unavailable. Use `--require-all` for a complete
