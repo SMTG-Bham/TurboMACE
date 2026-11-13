@@ -19,6 +19,23 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Relaxation: GPMin length scale by maximum likelihood (#45)
+
+- `GPMin(update_hyperparams=True, update_every=5, scale_min=None, scale_max=None)` chooses each structure's kernel
+  length scale every `update_every` observations by maximising the log marginal likelihood of its data (eq. 15 of
+  Garijo del Rio et al. 2019), with `sigma_f` in closed form at the fixed ratio `noise / weight` (which leaves the
+  posterior mean unchanged). The search is a two-level grid of 9 + 9 log-spaced values over `[scale_min, scale_max]`
+  (default `scale / 10` to `10 scale`), batched on the device; deciding whether any structure is due costs one host
+  read per step. Padding rows of a batch are taken out of the likelihood exactly, so the choice is the same alone and
+  batched. The default (`update_hyperparams=False`) is unchanged.
+- It is not faster on the Lennard-Jones test structures. Steps to fmax 1e-4 for five structures: fixed scale
+  11, 16, 8, 10, 12; updated every 5 observations 68, 15, 71, 9, 13; every 3: 9, 13, 6, 9, 16. The likelihood
+  in `l` has two peaks there, and an early update that takes the wider one (1.1 Angstrom at the 5th observation
+  against the default 0.4) costs many steps before later updates bring it back to 0.3-0.35. Hence off by default.
+- Tests: the likelihood against a covariance built with autograd and a scan over `sigma_f`, padding invariance, the
+  grid against a fine scan, the update schedule, and LJ minima against ASE BFGS alone and batched
+  (`tests/relax/test_relax_more_optimizers.py`).
+
 ### Benchmarks: random displacements drawn outside the timed step (#108)
 
 - `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's

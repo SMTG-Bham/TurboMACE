@@ -891,9 +891,7 @@ coefficients per edge.
   GradientDescent,
       RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
       and
-      swap Monte Carlo (item 17) are not started; GPMin's marginal-likelihood hyperparameter update (eq. 15)
-      is not
-      implemented; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
+      swap Monte Carlo (item 17) are not started; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
       constraint
       solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
