@@ -2,6 +2,9 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#include <map>
+#include <string>
+
 #ifdef TM_HIP_HOST_TABLES
 #include <cblas.h>
 #include <cstring>
@@ -34,7 +37,7 @@ std::mutex libsci_table_mutex;
 TM_PREC_BEGIN
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                             double& last_err, bool store_float, bool pair_grid) {
+                             double& last_err, bool store_float, bool pair_grid, bool incremental) {
   struct {
     int n_elements;
     const Options& opt;
@@ -45,18 +48,25 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   fallback_notice.clear();
   accuracy_notice.clear();
   storage_notice.clear();
-  if (!use_spline) return;
+  if (!use_spline) {
+    table_cache.valid = false;
+    return;
+  }
   std::vector<std::pair<int, int>> pairs;
+  std::vector<std::pair<int64_t, int64_t>> keys;  // identity of each table, for the reuse of an earlier build
   pair_table.assign(size_t(n_el) * n_el, -1);
   const auto& pres = eng.present;
+  bool dedup_used = false;
   if (pair_dependent) {  // ordered (sender, receiver) pairs
     for (size_t i = 0; i < pres.size(); ++i)
       for (size_t j = 0; j < pres.size(); ++j) {
         pair_table[pres[i] * n_el + pres[j]] = int32_t(pairs.size());
         pairs.push_back({pres[i], pres[j]});
+        keys.push_back({pres[i], pres[j]});
       }
   } else if (transform == TRANSFORM_NONE) {
     pairs.push_back({pres.empty() ? 0 : pres[0], pres.empty() ? 0 : pres[0]});
+    keys.push_back({0, -2});
     std::fill(pair_table.begin(), pair_table.end(), 0);
   } else {
     // The MLP sees the pair only through the transform, which depends on radii[s] + radii[t]: pairs
@@ -66,6 +76,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       const char* v = std::getenv("TM_PAIR_DEDUP");
       return !(v && std::string(v) == "0");
     }();
+    dedup_used = dedup;
     std::vector<double> sums;
     for (size_t i = 0; i < pres.size(); ++i)
       for (size_t j = i; j < pres.size(); ++j) {
@@ -78,6 +89,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           id = int(pairs.size());
           pairs.push_back({pres[i], pres[j]});
           sums.push_back(sum);
+          int64_t bits;
+          std::memcpy(&bits, &sum, sizeof bits);
+          keys.push_back(dedup ? std::make_pair(bits, int64_t(-1)) : std::make_pair(int64_t(pres[i]), int64_t(pres[j])));
         }
         pair_table[pres[i] * n_el + pres[j]] = id;
         pair_table[pres[j] * n_el + pres[i]] = id;  // symmetric transform
@@ -127,33 +141,90 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
   };
   auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)); };
+  // Reuse of the earlier build (#295, TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
+  // their grids and rows when everything the search reads is the same. A pair's grid depends only on its own MLP
+  // values and on the column scale colmax, so a larger element set changes it only through colmax.
+  static const bool incr_env = [] {
+    const char* v = std::getenv("TM_TABLE_INCR");
+    return !(v && std::string(v) == "0");
+  }();
+  const bool want_incr = incremental && incr_env && per_pair;
+  std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
+  if (want_incr && table_cache.valid && table_cache.store_float == store_float &&
+      table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
+      table_cache.fine_steps == fine_steps && table_cache.dedup == dedup_used && table_cache.n_out == n_out &&
+      table_cache.table_elems == table.size()) {
+    std::map<std::pair<int64_t, int64_t>, int64_t> have;
+    for (size_t e = 0; e < table_cache.entries.size(); ++e)
+      have[{table_cache.entries[e].a, table_cache.entries[e].b}] = int64_t(e);
+    for (int64_t pi = 0; pi < P; ++pi) {
+      const auto it = have.find(keys[size_t(pi)]);
+      if (it != have.end()) old_of[size_t(pi)] = it->second;
+    }
+  }
+  // raw column maxima of |R| per table over 600 radii (reused tables: from the cache), then the column scale
+  std::vector<std::vector<double>> pair_cm;
+  pair_cm.resize(size_t(P));
+  std::vector<int64_t> need_cm;
+  for (int64_t pi = 0; pi < P; ++pi) {
+    if (old_of[size_t(pi)] >= 0) pair_cm[size_t(pi)] = table_cache.entries[size_t(old_of[size_t(pi)])].cm;
+    else need_cm.push_back(pi);
+  }
   blas_serial();
   {
-    // pairs in parallel (element-pair-dependent models have many), per-thread maxima merged at the end
+    // tables in parallel (element-pair-dependent models have many)
+    const int64_t n_need = int64_t(need_cm.size());
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel if (P > 1)
+#pragma omp parallel if (n_need > 1)
 #endif
     {
-      std::vector<double> rr(600), Y(size_t(600 * n_out)), cm(size_t(n_out), 0.0);
+      std::vector<double> rr(600), Y(size_t(600 * n_out));
       RexBuf<double> buf;
       for (int k = 0; k < 600; ++k) rr[size_t(k)] = rmin + (cut_rmax - rmin) * (k + 0.5) / 600;
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
 #pragma omp for schedule(dynamic, 1)
 #endif
-      for (int64_t pi = 0; pi < P; ++pi) {
+      for (int64_t q = 0; q < n_need; ++q) {
+        const int64_t pi = need_cm[size_t(q)];
+        std::vector<double> cm(size_t(n_out), 0.0);
         eval_rows(600, rr.data(), pairs[size_t(pi)].first, pairs[size_t(pi)].second, Y.data(), nullptr, buf);
         for (int k = 0; k < 600; ++k)
           for (int64_t c = 0; c < n_out; ++c) cm[size_t(c)] = std::max(cm[size_t(c)], std::abs(Y[size_t(k * n_out + c)]));
+        pair_cm[size_t(pi)] = std::move(cm);
       }
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp critical
-#endif
-      for (int64_t c = 0; c < n_out; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], cm[size_t(c)]);
     }
+    for (int64_t pi = 0; pi < P; ++pi)
+      for (int64_t c = 0; c < n_out; ++c) colmax[size_t(c)] = std::max(colmax[size_t(c)], pair_cm[size_t(pi)][size_t(c)]);
     double gmax = 0;
     for (double v : colmax) gmax = std::max(gmax, v);
     for (double& v : colmax) v = std::max(v, 1e-6 * gmax);  // ignore all-but-zero columns
   }
+  // The column scale enters a grid only through the error quotient err = max_c M_c / colmax_c, so a larger scale can
+  // only lower the error of every level. A reused segment keeps its grid if the levels that failed before still fail
+  // (their smallest recorded error exceeds tol * rho, rho = the largest growth of a column scale; err' >= err / rho),
+  // and if it was not capped. Other segments, and tables whose scale shrank somewhere, are searched again.
+  double rho = 1;
+  if (std::any_of(old_of.begin(), old_of.end(), [](int64_t o) { return o >= 0; })) {
+    bool grown = true;
+    for (int64_t c = 0; c < n_out; ++c) {
+      const double was = table_cache.colmax[size_t(c)];
+      if (!(was > 0) || !(colmax[size_t(c)] >= was)) { grown = false; break; }
+      rho = std::max(rho, colmax[size_t(c)] / was);
+    }
+    if (!grown || !std::isfinite(rho)) std::fill(old_of.begin(), old_of.end(), int64_t(-1));
+  }
+  const double fail_limit = eng.opt.spline_tol * rho * (1 + 1e-9);
+  std::vector<uint8_t> build(size_t(NG * NS), 1);  // does segment gs need its search and fill?
+  for (int64_t pi = 0; pi < P; ++pi) {
+    if (old_of[size_t(pi)] < 0) continue;
+    const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+    bool capped_any = false;
+    for (int sgi = 0; sgi < NS; ++sgi) capped_any = capped_any || en.capped[size_t(sgi)];
+    if (capped_any) { old_of[size_t(pi)] = -1; continue; }  // its notice reads the errors of the old scale
+    for (int sgi = 0; sgi < NS; ++sgi) build[size_t(pi * NS + sgi)] = !(en.fail_min[size_t(sgi)] > fail_limit);
+  }
+  const int64_t n_reused = std::count_if(old_of.begin(), old_of.end(), [](int64_t o) { return o >= 0; });
+  auto is_new = [&](int64_t gs) { return build[size_t(gs)] != 0; };
   // choose intervals per segment: smallest power of two meeting the tolerance
   // at quarter/mid/three-quarter points, for every pair. Midpoints alone miss
   // the leading derivative error of a cubic Hermite interpolant.
@@ -162,6 +233,18 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<int32_t> nseg(NG * NS, n_start);
   std::vector<int> capped(NG * NS, 0);
   double err_all = 0;
+  std::vector<double> gerr(size_t(NG * NS), 0.0);
+  // smallest error among the levels (and fine-step trials) that failed, per segment: the reuse bound above
+  std::vector<double> fail_min(size_t(NG * NS), std::numeric_limits<double>::infinity());
+  for (int64_t pi = 0; pi < P; ++pi) {  // clean segments of reused tables keep their grids
+    if (old_of[size_t(pi)] < 0) continue;
+    const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+    for (int sgi = 0; sgi < NS; ++sgi) {
+      if (build[size_t(pi * NS + sgi)]) continue;
+      nseg[size_t(pi * NS + sgi)] = en.nseg[size_t(sgi)];
+      fail_min[size_t(pi * NS + sgi)] = en.fail_min[size_t(sgi)] / (rho * (1 + 1e-12));  // a bound at the new scale
+    }
+  }
   static constexpr double kTs[3] = {0.25, 0.5, 0.75};
   // sampled interpolation error of segment sgi (of NS, length SL) with n intervals for one element pair
   struct SearchScratch {
@@ -224,13 +307,12 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     const char* v = std::getenv("TM_TABLE_LEVEL");
     return !(v && std::string(v) == "0");
   }();
-  std::vector<double> gerr(size_t(NG * NS), 0.0);
   blas_serial();
   if (by_level) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
     std::vector<int64_t> active;
     for (int64_t gs = 0; gs < NG * NS; ++gs)
-      if (!((gs % NS) * SL + SL <= rmin)) active.push_back(gs);
+      if (!((gs % NS) * SL + SL <= rmin) && is_new(gs)) active.push_back(gs);
     std::vector<int64_t> task_off;
     std::vector<double> terr;
     while (!active.empty()) {
@@ -267,6 +349,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           capped[size_t(gs)] = err > eng.opt.spline_tol;
           gerr[size_t(gs)] = err;
         } else {
+          fail_min[size_t(gs)] = std::min(fail_min[size_t(gs)], err);
           cur[size_t(gs)] *= 2;
           next.push_back(gs);
         }
@@ -279,7 +362,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
 #endif
     for (int64_t gs = 0; gs < NG * NS; ++gs) {
       const int64_t gi = gs / NS;
-      if ((gs % NS) * SL + SL <= rmin) continue;
+      if ((gs % NS) * SL + SL <= rmin || !is_new(gs)) continue;
       SearchScratch sc;
       int32_t n = n_start;
       double err = 0;
@@ -288,6 +371,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         for (int64_t pi = pairs_lo(gi); pi < pairs_hi(gi); ++pi)
           err = std::max(err, seg_err(int(gs % NS), n, pairs[size_t(pi)], sc));
         if (err <= eng.opt.spline_tol || !std::isfinite(err)) break;
+        fail_min[size_t(gs)] = std::min(fail_min[size_t(gs)], err);
       }
       nseg[size_t(gs)] = std::min<int32_t>(n, 4096);
       capped[size_t(gs)] = err > eng.opt.spline_tol;
@@ -304,7 +388,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       const int32_t n = nseg[size_t(gs)];
       const double err = gerr[size_t(gs)];
       if (!(std::isfinite(err) && n >= 8 && n <= 4096 && err <= eng.opt.spline_tol)) continue;
-      if ((gs % NS) * SL + SL <= rmin) continue;
+      if ((gs % NS) * SL + SL <= rmin || !is_new(gs)) continue;
       SearchScratch sc;
       for (int m : {5 * n / 8, 3 * n / 4, 7 * n / 8}) {
         const double e = seg_err(int(gs % NS), m, pairs[size_t(gs / NS)], sc);
@@ -313,12 +397,18 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           gerr[size_t(gs)] = e;
           break;
         }
+        if (std::isfinite(e)) fail_min[size_t(gs)] = std::min(fail_min[size_t(gs)], e);
       }
     }
   }
   for (double e : gerr) err_all = std::max(err_all, e);
   if (!std::isfinite(err_all))
     throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
+  if (n_reused > 0 && std::any_of(capped.begin(), capped.end(), [](int c) { return c != 0; })) {
+    // the notice of a capped segment quotes the errors of all segments at the new scale: build everything
+    table_cache.valid = false;
+    return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental);
+  }
   const double t_search = prof ? ms_since(t_search0) : 0;
   n_int = 0;
   pseg_start.assign(per_pair ? P * (NS + 1) : 0, 0);
@@ -366,6 +456,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   const int64_t bytes = rows_all * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
   if (bytes > eng.opt.spline_mem_budget) {
     use_spline = false;  // fall back to the exact MLP
+    table_cache.valid = false;
     table.clear();
     char buf[512];
     snprintf(buf, sizeof buf,
@@ -384,11 +475,49 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     const char* v = std::getenv("TM_TABLE_PAR");
     return !(v && std::string(v) == "0");
   }();
+  table_cache.valid = false;  // the table is replaced below; the entries stay readable until the new cache is stored
+  decltype(table) old_table;
+  if (n_reused > 0) old_table.swap(table);
   table.clear();
   table.shrink_to_fit();
   table.resize(size_t(rows_all * 4 * n_out));  // every entry is written by the fill tasks below
   if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
-  double stored_err = 0, t_mlp = 0;
+  // Stored-table error: the fill tasks record per column the largest |difference| they measure (infinite when it is
+  // not finite), per (table, segment) slot when reused tables must keep theirs, else in one slot; the quotient by the
+  // column scale is taken at the end (the maximum of the quotients is the quotient of the maximum, so the value is the
+  // same as measuring every sample against the scale; it is what lets a later build rescale the old tables' error).
+  const size_t n_slots = want_incr ? size_t(P) * size_t(NS) : 1;
+  std::vector<double> seg_sc(n_slots * size_t(n_out), 0.0);
+  auto slot_of = [&](int64_t pi, int sgi) { return want_incr ? size_t(pi) * size_t(NS) + size_t(sgi) : size_t(0); };
+  if (n_reused > 0) {  // clean segments of reused tables: rows to their place in the new layout, and their error
+    const size_t row_elems = size_t(4 * n_out);
+    std::vector<int64_t> old_seg0(size_t(P) * size_t(NS), 0);  // first old row of the segment
+    for (int64_t pi = 0; pi < P; ++pi) {
+      if (old_of[size_t(pi)] < 0) continue;
+      const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+      int64_t row = en.row0;
+      for (int sgi = 0; sgi < NS; ++sgi) {
+        old_seg0[size_t(pi * NS + sgi)] = row;
+        row += en.nseg[size_t(sgi)];
+      }
+    }
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 8)
+#endif
+    for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs) {
+      const int64_t pi = gs / NS;
+      const int sgi = int(gs % NS);
+      if (old_of[size_t(pi)] < 0 || build[size_t(gs)]) continue;
+      const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+      std::memcpy(table.data() + size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_elems,
+                  old_table.data() + size_t(old_seg0[size_t(gs)]) * row_elems,
+                  size_t(en.nseg[size_t(sgi)]) * row_elems * sizeof(real));
+      std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
+                  size_t(n_out) * sizeof(double));
+    }
+    decltype(table)().swap(old_table);
+  }
+  double t_mlp = 0;
   // TM_TABLE_SIMD=0 (A/B): the stored-table error measured column by column through scaled_error. Default: one
   // vectorised pass per sample point when every column scale is positive and finite (same values).
   static const bool simd_env = [] {
@@ -411,13 +540,16 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   };
   std::vector<FillTask> tasks;
   for (int64_t pi = 0; pi < P; ++pi)
-    for (int sgi = 0; sgi < NS; ++sgi)
+    for (int sgi = 0; sgi < NS; ++sgi) {
+      if (per_pair && !build[size_t(pi * NS + sgi)]) continue;  // copied above
       for (int64_t l0 = 0; l0 < seg_cnt(pi, sgi); l0 += kFill) tasks.push_back({pi, l0, sgi});
+    }
   const int64_t n_tasks = int64_t(tasks.size());
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 1) reduction(max : stored_err) reduction(+ : t_mlp)
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : t_mlp)
 #endif
   for (int64_t task = 0; task < n_tasks; ++task) {
+    std::vector<double> sc(size_t(n_out), 0.0);  // this task's per-column maxima of the measured differences
     const int64_t pi = tasks[size_t(task)].pi, l0 = tasks[size_t(task)].l0;
     const int sgi = tasks[size_t(task)].sgi;
     const int s = pairs[size_t(pi)].first, t = pairs[size_t(pi)].second;
@@ -480,31 +612,29 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         auto measure = [&](double tq, const double* y, const double* d) {
           const double r = r0 + tq * hh;
           if (r < rmin || r >= cut_rmax) return;
-          if (simd_measure) {
-            // the same quotients and maximum as scaled_error (positive finite scales), in one vectorised pass;
-            // a nonfinite or overflowing quotient makes the error infinite, as there
-            double mx = 0;
-            int bad = 0;
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp simd reduction(max : mx) reduction(| : bad)
-#endif
-            for (int64_t c = 0; c < n_out; ++c) {
-              const double A = dst[c], B = dst[n_out + c], C = dst[2 * n_out + c], Dd = dst[3 * n_out + c];
-              const double v = A + tq * (B + tq * (C + tq * Dd));
-              const double dv = (B + tq * (2 * C + 3 * tq * Dd)) / hh;
-              const double e1 = std::abs(v - y[c]) / colmax[c], e2 = std::abs(0.1 * (dv - d[c])) / colmax[c];
-              bad |= int(!(e1 <= std::numeric_limits<double>::max())) | int(!(e2 <= std::numeric_limits<double>::max()));
-              mx = std::max(mx, std::max(e1, e2));
-            }
-            stored_err = bad ? std::numeric_limits<double>::infinity() : std::max(stored_err, mx);
-            return;
-          }
-          for (int64_t c = 0; c < n_out; ++c) {
-            const double A = dst[c], B = dst[n_out + c], C = dst[2 * n_out + c], Dd = dst[3 * n_out + c];
+          // per column: the largest |difference| of the value and of the derivative (over 0.1 A), infinite when not
+          // finite; plain selects, so the loop vectorises
+          constexpr double kInf = std::numeric_limits<double>::infinity();
+          constexpr double kMax = std::numeric_limits<double>::max();
+          double* __restrict s = sc.data();
+          const real* __restrict cf = dst;
+          const int64_t nc = n_out;
+          auto column = [&](int64_t c) {
+            const double A = cf[c], B = cf[nc + c], C = cf[2 * nc + c], Dd = cf[3 * nc + c];
             const double v = A + tq * (B + tq * (C + tq * Dd));
             const double dv = (B + tq * (2 * C + 3 * tq * Dd)) / hh;
-            stored_err = std::max(stored_err, scaled_error(v - y[c], colmax[c]));
-            stored_err = std::max(stored_err, scaled_error(0.1 * (dv - d[c]), colmax[c]));
+            const double a1 = std::abs(v - y[c]), a2 = std::abs(0.1 * (dv - d[c]));
+            const double m1 = a1 <= kMax ? a1 : kInf, m2 = a2 <= kMax ? a2 : kInf;
+            const double m = m1 > m2 ? m1 : m2;
+            s[c] = s[c] > m ? s[c] : m;
+          };
+          if (simd_measure) {
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp simd
+#endif
+            for (int64_t c = 0; c < nc; ++c) column(c);
+          } else {
+            for (int64_t c = 0; c < nc; ++c) column(c);
           }
         };
         measure(0, y0, d0);
@@ -513,14 +643,59 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           measure(kTs[tl[ti] % 3], &Ye[ti * size_t(n_out)], &De[ti * size_t(n_out)]);
       }
     }
+    double* slot = seg_sc.data() + slot_of(pi, sgi) * size_t(n_out);
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp critical(tm_table_sc)
+#endif
+    for (int64_t c = 0; c < n_out; ++c) slot[c] = std::max(slot[c], sc[size_t(c)]);
   }
+  // the stored-table error: the largest column maximum over its scale (as scaled_error)
+  double stored_err = 0;
+  for (size_t k = 0; k < n_slots; ++k)
+    for (int64_t c = 0; c < n_out; ++c)
+      stored_err = std::max(stored_err, scaled_error(seg_sc[k * size_t(n_out) + size_t(c)], colmax[size_t(c)]));
   if (prof) turbomace::prof_mark("spline tables end");
-  if (prof)
-    fprintf(stderr, "spline tables: %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
-            "fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P, (long long)n_int, (long long)n_out, t_colmax,
-            t_search, ms_since(t_fill0), t_mlp);
+  if (prof) {
+    int64_t redone = 0;  // segments of reused tables searched and filled again (the grid might have changed)
+    for (int64_t pi = 0; pi < P; ++pi)
+      if (old_of[size_t(pi)] >= 0)
+        for (int sgi = 0; sgi < NS; ++sgi) redone += build[size_t(pi * NS + sgi)];
+    fprintf(stderr, "spline tables: %lld pair(s) (%lld reused, %lld segments redone), %lld intervals, %lld columns: "
+            "colmax %.1f ms, search %.1f ms, fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P,
+            (long long)n_reused, (long long)redone, (long long)n_int, (long long)n_out, t_colmax, t_search,
+            ms_since(t_fill0), t_mlp);
+  }
   if (!std::isfinite(stored_err))
     throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+  if (want_incr) {  // keep what a later build for more elements can reuse
+    TableCache nc;
+    nc.valid = true;
+    nc.store_float = store_float;
+    nc.fine_steps = fine_steps;
+    nc.dedup = dedup_used;
+    nc.tol = eng.opt.spline_tol;
+    nc.rmin = rmin;
+    nc.NS = NS;
+    nc.n_out = n_out;
+    nc.table_elems = table.size();
+    nc.colmax = colmax;
+    nc.entries.resize(size_t(P));
+    for (int64_t pi = 0; pi < P; ++pi) {
+      auto& en = nc.entries[size_t(pi)];
+      en.a = keys[size_t(pi)].first;
+      en.b = keys[size_t(pi)].second;
+      en.nseg.assign(nseg.begin() + pi * NS, nseg.begin() + (pi + 1) * NS);
+      en.capped.resize(size_t(NS));
+      for (int sgi = 0; sgi < NS; ++sgi) en.capped[size_t(sgi)] = capped[size_t(pi * NS + sgi)] != 0;
+      en.fail_min.assign(fail_min.begin() + pi * NS, fail_min.begin() + (pi + 1) * NS);
+      en.cm = std::move(pair_cm[size_t(pi)]);
+      en.seg_sc.assign(seg_sc.begin() + size_t(pi) * size_t(NS) * size_t(n_out),
+                       seg_sc.begin() + size_t(pi + 1) * size_t(NS) * size_t(n_out));
+      en.row0 = pseg_start[size_t(pi * (NS + 1))];
+      en.rows = pseg_start[size_t(pi * (NS + 1) + NS)] - en.row0;
+    }
+    table_cache = std::move(nc);
+  }
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;  // segments capped in any table
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -546,6 +721,20 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
              stored_err, eng.opt.spline_tol, store_float ? "float32" : "float64",
              store_float ? " or FP64 coefficients for a lower rounding floor" : "");
     storage_notice = buf;
+  }
+  if (env_flag("TM_TABLE_HASH")) {  // FNV-1a of the table and its index arrays, for bit-for-bit A/B of two builds
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* p, size_t n) {
+      const unsigned char* b = static_cast<const unsigned char*>(p);
+      for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    };
+    mix(table.data(), table.size() * sizeof(real));
+    mix(pair_table.data(), pair_table.size() * sizeof(int32_t));
+    mix(pseg_start.data(), pseg_start.size() * sizeof(int64_t));
+    mix(pseg_n.data(), pseg_n.size() * sizeof(int32_t));
+    mix(&stored_err, sizeof stored_err);
+    fprintf(stderr, "TABLE_HASH %016llx rows %lld tables %lld err %.17g\n", (unsigned long long)h,
+            (long long)rows_all, (long long)P, stored_err);
   }
   if (env_flag("TM_DEBUG"))
     fprintf(stderr, "radial: %lld pair tables x %.0f intervals%s x %lld cols, err %.2e, %.1f MB\n",

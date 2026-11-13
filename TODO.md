@@ -771,8 +771,41 @@ coefficients per edge.
   16 threads); everything outside the ops (geometry, harmonics, zeroing, dE/dvec, forces, virial) 0.6-3%,
   Python front end 0.02-0.08 ms. Conv split (`TURBOMACE_PROFILE_CONV` build, shares of the conv): backward
   receiver groups 37-46%, fused sender 18-27%, spline evaluation 17-28%, dE/dY scatter 2-4%; forward spline
-  25-40%, products the rest. The 40-atom call at 16 threads is bimodal per process (fp64 4.58 or 4.9 ms,
-  fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293): time small cases over several processes.
+  25-40%, products the rest. The 40-atom call at 16 threads was bimodal per process on that main (fp64 4.58 or 4.9 ms,
+  fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293). Cause (#286): the unaligned arena before #297;
+  on main (007aaee) the call has one mode (4.20-4.29 ms fp64, 2.49-2.54 fp32; every fresh process measured). `TM_ALIGN=0` alone brings
+  two modes back (fp64 4.22 or 4.36 ms); with `TM_CONV_RECV=0` as well they are 4.57 and 4.97, the old values.
+- Thread scaling beyond 16 threads (#285, done, job 61650069,
+  `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`; Ice Lake 8360Y, 2 x 36 cores, SrTiO3 1080 to
+  98415 atoms, fp64/fp32). Efficiency at 72 threads: 52-67%.
+  - Lost core-time at 64-72 threads:
+    - memory and cross-socket contention: 30-71% (inferred, no `perf`), mostly in the conv at 10k atoms and
+      above; the node ops (linear 2.6x, node_div 6x core-time) scale worst per unit of work;
+    - idle threads (passive-wait CPU time): 45-60% at 1080 atoms, 15-25% at 10985;
+    - clock drop: 8-15%. A full socket at 24-36 threads is at its 250 W limit and drops to about 2.7 GHz, so 36
+      threads as 18 + 18 are 9-18% faster than one socket;
+    - placement: 0-3%.
+  - Consequences for the follow-up issues:
+    - #298: local first touch already equals interleave (pages split 55/45 since #297), so first touch alone is
+      expected under 3%. The inferred bound for owner-local placement is 5-10% at 10k atoms and above in fp64,
+      and needs a static spatial partition and per-socket tables.
+    - #300: inferred as supported for 1000 atoms on 64-72 threads (18-29% idle thread time, an inferred gain of up to
+      10%); #300 then measured it (36-72 threads, job 61661985) and found -1.0 to +0.3% at 1080 and 10985 atoms, so
+      the inference did not hold (no-go, entry below).
+    - #301: the bound still has to be measured (these supercells are already in cell order).
+    - Docs to add: spread runs below 36 threads over both sockets, and never `--membind` a two-socket run to one
+      node.
+- Per-call cost at 3-200 atoms (#286, `bench/baselines/cpu-small-systems-2026-11/small-systems.md`, jobs 61650152 and
+  61665029, 16 threads, MACE-OMAT-0 medium): conv 55-61% of a 5-40 atom call and it stops scaling past 4-8 threads at
+  5 atoms (1.18 ms at 16 threads, 1.09 at 8, 4.20 at 1); linear layers 20-31% (0.25 ms of a 0.56 ms call at 3 atoms);
+  45-54 OpenMP regions, an estimated 3.6-9.7% (empty-region cost 2.8 us; #300 then measured fewer regions: 0-2%, not kept); Python front end of the engine call
+  0.02-0.04 ms; `compute()` +0.15-0.7 ms, ASE +0.35-0.75 ms (`check_state` of ASE 0.15-0.2 ms). Next candidates, by
+  share: conv threads/grain by node count (up to 8% fp64, 21% fp32 at 5 atoms, already visible with 8 threads),
+  #302 linear kernel, #300 regions, #306 symcon, a cheaper ASE `check_state`. Tried and not kept (no code, settings):
+  `OMP_WAIT_POLICY=active` and `GOMP_SPINCOUNT` large: within +-1%; `passive` and `GOMP_SPINCOUNT=0`: +4.5% to
+  +60%. The bimodal 40-atom call above is the unaligned arena (`TM_ALIGN=0` brings it back: fp64 4.22 or 4.36 ms, fp32
+  2.52 or 2.62; both modes vanish on main, 8-12 processes per variant).
+
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
   receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
@@ -869,6 +902,52 @@ coefficients per edge.
   thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
   lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
   After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
+- Fewer OpenMP regions on small graphs (#300, tried and not kept; patch
+  `scratch/2026-11/cpu-wave1/cpu-300-omp-regions/omp-regions-300.patch`). Measured first: MACE-OMAT-0 medium on
+  SrTiO3 with an LD_PRELOAD shim over libgomp's `GOMP_parallel*`. One call opens 33 regions on one thread and 54 on
+  16 threads; the 21 extra are the linear task loops, which run without a team on one thread. The count is the same
+  at 40, 135 and 320 atoms (jobs 61650151, 61650729, shared Ice Lake node). Six of the regions (conv and symcon)
+  hold most of the call. At 40 atoms fp32, about 15 small regions took longer on 16 threads than on one: `embed`,
+  `add`, `act`, the `edge_sum` backward, gradient zeroing (one zeroing took 18 us against 6 us), the 1- and 16-column
+  readout layers (6-12 us against 1-4 us), and the virial. The virial runs one task per 4096-edge chunk, so only 1-5
+  threads work below 24576 edges, and they read dE/dvec from other cores' caches: 23 us at 40 atoms and 94 us at
+  135 atoms on 16 threads, against about 19 and 64-84 us on one thread. All of these together were about 1-2% of a
+  40-atom call.
+- Tried (`TM_PAR_MIN`): an OpenMP `if` clause on those row-local loops below a size threshold, a linear layer's
+  task list run in order on the calling thread below a number of multiply-adds, gradient zeroing on one thread below
+  a size, and the virial split into 3 or 9 component tasks per chunk when there are fewer chunks than threads. It
+  was bit-identical to main at every thread count: 162 hash comparisons of energy, forces and virial at 40, 135 and
+  320 atoms, fp32 and fp64, ISA default/`base`/`v3`, 1, 4 and 16 threads (jobs 61651142 and 61657117). Two exclusive
+  Ice Lake 8360Y timing jobs, socket 0 pinned, 7 interleaved rounds each:
+  - Job 61652640, thresholds 32768 elements and 1M multiply-adds: slower on 4-8 threads (fp64 40 atoms t8 +2.1%,
+    5 atoms t8 +4.4%, fp32 40 t8 +2.4%). The 135-atom fp64 t16 profile showed the backward linear layers +0.14 ms:
+    a 655k multiply-add layer run serially costs more than a team.
+  - Job 61657118, thresholds 8192 elements and 131k multiply-adds: fp32 40 atoms t16 2.510 -> 2.460 ms (-2.0%,
+    the round ranges do not overlap). Everything else is within -0.6% to +0.5%, with ranges that overlap at 320 and
+    1080 atoms. On 4 threads every case is +0.1 to +0.5%.
+  Not kept: within the noise outside 40 atoms on 16 threads.
+  - Job 61661985 covered both sockets. Places were node-0 cores then node-1 cores, with `numactl --localalloc`;
+    36 threads ran as 18+18 (`spread`), 64 and 72 threads as `close`. 7 rounds (5 at 10985 atoms), and the variants
+    were run interleaved: main, candidate, candidate with `TM_PAR_MIN=0`, and candidate with `TM_PAR_SCALE=1`
+    (thresholds times threads / 16; patch `omp-regions-300-v2.patch`).
+    - 1080 and 10985 atoms, graph mode, 36-72 threads: candidate -1.0% to +0.3% against main, with overlapping
+      round ranges in every case. `TM_PAR_MIN=0` was -0.4% to +1.1%, the scaled thresholds -1.4% to +0.7%.
+    - 320 atoms: candidate -0.3% to -2.1% (fp32 36 threads 8.145 -> 8.029 ms, ranges apart).
+    - `compute()` at 1080 atoms (3 rounds): candidate -1.9% to +0.7%; `TM_PAR_MIN=0` alone gave -1.1% to +0.2%.
+    - At 72 threads one call opens 54 regions on main and 50-52 with the candidate. The candidate's virial was
+      40-102 us against 184-276 us on main (engine time record, 320 and 1080 atoms).
+    - Hashes of energy, forces and virial were the same in 288 runs: 4 variants, 40-1080 atoms, fp32 and fp64,
+      ISA default/`base`/`v3`, 36, 64 and 72 threads.
+    #285 estimated up to 10% from fewer regions at 64-72 threads (inferred there). This measurement does not show
+    it at 1080 or 10985 atoms. The one piece worth taking later is the virial's component split: it saves 0.1-0.2 ms
+    at 64-72 threads, under 1% of a 1080-atom call.
+- `OMP_WAIT_POLICY=active` was within 1.2% of the default (mostly 0.5%, no direction) at 5-1080 atoms on 1-16
+  threads (job 61652640). Default kept, noted in `docs/performance.md`.
+- Not tried: one region per call with worksharing inside; keeping the row-to-thread mapping the same from op to op
+  (the conv node loops are dynamically scheduled and the linear layers are dynamic task lists, so a row's data
+  moves between cores; the conv backward's growth at 40 atoms after #131 is still open). The ZBL loops' fixed
+  16-node grain keeps 3 threads busy at 40 atoms (28-34 us per pass on 16 threads against 40-51 us on one); left
+  to #307.
 - Serial O(N + E) passes (#299, job 61592692, SrTiO3 1080-98415 atoms, 16 and 64 threads): the host graph build is
   parallel (`TM_PARALLEL_GRAPH`, CHANGELOG). Left serial because each is under 1% of a `compute()` call even at 64
   threads: the finite check of positions (<0.03%), the copy of `r` (<0.4%), the energy sum and per-atom energy
@@ -922,10 +1001,23 @@ coefficients per edge.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
-  (search 277 ms, fill 162 ms). Next: reuse the knots of n for 2n in the interval search (about 40% of its MLP
-  rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
-  coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
-  optimisation: radial").
+  (search 277 ms, fill 162 ms). A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
+  optimisation: radial"). On CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the
+  interleaved coefficients on the device.
+  #295 (CPU, per-pair grids): adding an element to a prepared engine reuses the tables of the pairs it has (CHANGELOG,
+  `TM_TABLE_INCR=0`), bit-identical; whole call with one element added to 7: Li 2.5 -> 0.74 s, Hf 1.96 -> 0.12 s
+  (16 threads, fp64). Open there: the peak memory of that call holds the old and the new table (+1.9 GB at 8
+  elements); growing the table in place (new pairs sit between old ones in the layout, so rows would move) or a
+  layout with appended pairs (not the order of a full build) would avoid it. Reuse needs a larger column scale to
+  keep the old grids: a build for fewer elements, a different tolerance, `spline_rmin` or precision rebuilds all.
+  The CUDA, HIP and Metal hosts call `prepare_tables` without the flag and rebuild everything (not run here, no GPU).
+  Not done: reusing the knots of n for 2n in the interval search (about 40% of its MLP rows by count). Reasoned, not
+  tried: the 2n level evaluates a + k h and (a + k h) + h, which round differently from the n level's distances, so
+  only left knots could be reused bit for bit (about 20% of the rows at best), and a table row taken from another
+  batch size may differ in the last bit (OpenBLAS picks a kernel by size), which breaks the bit-identical tables of
+  this issue; it needs the previous level's rows kept per (segment, pair) or a segment-serial walk. `TM_TABLE_LEVEL=0`
+  (segment-serial) is not faster than the level-synchronous search with per-pair grids: cold first call 0 to 9%
+  slower than the unchanged build (job 61651269).
 - Cold first call (`cold-start` round; CHANGELOG has the numbers: 12 -> 1.4 s at 40 atoms). Open: the cold call is now the longest single NVRTC
   program (symcon backward of layer 1, 50 KB, or conv layer 2, 86 KB, 1.3-1.5 s with everything running) beside the 0.55 s table build, so
   the next gains need smaller programs: splitting a part adds partial sums in another order (not bit-identical unless the parts are

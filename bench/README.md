@@ -491,6 +491,14 @@ reports of a single process per case (`bench.suite run`) always use it. The with
 worker does not decide anything: it cannot see the variation between processes (memory layout, page placement),
 which is the main source of noise between two builds.
 
+The two-mode 40-atom call seen before #297 (fp64 4.58 or 4.9 ms, fp32 2.72 or 2.90 ms at 16 threads, one mode per
+process) was caused by the unaligned arena and tables. It is not present on main: fresh processes at 40 atoms agree
+within 0.2-1.5% (#286, `baselines/cpu-small-systems-2026-11/small-systems.md`). `TM_ALIGN=0` brings the two modes back
+(fp64 4.22 or 4.36 ms; with `TM_CONV_RECV=0` as well, 4.57 or 4.97 ms), so to test the noise handling of a gate, or a
+change that touches the arena, time the small cases over many fresh processes with that switch. The noisy-case list of
+the #283 baseline (`baselines/icelake-cpu-controlled-2026-11/manifest.json`) was recorded before #297 and still lists
+the 40-atom cases.
+
 **Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
 above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
 restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
