@@ -19,6 +19,13 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Dependencies: NumPy 2
+
+- The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
+  `numpy.trapezoid`, which NumPy 1.x does not have. On BlueBEAR the PyTorch 2.7.1 module still puts NumPy
+  1.26 on `PYTHONPATH` ahead of the venv, so the PIMD spectrum, rate and bias tests fail there until the cluster
+  environment moves to NumPy 2.
+
 ### PIMD neighbour-list follow-up (#138)
 
 - Fix CUDA force microbatches: compact neighbour searches omit per-edge system ids, so recover them from
