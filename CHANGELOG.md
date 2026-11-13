@@ -23,8 +23,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 - Integrate main's CPU profiling, HIP host support and fixed-input gradient checks with polar models.
 - Update the PIMD benchmark, umbrella restart example and polar driver test to the `MD` / `Relaxation` API.
-- CPU and sm_80 CUDA builds pass locally. The outstanding fp32 polar qualification discrepancy is recorded
-  in `TODO.md`; the accuracy limits are unchanged.
+- Route CUDA polar host-array and ASE calls through the path that carries charge, spin, field, cells and
+  periodic flags and returns multipoles; the packed-output shortcuts only carry energy, forces and virial.
+- CPU and sm_80/sm_89 CUDA builds pass locally. On RTX 4080 SUPER, all 40 targeted CUDA polar, PIMD and
+  packed-I/O checks pass, including MACE-POLAR-1-S in both precisions. The outstanding CPU fp32 polar
+  qualification discrepancy is recorded in `TODO.md`; the accuracy limits are unchanged.
 
 ### CPU: controlled timing gate and benchmark matrix (#283)
 

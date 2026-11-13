@@ -1044,7 +1044,7 @@ class TurboMACE:
             import torch
 
             dev = torch.device(self.device)
-            if _cuda_io.enabled() and self.dispersion is None and not node_energy:
+            if _cuda_io.enabled() and self.dispersion is None and not node_energy and not self.is_polar:
                 # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
                 io = self._io()
                 pos, sp, sy, sn, rc, sh = io.stage([
@@ -1135,7 +1135,7 @@ class TurboMACE:
         import torch
 
         N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
-        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
+        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy or self.is_polar
                 or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()

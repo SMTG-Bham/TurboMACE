@@ -138,6 +138,13 @@ dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` a
 their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
 1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
 
+The 13 November PR #193 integration check found an unresolved CPU fp32 discrepancy on the synthetic
+`si_flags` model: the two-atom periodic HO case has an energy error of 2.0814e-5 eV/atom against the unchanged
+2e-5 limit (GCC 15.3, AVX2, one thread). The original PR head also fails fp32 batch-consistency checks on this
+host. CPU fp64, the CPU MACE-POLAR-1-S checks in both precisions, and all CUDA polar checks on RTX 4080 SUPER
+pass. These results do not qualify arbitrary polar models in CPU fp32; use fp64 pending resolution. The
+oracle requires mace-torch 0.3.17 and graph_longrange; the standard 0.3.16 development environment skips it.
+
 For the energy, force and dynamics checks above, fp64 with splines closely matches mace-torch; fp32 is
 the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to screening. These force
 tolerances do not establish Hessian or phonon accuracy; finite differences need separate convergence checks.

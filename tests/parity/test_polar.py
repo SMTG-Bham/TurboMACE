@@ -264,13 +264,21 @@ def test_finite_differences(cases, which):
 
 
 @needs_oracle
-def test_compute_and_ase_calculator_read_inputs(cases):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_compute_and_ase_calculator_read_inputs(cases, device, monkeypatch):
     """compute() and the ASE calculator read charge, spin and field from atoms.info and notice their changes."""
+    if device == "cuda":
+        import torch
+
+        if not torch.cuda.is_available():
+            pytest.skip("no CUDA device")
+        # The packed host shortcuts must preserve polar inputs and charge/dipole outputs too.
+        monkeypatch.setenv("TM_PACKED_IO", "1")
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
     model, prog, singles, _, _ = cases["dipoles"]
-    tm = load(prog, radial="exact")
+    tm = load(prog, radial="exact", device=device)
     at, o = singles[2]  # the slab
     r = tm.compute(at)
     assert abs(float(r["energy"]) - float(o["energy"][0])) < 1e-9
@@ -284,7 +292,11 @@ def test_compute_and_ase_calculator_read_inputs(cases):
     a.info.update(at.info)
     a.calc = calc
     e1 = a.get_potential_energy()
-    assert np.array_equal(a.get_charges(), r["charges"]) and np.array_equal(a.get_dipole_moment(), r["dipole"])
+    if device == "cpu":
+        assert np.array_equal(a.get_charges(), r["charges"]) and np.array_equal(a.get_dipole_moment(), r["dipole"])
+    else:  # the CUDA skin list and compute() can order the edges differently
+        np.testing.assert_allclose(a.get_charges(), r["charges"], rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(a.get_dipole_moment(), r["dipole"], rtol=1e-10, atol=1e-10)
     a.info["total_charge"] = a.info["total_charge"] + 1.0
     e2 = a.get_potential_energy()
     assert e2 != e1
