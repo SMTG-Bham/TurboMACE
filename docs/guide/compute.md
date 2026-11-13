@@ -214,7 +214,7 @@ element appearing later does not trigger a rebuild. It does not make anything fa
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
 everything). For a 7-element MACE-OMAT-0 engine one new element took 0.7 s instead of 2.5 s on 16
-threads. While the old tables are copied into the new ones, both are in memory.
+threads. While the old tables are copied into the new ones, both are in memory: the peak resident memory of the call with the new element rose by 0.9-2.2 GB (fp64, 7 to 8 elements, 16 threads: 3.5 to 5.2 GB; fp32: 2.1 to 3.0 GB), and `spline_mem_budget` is checked against the new tables alone, so the transient peak can be up to twice the budget (`TM_TABLE_INCR=0` avoids the second copy).
 
 ## Compute one structure
 
