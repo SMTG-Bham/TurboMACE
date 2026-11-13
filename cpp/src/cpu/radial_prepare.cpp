@@ -2,7 +2,34 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#ifdef TM_HIP_HOST_TABLES
+#include <cblas.h>
+#include <cstring>
+#include <dlfcn.h>
+#include <mutex>
+#endif
+
 namespace turbomace {
+
+#ifdef TM_HIP_HOST_TABLES
+namespace {
+// LibSci 25.09's overlapping host DGEMMs faulted with private, valid buffers on
+// ARCHER2. Guard only cold HIP table evaluation, across both engines and OMP
+// workers. Inspect the resolved symbol, not BLA_VENDOR or an unrelated loaded
+// library. Static/unknown providers and other backends keep their existing path.
+bool libsci_host_tables() {
+  static const bool required = [] {
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<const void*>(&cblas_dgemm), &info) || !info.dli_fname) return false;
+    const char* slash = std::strrchr(info.dli_fname, '/');
+    const char* name = slash ? slash + 1 : info.dli_fname;
+    return std::strncmp(name, "libsci", 6) == 0 && (name[6] == '_' || name[6] == '.');
+  }();
+  return required;
+}
+std::mutex libsci_table_mutex;
+}  // namespace
+#endif
 
 TM_PREC_BEGIN
 
@@ -89,6 +116,10 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // value and d/dr of n distances for pair (s, t): rows of Y/D [n, n_out]
   auto eval_rows = [&](int64_t n, const double* rr, int s, int t, double* Y, double* D, RexBuf<double>& buf) {
     if (batched) {
+#ifdef TM_HIP_HOST_TABLES
+      std::unique_lock<std::mutex> lock(libsci_table_mutex, std::defer_lock);
+      if (libsci_host_tables()) lock.lock();
+#endif
       const int32_t ps = s, pt = t;
       exact_rows<double>(n, rr, &ps, &pt, 0, Y, n_out, D, n_out, buf);
     } else {

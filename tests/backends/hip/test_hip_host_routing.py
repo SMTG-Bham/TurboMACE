@@ -589,11 +589,22 @@ def test_ase_uses_host_neighbors_and_stress_conversion(hip_factory):
         TurboMACECalculator(model, neighbor_backend="cuda")
 
 
-def test_multigpu_rejects_hip_before_a_cuda_context(hip_factory):
+def test_multigpu_hip_host_dispatch_without_cuda_context(hip_factory, monkeypatch):
     from turbomace import MultiGPU
+    import torch
 
-    with pytest.raises(NotImplementedError, match="HIP MultiGPU"):
-        MultiGPU([hip_factory[0]()])
+    def forbidden(*args, **kwargs):
+        raise AssertionError("HIP host dispatch must not enter a Torch CUDA context")
+    monkeypatch.setattr(torch.cuda, "device", forbidden)
+    model = hip_factory[0]()
+    multi = MultiGPU([model])
+    groups, values = multi._run(lambda m, items, indices: (m, items, indices), [1], [1])
+    assert groups == [[0]] and values[0] == (model, [1], [0])
+    for driver in (multi.md, multi.relax):
+        with pytest.raises(NotImplementedError, match="HIP MultiGPU"):
+            driver([])
+    with pytest.raises(ValueError, match="one model per device"):
+        MultiGPU([model, model])
 
 
 def test_torchsim_rejects_hip_before_device_conversion_or_loading(hip_factory):
