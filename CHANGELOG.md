@@ -90,6 +90,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   each (job 61595460). `tests/qualification/test_q1_parity.py` under the same three: 73 passed, 2 skipped each
   (job 61595461). The CUDA static library, whose host code includes the header, compiles (job 61597519, no GPU
   run). The whole suite and the Metal build were not run.
+
 ### CPU: 64-byte aligned arena, spline tables and owned buffers (#297)
 
 - The planned arena, the spline tables and the buffers of `TM_PLAN=0` now come from a 64-byte aligned
@@ -102,6 +103,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   with the CUDA, HIP and Metal host code).
 - `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks was measured and not kept: within 1.2% of the
   aligned build on a node whose transparent huge pages are `always`.
+
 ### CPU: vectorised activations, one exponential for value and derivative (#304)
 
 - The `act`, `gate`, `nl_gate` and `edge_mlp` ops evaluate SiLU, sigmoid and tanh on whole vectors with
@@ -123,6 +125,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   1785 -> 1528 ms, backward 1883 -> 1559 ms fp64 t1); NonLinear model -1.3% to -2.4% (`nl_gate` forward and
   backward 1.5-1.8x faster); MACE-OMAT-0 medium within +-1.5% (320 and 1080 atoms; `act` about 2x faster but
   under 0.2 ms). `TM_ACT_SIMD=0` times as the baseline (+-2.5%).
+
 ### CPU symmetric contraction: chunk-major coefficient table (`cpu-305-symcon-table`, #305)
 
 - The depth-first walk processes each node in chunks of W channels (32 by default) but read its coefficients from
@@ -140,6 +143,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   (1080 atoms, 16 threads), symcon forward / backward -27% / -19% and -35% / -20%; fp32 per call -2.9% / -1.7%,
   symcon -11% / -9% at one thread, equal at 16. MACE-OMAT-0 medium: symcon forward -2 to -11%, backward -8 to +1%;
   per call within +-1% (the symcon is 5-7% of an OMAT-0 call).
+
 ### CPU: parallel host graph build (#299)
 
 - `build_graph_host` (index checks, the stable counting sorts of nodes by species and edges by receiver, the
