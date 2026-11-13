@@ -1,5 +1,17 @@
 # Changelog
 
+Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
+
+- Resident ROCm first-order `torch_op.energy` qualification covers weighted batched VJPs and
+  saved-force/caller-stream lifetime. Reject differentiable Cartesian shifts and preserve strict
+  version validation instead of coercing version values. Exported weights and higher derivatives
+  remain unsupported. Four MI210 GPU cases pass; all four before/after wrapper cost comparisons
+  pass the unchanged 3% cutoff (-0.256% to +0.199%). See the autograd qualification report (#251).
+
+Unreleased, MI210-qualified (#246): enable independent host-array inference on multiple HIP devices, preserve result order and feature routing, reject mixed backends, and retain explicit HIP MD/relaxation rejection.
+
+HIP cold spline preparation: serialize batched host MLP evaluations across engines/OpenMP workers only for a resolved dynamic LibSci BLAS provider, after isolating a LibSci 25.09 concurrent DGEMM fault. Cached-table GPU execution and other providers/backends retain their existing paths; cold trained-model two-engine preparation passes with four effective host OpenMP threads per worker.
+
 Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
 Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
 
@@ -18,6 +30,57 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   per step. With `noise="hash"` the others match their runs without the failed structure; with torch noise their
   batch is requeued with a new generator stream, as after any dropped structure. Other errors are raised as before;
   a blow-up that keeps positions finite and in range (an NpT cell collapse) still stops the run (`TODO.md`).
+### MD: rigid bonds to hydrogen and hydrogen mass repartitioning (#42)
+
+- `turbomace.constraints.hydrogen_bonds(atoms, scale=1.2)`: the (heavy atom, hydrogen) pairs for
+  `FixBondLengths` (nearest non-hydrogen within `scale` times the covalent radii, minimum image; the pairing is
+  vectorised, linear in the number of hydrogens; a hydrogen with several heavy neighbours in range warns).
+- `turbomace.md.repartition_masses(atoms, hydrogen_mass=3.024)`: a copy with heavier hydrogens, the mass taken from
+  their heavy atoms (total unchanged) and the velocities of an input with momenta kept; works with `MD(...).run`
+  and with `domains=` for an in-memory `ase.Atoms` (out-of-core input gets per-element masses).
+- Water with MACE-OFF23 small (216 molecules, fp64): 2 and 5 fs with both are stable (NVE drift -0.0007 and +0.0009
+  meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). With acetamide in water 2-4 fs are stable and
+  5 fs blows up (the repartitioned heavy atoms are light), so the docs recommend up to 4 fs for organic molecules.
+  Documented in `docs/guide/constraints.md`.
+### MD: temperature ramps (#127)
+
+- `MD(...).run(..., temperature=Ramp(start, end, steps=None, hold=0))` moves every thermostat's and barostat's
+  target linearly from `start` to `end` K: the target of step n is `start + (end - start) clamp((n - hold) / steps, 0,
+  1)` (`steps=None`: the rest of the run). One `Ramp` for all structures or one per structure, mixed with constant
+  temperatures; initial velocities at `start`.
+- The target is written into the batch's `kt` at the start of every step from the step number alone
+  (`turbomace.md.schedule.KtSchedule`, also from the CUDA graphs' device step counter), so speculative chunks,
+  step graphs, restarts and `domains=` follow it; values derived from `kt` (Langevin, Andersen, GJF and VEC noise
+  scales, Nose-Hoover chain and MTK masses) are recomputed each step while it moves (`MDState.kt_cached`). A moving
+  target keeps CUDA batches off the fused Langevin step kernel.
+- The log has a new field, `target_temperature` (K). `Ramp(T, T)` and constant temperatures run as before, bit for
+  bit.
+- `NoseHooverChain` and the MTK barostats reject a ramp that starts or ends at 0 K (their masses scale with kT and
+  would reach 0); `NVE` with a ramp warns. The plateau is exactly `end`; `Ramp` takes NumPy scalars and rejects
+  bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
+  same `Ramp` and `steps`.
+### Benchmarks: random displacements drawn outside the timed step (#108)
+
+- `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's
+  random displacements inside the timed step, which added about 40 ns per atom to every tool (4 ms of the 210 ms
+  call at 102k atoms, so the measured times were about 2% high there). They are now drawn before the clock starts,
+  with the same random sequence, so the positions and results are unchanged.
+- The plan harness's Symmetrix-XL ASE runner (`bench/plan/common.py`) drew new displacements in every timed call
+  while the TurboMACE ASE runner evaluates an unchanged structure. It now draws one displacement per structure up
+  front and flips its sign each call.
+- Published numbers from earlier runs include the draw; rerun before quoting large-system differences of a few
+  percent.
+
+### A second MD run at capacity no longer runs out of memory (#123)
+
+- A counts-only graph (`prepare_graph_counts`) whose edges the host offload filled in to count each tile's senders
+  (`materialise_edges`) now still regenerates them per tile under automatic `regen_edges`, and the plan drops them
+  again. Before, the graph then counted as stored: when the tile lists were kept (room enough, as at the start of a
+  second `MD.run` in one process at 19.7M atoms fp32 on an 80 GB A100) the plan held 8.1 GiB of stored edges and
+  10 GiB of kept lists that the lazy-list estimate does not count, ran out of memory, and the retry repeated it, so
+  the structure failed. `TM_COUNTS_REGEN=0` restores the earlier rule (A/B).
+- Dropping those materialised edges restores the graph's counts-only state. A later `compute_torch` call using the
+  same prepared graph can switch to graph-sized geometry and materialise its edges again, without a graph rebuild.
 
 ### CUDA graph replay with tiled host work
 

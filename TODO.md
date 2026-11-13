@@ -1,5 +1,14 @@
 # TODO: what is still needed to publish TurboMACE
 
+- [x] Qualify #218 owned topology-upload reuse on MI210: lifecycle/copy and strict124 checks pass; graph/ASE medians improve in both phased orders. Retain the original negative-version control limitation and small-fixture scope; no universal percentage speedup is claimed.
+
+- #251: resident ROCm first-order energy VJPs qualified on MI210 in all four precision/radial modes,
+  including weighted batches, independent finite differences and saved-force/caller-stream lifetime.
+  Host contracts and measured wrapper cost gates pass; see the autograd qualification report.
+
+- [x] Qualify #246 independent HIP multi-GPU inference on MI210: two-device parity, unequal/empty shards, feature/output routing, failure recovery, and matched scaling/memory. MD/relaxation remain separate issues.
+- [x] Validate the LibSci-specific HIP cold-table guard with genuinely cold trained parallel engines and four effective host OpenMP threads per worker; record bounded cold diagnostics and matched one/two-GPU warm scaling. Static/unknown BLAS providers remain outside runtime provider detection.
+
 MI210 receiver tiling/keep/lazy qualification (#214/#228/#230) is recorded in the integrated report. Physical recovery scope is one calibrated fp64/exact case. Auto sizing, regeneration/offload, tiled geometry/virials (#231/#232) and Radeon remain outside this group.
 
 MI210 explicit host D3/D4 qualification (#215) covers ATM/charges/PBC/optional outputs/cache changes; its measured host cost is recorded separately from MACE execution. Resident dispersion and Radeon remain unsupported/unqualified.
@@ -10,6 +19,14 @@ several items. "PERF_NOTES" below is `archive/PERF_NOTES-2026-10.md`, the perfor
 notebook up to early November 2026.
 
 ## AMD engine (#198, initial implementation #125)
+
+Next active group: [host-array and ASE transfer overhead #218](https://github.com/SMTG-Bham/TurboMACE/issues/218),
+starting from the qualified PR #271 squash. Reuse owned topology uploads only for an unchanged
+nonnegative graph version and matching counts; always upload positions and Cartesian shifts.
+Invalidate cached uploads on errors, workspace release and resident/prepared transitions, and
+publish reuse only after successful synchronous completion. Validate version/count changes,
+geometry/features/outputs and failure recovery, then retain the change only with measured
+whole-compute/ASE benefit, copy counts and host/device memory on the reserved MI210 hardware.
 
 The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
 tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
@@ -126,8 +143,10 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       vectors of history), which a leaner two-loop recursion could cut; the MD chunk reservation (`TM_MD_RESERVE_STEPS`) starves
       the 15.9M-atom rebuild, so MD near the limit runs one step per sync; (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
-      with no speculative chunk (each step syncs, host work is negligible against the step); (d) the counts-only graph is materialised by
-      regeneration at 16-20M atoms (host offload plans), `graph_counts_only` reads 0 there: 6.7 GiB of graph arrays at 16.1M atoms.
+      with no speculative chunk (each step syncs, host work is negligible against the step); (d) addressed in #319: counts-only
+      graphs materialised during host-offload planning regenerate and drop their edges again, restoring `graph_counts_only=1`.
+      Same-version geometry switches can rematerialise them (fp64/fp32 synthetic regression). The earlier 16.1M-atom run
+      retained 6.7 GiB of graph arrays; a production-scale repeated 19.7M-atom MD rerun remains to be recorded.
       Not done for measured reasons: exact-radial fusion (no per-edge weights in the default spline radial), bf16 at rest (see above).
 - [ ] Speed of tiled runs (#34, W2; A100-80, MACE-OMAT-0 medium, SrTiO3 fp32, E+F+S, compute() with a new
       neighbour list every call). Profile (TM_PROFILE, steady call): at 400k atoms untiled 1.06 s per call, 32k-row
@@ -863,7 +882,13 @@ coefficients per edge.
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
-      boundaries in `turbomace.domain_decomposition`. Single-device batched RATTLE (`FixBondLengths`) and the
+      boundaries in `turbomace.domain_decomposition`. Done: rigid X-H bonds (`hydrogen_bonds` +
+      `FixBondLengths`) and `repartition_masses`, on one device and over domains (gathered constraints),
+      validated on water and acetamide in water with MACE-OFF23 small. Still open for #42: a peptide or protein in
+      water, a real 2-GPU (NCCL) run, per-atom masses for out-of-core input (`io.convert`, `read_gro`,
+      `read_pdb` take per-element masses), default equilibrium (tabulated) X-H lengths for `hydrogen_bonds`
+      (today the starting geometry's, or the user's `bondlengths=`), and the local domains path below.
+      Single-device batched RATTLE (`FixBondLengths`) and the
       other constraints (`FixAtoms`, `FixCom`, lines, planes, restraints, `FixSymmetry` for relax,
       `FixInternals`) are in `turbomace.constraints` (#45). Constraints with a barostat, with `domains` and
       `FixSymmetry` in MD are done (gs_symmetric_dev), except constraints with `MonteCarloBarostat`,
@@ -927,6 +952,11 @@ coefficients per edge.
 - [ ] Batched MD (`turbomace.md`):
   - Full ensemble qualification (E21: distributions, effective samples per second).
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
+  - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
+    step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); a `domains=` test that a checkpoint
+    restart in the middle of a ramp equals the unbroken run; a ramp on a trained model (melt-quench) checked
+    against the target; NpT ramps (MTK, C-rescale, Melchionna) and Andersen/G-JF/VEC under a ramp in tests.
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports

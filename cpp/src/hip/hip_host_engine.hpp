@@ -33,6 +33,8 @@ class HostEngine {
   int64_t graph_serial = 0, graph_version = -1, graph_n = -1, graph_e = -1, graph_s = -1;
   int graph_kind = 0;
   int64_t prepared_version = -1, prepared_serial = -1;
+  // Owned staging copies, valid only after a successful synchronous host call.
+  int64_t host_topology_serial = -1;
   bool last_empty = false;
 
   HostEngine(int nv, int ne, int lmax, double cutoff, int owner)
@@ -178,6 +180,7 @@ class HostEngine {
   }
   void release_workspace() {
     auto lock = resident.lock();
+    host_topology_serial = -1;
     DeviceGuard guard(device);
     resident.finish();
     native->release_workspace();
@@ -207,6 +210,8 @@ class HostEngine {
                const int32_t* sn, const int32_t* rc, const double* sh, int64_t version, bool want_forces,
                bool want_virial, double* en, double* fo, double* vi, double* ne) {
     auto lock = resident.lock();
+    const auto previous_topology_serial = host_topology_serial;
+    host_topology_serial = -1;  // Every exceptional exit fails closed, including validation.
     tile_keep_fallback_active = false;
     const int64_t maximum = std::numeric_limits<int32_t>::max();
     if (N < 0 || N > maximum || E < 0 || E > maximum || S < 0 || S > maximum || (N && !S))
@@ -230,10 +235,14 @@ class HostEngine {
     version = mapped_version(1, N, E, S, version);
     try {
       upload(pos, x, size_t(N) * 3);
-      upload(species, sp, size_t(N));
-      upload(system, sy, size_t(N));
-      upload(sender, sn, size_t(E));
-      upload(receiver, rc, size_t(E));
+      if (previous_topology_serial != version) {
+        // A nonnegative graph version promises immutable topology values, not
+        // host pointer identity. Neighbor-list reuse may return fresh arrays.
+        upload(species, sp, size_t(N));
+        upload(system, sy, size_t(N));
+        upload(sender, sn, size_t(E));
+        upload(receiver, rc, size_t(E));
+      }
       upload(shifts, sh, size_t(E) * 3);
       energy.ensure(size_t(S));
       if (want_forces) forces.ensure(size_t(N) * 3);
@@ -271,6 +280,7 @@ class HostEngine {
       if (want_virial) download(virial, vi, size_t(S) * 9);
       if (ne) download(node_energy, ne, size_t(N));
       check_hip(hipStreamSynchronize(stream.handle), "hipStreamSynchronize");
+      host_topology_serial = version;
     } catch (...) {
       // No asynchronous access to NumPy memory may outlive this binding call.
       (void)hipStreamSynchronize(stream.handle);
@@ -298,7 +308,12 @@ class HostEngine {
     auto lock = resident.lock();
     DeviceGuard guard(device);
     resident.finish();
-    if (!last_empty) native->check_geometry();
+    try {
+      if (!last_empty) native->check_geometry();
+    } catch (...) {
+      host_topology_serial = -1;
+      throw;
+    }
   }
   void set_input_ptr(int id, uintptr_t pointer, int64_t n, bool per_system) {
     auto lock = resident.lock();
@@ -315,6 +330,7 @@ class HostEngine {
   void prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t sp, uintptr_t sy, uintptr_t sn,
                      uintptr_t rc, uintptr_t shifts, int64_t version, uintptr_t stream_ptr) {
     auto lock = resident.lock();
+    host_topology_serial = -1;
     counts(N, E, S);
     if (version < 0) throw std::invalid_argument("HIP prepare_graph needs a nonnegative version");
     DeviceGuard guard(device);
@@ -345,6 +361,7 @@ class HostEngine {
                    bool want_virial, uintptr_t en, uintptr_t fo, uintptr_t vi, uintptr_t ne,
                    uintptr_t stream_ptr, uintptr_t cells = 0) {
     auto lock = resident.lock();
+    host_topology_serial = -1;
     tile_keep_fallback_active = false;
     counts(N, E, S);
     DeviceGuard guard(device);

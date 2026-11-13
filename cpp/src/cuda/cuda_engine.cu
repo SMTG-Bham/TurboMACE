@@ -896,7 +896,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
-  if (rebuild) g.counts_only = false;
+  if (rebuild) g.counts_only = g.counts_built = false;
   // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
   // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
   // ones, and any graph the device check rejects (for the host path's exact error), on the host
@@ -1152,11 +1152,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
-    E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || g.counts_only) && E.active_tile_rows &&
+    // a graph built counts-only regenerates even after materialise_edges filled its edges in for the host offload's
+    // sender count (#123: otherwise kept tile lists, chosen when there is room, held the 8 GiB of stored edges and the
+    // 10 GiB of lists that the lazy estimate does not count, and the second MD run at 19.7M atoms ran out of memory)
+    // TM_COUNTS_REGEN=0: the earlier rule (only a graph still without edges regenerates by itself; A/B)
+    static const bool counts_regen = [] { const char* v = std::getenv("TM_COUNTS_REGEN"); return !(v && std::string(v) == "0"); }();
+    const bool counts = g.counts_only || (g.counts_built && counts_regen);
+    E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
     E.regen_active = false;
     if (g.counts_only && !E.regen_want) E.materialise_edges();  // no regeneration this call: the edges are needed
     E.lazy_lists = E.regen_want || lazy;  // kept lists would need the stored senders
+    if (env_flag("TM_DEBUG") && E.active_tile_rows)
+      fprintf(stderr, "regen: want %d (mode %d lazy %d counts_only %d built %d cells_version %lld version %lld shifts %d cells %d)\n",
+              int(E.regen_want), E.regen_mode, int(lazy), int(g.counts_only), int(g.counts_built), (long long)E.cells_version,
+              (long long)E.version, int(g.internal_shifts), int(E.cl_xw.p != nullptr));
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (const bool off = E.choose_geo(N, Ne, grads, E.active_tile_rows); off != E.geo_off) {
       E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
