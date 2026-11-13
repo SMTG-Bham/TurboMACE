@@ -1041,6 +1041,72 @@ coefficients per edge.
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
 
 ## Features and scope
+- [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63),
+      the interface audit (11 November: conventions #95, recorded in the guide's "Conventions" section; namespace
+      #101; umbrella resume #99; PLUMED log names #100; argument checks #98; constraints and momenta #97; restarts
+      after a failed walker #96; frames on disk, callback and replica averages #102) and restartable stage 4
+      drivers (#144) and RPMD rates (#66, 11 November). Open issues, as of 11 November, in the suggested order:
+  - Pull request #193 integrates `main` through 007aaee; its examples, benchmark and polar driver test use
+    the current `MD` / `Relaxation` API. CPU and sm_80/sm_89 CUDA builds pass locally on 13 November.
+    The CPU fp32 polar discrepancy is fixed without changing accuracy limits: polar readout/field linear maps, MLP internals
+    and tensor-product channel/path sums retain float64 accumulation, with fp32 feature buffers.
+    Validation: 151 CPU polar/export/fallback checks pass (one optional checkpoint-reader skip), and
+    the expanded 37-check suite passes on portable/AVX2 builds with MKL/OpenBLAS (one/four threads).
+    New native-neighbour regressions cover batch size/order
+    changes and workspace release. All 40 targeted RTX 4080 SUPER checks pass: 24 polar (including
+    MACE-POLAR-1-S in both precisions), 8 PIMD and 8 packed-I/O. Polar host-array/ASE calls bypass packed
+    shortcuts that had omitted their extra inputs/outputs. CPU CI now explicitly requires the compatible
+    polar oracle (mace-torch 0.3.17 and graph_longrange 0.4.4) after the ordinary suite on the 0.3.16 pin.
+    GitHub Actions is still blocked by account billing. The CPU fp32 polar optimization (#333) now
+    packs double weights for AVX2 channel-parallel products and reuses backward scratch. Reported
+    four-thread full calls are 12.7–48.6% shorter than the corrected baseline; the controlled subset
+    shows 29.7–48.6% reductions. Serial gains are mixed (MKL ethanol is 3.3% slower), and packed paths
+    retain roughly 49–62 MiB extra workspace. Tiny polar maps also retain double accumulation to
+    prevent BLAS-dependent native-batch failures; wide backbone selection remains dependency-based.
+    All 40 polar checks pass across MKL/OpenBLAS, portable/AVX2 and one/four threads; 156 broader CPU
+    checks and 47 CUDA checks pass, with one unrelated optional checkpoint-reader skip. The ordinary
+    CPU medians change by -2.0% to +1.3%, but the formal 3% gate remains incomparable under current
+    workstation load. The [optimization report](bench/baselines/cpu-polar-2026-11/OPTIMIZATION-333.md)
+    records timings, throughput, memory, retained attempts and remaining serial overhead; the
+    [original repair report](bench/baselines/cpu-polar-2026-11/REPORT.md) records the initial accuracy cost.
+  - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
+        validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
+        Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
+        the centroid and blue-moon reweighting.
+  - [ ] Performance (#67): the half steps replay as CUDA graphs and unbiased runs take speculative chunks
+        (`TM_PIMD_SYNC`; done 8 November). Left: the remaining syncs are rebuilds (every 10-15 steps at a 1.0 A
+        skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under 2^18 edges are
+        prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap with the next
+        step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms); a whole-step CUDA
+        graph for small systems (a 192-atom force call is 2.1 ms on an A100). Shared centroid neighbour searches
+        (#138) are implemented as an opt-in (`TM_PIMD_CENTROID=1`): faster rebuilds can be offset by the extra
+        candidate-pair work. CPU/CUDA force, skin, microbatch and restart checks pass; the
+        [measurement report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records full-run time and rebuild
+        frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137.
+        Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
+        water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
+  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
+        with their effective sample size measured against system size (#136).
+  - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the
+        i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
+        power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is
+        now marked failed (`RUNAWAY_FORCE`, 11 November).
+  - Validation: the liquid-water qualification (#146) closed 11 November (`docs/accuracy.md`, "Liquid water"; MACE-MP
+    and P > 64 not run).
+- [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
+      `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
+      too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle
+      GPU (piece by piece about 1% of a 64-atom call; the GPU was shared when they were added); CUDA
+      tiling and CUDA-graph replay (the long-range ops are not row-local: their k-space and real-space sums need
+      the whole system); molecule-in-box corrections (`pbc_handling="mixed_periodic"` with an open system);
+      Metal; `pair_style turbomace` (per-system cell, charge, spin and field from LAMMPS); multipoles above l = 1;
+      MACE-POLAR-1-M/L checkpoints not run yet. k-space speed: the passes stay quadratic in the atom count, as in
+      mace-torch. On CUDA, after the power tables (6 November) the per-(k, atom) sums are float64-throughput
+      bound on consumer GPUs; time them on the A100 as well. Fewer float64 operations are possible:
+      `A_k`, `B_k` of `lr_feat` are `w_k` times a real (l = 0) or imaginary (l = 1) basis, so the per-atom
+      sums need F + 4 instead of 2F products per channel; `lr_energy` could form its phase forces in the
+      forward pass when forces are wanted. On the CPU the passes read the stored phase tables (float32 tables
+      for `precision="fp32"`, fused passes).
 - [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
       SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
       for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense
@@ -1065,14 +1131,10 @@ coefficients per edge.
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
-  GradientDescent,
-      RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
-      and
-      swap Monte Carlo (item 17) are not started; GPMin's marginal-likelihood hyperparameter update (eq. 15)
-      is not
-      implemented; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
-      constraint
-      solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
+      GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
+      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers and
+      `ContourExploration` do not run with `domains=`; the iterative constraint solvers check convergence once per
+      batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.
@@ -1121,9 +1183,7 @@ coefficients per edge.
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
   - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
     step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
-    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); a `domains=` test that a checkpoint
-    restart in the middle of a ramp equals the unbroken run; a ramp on a trained model (melt-quench) checked
-    against the target; NpT ramps (MTK, C-rescale, Melchionna) and Andersen/G-JF/VEC under a ramp in tests.
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked).
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports

@@ -1,0 +1,692 @@
+# Path-integral MD
+
+`turbomace.pimd.pimd` adds nuclear quantum effects (zero-point motion, tunnelling-like delocalisation, isotope
+effects) to MD with any TurboMACE model. Each atom becomes a ring polymer of `P` beads joined by harmonic springs.
+Sampling the ring polymers at temperature `T` gives the quantum canonical ensemble of the nuclei, exact as `P`
+grows. Every bead of every structure is one system of the engine's batched force call, so the model's batching,
+tiling and GPU memory management carry over unchanged. Many walkers (independent structures, replicas or
+umbrella windows) run together on one device.
+
+```python
+import turbomace as tm
+from ase.build import molecule
+from turbomace.pimd import pimd, PILE
+
+model = tm.load("MACE-OFF23_small.tmace", device="cuda")
+water = molecule("H2O")
+
+classical = pimd(water, model, beads=1, temperature=300, timestep=0.5, steps=20000, thermostat=PILE(tau=100))
+quantum = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, thermostat=PILE(tau=100))
+print(classical.mean("kinetic_cv", discard=500))   # (mean, standard error, statistical inefficiency), eV
+print(quantum.mean("kinetic_cv", discard=500))     # well above 3N kT/2: zero-point motion; discard: fs
+```
+
+Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one result for a single `ase.Atoms`):
+
+| Attribute | Meaning |
+| --- | --- |
+| `atoms` | The input structure at the final centroid positions, with the masses used and the centroid momenta; `atoms.calc` is `None` (see Conventions). A failed walker returns its input geometry |
+| `energy` | Final potential energy estimator `(1/P) sum_s V(q_s)` (eV; the log's `potential`), NaN if `failed` |
+| `beads`, `bead_momenta` | Final bead positions and momenta `(P, N, 3)`; the paths are continuous, never wrapped bead by bead. For a failed walker, the positions at which the model returned the non-finite value |
+| `log` | One row per log step (below); with a checkpoint directory, the whole run across restarts |
+| `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
+| `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
+| `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
+| `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
+| `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
+| `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |
+| `config` | The run's configuration record (versioned; see Checkpoints) |
+| `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error; `turbomace.pimd.replica_mean(results, field, discard)` combines replica walkers |
+
+## Main options
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `beads` | (required) | `P`, the same for all walkers of a call; `1` is classical dynamics |
+| `temperature` | `300` | Physical temperature (K), one value or one per walker |
+| `timestep` | `0.5` | Time step (fs) |
+| `steps` | `1000` | Total steps (a restart continues up to this step) |
+| `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
+| `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
+| `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
+| `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
+| `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
+| `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
+| `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
+| `constrain_centroid` | `None` | A pair `(cv, at)`: the collective variable `cv` (`CartesianCV`, `DistanceCV`) of every walker's centroid stays at `at` (one value or one per walker) by RATTLE on the centroid; isolated structures, not with `freeze_centroid` (see "RPMD rate constants") |
+| `seed` | `0` | Seed of the initial momenta and the thermostat noise |
+| `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
+| `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
+| `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
+| `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
+| `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
+| `structure_ids` | `0 .. W-1` | Stable ids, as in `md`: the noise of a walker depends on its id, not on its position in the call |
+| `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s, since beads move about `sqrt(P)` times faster than atoms); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
+| `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
+
+Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
+equilibration (`discard`) in fs.
+Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. ASE constraints
+are not supported: a constrained structure raises `NotImplementedError` (remove them with
+`atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
+non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
+the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models must run on
+the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar models (long-range electrostatics) are
+not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
+walker's cell, periodicity and charge.
+
+### Shared centroid neighbour lists
+
+Set `TM_PIMD_CENTROID=1` before starting a run to search for candidate pairs once per walker and replicate
+them across its beads. If the largest bead distance from its centroid is `s`, the search radius is
+`r_max + skin + 2*s`. The triangle inequality guarantees that every pair within the ordinary Verlet radius
+of every bead is included. The existing displacement check still covers both centroid motion and growing
+bead spread; the model ignores the additional pairs outside its cutoff. Microbatches, periodic image shifts
+and CUDA allocation retries use the same candidates.
+
+This option can shorten rebuilds, but retaining additional pairs can increase force time and memory.
+Per-bead searches remain the default. Compare complete runs with `python -m bench.pimd --neighbor-list bead`
+and `--neighbor-list centroid` using the same model, bead count and skin. Shared searches fall back to the
+per-bead path for one bead, when `s > (r_max + skin)/4`, for at least `2^20` bead atoms, for regenerated
+graphs, or when coincident centroids prevent a search even though the beads themselves are valid.
+Changing the neighbour strategy can change floating-point summation order; it does not change the potential.
+
+## Conventions
+
+`pimd` and its drivers follow `turbomace.md.MD` where both have the same thing to say (#95):
+
+- **Ids:** `structure_ids`, as in `md` and `MultiGPU.md`.
+- **Method selection:** `pimd` takes `thermostat=PILE(...)` or `None` (constant `H_P`), and a restart refuses a
+  different one through the thermostat's record in the configuration. PILE acts on the normal modes, not on atom
+  velocities, so it is not one of `md`'s `Ensemble`/`Thermostat` components. `rpmd` chooses its dynamics with a
+  string, `method="rpmd"` or `"trpmd"`, like `md`'s `noise="auto"`.
+- **Results:** a `PIMDResult` has `energy` like `MDResult`, `None` for a trajectory without frames, and the input
+  geometry for a failed walker. `atoms.calc` stays `None`: the model is evaluated at the beads, never at the
+  centroid, so a calculator on the centroid geometry would report an energy that was not computed there.
+- **Equilibration:** `discard` is a time in fs everywhere (`PIMDResult.mean`, `umbrella_pmf`,
+  `isotope_free_energy`, `rpmd_rate`). The array helper `mean_and_error(x, skip)` counts samples instead.
+- **Temperatures:** in K everywhere, including `turbomace.pimd.analysis.wham`.
+- **Logging:** `log_interval` is at least 1, as in `md`; the first and last steps are always logged.
+- **Seeds:** the multi-stage drivers (`rpmd`, `rpmd_rate`) give their later stages seeds hashed from `seed`
+  (`turbomace.pimd.noise.stage_seed`), so calls with seeds `s` and `s + 1` share no noise.
+
+## What is sampled
+
+For `P` beads, physical masses `m` and `beta = 1/(kB T)`, the ring polymer has
+
+```
+H_P = sum_s [ sum_i p_si^2 / (2 m_i) + sum_i m_i omega_P^2 / 2 |q_si - q_{s+1,i}|^2 + V(q_s) ],   omega_P = P / (beta hbar)
+```
+
+with cyclic bead indices. It is sampled with the weight `exp(-beta H_P / P)`, so the ring polymer runs at the
+numerical temperature `P T`; the temperature you set is always the physical one. The model gives the full physical
+force on every bead.
+
+The integrator is the PILE-L splitting of Ceriotti et al., J. Chem. Phys. 133, 124104 (2010):
+
+```
+O(dt/2)  B(dt/2)  A(dt)  [forces]  B(dt/2)  O(dt/2)
+```
+
+- **A:** the exact free ring-polymer motion in normal-mode coordinates (the springs and the centroid drift).
+- **B:** the kick by the physical force (the springs are not added again).
+- **O:** an exact Ornstein-Uhlenbeck step per normal mode. The friction is `gamma_k = 2 lambda omega_k` for the
+  internal modes (`omega_k = 2 omega_P sin(pi k/P)`, `lambda = PILE(pile_lambda=...)`, default 1) and `1/tau`
+  for the centroid.
+- **Special cases:** `PILE(tau=None)` leaves the centroid unthermostatted. `thermostat=None` runs at constant
+  `H_P`.
+
+The free-ring step is exact, but the splitting still has resonances where `omega_k dt` approaches a multiple of
+pi. So check that results converge in the timestep as well as in `P`.
+
+`free_ring="cayley"` (Korol, Bou-Rabee and Miller 2019) replaces the exact rotation of each internal mode by its
+Cayley transform. That is still an exact rotation of the same oscillator, but by `2 atan(omega_k dt/2)`, which
+stays below a half turn for every mode, so the conserved quantity is unchanged and the splitting cannot resonate.
+For water (MACE-OFF23 small, P = 32, 300 K) the exact step diverges at 1.25 fs with PILE and at 1.0 fs at
+constant `H_P`, where the Cayley step stays stable, and its timestep bias is smaller at every timestep. That bias
+comes from the physical O-H stretch, though, and is still 9% in `K_cv` at 1.0 fs with the default splitting.
+
+`splitting="bcocb"` reorders a thermostatted step as B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with C the free
+ring-polymer step over half a step (BAOAB-like; Korol, Bou-Rabee and Miller 2019, Rosa-Raices et al. 2021). Its
+configurational averages carry much less timestep error. Water molecule, P = 32, Cayley step, `K_cv` against exact
+OBABO at 0.25 fs (`examples/pimd/cayley_bcocb_water.py`):
+
+| dt (fs) | OBABO | BCOCB |
+| --- | --- | --- |
+| 0.5 | +1.6% | -0.1% (within errors) |
+| 0.75 | +4.2% | +0.2% (within errors) |
+| 1.0 | +8.7% | +0.7% |
+| 1.25 (the exact step diverges) | +14.7% | +1.6% |
+
+So `free_ring="cayley", splitting="bcocb"` runs water at three times the timestep with no measurable bias, and at
+five times within 2%. Momentum-dependent estimators (the primitive kinetic energy) are better with OBABO, and RPMD
+and TRPMD dynamics do not depend on the splitting (no O step, or the internal modes only). The defaults stay
+`"exact"` and `"obabo"`, so existing runs are unchanged.
+
+## Log fields
+
+Every field is per walker (eV unless noted):
+
+| Field | Meaning |
+| --- | --- |
+| `potential` | `(1/P) sum_s V(q_s)`, the potential-energy estimator |
+| `kinetic_cv` | Centroid-virial kinetic energy `3N/(2 beta) - 1/(2P) sum (q_si - qbar_i) . F_si`, with the forces of the potential only (no bias, no springs) |
+| `kinetic_prim` | Primitive estimator `3NP/(2 beta) - (1/P) sum m omega_P^2/2 |q_s - q_{s+1}|^2`: the same average, with a variance that grows with `P` |
+| `energy` | `kinetic_cv + potential`, the quantum total energy |
+| `spring`, `kinetic_md` | Spring energy and kinetic energy of the fictitious bead momenta (diagnostics) |
+| `temperature` | Physical-scale temperature of the bead momenta, `2 kinetic_md / (3 N P^2 kB)` (K); `T` on average |
+| `conserved` | `H_P + P B + heat`, constant up to integration error |
+| `bias`, `bias_ext` | The physical centroid bias `B` and `P B` (zero without a bias) |
+| `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
+
+The kinetic estimators assume unconstrained three-dimensional nuclei. The centroid is not kept at rest; it
+diffuses under its thermostat, which does not affect the estimators.
+
+## Isotopes
+
+Masses change the springs, the propagation, the momentum distribution and the thermostat noise; the atomic numbers
+(and so the potential) stay. Compare H2O and D2O with the same model:
+
+```python
+h2o = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000)
+d2o = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, masses={"H": 2.01410178})
+```
+
+With `trajectory_interval`, `kinetic_cv_atoms` gives the quantum kinetic energy `<K_i>` of each atom, so the
+isotopes in one walker are told apart (masses may differ atom by atom). It is the integrand of isotope free energies
+by mass thermodynamic integration, `dF/dm_i = -<K_i>/m_i` (Ceriotti and Markland, J. Chem. Phys. 138, 014112
+(2013)):
+
+```python
+res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, trajectory_interval=10)
+k_h = res.kinetic_cv_atoms[200:, 1:].mean()  # the two hydrogens, after equilibration
+```
+
+### Isotope free energies
+
+`isotope_free_energy` integrates `dF/dm_i = -<K_i>/m_i` from the initial masses to the target masses. The path is
+linear in `m^(-1/2)`, on which `dF/dlambda = sum_i 2 <K_i> sqrt(m_i) (m1_i^(-1/2) - m0_i^(-1/2))`. Quantum kinetic
+energies scale roughly as `m^(-1/2)`, so the integrand changes little along the path. For a harmonic oscillator,
+three Gauss-Legendre points are within 5e-7 of the exact result. Every point and replica is one walker of a single
+batched run:
+
+```python
+from turbomace.pimd import isotope_free_energy
+
+ti = isotope_free_energy(water, model, {"H": 2.01410178}, beads=32, temperature=300, points=3, replicas=4,
+                         steps=20000, discard=500, timestep=0.25)   # discard: fs
+print(ti.delta_f, ti.error)            # F(D2O) - F(H2O), eV, with its sampling error
+print(ti.delta_f_classical)            # -(3/2) kB T sum ln(m1/m0), exact
+print(ti.quantum_excess)               # the nuclear quantum part
+```
+
+- **What it computes:** the substitution free energy `F(m1) - F(m0)` of one system at fixed temperature,
+  including the classical kinetic term `delta_f_classical`, which depends only on the masses.
+- **Exchange and fractionation:** these are differences of two substitutions with the same atoms changed. For D in
+  site A against site B, `Delta Delta F = Delta F_A - Delta F_B`; the classical terms cancel and the fractionation
+  factor is `exp(-Delta Delta F / (kB T))`.
+- **Convergence:** converge the result in `beads` (the quantum free energy is the large-`P` limit), in `points`
+  (compare 2 and 3) and in sampling (`error` is the correlation-aware standard error; it does not include the
+  quadrature error).
+- **Restarts:** pass `run_dir` (and `checkpoint_interval` for checkpoints within the run); calling again with
+  the same arguments resumes and gives the uninterrupted result. See "Restartable drivers" below.
+- **Not supported:** a `bias` (it changes the ensemble).
+
+### Free-energy perturbation
+
+`isotope_fep` gives the same `F(m1) - F(m0)` from one run at the initial masses, with no mass path:
+
+```python
+from turbomace.pimd import isotope_fep
+
+r = isotope_fep(atoms, model, {"H": 2.01410178}, beads=32, temperature=300, replicas=8, steps=20000)
+r.delta_f, r.error, r.quantum_excess
+```
+
+- **Estimator** (Ceriotti and Markland 2013): every frame's beads of the changed atoms are scaled about their
+  centroid by `sqrt(m0/m1)`, which keeps the spring energy, and
+  `F(m1) - F(m0) = -(3/2) kB T sum ln(m1/m0) - kB T ln <exp(-beta dV)>` with `dV` the bead-averaged change of
+  the potential. Each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
+  after `discard`; the run keeps its beads, `beads_in_trajectory=True`).
+- **When to use it:** small mass changes (H -> D of a few atoms). The exponential average's variance grows with the
+  mass ratio and the number of changed atoms; compare with `isotope_free_energy`, or chain smaller changes. At
+  `P = 1` it is the classical value exactly.
+- **Site by site:** `per_atom=True` also substitutes every changed atom on its own (one more evaluation of the beads
+  per atom and frame): `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
+  series for errors of site averages. One run then gives every site of a liquid or a molecule, which is what
+  fractionation needs (`examples/pimd/water_fractionation.py`).
+- **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
+  polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
+  up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
+  the thermostat to spread the beads during `discard`.
+- **Restarts:** `run_dir`, as for `isotope_free_energy`.
+
+## RPMD and TRPMD
+
+PIMD sampling time is not physical. `rpmd` approximates quantum dynamics with ring-polymer molecular dynamics
+(Craig and Manolopoulos 2004): Kubo-transformed correlation functions of the centroid, `<A(q_c(0)) B(q_c(t))>`. RPMD
+is exact at `t = 0`, exact at all times in a harmonic potential (for linear operators) and exact in the classical
+limit; elsewhere it is an approximation that is accurate at short times. TRPMD (Rossi, Ceriotti and Manolopoulos
+2014) also thermostats the internal modes, `gamma_k = 2 lambda omega_k` with `lambda = 0.5`, and leaves the
+centroid free; it removes the spurious internal-mode peaks of RPMD spectra.
+
+```python
+from turbomace.pimd import rpmd
+
+c = rpmd(water, model, beads=32, temperature=300, trajectories=64, steps=4000, timestep=0.25,
+         method="trpmd", sample_interval=4, equilibration=4000)
+c.times, c.velocity, c.velocity_error   # fs, centroid <v(0) v(t)> per component ((A/fs)^2), standard errors
+c.position                              # <dq_c(0) dq_c(t)> (A^2), deviations from the average centroid
+```
+
+- **Starting points:** every trajectory is a walker, equilibrated for `equilibration` steps with PILE-L
+  (`prep_thermostat`, default `PILE(tau=100)`) from free ring-polymer paths. Walkers have independent noise, so
+  their final paths are independent canonical samples. A run with a bias, or a thermostat that was simply switched
+  off, does not prepare this ensemble.
+- **Dynamics:** from those paths (`pimd(..., initial_beads=...)`), with momenta drawn fresh at `P T` with the
+  physical masses: constant `H_P` (`method="rpmd"`) or `PILE(tau=None, pile_lambda=trpmd_lambda)` (`"trpmd"`).
+- **Averages:** each trajectory averages over all its time origins (the dynamics is stationary); the errors are
+  standard errors over trajectories. `select` restricts the averages to some atoms; the correlation functions are
+  per Cartesian component.
+- **Building blocks:** `pimd(..., initial_beads=...)` starts from given paths with fresh momenta, and
+  `PIMDResult.centroid_momenta` records the centroid momenta at the trajectory frames, for other estimators.
+- **Starting paths:** `init="free"` (default) or `"classical"` for the equilibration.
+
+### Spectra
+
+`spectrum(times, correlation)` Fourier transforms a Kubo-transformed autocorrelation; the velocity autocorrelation
+gives the power spectrum (vibrational density of states):
+
+```python
+from turbomace.pimd import rpmd, spectrum
+
+c = rpmd(atoms, model, beads=32, temperature=300, trajectories=64, steps=4000, timestep=0.25, method="trpmd")
+nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x fs
+```
+
+- **Transform:** `I(w) = 2 int_0^t_max C(t) W(t) cos(w t) dt` with a Hann window `W` (`window="none"` for none), so
+  the area `int_0^inf I dw / pi` is `C(0)` (`kB T / m` for the velocity), whatever the window. The resolution is about
+  `1 / t_max`, set by `max_lag` and the trajectory length; `padding` only refines the grid.
+- **Line shape:** with `temperature`, the Kubo-transformed spectrum is multiplied by
+  `beta hbar w / (1 - exp(-beta hbar w))`, which gives the standard quantum line shape.
+- **TRPMD for spectra:** RPMD's internal modes resonate with the centroid motion and add spurious peaks near the
+  ring-polymer frequencies; TRPMD's internal-mode friction removes them at the cost of some broadening (Rossi,
+  Ceriotti and Manolopoulos 2014). Neither method gets the full quantum red shift of high-frequency stretches.
+- **Water:** `examples/pimd/water_spectra.py` runs TRPMD (P = 32) and classical MD on a 32-molecule box with
+  MACE-OFF23 small. The H power spectrum's O-H stretch is red-shifted by 129 +- 15 cm^-1 at the maximum
+  (3657 -> 3528 cm^-1) and 140 +- 6 cm^-1 in band mean. Rossi et al. (2014) find about 50 cm^-1 for q-TIP4P/F,
+  which was fitted to reproduce infrared frequencies in quantum simulations; a potential fitted to DFT keeps more of
+  the stretch's anharmonicity.
+- **Dense systems:** pass `rpmd(..., init="classical")` (see "Isotope free energies": free ring-polymer starting
+  paths can put a light atom's bead onto another atom).
+- **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140).
+
+## RPMD rate constants
+
+`rpmd_rate` gives `k = k_QTST kappa` (Craig and Manolopoulos 2005) along one Cartesian component of one atom's
+centroid, `xi = q_c[atom, axis]`, with the dividing surface at `x_barrier`:
+
+```python
+from turbomace.pimd import rpmd_rate
+
+r = rpmd_rate(atoms, model, atom=0, axis=0, x_reactant=-2.3, x_barrier=0.0, beads=48, temperature=200,
+              points=12, replicas=4, sampling_steps=4000, discard=250, shooting=512, shooting_steps=240)
+r.k, r.k_error              # A/fs: flux per unit reactant density along xi
+r.k_qtst, r.kappa_plateau   # the two factors
+r.nodes, r.mean_force       # the integrand of the centroid free-energy profile; r.delta_f = F(x_b) - F(x_r)
+r.times, r.kappa            # the transmission coefficient against time
+```
+
+- **QTST:** the coordinate's centroid is frozen (`pimd(..., freeze_centroid=...)`) at Gauss-Legendre nodes
+  between `x_reactant` and `x_barrier`; the internal modes and every other coordinate are thermostatted. The mean
+  centroid force (`PIMDResult.centroid_forces`) integrates to the centroid free-energy difference (a Cartesian
+  coordinate needs no Jacobian term). `k_QTST = (2 pi beta m)^(-1/2) exp(-beta (F(x_b) - F(x_r)))`, so
+  `x_reactant` must be where the reactant is unbound along the coordinate (a scattering problem).
+- **Bound reactant** (`reactant="bound"`): the nodes are a uniform grid from `x_reactant`, inside the reactant's
+  wall where the centroid density is negligible, to `x_barrier`. `r.profile` is the centroid free energy on it
+  (cumulative trapezoid, relative to its minimum), `r.delta_f` the centroid barrier and
+  `k_QTST = (2 pi beta m)^(-1/2) / int exp(-beta (F(x) - F(x_b))) dx` a rate in 1/fs. Use enough points to
+  resolve the well (compare two grids).
+- **Transmission coefficient:** ring polymers sampled on the dividing surface are released with fresh momenta at
+  `P T` and run as RPMD. `kappa(t) = <v0 h(xi(t) - x_b)> / <v0 h(v0)>`, towards the product side; the plateau is the
+  value at the last time, so check that `r.kappa` is flat at the end.
+- **The constrained ensemble:** the frozen coordinate's centroid momentum is removed after every kick and thermostat
+  step, so the centroid stays exactly on the surface. A stiff umbrella would only approximate this.
+
+### General collective variables
+
+`cv=` replaces `atom` and `axis` with a collective variable of the centroid: `CartesianCV(atom, axis)` (the same as
+`atom`, `axis`) or `DistanceCV(pairs, coefficients)`, `xi = sum_k c_k |q_c[j_k] - q_c[i_k]|`, for example the
+bond-distance difference of a proton transfer from O to N:
+
+```python
+from turbomace.pimd import DistanceCV, rpmd_rate
+
+xi = DistanceCV([(0, 1), (1, 2)], [1, -1])       # r_OH - r_HN (atoms O, H, N)
+r = rpmd_rate(atoms, model, cv=xi, x_reactant=-0.8, x_barrier=0.0, beads=32, temperature=300,
+              reactant="bound", points=17, replicas=8, sampling_steps=4000, shooting=512, shooting_steps=200)
+```
+
+- **Constraint:** `pimd(..., constrain_centroid=(xi, at))` holds `xi(q_c) = at` by RATTLE on the centroid. The
+  centroid momentum along `M^-1 grad xi` is removed after every kick and thermostat step; after each free ring-polymer
+  step three Newton steps (no host synchronisation, so the half steps stay CUDA graphs) move the centroid back onto
+  the surface. The internal modes are free. `rpmd_rate` moves the input structure onto each node along
+  `M^-1 grad xi`.
+- **Reweighting:** the constrained ensemble weights a configuration by `Z^(1/2)`, `Z = sum_i |grad_i xi|^2 / m_i`,
+  relative to the surface `delta(xi - s)` (the blue-moon factor). The mean force is
+  `-dF/ds = <Z^(-1/2) (f_c . b + kB T div b)> / <Z^(-1/2)>` with `b = grad xi / |grad xi|^2`; `div b` is the
+  Jacobian term, `2 kB T / r` for a distance. The flux factor `(2 pi beta m)^(-1/2)` becomes
+  `(2 pi beta)^(-1/2) <Z^(1/2)>` on the dividing surface, the shooting uses `v0 = grad xi . v_c` and weights each
+  trajectory by `Z^(-1/2)` of its start. For a distance `Z` is constant; for a bond-distance difference it follows
+  the angle at the transferred atom.
+- **Units:** `k` is per unit reactant density along `xi` for an unbound reactant, as for a Cartesian coordinate. For a
+  distance between two fragments that is not the bimolecular rate; it lacks the `4 pi R^2` of the reactant's
+  relative motion, which you supply.
+- **Ends of the range:** `r_OH - r_HN` cannot exceed `r_ON`. As `s` approaches it the surface pinches around N,
+  `r_HN` can become small, and the `1/r_HN` term of the Jacobian makes the mean force heavy-tailed: a node at
+  `s = r_ON` came out 0.15-0.25 kB T high in tests. Keep the nodes and the dividing surface clear of the ends.
+- **Not yet:** periodic structures (the distances are between continuous centroids) and variables other than
+  linear combinations of distances.
+
+## Restartable drivers
+
+`isotope_free_energy`, `rpmd` and `rpmd_rate` take `run_dir` (#144). Every stage is a `pimd` run that checkpoints
+in its own subdirectory: `sampling` for the isotope integration; `equilibration` and `dynamics` for `rpmd`;
+`profile`, `surface` and `shooting` for `rpmd_rate`. Its frames go to disk with it. Calling the driver again with
+the same arguments restores the finished stages, resumes the unfinished one from its last checkpoint and returns
+the result of an uninterrupted run (bit for bit where `pimd` restarts are). Pass `checkpoint_interval` to
+checkpoint within a stage; without it a stage checkpoints only at its end.
+
+```python
+r = rpmd_rate(atoms, model, atom=0, axis=0, x_reactant=-2.3, x_barrier=0.0, beads=48, temperature=200,
+              run_dir="/runs/rate-200K", checkpoint_interval=500)   # run the same call in the next job to resume
+```
+
+`run_dir/driver.json` records the driver's arguments, and a call with other ones raises. Arguments that only shape
+the analysis may change: `discard`, and `rpmd`'s `max_lag` and `select`. The stages' `pimd` configurations also
+record the frozen-coordinate masks and a digest of the starting paths (`initial_beads`), so a restart cannot
+continue from other ones.
+
+## Checkpoints and restarts
+
+With `checkpoint_dir`, the run writes a checkpoint every `checkpoint_interval` steps and at the end. Each walker
+also gets a log file, `walker_<id>/log.csv`. Calling `pimd` again with the same arguments and directory resumes
+from the newest checkpoint and continues to `steps`. Pass a larger `steps` to extend a finished run.
+
+- **Contents:** a checkpoint holds the positions and momenta, the masses, the image counters, the cells, the
+  thermostat's accumulated heat, the cached forces the next step starts from, and the run's versioned
+  configuration (`turbomace.pimd.config.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses,
+  thermostat, seed, structure ids, cadence).
+- **Refused changes:** a restart refuses a configuration that would change the ensemble, the dynamics or the
+  noise (for example another temperature, thermostat or model). The run length and output intervals may change.
+- **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
+  it, so a crash leaves the previous checkpoint in force.
+- **Frames on disk:** with `trajectory_interval`, each walker's frames (positions, radii of gyration, per-atom
+  kinetic energies, centroid momenta and forces, steps) are appended to raw files in `walker_<id>/trajectory/`
+  instead of being held in memory. The result's per-frame arrays are read from them at the end and cover the whole
+  run across restarts. `turbomace.pimd.read_trajectory(checkpoint_dir, structure_id)` reads them later, and with
+  `mmap=True` maps them without loading them.
+  `beads_in_trajectory` cannot change on a restart.
+- **Truncated output:** a restart cuts every walker's log and frame files back to their sizes at the checkpoint,
+  so rows and frames written after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir,
+  structure_id)` reads a whole log.
+- **Same trajectory:** the noise is counter-based, so a restarted run follows the uninterrupted one. It is
+  identical bit for bit when no neighbour list is involved, and agrees to rounding otherwise.
+
+## Biases on the centroid
+
+A bias `B` on the centroids `qbar = (1/P) sum_s q_s` enters the Hamiltonian as `H_P + P B(qbar)`. Sampled at
+`exp(-beta H_P / P)`, it weights the centroid by `exp(-beta B)`: the physical bias at the physical temperature.
+The force on every bead is the **full** centroid force `-dB/dqbar`, not divided by `P`. The log reports the
+physical `bias` and the `bias_ext = P B` of `H_P` separately, and a window's reduced bias is `beta B`, with no
+factor `P`.
+
+A free-energy profile along a CV of the centroids is a **centroid PMF**. For a nonlinear CV it differs in
+general from the profile of the same CV measured bead by bead.
+
+`DistanceRestraint(i, j, at, kappa)` is a harmonic restraint on one centroid distance (0-based atoms; one `at`
+per walker gives umbrella windows) evaluated on the device. `PlumedBias` drives PLUMED:
+
+```python
+from turbomace.pimd import PlumedBias
+
+# one input per walker, each writing its own absolute paths
+inputs = ["/runs/pt/window_000/plumed.dat", "/runs/pt/window_001/plumed.dat"]
+res = pimd([mol, mol], model, beads=16, temperature=300, timestep=0.25, steps=50000,
+           bias=PlumedBias(inputs), checkpoint_dir="/runs/pt/checkpoint", checkpoint_interval=1000)
+```
+
+Each context writes a PLUMED log beside its input, with the input's name and the suffix `.log` (`plumed.dat` gives
+`plumed.log`, `w0.dat` gives `w0.log`), so inputs may share a directory. Pass `logs=[...]` to choose the paths.
+
+with, for an isolated donor-H-acceptor (one-based atoms 1, 2, 3):
+
+```text
+UNITS LENGTH=A ENERGY=eV TIME=fs
+dh: DISTANCE ATOMS=1,2 NOPBC
+ah: DISTANCE ATOMS=3,2 NOPBC
+pt: COMBINE ARG=dh,ah COEFFICIENTS=1,-1 PERIODIC=NO
+umbrella: RESTRAINT ARG=pt AT=0.0 KAPPA=1.0
+PRINT ARG=pt,umbrella.bias STRIDE=10 FILE=/runs/pt/window_000/COLVAR
+```
+
+### PLUMED contexts and units
+
+- **Contexts:** every walker gets its own PLUMED context. It is never shared between walkers and never called
+  concurrently.
+- **Exchanged data:** each step, the walker's centroids are copied once from the device into the context's
+  float64 host buffers, together with the isotope masses and, for periodic walkers, the cell. The forces come
+  back to the device.
+- **Units:** the exchanged arrays are in Å, eV, fs and amu. The `UNITS` line of the input only sets the units of
+  the input and output files. PLUMED gets the physical `kB T` (`setKbT`).
+- **eV in the input:** the MD energy unit handed to PLUMED is PLUMED's own eV (96.48530749925792 kJ/mol), so an
+  input written in eV means exactly that many eV. ASE's eV is 2.6e-7 larger, which matters only for inputs
+  written in kJ/mol.
+- **Virial:** PLUMED's virial is the strain derivative `+dB/dstrain`, the engine's convention; this is checked by
+  finite differences. It is kept for a future NPT; at fixed cell it is not used.
+
+### Tested input subset
+
+Only these actions are accepted; anything else raises before PLUMED starts:
+
+| Action | Keywords |
+| --- | --- |
+| `UNITS` | `LENGTH`, `ENERGY`, `TIME` |
+| `DISTANCE` | two `ATOMS`, `NOPBC` |
+| `COMBINE` | `ARG`, `COEFFICIENTS`, `POWERS`, `PARAMETERS`, `PERIODIC=NO` |
+| `RESTRAINT` | `ARG`, `AT`, `KAPPA`, `SLOPE` |
+| `PRINT` | `ARG`, `STRIDE`, `FILE`, `FMT` |
+| `METAD` | `ARG`, `SIGMA`, `HEIGHT`, `PACE`, `BIASFACTOR` (> 1), `TEMP` (must equal the physical temperature), `FILE`, `FMT`: fixed-width, fixed-pace well-tempered metadynamics |
+| `ENDPLUMED` | |
+
+Rejected keywords and actions include adaptive hills (`ADAPTIVE`), grids (`GRID_*`), multiple or shared walkers
+(`WALKERS_*`), `ACCELERATION`, `CALC_WORK`, `CALC_RCT`, `INTERVAL`, `TAU`, `COMPONENTS`, `INCLUDE`, `RESTART` (restarts are managed by
+`pimd`), charge- or energy-dependent CVs, and any other action or keyword. Every `FILE` must be an absolute path,
+and no two walkers may write the same file: a relative path would resolve against the process directory, which
+every walker shares. Inputs that need the potential energy are also refused at run time (`isEnergyNeeded`).
+
+### Step lifecycle and restarts
+
+1. **Startup:** at step 0 the model and the bias are evaluated once and PLUMED makes one update.
+2. **Each step:** after the model's forces (including any out-of-memory retry), the bias is evaluated once
+   (`performCalcNoUpdate`). The step then finishes (second kick, thermostat) and PLUMED makes exactly one
+   `update`. The centroids reach the host in one copy per step, which also carries the non-finite check. The force that was used is cached and never recomputed.
+3. **Checkpoint steps:** PLUMED is asked to flush (`doCheckPoint`) before the calculation. The checkpoint
+   records the size of every PLUMED output file.
+4. **Restart:** those files are cut back to the recorded sizes. The contexts restart (`setRestart`), and one
+   non-propagating evaluation and update runs at the checkpoint step. Its forces are discarded in favour of the
+   cached ones, and its PRINT record is listed in `<file>.continuation.json`.
+   `turbomace.pimd.read_colvar` drops that record, so a restarted COLVAR reads exactly like an uninterrupted one.
+
+PLUMED's own kernel version is read from its log and recorded in the run's configuration. A kernel other than
+2.10.2 warns, since the restart protocol depends on the release. See `build_tools/README.md` for building
+PLUMED 2.10.2 (`PLUMED_KERNEL`).
+
+## Metadynamics on the centroid
+
+Well-tempered metadynamics with a fixed hill width and pace runs through the same `PlumedBias` (one history per
+walker; shared-history walkers are out of scope):
+
+```text
+UNITS LENGTH=A ENERGY=eV TIME=fs
+pt: ...                      # a CV of the centroids, as above
+m: METAD ARG=pt SIGMA=0.05 HEIGHT=0.01 PACE=100 BIASFACTOR=10 FILE=/runs/md/walker_000/HILLS
+PRINT ARG=pt,m.bias STRIDE=100 FILE=/runs/md/walker_000/COLVAR
+```
+
+The history is checkpointed together with the ring polymers:
+
+- **Checkpoints:** at every checkpoint step PLUMED flushes its files, and a snapshot of each HILLS file goes into
+  the checkpoint with the positions, momenta, cached forces and thermostat state. A checkpoint is published only
+  once both are on disk.
+- **Restart:** the snapshot replaces the live HILLS file, so an older checkpoint is never resumed with newer
+  hills. PLUMED then restarts and reads its hills back.
+- **Bootstrap:** a non-propagating update runs at the checkpoint step. PLUMED 2.10.2's metadynamics deposits
+  nothing on its first update, and the run checks that the bootstrap added no hill (it raises otherwise). The
+  bootstrap's forces are discarded, and its PRINT record is excluded from `read_colvar`.
+- **Fresh runs:** a fresh run makes its first PLUMED update at step 0 without a hill, then deposits at steps
+  `PACE, 2 PACE, ...`.
+
+Restarts give the uninterrupted run's hill times and counts exactly. This holds with checkpoints just before, on
+and after a deposition step, and at `PACE=1`. Hill centres, heights, biases and trajectories agree to about
+1e-12, because PLUMED reads the restored hills back from text. The protocol is specific to the tested release
+and input subset; another PLUMED version warns.
+
+## Umbrella sampling and the centroid PMF
+
+`UmbrellaWindows` writes one PLUMED input per window from a template, each in its own directory and with
+absolute paths. `umbrella` runs every window as a walker of one batched `pimd` call: one GPU and one force call
+per step for every window and bead. It checkpoints, so calling it again after an interruption continues the run.
+`umbrella_pmf` reads the windows' COLVAR files, drops restart bootstrap records, and reconstructs the centroid PMF:
+
+```python
+import numpy as np
+from turbomace.pimd import PILE, UmbrellaWindows, umbrella, umbrella_pmf
+
+windows = UmbrellaWindows.proton_transfer(donor=0, hydrogen=2, acceptor=1, centres=np.linspace(-0.9, 0.9, 13),
+                                          kappa=6.0, run_dir="/runs/malonaldehyde")
+umbrella(mol, model, windows, beads=16, temperature=300, timestep=0.25, steps=20000,
+         thermostat=PILE(tau=50), checkpoint_interval=1000)        # call again to resume after a crash
+pmf = umbrella_pmf("/runs/malonaldehyde", method="mbar", bins=np.linspace(-0.9, 0.9, 25), discard=500.0)
+print(pmf.label)                                    # "centroid PMF of pt"
+print(pmf.grid, pmf.free_energy, pmf.error)         # eV, bootstrap standard errors
+print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~0.03 add windows
+```
+
+- **Templates:** a template has the placeholders `{AT}`, `{KAPPA}`, `{DIR}` and `{STRIDE}`. Use
+  `UNITS LENGTH=A ENERGY=eV` so that `KAPPA` is in eV per CV unit squared.
+- **The run directory is enough:** `windows.json` holds the centres, force constants, CV, stride and template, and
+  `umbrella` adds the run's temperature, beads, timestep and checkpoint directory on its first call. A later job
+  resumes with `umbrella(mol, model, UmbrellaWindows.load(run_dir), ...)`, and a call with other values for those
+  four raises. `umbrella_pmf(run_dir)` takes the recorded temperature, and refuses a different one.
+- **Temperature:** all windows share one physical temperature, and the reduced bias of window `k` is
+  `beta B_k`.
+- **Analysis:** `turbomace.pimd.free_energy_profile` does the same analysis on any CV series with any bias
+  function.
+- **Correlation:** each window's series is thinned to roughly independent samples using its statistical
+  inefficiency (`decorrelate=False` keeps every sample).
+- **Methods:** MBAR (Shirts and Chodera 2008, solved by Newton's method) and histogram WHAM (Kumar et al. 1992)
+  give the profile.
+- **Errors:** the error is a bootstrap over the thinned samples.
+- **Overlap:** the MBAR overlap matrix shows whether neighbouring windows overlap. Windows that fall into groups
+  with no overlap at all, or a window left without samples, raise `ValueError` naming them.
+- **Equilibration:** establish it, for example by comparing profiles from the first and second halves.
+- **Unbiased averages:** other observables from biased windows need reweighting with the MBAR weights.
+
+`examples/pimd/umbrella_restart.py` runs the full workflow on malonaldehyde with MACE-OFF23 small (13 windows,
+16 beads), interrupting and resuming it halfway.
+
+## Driving i-PI with TurboMACE forces
+
+`turbomace-ipi` (or `python -m turbomace.ipi`, or `turbomace.ipi.serve` from Python) answers an i-PI server's force
+requests with a TurboMACE model, through ASE's implementation of i-PI's socket protocol. That gives i-PI's features
+that `turbomace.pimd` lacks (NPT barostats, PIGLET and other GLE thermostats, PIGS, replica exchange):
+
+```bash
+i-pi input.xml &                                    # <ffsocket mode='unix'><address>driver</address></ffsocket>
+turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cpu
+```
+
+- `--structure` gives the species in i-PI's atom order (any ASE-readable file); positions and cell come with each
+  request. The virial is returned for periodic structures (`serve(..., virial=)` overrides it).
+- **Speed:** each request is one bead, so the batching of `turbomace.pimd` is lost, and i-PI's server loop, not the
+  force call, limits the rate. Water molecule, P = 32, MACE-OFF23 small fp64 (A100 node, 11 November):
+
+  | Forces | Bead evaluations/s |
+  | --- | --- |
+  | i-PI + 1 `turbomace-ipi` client on the GPU | 513 |
+  | i-PI + 4 clients on the GPU | 400 |
+  | i-PI + 1 client on the CPU | 674 |
+  | i-PI + 4 clients on the CPU (1 thread each) | 1,283 |
+  | `turbomace.pimd` on the GPU, 1 / 8 / 64 walkers | 28,869 / 183,741 / 575,118 |
+  | `turbomace.pimd` on the CPU (8 threads), 1 / 64 walkers | 6,730 / 14,468 |
+
+  Use the client for what only i-PI does, with a few CPU clients for small systems; use `turbomace.pimd` otherwise.
+- **Agreement:** i-PI at P = 32 served by four clients matches `turbomace.pimd` on the potential and the
+  centroid-virial kinetic energy of a water molecule (`tests/pimd/test_pimd_ipi.py`, `slow`, with `TM_IPI` and
+  `TM_PIMD_MODEL`).
+
+## Reproducibility and batching
+
+- **Structure ids:** the random numbers depend only on `(seed, structure id, normal mode, atom, step)`. A walker
+  therefore draws the same noise whether it runs alone or beside others, and whether its beads share one force call
+  or are split into microbatches.
+- **Batching:** splitting into microbatches leaves trajectories unchanged bit for bit. Running a walker beside
+  others changes only the rounding of the normal-mode products.
+- **Failures:** a walker whose energy or forces become non-finite, or whose largest bead force passes 1e4 eV/A (a
+  runaway, for example a bead on top of another atom; `RUNAWAY_FORCE` in `turbomace.pimd.driver`), stops and is
+  marked `failed`, and the other walkers continue. Its `atoms` are the input structure (as in `md`) with the masses used, its `beads` and
+  `bead_momenta` the state at which the model (or the bias) returned the non-finite value, its `energy` NaN, and
+  `steps` counts the steps completed before that. The checkpoint keeps these, so a restarted run returns the same
+  result for the failed walker, and a per-walker bias (one `at` per walker, or one PLUMED input per walker) keeps
+  each surviving walker's own value. A bias object is not changed by a run, so one can drive several calls.
+- **Fewer host syncs:** on CUDA the half steps replay as CUDA graphs. Without a host-side bias, steps run in
+  speculative chunks of up to `TM_PIMD_SYNC` steps (default 16 on CUDA, 1 on the CPU) with one host sync each. A
+  chunk in which a step needed a neighbour-list rebuild or met a non-finite value goes back to its start, takes
+  its good steps again and runs the failing step with its checks. Because the noise is counter-based and the
+  engine deterministic, the trajectory is the same bit for bit as with `TM_PIMD_SYNC=1` and `TM_PIMD_GRAPH=0`.
+  `DistanceRestraint` runs inside chunks; `PlumedBias` gets exactly one evaluation and one update per step, in a
+  single host transfer that also carries the non-finite check and, when the bound's growth predicts no rebuild,
+  the neighbour-list check.
+
+## Accuracy checks
+
+The tests check the following (see {doc}`../accuracy`):
+
+- **Harmonic trap:** exact finite-`P` results for the bead variance, the potential and both kinetic estimators,
+  the total energy, the centroid variance and the radius of gyration (P = 1, 4, 16, and an isotope). The
+  per-atom kinetic energy of H and D in the same walker matches each mass's exact value, and its atoms sum to the
+  logged `kinetic_cv`.
+- **RPMD and TRPMD:** in a harmonic trap, the centroid position and velocity autocorrelations follow
+  `kB T/k cos(omega t)` and `kB T/m cos(omega t)` within four standard errors at every lag; TRPMD gives the same
+  centroid trajectories (the harmonic centroid is decoupled from the internal modes). For the quartic oscillator of
+  Craig and Manolopoulos (2004), `V = x^4/4` at `beta = 1` and 8 (`slow` tests), RPMD's `C_xx` matches an exact
+  DVR calculation at `t = 0`, stays within 5% of `C(0)` up to `t = 1.5`, and at `beta = 1` loses amplitude at long
+  times, as in the paper.
+- **RPMD rates:** with one bead, `rpmd_rate` reproduces classical TST on an Eckart barrier (the frozen-coordinate
+  mean force is the exact force, `kappa = 1`). For a hydrogen atom on the symmetric Eckart barrier of Craig and
+  Manolopoulos (2005) (`slow` tests), RPMD is within 10% of the exact quantum rate at 600 K, above the 283 K
+  crossover, and within 40% at 200 K, where tunnelling raises the exact rate about 110-fold over classical TST.
+  The power spectrum of a TRPMD harmonic trap has its line at the trap frequency (within half the resolution) and
+  the area `kB T / m` (10%); `spectrum` of an exact cosine keeps the area to 0.2% with either window.
+  `freeze_centroid` keeps frozen coordinates fixed to 1e-12, with the exact harmonic mean force `-k x0`.
+  `constrain_centroid` with a `CartesianCV` reproduces `freeze_centroid` to rounding, and with a bond-distance
+  difference keeps `xi` to 1e-9 and `d xi / dt` to 1e-12. Along `DistanceCV` in harmonic traps (centroids exactly
+  Gaussian at any `P`), the mean force matches `-kB T r / s^2 + 2 kB T / r` (the Jacobian term resolved at every
+  node) and `k_QTST` the exact value; along a bond-distance difference with an off-axis proton trap, the profile
+  matches a Monte Carlo reference, and the constrained runs carry the blue-moon weight (`<Z^(-1/2)>` equals
+  `1/<Z^(1/2)>` of the exact density within 2% where it changes by 36%) (`tests/pimd/test_pimd_cv.py`).
+  For a bound reactant in a double well, one bead gives the classical profile and the classical TST rate; with
+  P = 32 at 300 K (well `hbar omega` about 7 kB T), the centroid barrier drops from 0.25 to 0.17 eV and the QTST
+  rate rises about 15-fold.
+- **Isotope free energies:** the exact harmonic substitution free energy at finite `P`
+  (`(kB T/2) sum_k ln((k/m1 + omega_k^2)/(k/m0 + omega_k^2))` per component). It reduces to the classical value at
+  `P = 1`, tends to the quantum value as `P` grows, and has the derivative `-<K>/m`. The quadrature on the
+  `m^(-1/2)` path converges (errors 7e-3, 6e-5, 5e-7, 3e-9 for 1-4 points). Sampled H -> D runs at `P = 8` and 16
+  match it within four standard errors at each node and in total (about 0.1%), and `P = 1` gives the classical
+  value with no sampling error.
+- **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
+  gives the classical kinetic energy.
+- **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.
+- **i-PI:** statistical agreement for the same potential (harmonic trap, and a water molecule with MACE-OFF23
+  small); i-PI is used as a black-box reference.

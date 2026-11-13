@@ -95,11 +95,42 @@ inline void bind_engine(nb::module_& m, const char* name) {
            },
            nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &Engine::set_present_elements)
+      .def(
+          "set_system_inputs",
+          [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+            // polar models: per-system cells [S,3,3], pbc [S,3] (0/1), total charge [S], multiplicity [S],
+            // external field [S,3]; an empty array leaves the default (open, neutral, singlet, no field)
+            auto ptr = [S](const F64& a, int64_t w, const char* what) -> const double* {
+              if (a.size() == 0) return nullptr;
+              if (int64_t(a.size()) != S * w) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+              return a.data();
+            };
+            e.set_system_inputs(S, ptr(cells, 9, "cells"), ptr(pbc, 3, "pbc"), ptr(charge, 1, "total_charge"),
+                                ptr(spin, 1, "total_spin"), ptr(field, 3, "external_field"));
+          },
+          nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
+          nb::arg("external_field"))
+      .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def_prop_ro("long_range", &Engine::long_range)
       .def("set_input",
            [](Engine& e, int id, F64 a, bool per_system) {
              e.set_input(id, std::vector<double>(a.data(), a.data() + a.size()), per_system);
            },
            nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
+      .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("value_width", [](Engine& e, int id) { return e.val(id).width(); }, nb::arg("id"))
+      .def(
+          "node_output",
+          [](Engine& e, int id, nb::object out, std::vector<int> cols) {
+            // an output (add_output) of the last call, written into out [N, width] (float64, user atom order),
+            // or its columns cols into out [N, len(cols)]
+            const size_t N = e.internal_to_user_nodes().size();
+            const size_t w = cols.empty() ? size_t(e.val(id).width()) : cols.size();
+            F64 o = require_output(out, {N, w}, "out", "[N, width] or [N, len(cols)]");
+            nb::gil_scoped_release release;
+            e.node_output(id, o.data(), cols);
+          },
+          nb::arg("id"), nb::arg("out"), nb::arg("cols") = std::vector<int>())
       .def("debug_value",
            [](Engine& e, int id) {
              // (data, grad) of a value, node rows in user order (debugging only)

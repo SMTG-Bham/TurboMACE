@@ -44,6 +44,7 @@ struct Lowered {
   double r_max = 0.0;
   std::vector<int> atomic_numbers;  // per model species
   bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
+  bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
   std::vector<std::pair<std::string, int>> value_ids;  // names in first-appearance order, including aliases
   std::vector<OpCall> ops;
 };

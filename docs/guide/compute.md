@@ -239,6 +239,7 @@ print(abs(res["node_energy"].sum() - res["energy"]))   # per-atom energies sum t
 | `forces` | `forces=True` (default) | `(N, 3)` | eV/Å |
 | `stress` | `stress=True` (default) | `(3, 3)` | eV/Å³ |
 | `node_energy` | `node_energy=True` | `(N,)` | eV |
+| `charges`, `dipoles`, `dipole` | polar models ({doc}`polar`) | `(N,)`, `(N, 3)`, `(3,)` | e, e Å, e Å |
 
 The stress is zero for a structure that is not periodic in all three directions. Its sign follows
 ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
@@ -255,8 +256,8 @@ print(res["forces"].shape)           # (8 + 27 + 64) * 4 atoms, 3
 ```
 
 A list (or any iterable) of structures is evaluated as one batch: `energy` has shape `(S,)`,
-`stress` `(S, 3, 3)`, and `forces` and `node_energy` are concatenated over the atoms in input
-order. To split them per structure:
+`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces` and `node_energy` (and `charges`,
+`dipoles`) are concatenated over the atoms in input order. To split them per structure:
 
 ```python
 import numpy as np

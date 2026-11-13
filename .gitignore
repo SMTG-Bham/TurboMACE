@@ -34,3 +34,6 @@ slurm-*
 !/archive/**
 # regenerable Symmetrix model cache of the archived CPU drivers
 archive/bench-plan-2026-11/sxcache/
+
+# Local coding-agent instructions, not part of the repository
+AGENTS.md

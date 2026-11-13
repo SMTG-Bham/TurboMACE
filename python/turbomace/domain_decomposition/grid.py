@@ -203,7 +203,7 @@ class Grid:
             send.append(self.rank_of(to))
             recv.append(self.rank_of(c - d))
             image.append(np.floor_divide(to, self.dims))  # periods the target wraps per axis
-        return send, recv, np.array(image, dtype=np.int64)
+        return send, recv, np.array(image, dtype=np.int64).reshape(-1, 3)  # (0, 3) for a single domain
 
     def send_mask(self, rank: int, frac):
         """Per direction, which owned atoms (wrapped fractional ``(N, 3)`` torch tensor) lie within the halo of
