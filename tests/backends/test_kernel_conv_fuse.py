@@ -210,6 +210,56 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     assert "25 shapes, 0 failures" in result.stdout, result.stdout
 
 
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision, isa):
+    """TM_CONV_FWD (default on, #288): the instruction-level forward kernel (weighted inputs in registers, blocks
+    of output or input components) keeps the sums of the previous loops (TM_CONV_FWD=0) term for term, so
+    energies, forces and virials are bit-identical. Each ISA module (an unsupported one falls back to base), one
+    and four threads; l = 2 hidden features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9
+    pairs, split), channel counts with a scalar tail, materialised weights and the exact radial path."""
+    cases, _ = recv_programs
+    for threads in ("1", "4"):
+        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
+        ref = _run_recv(tmp_path, cases, precision, dict(env, TM_CONV_FWD="0"))
+        got = _run_recv(tmp_path, cases, precision, env)
+        assert ref.keys() == got.keys()
+        for k in ref:
+            assert np.array_equal(got[k], ref[k]), (k, float(np.abs(got[k] - ref[k]).max()))
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
+    """Every fwd_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; the three modes, and two hubs on one
+    accumulator row) bit for bit against the previous forward loops and to rounding against a long-double
+    reference, for channel counts with whole vectors, an odd vector and a scalar tail. Compiled with the flags of
+    each ISA build; a build this CPU or compiler does not support is skipped."""
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("a C++ compiler is required")
+    if isa != "base":
+        try:
+            with open("/proc/cpuinfo") as f:
+                cpu = set(next(line for line in f if line.startswith("flags")).split())
+        except (OSError, StopIteration):
+            pytest.skip("no x86 CPU flags to check")
+        if not ISA_CPU[isa] <= cpu:
+            pytest.skip(f"this CPU does not run x86-64-{isa} code")
+    exe = tmp_path / "conv_fwd_block_test"
+    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa],
+               *(["-DTM_CPU_F32"] if precision == "fp32" else []),
+               f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
+               str(ROOT / "tests/native/conv_fwd_block_test.cpp"), "-o", str(exe)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
+        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
+    assert build.returncode == 0, build.stdout + build.stderr
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "25 shapes, 0 failures" in result.stdout, result.stdout
+
+
 def test_cpu_asymmetric_graph_falls_back(tmp_path):
     ref = _run(tmp_path, ["residual"], "cpu", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
     got = _run(tmp_path, ["residual"], "cpu", "fp64", {}, drop=True)

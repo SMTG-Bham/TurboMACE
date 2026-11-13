@@ -794,6 +794,16 @@ coefficients per edge.
   of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
+- Conv forward kernel (#288, code in, NOT yet timed: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10
+  pairs with the channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to
+  the previous loops (native kernel test, job 61646573). Open: the model-level bit-identity test
+  (`test_cpu_conv_fwd_blocks_bit_identical`) and the exclusive-node timing (320 / 1080 atoms, fp32 / fp64, 1 / 16
+  threads, `ALT_ENV=TM_CONV_FWD=0`) could not run because the project file system was full (setup jobs 61645470,
+  61645850: disk quota exceeded). Keep only if it saves 3% of a call; otherwise revert and record the numbers here.
+  Expected cost model (inferred, not measured): per vector and instruction the old loops do 2 loads + 1 store per
+  input component plus a load per pair; the kernel saves those but, for output components with different input
+  components, multiplies h * w once per pair instead of once per input component (MACE-OMAT-0 medium layer 2:
+  76 pairs over 22 input rows), so a gain needs the loop overhead, not the FMA ports, to be the bound.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

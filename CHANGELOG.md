@@ -19,6 +19,20 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: instruction-level forward kernel of the convolution (#288)
+
+- The conv forward pass runs each instruction as a few blocks of up to 10 (output component, input component)
+  pairs (`fwd_block` in `conv_host.hpp`), with the channel vector outermost: the weights are loaded once per
+  vector, the weighted inputs h * w are formed in registers instead of a scratch row per input component, and each
+  accumulator row is read and written once per vector and block. Output components that read the same input
+  components share their weighted inputs; instructions whose output components have one pair each are grouped by
+  input component.
+- Bit-identical to the previous loops: the sums keep their terms and order (groups of up to 3 pairs as one sum
+  added to the accumulator, larger groups one term at a time). `tests/native/conv_fwd_block_test.cpp` checks every
+  block shape bit for bit against the previous loops and to rounding against long double, base / v3 / v4 flags,
+  fp32 and fp64 (job 61646573); `test_cpu_conv_fwd_blocks_bit_identical` compares whole models.
+- `TM_CONV_FWD=0` (or `TM_CONV_SIMD=0`) keeps the previous loops for A/B. Not yet timed on an exclusive node.
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
