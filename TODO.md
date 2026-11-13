@@ -822,11 +822,15 @@ coefficients per edge.
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
 - Packed-weight linear kernel (#302, done: `linear_kernel.hpp`, `TM_LIN_KERNEL`, CHANGELOG): same bits at any thread
   count, rounding-level against OpenBLAS; job 61649770: -8.5 to -9.4% per call at 40 atoms and 16 threads, -2.3 to
-  -3.1% at 320-1080, -1.3 to -2.1% at one thread. Open here: the `v3` build (256-bit vectors) is 15-50% slower than
-  OpenBLAS's AVX-512 kernels from 64 rows when it runs on an AVX-512 CPU (microbenchmark, job 61646968), which only
-  matters with `TM_ISA=v3` forced there; a size-based fallback to BLAS would make the bits depend on the chunking, so
-  none was added. Not tried: other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135
-  and 10985 atoms, 4 and 8 threads.
+  -3.1% at 320-1080, -1.3 to -2.1% at one thread. Default per ISA module (group gates, job 61664240, kernel against
+  `TM_LIN_KERNEL=0` in the same build, Ice Lake 8360Y): `base` OpenBLAS (the kernel was 9-34% slower per call and,
+  without FMA, less accurate: fp32 `agnesi_zbl` stress against mace-torch 3.9e-7 -> 1.05e-6, limit 1e-6); `v3`
+  kernel (16 threads 0 to -20% per call; one thread +0.9 to +2.9% slower at 320-1080 atoms, -2 to -4% at 40, where
+  OpenBLAS uses AVX-512 on this CPU whatever the module). Open here: the `v3` default on an AVX2-only CPU (not
+  measured; OpenBLAS has no AVX-512 there); FMA-free accuracy of the base kernel (e.g. two partial sums or a wider
+  accumulator) if the base module should use it; ARM/Apple builds (OpenBLAS/Accelerate by default, kernel not
+  measured). A size-based fallback to BLAS would make the bits depend on the chunking, so none was added. Not tried:
+  other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135 atoms, 4 and 8 threads.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

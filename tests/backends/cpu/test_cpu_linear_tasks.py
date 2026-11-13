@@ -1,4 +1,5 @@
-"""CPU linear layers: the packed-weight kernel (default, #302) and the OpenBLAS paths (TM_LIN_KERNEL=0).
+"""CPU linear layers: the packed-weight kernel (#302; the default in the v3 and v4 builds, TM_LIN_KERNEL=1 forces it)
+and the OpenBLAS paths (the default in the base build, TM_LIN_KERNEL=0 forces them).
 
 OpenBLAS: the task loop (TM_LIN_TASKS, default on with more than one thread) against the earlier loop
 (TM_LIN_TASKS=0): per-element row ranges, zero/bias tasks for output blocks without a path, the first-writer beta 0
@@ -60,6 +61,7 @@ for p in ("fp64", "fp32"):
                 dom["shifts"], 1, 1, True, True, e, f, v, ne)
     assert eng.owned_rows == dom["n_own"]
     out[p] = {"energy": e.tolist(), "forces": f.tolist(), "stress": v.tolist(), "node_energy": ne.tolist()}
+out["isa"] = _isa.name
 print("@@" + json.dumps(out))
 """
 
@@ -92,13 +94,35 @@ def test_cpu_linear_tasks_match_earlier_loop(name, mode):
 
 @pytest.mark.parametrize("name,mode", CASES)
 def test_cpu_linear_kernel_same_bits_at_any_thread_count(name, mode):
-    by_threads = {t: _run(name, mode, {}, threads=t) for t in ("1", "4", "16")}
+    # TM_LIN_KERNEL=1: the kernel is tested in every ISA build, also where OpenBLAS is the default (base)
+    by_threads = {t: _run(name, mode, {"TM_LIN_KERNEL": "1"}, threads=t) for t in ("1", "4", "16")}
     for t in ("4", "16"):
         for p in ("fp64", "fp32"):
             for key in by_threads["1"][p]:
                 assert np.array_equal(np.asarray(by_threads[t][p][key]), np.asarray(by_threads["1"][p][key])), \
                     (name, mode, t, p, key)
     _close(by_threads["4"], _run(name, mode, {"TM_LIN_KERNEL": "0"}), (name, mode, "openblas"))
+
+
+# Default of TM_LIN_KERNEL per ISA build (ops_basic.cpp, kKernelDefault): the kernel where it was measured to be faster
+# and as accurate as OpenBLAS, OpenBLAS in the base build (no FMA: fp32 agnesi_zbl stress against mace-torch 3.9e-7 ->
+# 1.05e-6 with the kernel, the parity limit 1e-6). Change it only with new measurements.
+KERNEL_DEFAULT = {"base": False, "v3": True, "v4": True}
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+def test_cpu_linear_kernel_default_per_isa_build(isa):
+    """The unset switch gives the same bits as TM_LIN_KERNEL=1 where the kernel is the default and as =0 where
+    OpenBLAS is, and the two paths differ on this case (so the comparison can tell them apart)."""
+    default = _run("residual", "periodic", {"TM_ISA": isa})
+    if default["isa"] != isa:
+        pytest.skip(f"the {isa} module does not run on this CPU or was not built")
+    on = _run("residual", "periodic", {"TM_ISA": isa, "TM_LIN_KERNEL": "1"})
+    off = _run("residual", "periodic", {"TM_ISA": isa, "TM_LIN_KERNEL": "0"})
+    same = lambda a, b: all(np.array_equal(np.asarray(a[p][k]), np.asarray(b[p][k])) for p in ("fp64", "fp32")
+                            for k in a[p])
+    assert not same(on, off), "the kernel and OpenBLAS gave the same bits: the test cannot tell the default"
+    assert same(default, on if KERNEL_DEFAULT[isa] else off), (isa, KERNEL_DEFAULT[isa])
 
 
 ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],

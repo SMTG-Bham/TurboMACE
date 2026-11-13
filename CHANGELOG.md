@@ -55,6 +55,15 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   agreement with OpenBLAS on four model cases including the CPU halo; the OpenBLAS task test now sets
   `TM_LIN_KERNEL=0`) and `tests/native/linear_kernel_test.cpp` (every row tail and panel shape against long double,
   and bit identity of other row splits, compiled with each ISA build's flags in both precisions).
+- Default per ISA module (group merge, #281): the kernel in the `v3` and `v4` modules, OpenBLAS in the baseline
+  x86-64 module and on other architectures; `TM_LIN_KERNEL=1` / `0` force either. In the baseline module (no FMA, each
+  product rounded on its own) the kernel moved the fp32 stress of `test_cpu_engine[fp32-exact-1e-07-agnesi_zbl]`
+  against mace-torch from 3.9e-7 to 1.05e-6, above its 1e-6 limit, and made calls 9-34% slower than OpenBLAS (job
+  61664240, Ice Lake 8360Y, same build with `TM_LIN_KERNEL=0`). `v3` module on the same node, where OpenBLAS uses
+  AVX-512 whatever TurboMACE's module: 16 threads 0 to 20% faster per call (40/320/1080 atoms, fp32 and fp64), one
+  thread 2-4% faster at 40 atoms and 0.9-2.9% slower at 320 and 1080 atoms; kept on. An AVX2-only CPU was not
+  measured. `test_cpu_linear_kernel_default_per_isa_build` pins the default; the thread-count test forces the kernel
+  in every module.
 
 ### CPU symmetric contraction: chunk width per precision and register accumulators (`cpu-306-symcon-width`, #306)
 

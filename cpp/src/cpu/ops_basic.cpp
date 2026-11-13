@@ -85,8 +85,23 @@ struct LinearOp : Op {
   // kernel's row tile and the results are the same at every thread count (rounding-level against OpenBLAS).
   // The weights of a (path, element) are packed on first use, forward and transposed, so models with many
   // elements pack only the elements their graphs hold.
+  // Default per ISA build, never per size or thread count: on in the x86 builds with FMA where it was measured to be
+  // faster and as accurate as OpenBLAS; off (OpenBLAS) in the baseline x86-64 build, where without FMA every product
+  // is rounded on its own (fp32 stress against mace-torch 3.9e-7 -> 1.05e-6 on agnesi_zbl, the 1e-6 limit), and in
+  // builds that were not measured (other architectures). TM_LIN_KERNEL=1 / 0 forces it on / off.
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+  static constexpr bool kKernelDefault = true;   // v4 build
+#elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+  static constexpr bool kKernelDefault = true;   // v3 build
+#else
+  static constexpr bool kKernelDefault = false;  // base build, other architectures
+#endif
   static bool kernel_on() {
-    static const bool on = [] { const char* v = std::getenv("TM_LIN_KERNEL"); return !(v && std::string(v) == "0"); }();
+    static const bool on = [] {
+      const char* v = std::getenv("TM_LIN_KERNEL");
+      if (!v || !*v) return kKernelDefault;
+      return std::string(v) != "0";
+    }();
     return on;
   }
   bool kern_ = false;
