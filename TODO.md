@@ -965,12 +965,18 @@ coefficients per edge.
     MACE-POLAR-1-S in both precisions), 8 PIMD and 8 packed-I/O. Polar host-array/ASE calls bypass packed
     shortcuts that had omitted their extra inputs/outputs. CPU CI now explicitly requires the compatible
     polar oracle (mace-torch 0.3.17 and graph_longrange 0.4.4) after the ordinary suite on the 0.3.16 pin.
-    GitHub Actions is still blocked by account billing. CPU fp32 polar exact-mode calls are 15–48% slower
-    in the four measured MACE-POLAR-1-S cases; retaining accuracy justifies this cost. TODO(perf): reduce
-    the cost of polar readout/field linears and tensor products while preserving the new batch checks (#333).
-    The [local measurement report](bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput,
-    memory and the limits of the classical CPU comparison. It is not a fresh controlled 3% gate;
-    the earlier CPU/CUDA gates apply to the 11 November branch.
+    GitHub Actions is still blocked by account billing. The CPU fp32 polar optimization (#333) now
+    packs double weights for AVX2 channel-parallel products and reuses backward scratch. Reported
+    four-thread full calls are 12.7–48.6% shorter than the corrected baseline; the controlled subset
+    shows 29.7–48.6% reductions. Serial gains are mixed (MKL ethanol is 3.3% slower), and packed paths
+    retain roughly 49–62 MiB extra workspace. Tiny polar maps also retain double accumulation to
+    prevent BLAS-dependent native-batch failures; wide backbone selection remains dependency-based.
+    All 40 polar checks pass across MKL/OpenBLAS, portable/AVX2 and one/four threads; 156 broader CPU
+    checks and 47 CUDA checks pass, with one unrelated optional checkpoint-reader skip. The ordinary
+    CPU medians change by -2.0% to +1.3%, but the formal 3% gate remains incomparable under current
+    workstation load. The [optimization report](bench/baselines/cpu-polar-2026-11/OPTIMIZATION-333.md)
+    records timings, throughput, memory, retained attempts and remaining serial overhead; the
+    [original repair report](bench/baselines/cpu-polar-2026-11/REPORT.md) records the initial accuracy cost.
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
         Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
