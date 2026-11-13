@@ -49,6 +49,38 @@ configurations.
 Reports under `bench/results/` are ignored by Git; retain or archive useful
 baselines deliberately.
 
+## Path-integral MD
+
+`bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
+`turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
+host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
+`--skin` sets the Verlet skin. Memory comes in three figures:
+- `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
+- `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
+  but not the engine;
+- `device_used_since_start_bytes`: the device-wide change since before the model was loaded. It includes spline
+  tables and workspaces, and also anything other processes did.
+
+```bash
+python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
+    --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
+```
+
+## Polar models (MACE-POLAR)
+
+`bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
+cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
+and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+
+```bash
+python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
+    --sizes 2 4 6 --clusters 64 --repeat 20 --output bench/results/polar-cuda-fp32.json
+```
+
+mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
+still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+For an A/B of an engine change pass `--no-mace` and alternate the two builds.
+
 The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
 baseline/candidate JSON reports, the four-case comparison, profiles and exact
 build hashes. Its CPU timings are separate from AMD qualification.

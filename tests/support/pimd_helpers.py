@@ -1,0 +1,202 @@
+"""Path-integral stand-ins: a harmonic trap with no reference positions, and helpers to build states."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+
+class HarmonicTrap:
+    """Every atom in an isotropic trap ``k[species]/2 |r - centre|^2`` (eV/A^2) about a fixed point.
+
+    The energy depends on each atom's own position only, so any batching, ordering or bead replication gives the
+    same per-atom values (unlike ``md_helpers.HarmonicModel``, whose references follow the input order). For
+    isolated structures only: a periodic wrap would move atoms relative to the centre."""
+
+    is_cuda = False
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+    r_max = 0.1  # no pairs
+
+    def __init__(self, k, centre=(0.0, 0.0, 0.0)):
+        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        self.k = {int(z): float(v) for z, v in k.items()} if isinstance(k, dict) else None
+        self.k0 = None if isinstance(k, dict) else float(k)
+        self.centre = torch.as_tensor(centre, dtype=torch.float64)
+        self.calls = 0
+        self.batch_atoms = []
+
+    def species_of(self, numbers):
+        return np.asarray(numbers, dtype=np.int32)
+
+    def _k(self, species):
+        if self.k is None:
+            return torch.full(species.shape, self.k0, dtype=torch.float64, device=species.device)
+        table = torch.zeros(int(species.max()) + 1, dtype=torch.float64, device=species.device)
+        for z, v in self.k.items():
+            if z < len(table):
+                table[z] = v
+        return table[species.long()]
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        self.batch_atoms.append(positions.shape[0])
+        k = self._k(species)
+        d = positions - self.centre.to(positions.device)
+        e = 0.5 * k * (d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k[:, None] * d}
+        if virial:
+            w = (d[:, :, None] * (k[:, None] * d)[:, None, :])
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(0, system.long(), w)
+        return out
+
+
+class CudaLikeOOM:
+    """Wrap a CPU stand-in as if it were a CUDA model that runs out of memory above ``oom_above`` atoms."""
+
+    is_cuda = True
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+
+    def __init__(self, inner, oom_above):
+        self.inner = inner
+        self.oom_above = oom_above
+        self.engine = inner.engine
+        self.r_max = inner.r_max
+        self.batch_atoms = []
+
+    def species_of(self, numbers):
+        return self.inner.species_of(numbers)
+
+    def compute_torch(self, positions, *a, **k):
+        self.batch_atoms.append(positions.shape[0])
+        if positions.shape[0] > self.oom_above:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return self.inner.compute_torch(positions, *a, **k)
+
+
+def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, device="cpu"):
+    """A collapsed ring-polymer state of ASE structures."""
+    from turbomace.pimd.state import RingPolymerState, resolve_masses
+
+    W = len(structures)
+    return RingPolymerState.build(
+        [a.positions for a in structures], [a.numbers for a in structures],
+        [resolve_masses(a, masses) for a in structures],
+        np.array([a.cell.array for a in structures]), [bool(a.pbc.all()) for a in structures],
+        np.arange(W) if walker_ids is None else walker_ids, np.full(W, temperature) if np.isscalar(temperature)
+        else temperature, P, torch.device(device))
+
+
+def trap_calculator(k, centre=(0.0, 0.0, 0.0)):
+    """An ASE calculator of :class:`HarmonicTrap` (one force constant for every atom)."""
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class _Trap(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            d = self.atoms.positions - np.asarray(centre)
+            self.results = {"energy": 0.5 * k * float((d * d).sum()), "forces": -k * d}
+
+    return _Trap()
+
+
+class NaNLater(HarmonicTrap):
+    """Energies of systems holding helium become NaN after ``after`` calls (k = 1 eV/A^2 trap otherwise)."""
+
+    def __init__(self, after, k=1.0):
+        super().__init__(k)
+        self.after = after
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        if self.calls > self.after:
+            bad = torch.zeros(out["energy"].shape[0], dtype=torch.bool, device=positions.device).index_fill_(
+                0, system.long()[species == 2], True)
+            out["energy"] = torch.where(bad, float("nan"), out["energy"])
+        return out
+
+
+class NaNBeyond(HarmonicTrap):
+    """Energies of systems holding helium become NaN once a helium bead is farther than ``radius`` from the trap
+    centre: a failure set by the geometry, so it comes at the same step however the steps are scheduled."""
+
+    def __init__(self, radius, k=1.0):
+        super().__init__(k)
+        self.radius = radius
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        far = (species == 2) & (positions.norm(dim=1) > self.radius)
+        bad = torch.zeros(out["energy"].shape[0], dtype=torch.bool, device=positions.device).index_fill_(
+            0, system.long()[far], True)
+        out["energy"] = torch.where(bad, float("nan"), out["energy"])
+        return out
+
+
+class OOMOnce:
+    """Wrap a CPU stand-in as a CUDA model that runs out of memory once, on call ``at_call`` (counting from 1), for
+    batches above ``above`` atoms: a force-only retry in the middle of a run."""
+
+    is_cuda = True
+    is_metal = False
+    device = "cpu"
+    precision = "fp64"
+
+    def __init__(self, inner, at_call, above):
+        self.inner, self.at_call, self.above = inner, at_call, above
+        self.engine = inner.engine
+        self.r_max = inner.r_max
+        self.calls = 0
+        self.raised = False
+
+    def species_of(self, numbers):
+        return self.inner.species_of(numbers)
+
+    def compute_torch(self, positions, *a, **k):
+        self.calls += 1
+        if not self.raised and self.calls >= self.at_call and positions.shape[0] > self.above:
+            self.raised = True
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return self.inner.compute_torch(positions, *a, **k)
+
+
+class Crash(Exception):
+    """A simulated crash (a job killed mid-run)."""
+
+
+def crash_after(model, calls):
+    """``model`` with its force calls raising :class:`Crash` after ``calls`` of them; its class, and so its identity
+    in a checkpoint's configuration, is unchanged, so a fresh model resumes the run."""
+    original = model.compute_torch
+    count = [0]
+
+    def compute_torch(*args, **kwargs):
+        count[0] += 1
+        if count[0] > calls:
+            raise Crash(f"simulated crash at force call {count[0]}")
+        return original(*args, **kwargs)
+
+    model.compute_torch = compute_torch
+    return model
+
+
+class RunawayLater(HarmonicTrap):
+    """Helium atoms feel a finite but unphysical force (1e6 eV/A) after ``after`` calls (k = 1 eV/A^2 trap
+    otherwise): a walker running away without any non-finite value."""
+
+    def __init__(self, after, k=1.0):
+        super().__init__(k)
+        self.after = after
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = super().compute_torch(positions, species, system, *a, **kw)
+        if self.calls > self.after:
+            he = (species == 2)[:, None]
+            out["forces"] = torch.where(he, torch.full_like(out["forces"], 1e6), out["forces"])
+        return out

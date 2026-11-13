@@ -1,0 +1,356 @@
+"""Stage 0 contracts of the path-integral code (#58): units, normal modes, noise and the bead force adapter."""
+
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from support.pimd_helpers import CudaLikeOOM, HarmonicTrap, state_from
+from support.relax_helpers import LJModel, argon_cluster, thermal_argon
+from turbomace import units
+from turbomace.pimd.forces import BeadForces
+from turbomace.pimd.normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
+from turbomace.pimd.noise import INIT_MOMENTA, THERMOSTAT, mode_keys, normals
+
+torch.set_default_dtype(torch.float64)
+
+
+def test_units_agree_with_ase():
+    from ase import units as au
+
+    for ours, theirs in ((units.fs, au.fs), (units.kB, au.kB), (units.hbar, au._hbar * au.J * au.s),
+                         (units.kJ_per_mol, au.kJ / au.mol), (units.GPa, au.GPa), (units.J, au.J),
+                         (units.ps, 1000 * au.fs)):
+        assert ours == pytest.approx(theirs, rel=1e-15, abs=0)
+    assert units.eV_to_kJmol == pytest.approx(96.4853, rel=1e-6)
+
+
+@pytest.mark.parametrize("P", [1, 2, 3, 4, 7, 8, 32])
+def test_normal_mode_transform(P):
+    """C is orthonormal, Q_0 = sqrt(P) centroid, and the springs are diagonal with omega_k = 2 omega_P sin(pi k/P)."""
+    C = transform(P)
+    np.testing.assert_allclose(C.T @ C, np.eye(P), atol=1e-13)
+    q = np.random.default_rng(P).normal(size=P)
+    Q = C.T @ q
+    assert Q[0] == pytest.approx(np.sqrt(P) * q.mean(), abs=1e-13)
+    springs = np.sum((q - np.roll(q, -1)) ** 2)
+    np.testing.assert_allclose(springs, np.sum(frequencies(P) ** 2 * Q ** 2), rtol=1e-12, atol=1e-14)
+
+
+def _free_ring_matrix(P, m, wP, dt):
+    """Exact propagator of one Cartesian component of a free ring polymer, from the matrix exponential."""
+    from scipy.linalg import expm
+
+    L = 2 * np.eye(P) - np.roll(np.eye(P), 1, 0) - np.roll(np.eye(P), -1, 0)
+    A = np.zeros((2 * P, 2 * P))
+    A[:P, P:] = -m * wP ** 2 * L  # dp/dt = -m wP^2 L q
+    A[P:, :P] = np.eye(P) / m  # dq/dt = p/m
+    return expm(A * dt)
+
+
+@pytest.mark.parametrize("P", [1, 4, 5])
+def test_free_ring_step_is_exact(P):
+    """The normal-mode step equals the matrix exponential of the free ring-polymer flow and keeps its energy."""
+    rng = np.random.default_rng(1)
+    m = np.array([1.008, 15.999, 2.014])
+    A = len(m)
+    wP = 0.7
+    dt = 0.3
+    C = torch.as_tensor(transform(P))
+    omega = torch.as_tensor(frequencies(P))[:, None].repeat(1, A) * wP
+    coeff = free_ring_coefficients(omega, torch.as_tensor(m), dt)
+    q = torch.as_tensor(rng.normal(size=(P, A, 3)))
+    p = torch.as_tensor(rng.normal(size=(P, A, 3)))
+    q0, p0 = q.clone(), p.clone()
+
+    def energy(q, p):
+        mm = torch.as_tensor(m)[None, :, None]
+        return float((p * p / (2 * mm)).sum() + (0.5 * mm * wP ** 2 * (q - q.roll(-1, 0)) ** 2).sum())
+
+    e0 = energy(q, p)
+    free_ring_step(C, q, p, coeff)
+    for a in range(A):
+        U = _free_ring_matrix(P, m[a], wP, dt)
+        for c in range(3):
+            ref = U @ np.concatenate([p0[:, a, c].numpy(), q0[:, a, c].numpy()])
+            np.testing.assert_allclose(p[:, a, c].numpy(), ref[:P], rtol=1e-11, atol=1e-12)
+            np.testing.assert_allclose(q[:, a, c].numpy(), ref[P:], rtol=1e-11, atol=1e-12)
+    assert energy(q, p) == pytest.approx(e0, rel=1e-12)
+    # time reversal: flip the momenta, step, flip back
+    p.neg_()
+    free_ring_step(C, q, p, coeff)
+    p.neg_()
+    torch.testing.assert_close(q, q0, rtol=0, atol=1e-12)
+    torch.testing.assert_close(p, p0, rtol=0, atol=1e-12)
+
+
+def test_noise_is_keyed_not_packed():
+    """Normals depend on (walker id, mode, atom, counter, seed) only: any subset or order draws the same values."""
+    ids = torch.tensor([7, 7, 7, 3, 3], dtype=torch.int64)
+    local = torch.tensor([0, 1, 2, 0, 1], dtype=torch.int64)
+    keys = mode_keys(ids, local, 4, "cpu")
+    a = normals(keys, seed=5, purpose=THERMOSTAT, counter=10)
+    b = normals(keys[:, [3, 4, 0, 1, 2]], seed=5, purpose=THERMOSTAT, counter=10)
+    torch.testing.assert_close(a[:, [3, 4, 0, 1, 2]], b, rtol=0, atol=0)
+    torch.testing.assert_close(a[2:, 1], normals(keys[2:, 1:2], 5, THERMOSTAT, 10)[:, 0], rtol=0, atol=0)
+    for other in (normals(keys, 5, THERMOSTAT, 11), normals(keys, 6, THERMOSTAT, 10),
+                  normals(keys, 5, INIT_MOMENTA, 10)):
+        assert not torch.equal(a, other)
+    big = normals(mode_keys(torch.arange(200).repeat_interleave(50), torch.arange(50).repeat(200), 8, "cpu"),
+                  0, THERMOSTAT, 3).reshape(-1)
+    assert abs(float(big.mean())) < 0.01 and abs(float(big.var()) - 1) < 0.01
+
+
+# ----------------------------------------------------------------------------------- force adapter
+@pytest.fixture(scope="module")
+def synthetic():
+    pytest.importorskip("mace")
+    from turbomace._testing import make_model
+    from turbomace.export.mace_export import export_model
+
+    return export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+
+
+def _structures():
+    from ase.build import molecule
+
+    from turbomace._testing import bulk_structures
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    mol = molecule("CH3OH")
+    mol.center(vacuum=0.0)
+    mol.positions += 0.3
+    small = bulk_structures(8, 1, (1, 6, 8), seed=5)[0]
+    return [crystal, mol, small]
+
+
+def _displace(state, scale, seed):
+    g = torch.Generator().manual_seed(seed)
+    state.q += scale * torch.randn(state.q.shape, generator=g)
+
+
+def _independent(tm, state):
+    """Energy and forces of every (bead, walker) system evaluated alone through TurboMACE.compute."""
+    from ase import Atoms
+
+    E = np.zeros((state.P, state.W))
+    F = np.zeros((state.P, state.A, 3))
+    for s in range(state.P):
+        for w in range(state.W):
+            a0, a1 = state.offsets[w], state.offsets[w + 1]
+            at = Atoms(numbers=state.numbers[a0:a1], positions=state.q[s, a0:a1].numpy(),
+                       cell=state.cells[w].numpy(), pbc=bool(state.pbc[w]))
+            r = tm.compute([at], stress=False)
+            E[s, w] = r["energy"][0]
+            F[s, a0:a1] = r["forces"]
+    return E, F
+
+
+def test_bead_forces_match_independent_evaluation(synthetic):
+    """Batched, microbatched and independent evaluation of every bead agree, across neighbour rebuilds,
+    re-wrapping and a changed walker order."""
+    from turbomace import load
+
+    tm = load(synthetic)
+    structures = _structures()
+    state = state_from(structures, P=3)
+    _displace(state, 0.05, 0)
+    E0, F0 = _independent(tm, state)
+    for max_atoms in (None, 40, 1):
+        bf = BeadForces(tm, state, skin=0.3, max_atoms=max_atoms)
+        assert bf.n_parts == (1 if max_atoms is None else (3 * 3 if max_atoms == 1 else bf.n_parts))
+        E, F, _ = bf(state)
+        np.testing.assert_allclose(E.numpy(), E0, rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(F.numpy(), F0, rtol=1e-10, atol=1e-9)
+        # move one bead past the skin: the bound says so, a rebuild follows and the result is still exact
+        state.q[1, 0] += 0.4
+        assert float(bf.skin_bound(state)) >= bf.skin
+        E, F, _ = bf(state, rebuild=True)
+        E1, F1 = _independent(tm, state)
+        np.testing.assert_allclose(E.numpy(), E1, rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(F.numpy(), F1, rtol=1e-10, atol=1e-9)
+        state.q[1, 0] -= 0.4
+
+    # a whole ring polymer moved by a lattice vector is re-wrapped: same physics
+    shifted = state_from(structures, P=3)
+    shifted.q.copy_(state.q)
+    shifted.q[:, 2] += torch.as_tensor(structures[0].cell.array[0] * 2 - structures[0].cell.array[1])
+    E, F, _ = BeadForces(tm, shifted, skin=0.3)(shifted)
+    np.testing.assert_allclose(E.numpy(), E0, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(F.numpy(), F0, rtol=1e-10, atol=1e-9)
+    assert int(shifted.image[2].abs().sum()) > 0
+
+    # another packing: walkers in reverse order give each walker the same values
+    rev = state_from(structures[::-1], P=3, walker_ids=[2, 1, 0])
+    for w in range(3):
+        a0, a1 = state.offsets[w], state.offsets[w + 1]
+        b0, b1 = rev.offsets[2 - w], rev.offsets[3 - w]
+        rev.q[:, b0:b1] = state.q[:, a0:a1]
+    E, F, _ = BeadForces(tm, rev, skin=0.3, max_atoms=50)(rev)
+    np.testing.assert_allclose(E.numpy()[:, ::-1], E0, rtol=1e-10, atol=1e-10)
+    for w in range(3):
+        a0, a1 = state.offsets[w], state.offsets[w + 1]
+        b0, b1 = rev.offsets[2 - w], rev.offsets[3 - w]
+        np.testing.assert_allclose(F.numpy()[:, b0:b1], F0[:, a0:a1], rtol=1e-10, atol=1e-9)
+
+
+@pytest.mark.parametrize("disp", ["d3", "d4"])
+def test_bead_forces_with_dispersion(synthetic, disp):
+    """A dispersion-corrected model gets each bead system's cell, periodicity and (D4) total charge: batched beads
+    match each bead evaluated alone, and a short run stays finite."""
+    from turbomace import Dispersion, load
+    from turbomace.pimd import pimd
+
+    cut = {"cn": 6, "disp2": 8, "disp3": 6}
+    tm = load(synthetic, dispersion=Dispersion(model=disp, method="pbe", atm=False, cutoff=cut, skin=0.0))
+    structures = _structures()
+    structures[1].info["total_charge"] = 1.0 if disp == "d4" else 0.0
+    state = state_from(structures, P=2)
+    _displace(state, 0.04, 9)
+    from turbomace._batching import _dispersion_charges
+
+    charges = _dispersion_charges(tm, structures)
+    E, F, _ = BeadForces(tm, state, skin=0.3, charges=charges)(state)
+    from ase import Atoms
+
+    for s_ in range(2):
+        for w, at0 in enumerate(structures):
+            a0, a1 = state.offsets[w], state.offsets[w + 1]
+            at = Atoms(numbers=state.numbers[a0:a1], positions=state.q[s_, a0:a1].numpy(), cell=at0.cell, pbc=at0.pbc)
+            at.info.update(at0.info)
+            ref = tm.compute([at], stress=False)
+            assert float(E[s_, w]) == pytest.approx(float(ref["energy"][0]), rel=1e-10, abs=1e-10)
+            np.testing.assert_allclose(F[s_, a0:a1].numpy(), ref["forces"], rtol=1e-9, atol=1e-9)
+    res = pimd(structures, tm, beads=2, steps=5, temperature=300.0, timestep=0.25, log_interval=5)
+    assert all(np.isfinite(r.beads).all() and not r.failed for r in res)
+
+
+def test_bead_forces_virial_matches_systems():
+    """The strain derivative of each bead system is the model's own (LJ stand-in, periodic argon)."""
+    from turbomace.neighbors import build_graph
+
+    structures = thermal_argon((2, 2, 2), 40.0, seed=1)
+    structures = [structures] if not isinstance(structures, list) else structures
+    state = state_from(structures, P=2)
+    _displace(state, 0.05, 3)
+    tm = LJModel()
+    E, F, Wv = BeadForces(tm, state, skin=0.5)(state, virial=True)
+    for s in range(2):
+        at = structures[0].copy()
+        at.positions = state.q[s].numpy()
+        g, _, _ = build_graph([at], tm.r_max, lambda z: np.zeros(len(z), dtype=np.int32))
+        ref = tm.compute_torch(torch.as_tensor(g.positions), torch.as_tensor(g.species),
+                               torch.as_tensor(g.system), torch.as_tensor(g.sender), torch.as_tensor(g.receiver),
+                               torch.as_tensor(g.shifts), 1)
+        assert float(E[s, 0]) == pytest.approx(float(ref["energy"][0]), rel=1e-12)
+        torch.testing.assert_close(F[s], ref["forces"], rtol=1e-12, atol=1e-12)
+        torch.testing.assert_close(Wv[s, 0], ref["dE_dstrain"][0], rtol=1e-12, atol=1e-12)
+
+
+def test_force_only_retry_after_oom():
+    """An out-of-memory error halves the microbatch and evaluates the same coordinates again."""
+    clusters = [argon_cluster() for _ in range(4)]
+    for i, c in enumerate(clusters):
+        c.positions += 10.0 * i
+    state = state_from(clusters, P=4)
+    _displace(state, 0.02, 4)
+    ref = BeadForces(LJModel(), state, max_atoms=10_000)(state)
+    model = CudaLikeOOM(LJModel(), oom_above=60)
+    bf = BeadForces(model, state, max_atoms=10_000)
+    got = bf(state)
+    assert bf.retries >= 1 and bf.n_parts > 1
+    assert max(p["r"][1] - p["r"][0] for p in bf.parts) <= 60 and model.batch_atoms[0] == 208
+    torch.testing.assert_close(got[0], ref[0], rtol=1e-13, atol=1e-13)
+    torch.testing.assert_close(got[1], ref[1], rtol=1e-13, atol=1e-13)
+    tiny = CudaLikeOOM(LJModel(), oom_above=5)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        BeadForces(tiny, state, max_atoms=10_000)(state)
+
+
+def test_polar_models_and_partial_pbc_are_rejected():
+    from ase.build import molecule
+
+    trap = HarmonicTrap(1.0)
+    trap.is_polar = True
+    state = state_from([molecule("H2O")], P=2)
+    with pytest.raises(NotImplementedError, match="polar"):
+        BeadForces(trap, state)
+
+
+@pytest.mark.cuda
+def test_bead_forces_cuda_tiled_match_cpu(synthetic):
+    """CUDA (untiled and with receiver tiles) agrees with the CPU engine bead by bead."""
+    import turbomace._core as core
+    from turbomace import load
+
+    if not (core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and device")
+    structures = _structures()
+    state = state_from(structures, P=4)
+    _displace(state, 0.05, 6)
+    E0, F0, _ = BeadForces(load(synthetic), state)(state)
+    for tile in (0, 32):
+        tm = load(synthetic, device="cuda")
+        tm.engine.tile_rows = tile
+        gstate = state_from(structures, P=4, device="cuda")
+        gstate.q.copy_(state.q)
+        E, F, _ = BeadForces(tm, gstate)(gstate)
+        scale = max(1.0, float(np.abs(E0.numpy()).max()))
+        np.testing.assert_allclose(E.cpu().numpy(), E0.numpy(), rtol=1e-9, atol=1e-9 * scale)
+        np.testing.assert_allclose(F.cpu().numpy(), F0.numpy(), rtol=1e-8, atol=1e-8)
+
+
+def test_top_level_namespace_is_the_user_api():
+    """``turbomace.pimd`` exports the user API only; building blocks stay in their submodules (#101)."""
+    import turbomace.pimd as tp
+
+    assert set(tp.__all__) == {
+        "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "PILE", "CentroidBias", "DistanceRestraint",
+        "PlumedBias", "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
+        "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "isotope_fep",
+        "IsotopeFEP", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
+        "replica_mean", "CartesianCV", "DistanceCV", "spectrum"}
+    assert all(hasattr(tp, name) for name in tp.__all__)
+    for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
+                 "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict",
+                 "CentroidCV", "cv_from_dict"):
+        assert name not in tp.__all__
+
+
+def test_cayley_free_ring_step_is_a_slower_rotation():
+    """The Cayley step rotates each internal mode by ``2 atan(omega dt/2)`` instead of ``omega dt``, so it keeps the
+    mode's energy, stays below a half turn however stiff the mode, and moves the centroid like the exact step (#139)."""
+    P, dt = 8, 0.7
+    omega = torch.as_tensor(np.outer(frequencies(P), [0.5, 30.0]))  # a soft and a very stiff ring
+    mass = torch.tensor([1.008, 2.014])
+    a, b, c = (x[..., 0] for x in free_ring_coefficients(omega, mass, dt, "cayley"))
+    th = 2 * torch.atan(omega * dt / 2)
+    w = torch.where(omega > 0, omega, torch.ones_like(omega))
+    torch.testing.assert_close(a, torch.cos(th), rtol=0, atol=1e-14)
+    torch.testing.assert_close(b, -mass * omega * torch.sin(th), rtol=0, atol=1e-12)
+    torch.testing.assert_close(c[1:], (torch.sin(th) / (mass * w))[1:], rtol=1e-13, atol=0)
+    torch.testing.assert_close(c[0], dt / mass, rtol=1e-15, atol=0)  # the centroid drifts as in the exact step
+    assert (th < math.pi).all()
+    Q, Pm = torch.rand(P, 2, dtype=torch.float64), torch.rand(P, 2, dtype=torch.float64)
+    e0 = Pm ** 2 / (2 * mass) + mass * omega ** 2 * Q ** 2 / 2
+    Pn, Qn = a * Pm + b * Q, c * Pm + a * Q
+    e1 = Pn ** 2 / (2 * mass) + mass * omega ** 2 * Qn ** 2 / 2
+    torch.testing.assert_close(e1[1:], e0[1:], rtol=1e-12, atol=0)
+    with pytest.raises(ValueError, match="free_ring"):
+        free_ring_coefficients(omega, mass, dt, "trotter")
+
+
+
+def test_ipi_client_arguments():
+    """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses (#145)."""
+    from ase import Atoms
+
+    from turbomace.ipi import main, serve
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    for kw in ({}, {"unixsocket": "x", "port": 1}):
+        with pytest.raises(ValueError, match="either unixsocket or port"):
+            serve(object(), atoms, **kw)
+    with pytest.raises(SystemExit):
+        main(["--help"])

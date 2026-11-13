@@ -1,0 +1,198 @@
+#pragma once
+// Pieces of the long-range (polar) ops shared by the CPU (cpu/polar.cpp) and CUDA (cuda/cuda_polar.cu)
+// backends: the GTO Fourier bases and their k-derivatives, graph_longrange's smoothed real-space Coulomb kernel,
+// the displaced point charges of l = 1 multipoles, the per-system periodic handling and the k-vectors.
+// Everything is float64. Functions callable from device code are TM_HD.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef __CUDACC__
+#define TM_HD __host__ __device__ __forceinline__
+#else
+#define TM_HD inline
+#endif
+
+namespace turbomace {
+namespace polar {
+
+constexpr int kMaxW = 8;                 // field-feature widths
+constexpr int kMaxF = kMaxW * 4;         // feature components per spin channel (widths x (l_max + 1)^2)
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kY0 = 0.28209479177387814;  // 1 / sqrt(4 pi)
+constexpr double kY1 = 0.48860251190291992;  // sqrt(3 / (4 pi))
+
+// e3nn order (y, z, x) of the l = 1 components: component m is Cartesian axis perm(m)
+TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
+
+// pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4) and per-system modes
+enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4 };
+enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2 };
+
+// A GTO basis of widths sigma_w and l <= l_max: f_{w,l}(k) = pref[w][l] k^l exp(-sigma_w^2 k^2 / 2), times
+// Y_lm(k) (integral normalisation) and the phase (-i)^l; pref includes graph_longrange's cl_scale.
+struct GtoBasis {
+  int lmax = 0, nw = 0;
+  double sigma2[kMaxW] = {};
+  double pref[kMaxW][2] = {};
+  TM_HD int nlm() const { return (lmax + 1) * (lmax + 1); }
+  TM_HD int size() const { return nw * nlm(); }
+};
+
+// values in the order (l, width, m): l = 0 real, l = 1 imaginary
+TM_HD void basis_eval(const GtoBasis& B, const double* kv, double k2, double* re, double* im) {
+  const int nw = B.nw;
+  for (int w = 0; w < nw; ++w) {
+    const double g = exp(-0.5 * B.sigma2[w] * k2);
+    re[w] = B.pref[w][0] * g * kY0;
+    im[w] = 0;
+    if (B.lmax >= 1)
+      for (int m = 0; m < 3; ++m) {
+        re[nw + 3 * w + m] = 0;
+        im[nw + 3 * w + m] = -B.pref[w][1] * g * kY1 * kv[perm(m)];
+      }
+  }
+}
+// d/dk_b of the basis (same order)
+TM_HD void basis_grad(const GtoBasis& B, const double* kv, double k2, int b, double* re, double* im) {
+  const int nw = B.nw;
+  for (int w = 0; w < nw; ++w) {
+    const double s2 = B.sigma2[w], g = exp(-0.5 * s2 * k2);
+    re[w] = -s2 * kv[b] * B.pref[w][0] * g * kY0;
+    im[w] = 0;
+    if (B.lmax >= 1)
+      for (int m = 0; m < 3; ++m) {
+        const double v = -B.pref[w][1] * g * kY1;
+        re[nw + 3 * w + m] = 0;
+        im[nw + 3 * w + m] = v * (-s2 * kv[b] * kv[perm(m)] + (perm(m) == b ? 1.0 : 0.0));
+      }
+  }
+}
+
+// erf(d / (2 tau)) / (d + 1e-6) x c4 and its derivative in d
+TM_HD void rs_kernel(double d, double tau, double c4, double& f, double& df) {
+  const double x = 0.5 / tau, e = erf(x * d), den = 1.0 / (d + 1e-6);
+  f = c4 * e * den;
+  df = c4 * (2.0 * x / sqrt(kPi) * exp(-x * x * d * d) * den - e * den * den);
+}
+// displaced point charges of one atom's multipoles q ([q, p_y, p_z, p_x] for ld = 1) at r, r + delta x, y, z
+TM_HD int rs_charges(int ld, const double* q, double delta, double* Q) {
+  if (ld == 0) {
+    Q[0] = q[0];
+    return 1;
+  }
+  Q[1] = q[3] / delta;
+  Q[2] = q[1] / delta;
+  Q[3] = q[2] / delta;
+  Q[0] = q[0] - (Q[1] + Q[2] + Q[3]);
+  return 4;
+}
+TM_HD void rs_charges_bwd(int ld, const double* dQ, double delta, double* dq) {
+  dq[0] += dQ[0];
+  if (ld == 0) return;
+  dq[3] += (dQ[1] - dQ[0]) / delta;
+  dq[1] += (dQ[2] - dQ[0]) / delta;
+  dq[2] += (dQ[3] - dQ[0]) / delta;
+}
+TM_HD void sub_pos(const double* r, int sub, double delta, double* out) {
+  out[0] = r[0];
+  out[1] = r[1];
+  out[2] = r[2];
+  if (sub > 0) out[sub - 1] += delta;
+}
+// (r, i) = (ar + i ai) (br + i bi)
+TM_HD void cmul(double ar, double ai, double br, double bi, double& r, double& i) {
+  r = ar * br - ai * bi;
+  i = ar * bi + ai * br;
+}
+// e^{i k.r} = cs + i sn of k = n1 b1 + n2 b2 + n3 b3 from the power-table entries (c_a, s_a) = z_a^{n_a}:
+// (z1 z2) z3 (the caller conjugates the entries of negative n_a)
+TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, double s3, double& cs, double& sn) {
+  double xr, xi;
+  cmul(c1, s1, c2, s2, xr, xi);
+  cmul(xr, xi, c3, s3, cs, sn);
+}
+
+// ------------------------------------------------------------------------------------------- host only
+inline int system_mode(int handling, const bool* p) {
+  const bool any = p[0] || p[1] || p[2], slab = p[0] && p[1] && !p[2];
+  switch (handling) {
+    case H_REALSPACE: return S_REAL;
+    case H_PBC: return S_K;
+    case H_SLAB: return S_KSLAB;
+    case H_MIXED:
+      if (!any)
+        throw std::invalid_argument("polar: molecule-in-box electrostatics (pbc_handling 'mixed_periodic' with an "
+                                    "open system) are not supported");
+      return slab ? S_KSLAB : S_K;
+    default: return !any ? S_REAL : (slab ? S_KSLAB : S_K);
+  }
+}
+
+// What kvectors found for one cell. Every k-vector is k = n1 b1 + n2 b2 + n3 b3, so e^{i k.r} is the product of
+// the powers z_a^{n_a} of z_a = e^{i b_a.r}: power tables of |m| < nmax[a] per atom give every phase (n1 >= 0;
+// negative powers are complex conjugates).
+struct KCell {
+  double vol = 0;            // |det|
+  double rc[9] = {};         // reciprocal rows b_a = 2 pi inv(cell)^T rows
+  int32_t nmax[3] = {0, 0, 0};  // 1 + the largest |n_a| of the cell's k-vectors (0 without k-vectors)
+};
+
+// k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
+// with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
+inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
+                      std::vector<int32_t>& n, int64_t system) {
+  for (int i = 0; i < 9; ++i)
+    if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
+  const double* a = cell;
+  const double det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
+                     a[2] * (a[3] * a[7] - a[4] * a[6]);
+  if (!(std::abs(det) > 1e-12) || !std::isfinite(det))
+    throw std::runtime_error("polar: system " + std::to_string(system) + " has a singular cell");
+  double inv[9];
+  const double d = 1.0 / det;
+  inv[0] = (a[4] * a[8] - a[5] * a[7]) * d;
+  inv[1] = (a[2] * a[7] - a[1] * a[8]) * d;
+  inv[2] = (a[1] * a[5] - a[2] * a[4]) * d;
+  inv[3] = (a[5] * a[6] - a[3] * a[8]) * d;
+  inv[4] = (a[0] * a[8] - a[2] * a[6]) * d;
+  inv[5] = (a[2] * a[3] - a[0] * a[5]) * d;
+  inv[6] = (a[3] * a[7] - a[4] * a[6]) * d;
+  inv[7] = (a[1] * a[6] - a[0] * a[7]) * d;
+  inv[8] = (a[0] * a[4] - a[1] * a[3]) * d;
+  KCell out;
+  double* rc = out.rc;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) rc[3 * i + j] = 2 * kPi * inv[3 * j + i];
+  int64_t nmax[3];
+  for (int i = 0; i < 3; ++i) {
+    const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
+    const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
+    nmax[i] = int64_t(std::ceil(kc / dot));
+    if (!(nmax[i] < (int64_t(1) << 30)))
+      throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");
+  }
+  for (int64_t n1 = 0; n1 < nmax[0]; ++n1)
+    for (int64_t n2 = (n1 > 0 ? -nmax[1] : 0); n2 < nmax[1]; ++n2)
+      for (int64_t n3 = (n1 > 0 || n2 > 0 ? -nmax[2] : 1); n3 < nmax[2]; ++n3) {
+        double kv[3];
+        for (int c = 0; c < 3; ++c) kv[c] = double(n1) * rc[c] + double(n2) * rc[3 + c] + double(n3) * rc[6 + c];
+        const double q2 = kv[0] * kv[0] + kv[1] * kv[1] + kv[2] * kv[2];
+        if (q2 > kc * kc) continue;
+        k.insert(k.end(), kv, kv + 3);
+        k2.push_back(q2);
+        const int64_t t[3] = {n1, n2, n3};
+        for (int c = 0; c < 3; ++c) {
+          n.push_back(int32_t(t[c]));
+          out.nmax[c] = std::max(out.nmax[c], int32_t(std::abs(t[c]) + 1));
+        }
+      }
+  out.vol = std::abs(det);
+  return out;
+}
+
+}  // namespace polar
+}  // namespace turbomace

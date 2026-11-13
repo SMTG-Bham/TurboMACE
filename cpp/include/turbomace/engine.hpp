@@ -122,7 +122,25 @@ struct Graph {
 
 TM_PREC_BEGIN
 class Engine;
+struct LrGeom;  // per-call long-range geometry shared by the polar ops (cpu/polar.cpp)
 TM_PREC_END
+
+// Per-system inputs of the long-range (polar) ops, set before compute (the caller keeps the arrays alive):
+// cells [S,3,3] (row vectors), pbc [S,3], total charge [S], total spin (multiplicity 2S+1) [S], external
+// field [S,3]. Null arrays mean no periodicity, charge 0, multiplicity 1 and no field.
+struct SystemData {
+  const double* cells = nullptr;
+  const uint8_t* pbc = nullptr;
+  const double* charge = nullptr;
+  const double* spin = nullptr;
+  const double* field = nullptr;
+};
+
+// Where the columns cols (all width columns when empty) of a node value live: column c of internal node j is
+// element base[c] + j * stride[c] of the value's data (block-major irreps, or [N, width] rows when ir is null).
+// Used by node_output on every backend.
+void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
+                  std::vector<int64_t>& base, std::vector<int64_t>& stride);
 
 // Build the internal graph (species-sorted nodes, receiver-sorted edges,
 // transpose CSR) from user-ordered arrays. Shared by all backends.
@@ -161,6 +179,7 @@ struct Op {
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
                             const Params& p);
+int64_t lr_geom_bytes(const LrGeom* geom);  // host bytes of the polar ops' per-call geometry (0 for null)
 TM_PREC_END
 
 struct Options {
@@ -256,6 +275,12 @@ class Engine {
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
+  // Node values read back after a call (a polar model's multipoles): the planner keeps an output's data to
+  // the end of the call, and node_output writes it as out [N, width] (float64, user atom order, the irreps blocks
+  // of each atom side by side), or only the columns cols in that order as out [N, cols.size()], until the next
+  // call or release_workspace.
+  void add_output(int id);
+  void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
   // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
   void set_input(int id, const std::vector<double>& v, bool per_system = false) {
@@ -301,6 +326,30 @@ class Engine {
     if (profiling()) profile_.part_ms[{profile_op_, part}] += ms;
   }
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input
+  // Long-range (polar) models: per-system inputs for the next compute calls (see SystemData), copied into the
+  // engine; null arrays use the defaults. pbc as 0/1 per axis.
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field) {
+    auto copy = [S](const double* x, int64_t w, std::vector<double>& v) -> const double* {
+      if (!x) return nullptr;
+      v.assign(x, x + S * w);
+      return v.data();
+    };
+    systems.cells = copy(cells, 9, sys_cells);
+    systems.charge = copy(charge, 1, sys_charge);
+    systems.spin = copy(spin, 1, sys_spin);
+    systems.field = copy(field, 3, sys_field);
+    systems.pbc = nullptr;
+    if (pbc) {
+      sys_pbc.resize(size_t(3 * S));
+      for (int64_t i = 0; i < 3 * S; ++i) sys_pbc[size_t(i)] = pbc[i] != 0;
+      systems.pbc = sys_pbc.data();
+    }
+  }
+  // Edge harmonics of (y, z, x) instead of (x, y, z): mace's PolarMACE frame (program meta sh_frame "yzx").
+  void set_sh_frame(bool yzx) { sh_yzx = yzx; }
+  bool sh_frame_yzx() const { return sh_yzx; }
+  bool long_range() const { return need_positions; }
   // owned rows the row-local ops stop at after the first layer (ghosts skipped), or -1 (every row processed)
   int64_t skipped_ghosts_after() const { return owned_rows; }
   Options opt;
@@ -320,6 +369,16 @@ class Engine {
       if (n == m) return;
     notices.push_back(m);
   }
+  // Long-range ops (#polar): set by an op's declare() when it reads atom positions. compute() then keeps the
+  // positions in internal node order (pos [N,3]); backward ops add dE/dpos (g_pos [N,3], internal order) and their
+  // whole strain derivative dE/deps (g_strain [S,9], symmetrised with the edge virial). lr is the geometry the
+  // polar ops share within one call (call_id).
+  bool need_positions = false;
+  std::vector<double> pos, g_pos, g_strain;
+  SystemData systems;
+  int64_t call_id = 0;
+  std::shared_ptr<LrGeom> lr;
+  int64_t lr_budget_bytes = -1;  // phase tables kept per call (-1: TM_LR_MB or a quarter of the memory)
 
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
@@ -346,6 +405,8 @@ class Engine {
   std::vector<int32_t> ish32;         // [E,3] internal order
   const double* image_cells = nullptr;
   std::vector<Value> values;
+  std::vector<int> out_values;  // add_output: data live to the end of the call
+  bool outputs_ready = false;   // the last call's outputs can be read (node_output)
   std::vector<std::unique_ptr<Op>> ops;
   Graph g;
   int64_t graph_version = -1;
@@ -373,6 +434,9 @@ class Engine {
   // such reader: conv's features, edge_mlp's sender term); with set_halo only, or regardless (`any`)
   std::vector<int> halo_values(size_t op, bool any = false) const;
   void halo_map();                            // input-order halo rows to the current internal order
+  bool sh_yzx = false;
+  std::vector<double> sys_cells, sys_charge, sys_spin, sys_field;
+  std::vector<uint8_t> sys_pbc;
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)
   bool split_built = false; // the graph was built while skip_ghosts() held
   bool skip_ghosts() const;

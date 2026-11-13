@@ -31,6 +31,7 @@
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
+#include <exception>
 #include <stdexcept>
 #include <thread>
 #include <atomic>
@@ -253,6 +254,8 @@ struct CudaEngineImpl {
     notices.push_back(m);
   }
   std::vector<DValue> values;
+  std::vector<int> out_values;  // add_output: graph-sized data live to the end of the call
+  bool outputs_ready = false;   // the last call's outputs can be read (node_output)
   std::vector<std::unique_ptr<COp>> ops;
   Graph hg;  // host copy of the internal graph
   std::vector<int64_t> node_perm, node_inv, edge_perm;
@@ -575,6 +578,7 @@ struct CudaEngineImpl {
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
+    outputs_ready = false;
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
     gh_sub_free();
@@ -801,6 +805,19 @@ struct CudaEngineImpl {
   // plus one shared forward scratch of at most CRadial::chunk_edges edges; rex_need(E, Ne) is the planned total
   // untiled (rex_view_need per tile), rex_held(E) what is allocated now
   DBuf<fp> rex_scratch;
+  // Long-range (polar) ops (cuda_polar.cu): lr is set by their declare(). They read the atom positions in internal
+  // order (lr_pos, filled by lr_begin each call) and the per-system inputs (sysin, host copies from
+  // set_system_inputs), and add dE/dpos (g_pos, internal order) and their strain derivatives (g_strain [S,9]),
+  // which compute adds to the forces and the symmetrised virial. Polar programs run untiled, without
+  // checkpointing or CUDA-graph replay. sh_yzx: edge harmonics of (y, z, x) (PolarMACE's frame).
+  bool lr = false;
+  bool sh_yzx = false;
+  struct SysIn {
+    std::vector<double> cells, pbc, charge, spin, field;
+  } sysin;
+  DBuf<double> lr_pos, g_pos, g_strain;
+  int64_t call_id = 0;
+  std::shared_ptr<void> lr_geom;  // LrGeomC (cuda_polar.cu)
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -942,6 +959,12 @@ std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p)
 std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& p);  // cuda_radial.cu
 std::unique_ptr<COp> make_cuda_conv_op(const std::string& kind, const Params& p);    // cuda_conv.cu
 std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& p);  // cuda_symcon.cu
+std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
+// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
+// bytes of the shared long-range geometry
+void lr_begin(CudaEngineImpl& E, const double* pos);
+void lr_backward_begin(CudaEngineImpl& E);
+size_t lr_geom_bytes(const CudaEngineImpl& E);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)

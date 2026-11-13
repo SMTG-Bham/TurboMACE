@@ -134,6 +134,26 @@ comparison required by the 3% gate. It does not qualify Radeon/wave32 performanc
 "Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. On the CPU fp32 is about
 1.9 times as fast as fp64.
 
+**Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`; a
+workstation shared with other jobs, so indicative). k-space: rattled NaCl; real space: a cluster of 64 water
+molecules.
+
+| Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4080 SUPER | fp32 | 2.3 ms (14x) | 5.2 ms (12x) | 15.9 ms (11x) | 6.6 ms (5.9x) |
+| RTX 4080 SUPER | fp64 | 12.4 ms (4.0x) | 54 ms (3.1x) | 160 ms | |
+| 16 desktop cores | fp32 | 23 ms (8.3x) | 77 ms (10.6x) | | 85 ms (5.6x) |
+| 16 desktop cores | fp64 | 78 ms (3.6x) | 152 ms (10.4x) | | 129 ms (6.6x) |
+
+In brackets: how many times longer mace-torch 0.3.17 takes on the same device and precision (it ran out of GPU
+memory for 1728 atoms in fp64). The GPU rows (6 November, after the k-space power tables) are medians of six
+runs alternated with the previous build; mace-torch is the median of five calls (`--repeat 20`; the default
+times only two, which still include warm-up, and the CPU rows are from such a run). The electrostatics are
+float64 in both precisions, so they weigh most on GPUs with slow float64 such as the RTX 4080. The power tables
+and the reorganised k-space kernels cut them from 32 to about 5 ms of GPU time in the 1728-atom fp32 step, which
+went from 42 to 16 ms (2.6x; 2.4x at 512 atoms, 1.24x at 1728 atoms in fp64, where the float64 network
+dominates). Their cost grows with the square of the atom count, as in mace-torch ({doc}`guide/polar`).
+
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
@@ -159,6 +179,39 @@ plots below are generated from the archived results by `python -m bench.report`.
 ```{include} _generated/benchmarks.md
 :relative-images:
 ```
+
+## Path-integral MD
+
+`turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
+its force cost is that of classical MD on `P x N` atoms. On CUDA the work around the force call costs little:
+- **Half steps:** the half steps before and after the force call (normal-mode products, thermostat noise, kicks,
+  free ring-polymer step) replay as two captured CUDA graphs.
+- **Host syncs:** without a host-side bias, steps run in speculative chunks of up to `TM_PIMD_SYNC` steps (default
+  16) with one host sync each. A chunk that met a rebuild or a non-finite value is undone and its good steps taken
+  again, with the same numbers.
+- **PLUMED:** a PLUMED bias needs its centroids on the host every step, and the non-finite check and, usually, the
+  neighbour-list check travel in the same copy.
+
+`python -m bench.pimd` measures this against `turbomace.md` on `P` replicas of the same box (MACE-OFF23 small,
+fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, best of three 200-step runs):
+
+| Water box | Beads | ms per step | Bead-atom steps/s | Host syncs per step | Classical MD, P replicas (ms) | Ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| 32 molecules (96 atoms) | 8 | 1.52 | 5.1e5 | 0.56 | 1.25 | 1.22 |
+| 32 molecules | 32 | 4.19 | 7.3e5 | 0.76 | 4.01 | 1.04 |
+| 64 molecules (192 atoms) | 8 | 1.97 | 7.8e5 | 0.50 | 1.71 | 1.15 |
+| 64 molecules | 32 | 5.66 | 1.1e6 | 0.72 | 6.41 | 0.88 |
+| 32 molecules, PLUMED restraint | 8 | 1.52 | 5.1e5 | 1.17 | 1.25 | 1.22 |
+| 32 molecules, PLUMED restraint | 32 | 3.98 | 7.7e5 | 1.25 | 4.00 | 1.00 |
+
+- **Remaining syncs:** they come from neighbour-list rebuilds, every 10-15 steps here. Bead momenta have
+  variance `m P kB T`, so beads move about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is
+  1.0 Å, twice that of `turbomace.md`. In these runs a 0.5 Å skin was 3-14% slower, and equal at 128
+  molecules x 32 beads.
+- **Profiling:** `pimd(..., return_stats=True)` reports `host_syncs`, `chunks`, `replays` and per-stage times.
+  The stage times sync the device at every stage, so use them to profile, not to time a run.
+- **A/B switches:** `TM_PIMD_GRAPH=0` and `TM_PIMD_SYNC=1` turn the graphs and chunks off; the trajectories are
+  the same bit for bit.
 
 ## Choosing settings for speed
 
