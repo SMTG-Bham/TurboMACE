@@ -942,6 +942,11 @@ coefficients per edge.
 - [ ] Batched MD (`turbomace.md`):
   - Full ensemble qualification (E21: distributions, effective samples per second).
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
+  - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
+    step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); a `domains=` test that a checkpoint
+    restart in the middle of a ramp equals the unbroken run; a ramp on a trained model (melt-quench) checked
+    against the target; NpT ramps (MTK, C-rescale, Melchionna) and Andersen/G-JF/VEC under a ramp in tests.
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports
