@@ -203,16 +203,22 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     return out
 
 
-def graph_inputs(tm, graph, species, system, cell, n_systems):
-    """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph."""
+def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
+    """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
+
+    ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
+    between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
     if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
+        if not own:
+            raise NotImplementedError("a counts-only graph (about 1M atoms per force call or more) has no edges to "
+                                      "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
         cells = graph.pop("cells", None)
         if cells is not None:
             tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"])
             del cells
             _release_cached(tm, species)
         return (None, None, None), {"cells": cell.contiguous()}
-    if "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
+    if own and "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
         images = graph["shifts_idx"]
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
@@ -227,7 +233,10 @@ def graph_inputs(tm, graph, species, system, cell, n_systems):
     if "sender" not in graph:
         return (None, None, None), {"cells": cell.contiguous()}
     if "shifts" not in graph:
-        shifts = image_shifts(graph["shifts_idx"], cell, graph["esys"])
+        esys = graph["esys"]
+        if esys is None:  # compact CUDA searches omit this; explicit microbatches still need Cartesian shifts
+            esys = system[graph["sender"].long()]
+        shifts = image_shifts(graph["shifts_idx"], cell, esys)
         if graph["fixed_cell"]:
             graph["shifts"] = shifts
             del graph["shifts_idx"], graph["esys"]

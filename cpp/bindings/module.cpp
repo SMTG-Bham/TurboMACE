@@ -95,6 +95,31 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
+      .def(
+          "set_system_inputs",
+          [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+            // polar models (see Engine::set_system_inputs): host arrays, an empty one leaves the default
+            auto ptr = [S](const F64& a, int64_t w, const char* what) -> const double* {
+              if (a.size() == 0) return nullptr;
+              if (int64_t(a.size()) != S * w) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+              return a.data();
+            };
+            e.set_system_inputs(S, ptr(cells, 9, "cells"), ptr(pbc, 3, "pbc"), ptr(charge, 1, "total_charge"),
+                                ptr(spin, 1, "total_spin"), ptr(field, 3, "external_field"));
+          },
+          nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
+          nb::arg("external_field"))
+      .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def_prop_ro("long_range", &Engine::long_range)
+      .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("value_width", &Engine::value_width, nb::arg("id"))
+      // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
+      // columns cols into out [N, len(cols)]
+      .def("node_output_ptr", &Engine::node_output, nb::arg("id"), nb::arg("out"), nb::arg("stream"),
+           nb::arg("cols") = std::vector<int>(), nb::call_guard<nb::gil_scoped_release>())
+      // per-system sums of the device array x [N, w] (float64, user order) into out [S, w], deterministic
+      .def("system_sums_ptr", &Engine::system_sums, nb::arg("x"), nb::arg("w"), nb::arg("out"), nb::arg("stream"),
+           nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
@@ -206,6 +231,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     for (int z : L.atomic_numbers) zs.append(z);
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
+    meta["long_range"] = L.long_range;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;

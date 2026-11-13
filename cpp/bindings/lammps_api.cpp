@@ -225,6 +225,8 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
     const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
+    if (L.long_range)  // the pair style has no per-system cells, charge, spin or field for the electrostatics
+      throw std::invalid_argument("polar (long-range electrostatic) models are not supported by pair_style turbomace");
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
