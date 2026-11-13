@@ -358,3 +358,60 @@ def test_driver_rebuild_host_reference_and_trusted_search(monkeypatch):
         assert (skin_reference(mol, c, pt, sys0, host=host)["mode"] == skin_reference(mol, c, pt, sys0)["mode"])
         e = mol[:0]
         assert (skin_reference(e, c, pt, sys0[:0], host=host)["mode"] == skin_reference(e, c, pt, sys0[:0])["mode"])
+
+
+def _table_inputs(rng, S, kind):
+    """Frames, inverses, pbc, extents and used flags of S random systems (``kind``: periodic, mixed, sparse, skewed)."""
+    cell = np.empty((S, 3, 3))
+    for s in range(S):
+        a = rng.uniform(2.0, 30.0 if kind != "sparse" else 400.0, 3)
+        c = np.diag(a) + (rng.normal(0, 0.4 if kind == "skewed" else 0.05, (3, 3)) * a[:, None])
+        cell[s] = c
+    pbc = np.ones((S, 3), dtype=bool) if kind in ("periodic", "skewed") else rng.random((S, 3)) < 0.5
+    per = pbc.any(axis=1)
+    frame, cinv = cell.copy(), np.empty_like(cell)
+    frame[~per] = np.eye(3)
+    cinv[~per] = np.eye(3)
+    cinv[per] = np.linalg.inv(cell[per])
+    fmin = rng.uniform(-5.0, 1.0, (S, 3))
+    fmax = fmin + rng.uniform(0.0, 60.0, (S, 3)) * (rng.random((S, 3)) < 0.9)
+    used = rng.random(S) < 0.9
+    fmin[~used], fmax[~used] = np.inf, -np.inf  # as the scatter reductions leave systems without atoms
+    return frame, cinv, pbc, fmin, fmax, used
+
+
+@pytest.mark.parametrize("kind", ["periodic", "mixed", "sparse", "skewed"])
+def test_host_bin_table_matches_numpy(kind):
+    """#118: ``_core.nl_table`` builds the search's bin table bit for bit as the numpy code it replaced
+    (``TM_NL_TABLE=0``), including the bin cap by atom count (sparse systems: numpy's cube root) and its errors."""
+    from turbomace.neighbors import _nl_table, _nl_table_numpy
+
+    rng = np.random.default_rng(11)
+    capped = 0
+    for trial in range(40):
+        S = int(rng.integers(1, 300))
+        args = _table_inputs(rng, S, kind)
+        N = int(rng.integers(1, 20 * S)) if kind != "sparse" else int(rng.integers(1, 4 * S))
+        cutoff = float(rng.uniform(1.0, 9.0))
+        t_new, n_new = _nl_table(*args, cutoff, N)
+        t_old, n_old = _nl_table_numpy(*args, cutoff, N)
+        assert n_new == n_old
+        assert t_new.tobytes() == t_old.tobytes()
+        frame, cinv, pbc, fmin, fmax, used = args
+        ext = np.where(used[:, None], np.where(pbc, 1.0, np.maximum(fmax - fmin, 0.0)), 0.0)
+        bins = np.clip(np.floor(ext / np.linalg.norm(cinv, axis=1) / (cutoff / 2.0)), 1, 1024).prod(axis=1).sum()
+        capped += int(bins > 8.0 * N + 64.0 * S)
+    if kind == "sparse":
+        assert capped > 0  # the cube-root cap was exercised
+    frame, cinv, pbc, fmin, fmax, used = _table_inputs(rng, 4, "mixed")
+    pbc[:] = False
+    used[:] = True
+    fmin[1], fmax[1] = -1e308, 1e308  # no finite search box
+    for f in (_nl_table, _nl_table_numpy):
+        with pytest.raises(RuntimeError, match="finite search box"):
+            f(frame, cinv, pbc, fmin, fmax, used, 5.0, 10)
+    frame, cinv, pbc, fmin, fmax, used = _table_inputs(rng, 2, "periodic")
+    cinv[0] = np.eye(3) * 1e8  # lattice planes 1e-8 apart: more than 2^20 images within the cutoff
+    for f in (_nl_table, _nl_table_numpy):
+        with pytest.raises(RuntimeError, match="image count"):
+            f(frame, cinv, pbc, fmin, fmax, used, 5.0, 10)

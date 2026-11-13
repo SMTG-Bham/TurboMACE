@@ -103,12 +103,35 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   SrTiO3 320 atoms) 7.8 -> 4.0 ms (fp64, 1 thread), 0.60 -> 0.30 ms (fp64, 16 threads), 2.6 -> 1.5 ms (fp32, 1
   thread); the whole call -0.3% to -3.8% (320 atoms fp64: -1.5% at 1 thread, -2.4% at 16). MACE-OMAT-0 per call
   within noise (-0.6% to +0.2% at 320 and 1080 atoms), because it has no gate op.
+### Neighbour-search bin table in one host call (#118)
+
+- `_cuda_nl_search` builds its per-system bin table (`NlSys`) with one native call, `_core.nl_table`, instead of about
+  40 small numpy operations (0.17-0.27 ms per call whatever the batch size). The C++ code repeats the numpy arithmetic
+  operation for operation (volatile stores keep it from contracting into FMAs; when the bins are capped by the atom
+  count, numpy's own cube root is passed in, since numpy may use another `cbrt` than libm), so tables and edges are
+  bit-identical. `TM_NL_TABLE=0` keeps the numpy code (`_nl_table_numpy`) for A/B. Test:
+  `test_host_bin_table_matches_numpy` (periodic, mixed, sparse with the cap, skewed cells; both error paths).
+- A100-80, MACE-OMAT-0 medium fp32, 256 mixed structures, interleaved `TM_NL_TABLE=0`/default, two repeats (job
+  61664983): search 0.62 -> 0.46 ms (FIRE + ExpCell) and 0.55 -> 0.40 ms (L-BFGS + NoCell) per rebuild; the rebuild
+  window (`build_graph` + `prepare_graph`) 1.33 -> 1.17 and 1.17 -> 1.02 ms; wall time -0.8% (FIRE; its second
+  repeat of the numpy path had a 1.2 s outlier in `compute_torch`) and -1.0 to -1.3% (L-BFGS). Energies, step counts,
+  convergence and rebuild counts identical. A search alone (`_cuda_nl_core`, same edges): 16 systems 0.48 -> 0.35 ms,
+  256 systems 0.87 -> 0.69 ms.
+
+### Dependencies: NumPy 2
+
+- The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
+  `numpy.trapezoid`, which NumPy 1.x does not have. On BlueBEAR the PyTorch 2.7.1 module still puts NumPy
+  1.26 on `PYTHONPATH` ahead of the venv, so the PIMD spectrum, rate and bias tests fail there until the cluster
+  environment moves to NumPy 2.
+
 ### Benchmarks: LAMMPS pair style parity, memory and two-node scaling (#121)
 
 - `bench/baselines/lammps-2026-11/` archives the KOKKOS plugin measurements on A100-80 nodes (MACE-OMAT-0 medium fp32,
   SrTiO3): at 40,000 atoms the plugin is within 0.6-1.3% of the bare engine on main (3.3% before #276), and with
   `ghbuf no` it peaks at 4.9 GB (1.4x Symmetrix-XL); on two nodes, 975,560 atoms run 1.92x faster than on one GPU
   (95.8% strong- and 96.0% weak-scaling efficiency), with communication 0.14% of the loop.
+
 ### Relaxation: GPMin length scale by maximum likelihood (#45)
 
 - `GPMin(update_hyperparams=True, update_every=5, scale_min=None, scale_max=None)` chooses each structure's kernel
