@@ -21,6 +21,12 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Benchmarks: LAMMPS pair style parity, memory and two-node scaling (#121)
+
+- `bench/baselines/lammps-2026-11/` archives the KOKKOS plugin measurements on A100-80 nodes (MACE-OMAT-0 medium fp32,
+  SrTiO3): at 40,000 atoms the plugin is within 0.6-1.3% of the bare engine on main (3.3% before #276), and with
+  `ghbuf no` it peaks at 4.9 GB (1.4x Symmetrix-XL); on two nodes, 975,560 atoms run 1.92x faster than on one GPU
+  (95.8% strong- and 96.0% weak-scaling efficiency), with communication 0.14% of the loop.
 ### Relaxation: GPMin length scale by maximum likelihood (#45)
 
 - `GPMin(update_hyperparams=True, update_every=5, scale_min=None, scale_max=None)` chooses each structure's kernel
