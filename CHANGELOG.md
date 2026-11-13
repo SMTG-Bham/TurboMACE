@@ -34,16 +34,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Local first touch already spreads the arena over both sockets and equals `--interleave=all` within 3%.
   Binding all memory to one socket costs up to 23%.
 - 36 threads as 18 + 18 cores are 9-18% faster than one full socket, which runs at its 250 W limit.
+
 ### CPU: where the per-call time goes at 3-200 atoms (investigation, #286)
 
 - No engine change. `bench/baselines/cpu-small-systems-2026-11/small-systems.md` (Ice Lake, exclusive node, MACE-OMAT-0
   medium, jobs 61650152 and 61665029): at 16 threads conv is 55-61% of a 5-40 atom call, the linear layers 20-31%, 45-54
-  OpenMP regions cost an estimated 3.6-9.7%, the Python front end of the engine call is 0.02-0.04 ms, `compute()` adds
+  OpenMP regions cost an estimated 3.6-9.7% (#300 then measured fewer regions: 0-2% gain, not kept), the Python front end of the engine call is 0.02-0.04 ms, `compute()` adds
   0.15-0.7 ms and the ASE calculator 0.35-0.75 ms (10-23% at 5-40 atoms, 5-7% from 135 atoms). 16 threads is fastest from
   10 atoms, 8 threads at 3-5 atoms (-8% fp64, -21% fp32 at 5 atoms). `OMP_WAIT_POLICY=passive` or `GOMP_SPINCOUNT=0`
   cost 4.5-60%, `active` gives nothing.
 - The per-process bimodality of the 40-atom call was the unaligned arena: it returns with `TM_ALIGN=0` (fp64 4.22 or 4.36 ms,
   fp32 2.52 or 2.62) and is gone on main (#297).
+
 ### CPU radial: reuse of spline tables when an element is added (#295)
 
 - A call that brings a new element to a prepared CPU engine no longer rebuilds every spline table. The engine keeps,

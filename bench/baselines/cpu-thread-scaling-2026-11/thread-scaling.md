@@ -255,14 +255,20 @@ Shares are of the lost core-time. They come from the split above; the rest is in
     the spline tables.
   - Recommendation: close or narrow it to (a) documentation: never `--membind` to one node, default or
     `--interleave=all` are equivalent; (b) an optional experiment with per-socket table copies after #301.
-- **#300 (fewer OpenMP regions)**: supported for small and medium graphs on many threads.
+- **#300 (fewer OpenMP regions)**: this study supported it (inferred); #300 then measured it and it did not pay.
   - Idle time is 18-29% of the thread time at 1080 atoms on 64-72 threads (45-60% of the lost core-time), and
     5-10% at 16-36 threads.
   - The stages (zero_grad, harmonics, virial) and the small node ops are where wall time stops falling.
-  - Inferred gain: up to about 10% at 1000 atoms on 64-72 threads, a few percent at 16 threads, little at 10k
-    atoms and above.
-  - The virial stage grows with the thread count (0.33 -> 0.88 ms, fp64 10985 atoms): worth a look there.
-  - Keep `OMP_WAIT_POLICY` at its active default (passive is 9-20% slower at 1080 atoms, 64-72 threads).
+  - Inferred here, from the idle share: up to about 10% at 1000 atoms on 64-72 threads, a few percent at 16
+    threads, little at 10k atoms and above.
+  - Measured afterwards by #300 (job 61661985, same node type, 36, 64 and 72 threads on two sockets): size
+    thresholds that open fewer regions change 1080 and 10985 atoms by -1.0% to +0.3% (round ranges overlap in
+    every case), and 320 atoms by -0.3% to -2.1%. The inferred 10% was not found. So the idle time at 64-72 threads is (inferred)
+    not recovered by opening fewer small regions; #300 was not kept (see `TODO.md`).
+  - The virial stage grows with the thread count (0.33 -> 0.88 ms, fp64 10985 atoms). #300's component split of
+    the virial saves 0.1-0.2 ms at 64-72 threads, under 1% of a 1080-atom call.
+  - Keep `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (passive is 9-20% slower at 1080 atoms on 64-72 threads here,
+    14-62% slower at 5-40 atoms on 16 threads in #286, and `active` is within about 1% in #300 and #286).
 - **#301 (spatial node order)**: indirectly supported.
   - The largest loss at 10k-100k atoms is memory and cross-socket contention in the conv and the node ops.
   - Remote memory costs +11-22% (fp64, 10985 atoms, 16-36 threads).

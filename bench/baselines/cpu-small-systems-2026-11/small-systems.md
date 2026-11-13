@@ -213,7 +213,10 @@ recorded), and the old main itself (no built copy of 43d2fdf is left; the switch
 2. **Linear layers (20-31% at 5-40 atoms; 0.25 ms of a 0.56 ms floor at 3 atoms).** #302 (own small-GEMM kernel).
    The share is the same at 1 thread (44% of the 3-atom call), so it is weight traffic and not region start-up.
 3. **OpenMP region start-up (a lower bound of 3.6-6.7% fp64 and 6.1-9.7% fp32 at 5-40 atoms: 45-54 regions x 2.8 us).**
-   #300. Rank 1 and 2 are larger.
+   #300 then measured it (no-go): size thresholds that run the small regions without a team were bit-identical but
+   changed the call by -2.0% at best (fp32, 40 atoms, 16 threads) and by -0.6% to +0.5% elsewhere, so the estimate
+   above is an upper bound that is not reached (inferred). 54 regions per call at 16 threads and 33 at one thread (#300) agree
+   with the counts here (45 at 5-20 atoms, 54 from 40 atoms). Rank 1 and 2 are larger.
 4. **Symmetric contraction (4-7% at 5-40 atoms, 9% at 135-200 atoms).** #306.
 5. **ASE calculator front end (0.35-0.58 ms, 10-23% at 5-40 atoms, 5-7% at 135-200):** `check_state` 0.15-0.20 ms is
    ASE's own comparison and is the largest single piece; the rest is the skin check, `_finish` and the calculator
@@ -227,7 +230,7 @@ recorded), and the old main itself (no built copy of 43d2fdf is left; the switch
 
 - Thread counts above 16 (see #285); other CPU models; the numbers are one Ice Lake node.
 - The fork-join share is an estimate from an empty-region micro-benchmark times the counted regions, not a measurement
-  inside the engine call (a `TM_*` switch for fewer regions is #300).
+  inside the engine call. #300 later tried fewer regions and gained 0-2% (see rank 3).
 - Why conv stops scaling at 5 atoms (parallel grain), why linear costs 0.24 ms at 3 atoms, and the 40-atom fp32 ASE
   excess: not investigated beyond the numbers above.
 - What in the unaligned arena selects the mode; ASE mode and sizes other than 40 atoms with `TM_ALIGN=0`.

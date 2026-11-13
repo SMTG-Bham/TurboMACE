@@ -756,8 +756,10 @@ coefficients per edge.
   16 threads); everything outside the ops (geometry, harmonics, zeroing, dE/dvec, forces, virial) 0.6-3%,
   Python front end 0.02-0.08 ms. Conv split (`TURBOMACE_PROFILE_CONV` build, shares of the conv): backward
   receiver groups 37-46%, fused sender 18-27%, spline evaluation 17-28%, dE/dY scatter 2-4%; forward spline
-  25-40%, products the rest. The 40-atom call at 16 threads is bimodal per process (fp64 4.58 or 4.9 ms,
-  fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293): time small cases over several processes.
+  25-40%, products the rest. The 40-atom call at 16 threads was bimodal per process on that main (fp64 4.58 or 4.9 ms,
+  fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293). Cause (#286): the unaligned arena before #297;
+  on main (007aaee) the call has one mode (4.20-4.29 ms fp64, 2.49-2.54 fp32; every fresh process measured). `TM_ALIGN=0` alone brings
+  two modes back (fp64 4.22 or 4.36 ms); with `TM_CONV_RECV=0` as well they are 4.57 and 4.97, the old values.
 - Thread scaling beyond 16 threads (#285, done, job 61650069,
   `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`; Ice Lake 8360Y, 2 x 36 cores, SrTiO3 1080 to
   98415 atoms, fp64/fp32). Efficiency at 72 threads: 52-67%.
@@ -772,14 +774,16 @@ coefficients per edge.
     - #298: local first touch already equals interleave (pages split 55/45 since #297), so first touch alone is
       expected under 3%. The inferred bound for owner-local placement is 5-10% at 10k atoms and above in fp64,
       and needs a static spatial partition and per-socket tables.
-    - #300: supported for 1000 atoms on 64-72 threads (18-29% idle thread time).
+    - #300: inferred as supported for 1000 atoms on 64-72 threads (18-29% idle thread time, an inferred gain of up to
+      10%); #300 then measured it (36-72 threads, job 61661985) and found -1.0 to +0.3% at 1080 and 10985 atoms, so
+      the inference did not hold (no-go, entry below).
     - #301: the bound still has to be measured (these supercells are already in cell order).
     - Docs to add: spread runs below 36 threads over both sockets, and never `--membind` a two-socket run to one
       node.
 - Per-call cost at 3-200 atoms (#286, `bench/baselines/cpu-small-systems-2026-11/small-systems.md`, jobs 61650152 and
   61665029, 16 threads, MACE-OMAT-0 medium): conv 55-61% of a 5-40 atom call and it stops scaling past 4-8 threads at
   5 atoms (1.18 ms at 16 threads, 1.09 at 8, 4.20 at 1); linear layers 20-31% (0.25 ms of a 0.56 ms call at 3 atoms);
-  45-54 OpenMP regions, an estimated 3.6-9.7% (empty-region cost 2.8 us); Python front end of the engine call
+  45-54 OpenMP regions, an estimated 3.6-9.7% (empty-region cost 2.8 us; #300 then measured fewer regions: 0-2%, not kept); Python front end of the engine call
   0.02-0.04 ms; `compute()` +0.15-0.7 ms, ASE +0.35-0.75 ms (`check_state` of ASE 0.15-0.2 ms). Next candidates, by
   share: conv threads/grain by node count (up to 8% fp64, 21% fp32 at 5 atoms, already visible with 8 threads),
   #302 linear kernel, #300 regions, #306 symcon, a cheaper ASE `check_state`. Tried and not kept (no code, settings):

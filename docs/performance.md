@@ -171,15 +171,17 @@ plots below are generated from the archived results by `python -m bench.report`.
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`) | |
-| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` unset (libgomp's default: spin, then sleep); `active` was within 1.2% of the default (mostly 0.5%, no direction) for MACE-OMAT-0 medium at 5-1080 atoms on 1-16 Ice Lake cores (#300, job 61652640) | `active` keeps idle threads spinning, which slows other work sharing the cores |
+| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and a large spin count are within about 1% of it (5-1080 atoms, 1-16 Ice Lake cores, #300 and #286); `passive` and `GOMP_SPINCOUNT=0` are slower: +14 to +62% at 5-40 atoms on 16 threads (#286), +9 to +20% at 1080 atoms on 64-72 threads (#285), 0 to +3.5% at 10985 atoms | `active` keeps idle threads spinning, which slows other work sharing the cores |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small structures on the CPU (MACE-OMAT-0 medium, Ice Lake, 16 threads, 3-200 atoms; measurements in
 `bench/baselines/cpu-small-systems-2026-11/small-systems.md`): 16 threads is the fastest of 1-16 from 10 atoms; at 3-5
-atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). Keep OpenMP's default wait policy: `OMP_WAIT_POLICY=active`
-and a large `GOMP_SPINCOUNT` change nothing (within 1%), `OMP_WAIT_POLICY=passive` or `GOMP_SPINCOUNT=0` make a 5-40 atom
-call 14-60% slower. Of a 40-atom ASE step in fp64 (4.7 ms) the Python and neighbour-list side is about 0.5 ms (ASE's
-`check_state` 0.17 ms).
+atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). The wait-policy row above covers `OMP_WAIT_POLICY` and
+`GOMP_SPINCOUNT`: leave both unset. Of a 40-atom ASE step in fp64 (4.7 ms) the Python and neighbour-list side is about
+0.5 ms (ASE's `check_state` 0.17 ms). On a two-socket node, 36 threads run 9-18% faster spread over both sockets
+(18 + 18) than on one full socket, which runs at its power limit; do not bind the memory of a two-socket run to one node
+(up to +23% at 98415 atoms). Efficiency at 72 threads is 52-67% of one thread's rate
+(`bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`, #285).
 
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
