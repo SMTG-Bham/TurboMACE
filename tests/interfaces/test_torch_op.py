@@ -94,3 +94,49 @@ def test_energy_op_preserves_system_count_validation(validation_model, count, er
     with pytest.raises(error, match="n_systems"):
         energy(validation_model, torch.zeros((1, 3), dtype=torch.float64), indices, indices,
                edges, edges, torch.empty((0, 3), dtype=torch.float64), count)
+
+
+@pytest.mark.parametrize("name", ["shifts", "cells", "total_charges"])
+def test_fixed_input_gradients_fail_before_evaluation(name):
+    class Trap:
+        def compute_torch(self, *args, **kwargs):
+            pytest.fail("unsupported gradient reached engine evaluation")
+    indices = torch.zeros(1, dtype=torch.int32)
+    edges = torch.empty(0, dtype=torch.int32)
+    shifts = torch.empty((0, 3), dtype=torch.float64, requires_grad=name == "shifts")
+    metadata = {} if name == "shifts" else {name: torch.ones(1, dtype=torch.float64, requires_grad=True)}
+    with pytest.raises(ValueError, match=name):
+        energy(Trap(), torch.zeros((1, 3), dtype=torch.float64, requires_grad=True),
+               indices, indices, edges, edges, shifts, 1, **metadata)
+
+
+@pytest.mark.parametrize("version", [True, 1.5, torch.tensor(1)])
+def test_energy_preserves_resident_version_validation(version):
+    class Checked(_QuadraticModel):
+        def compute_torch(self, *args, **kwargs):
+            from turbomace._hip_torch import integer
+            integer(args[7], "version", nonnegative=False)
+            return super().compute_torch(*args, **kwargs)
+    indices = torch.zeros(1, dtype=torch.int32)
+    edges = torch.empty(0, dtype=torch.int32)
+    with pytest.raises(TypeError, match="version"):
+        energy(Checked(), torch.zeros((1, 3), dtype=torch.float64), indices, indices,
+               edges, edges, torch.empty((0, 3), dtype=torch.float64), 1, version)
+
+
+def test_engine_weights_are_not_autograd_inputs():
+    class FixedWeight(_QuadraticModel):
+        weight = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+        def compute_torch(self, *args, **kwargs):
+            return {key: value*self.weight for key, value in super().compute_torch(*args, **kwargs).items()}
+    model = FixedWeight()
+    positions = torch.ones((1, 3), dtype=torch.float64, requires_grad=True)
+    indices = torch.zeros(1, dtype=torch.int32)
+    edges = torch.empty(0, dtype=torch.int32)
+    loss = energy(model, positions, indices, indices, edges, edges,
+                  torch.empty((0, 3), dtype=torch.float64), 1).sum()
+    # Exported model weights are fixed, not Tensor arguments of _Energy.apply.
+    # Asking Torch to differentiate an engine-only weight must not return a
+    # fabricated zero gradient or silently train the loaded model.
+    with pytest.raises(RuntimeError, match="not.*used"):
+        torch.autograd.grad(loss, model.weight)

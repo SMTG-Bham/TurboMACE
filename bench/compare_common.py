@@ -196,24 +196,29 @@ def evaluate(atoms, calc):
 
 def time_calculator(atoms, calc, steps: int, warmup: int, jitter: float = 0.002, seed: int = 0):
     """Wall time of energy + forces + stress after small random displacements (so every step is a new
-    configuration, as in molecular dynamics). Returns per-step seconds."""
+    configuration, as in molecular dynamics; the displacements are drawn before the clock starts). Returns per-step
+    seconds."""
     import numpy as np
 
     at = atoms.copy()
     at.calc = calc
     rng = np.random.default_rng(seed)
 
-    def step():
+    def perturb():
         at.positions += jitter * rng.normal(size=at.positions.shape)
+
+    def step():
         at.get_potential_energy()
         at.get_forces()
         if at.pbc.all():
             at.get_stress()
 
     for _ in range(warmup):
+        perturb()
         step()
     times = []
     for _ in range(steps):
+        perturb()  # drawn outside the timed step (#108: 4 ms of the 210 ms call at 102k atoms)
         t0 = time.perf_counter()
         step()
         times.append(time.perf_counter() - t0)
