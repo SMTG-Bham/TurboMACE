@@ -779,6 +779,17 @@ coefficients per edge.
   registers) and is now the larger half of the symcon (fp32 2x the forward); the widths were timed only in the
   `v4` build (Ice Lake), not in `v3` or on AMD. ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`;
   below 1% of the call).
+  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%). Next: #306
+  (chunk width per precision; the default 32 was chosen with the strided table, so re-measure 16/64 now). ZBL
+  now sizes its grain from the node count (#307, below).
+- Node-operation clean-ups (#307, done, no switches, bit-identical, `tests/backends/cpu/test_cpu_node_ops.py`; jobs
+  61650761 (base against candidate, bitwise), 61651625 (timing, per-op profiles, one run each)): unfused `GateOp`
+  backward in contiguous rows with first-writer store (320 atoms fp64 1 thread 7.8 -> 4.0 ms), per-op scratch for
+  `GateOp` and `NlGateOp`, ZBL keeps dV/dr from the forward, one-pass `EnergyOp`, cached first-conv index. Tried and
+  not done: parallel `EnergyOp` (under 0.4% of a call, #299); the energy sum over systems in `compute_impl` cannot be
+  parallel without changing the summation order, and the per-atom scatter is a copy; `NodeInputOp` lives in
+  `edge_mlp.cpp` (#308). Not measured: a fused per-row readout (overlaps the linear layers, #302); `nl_gate` was
+  not timed (no model of the timing set runs it), only tested bit-identical.
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
   fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
   12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
