@@ -35,6 +35,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   repeat of the numpy path had a 1.2 s outlier in `compute_torch`) and -1.0 to -1.3% (L-BFGS). Energies, step counts,
   convergence and rebuild counts identical. A search alone (`_cuda_nl_core`, same edges): 16 systems 0.48 -> 0.35 ms,
   256 systems 0.87 -> 0.69 ms.
+
 ### Dependencies: NumPy 2
 
 - The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
