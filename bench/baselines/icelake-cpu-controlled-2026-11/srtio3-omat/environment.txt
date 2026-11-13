@@ -1,6 +1,6 @@
-gate 61600863 2026-11-12T21:06:14Z host bear-pg0207u36a.bear.cluster rounds 3
-base /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-283-gate 43d2fdf112e97e1c926ffc57f3e2def41187ce08
-cand /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-283-gate 43d2fdf112e97e1c926ffc57f3e2def41187ce08
+gate 61622341 2026-11-13T02:22:56Z host bear-pg0105u15b rounds 3
+base /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-w1-measure 39fc38780991b8299b475c09d3f874826a22fe16
+cand /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-w1-measure 39fc38780991b8299b475c09d3f874826a22fe16
 Thread(s) per core:  1
 Core(s) per socket:  36
 Socket(s):           2

@@ -22,6 +22,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   the threshold marks the case `noisy`. `--strict` keeps the plain median rule. CPU workers record
   `environment_check` (unset pinning, oversubscription, a busy node); `--require-controlled` refuses such runs.
   Reports and runner hash change, so older CPU reports are not comparable with new ones.
+- Baseline set `bench/baselines/icelake-cpu-controlled-2026-11/` recorded with the gate script itself on the tree
+  with #284 merged (`BASE=CAND`, jobs 61619782 and 61622341), so its runner hash matches the merged `suite.py`;
+  `manifest.json` lists the cases too noisy to gate on. The gate runs #284's profile pass in round 1 only.
+  `OPENBLAS_NUM_THREADS` (set to the case's thread count by `bench.suite`) does not affect the timed calls: the
+  engine sets OpenBLAS to one thread on its first call.
 
 ### CPU: per-op and per-stage time record in the engine and in benchmark reports (#284)
 
