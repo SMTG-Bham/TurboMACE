@@ -1,0 +1,15 @@
+units metal
+atom_style atomic
+boundary p p p
+atom_modify map yes
+newton on
+read_data /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cuda-issues/lmp121/data.sto.20
+plugin load /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/md-ramp-resume-127/build/lammps-kk/turbomaceplugin.so
+pair_style turbomace/kk /rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace precision fp32 ghbuf auto  # or ghbuf no
+pair_coeff * * O Ti Sr
+neighbor 0.5 bin
+velocity all create 300.0 1 mom yes rot no
+timestep 0.001
+fix nve all nve
+thermo 100
+run 100
