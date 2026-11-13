@@ -347,7 +347,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
-    std::vector<real>().swap(arena);
+    decltype(arena)().swap(arena);
     arena.resize(size_t(used));
   }
   for (auto& v : values) {
@@ -371,6 +371,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+    fprintf(stderr, "[turbomace] arena base %p (mod 64 = %d)\n", (void*)arena.data(),
+            int(reinterpret_cast<uintptr_t>(arena.data()) % 64));
   }
 }
 
@@ -379,7 +381,7 @@ void Engine::release_workspace() {
     v.data.release();
     v.grad.release();
   }
-  std::vector<real>().swap(arena);
+  decltype(arena)().swap(arena);
   plan_ = Plan{};
   for (auto& op : ops) op->release_workspace();
   std::vector<double>().swap(g_vec);

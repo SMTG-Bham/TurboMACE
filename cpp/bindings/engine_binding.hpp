@@ -127,6 +127,27 @@ inline void bind_engine(nb::module_& m, const char* name) {
              }
              return std::make_pair(d, g);
            })
+      .def_static(
+          "debug_act",
+          [](int fn, F64 x, bool vector) {
+            // (f(x), f'(x)) of activation fn (ActFn) on x rounded to the feature type, with the vector
+            // functions of the activation ops (vector) or the C library's act_f / act_df (testing only).
+            // fn = -1: (exp(x), exp(x)) from simd::vexp, or std::exp.
+            std::vector<real> xs(x.data(), x.data() + x.size()), f(xs.size()), d(xs.size());
+            if (fn == -1) {
+              constexpr size_t W = size_t(simd::Vec<real>::W);
+              for (size_t i = 0; i < xs.size(); i += W) {
+                real t[W] = {}, y[W];
+                for (size_t k = 0; k < W && i + k < xs.size(); ++k) t[k] = xs[i + k];
+                simd::store(y, simd::vexp<real>(simd::load(t)));
+                for (size_t k = 0; k < W && i + k < xs.size(); ++k)
+                  f[i + k] = d[i + k] = vector ? y[k] : std::exp(t[k]);
+              }
+            } else if (vector) act_eval_simd(fn, real(1), xs.data(), f.data(), d.data(), int64_t(xs.size()));
+            else act_eval_scalar(fn, real(1), xs.data(), f.data(), d.data(), int64_t(xs.size()));
+            return std::make_pair(std::vector<double>(f.begin(), f.end()), std::vector<double>(d.begin(), d.end()));
+          },
+          nb::arg("fn"), nb::arg("x"), nb::arg("vector") = true)
       .def("debug_radial",
            [](Engine& e, int id, std::vector<double> rs, int s, int t, bool spline) {
              std::vector<double> o, d;

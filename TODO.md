@@ -115,9 +115,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
   then
       writes dE/dR over the weight it has just read): one [E, K] buffer less, about 10 KB/edge in fp64 (#23
       att follow-up).
-- [ ] CPU attention edge MLP: vectorisable activations (polynomial exp for SiLU instead of scalar `std::exp`
-  behind a
-      per-element switch); measure on the reserved cores first (#23 att follow-up).
+- [x] CPU attention edge MLP: vectorisable activations (#304, `TM_ACT_SIMD`, CHANGELOG; measured on an
+      exclusive node).
 - [ ] Attention conv: compute R per edge chunk inside the conv (last edge-MLP GEMM fused into the
   materialised-weight
       conv) so neither R nor dE/dR is materialised (#23 att follow-up).
@@ -768,8 +767,12 @@ coefficients per edge.
   N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
   threads; a fixed 1 was 1-3.5% slower on a 10k-atom water box, hence the clamp);
 - Verlet-skin reuse for the plain `compute(atoms)` path (ASE and torch-sim already reuse skin lists).
+- `compute(atoms)` host copies (#310, done, `TM_NL_IMAGES=0` for A/B): int32 indices and image indices kept from the native list to the engine; bit-identical, build_graph 0.30 -> 0.22 (40 atoms) to 74 -> 48 ms (10985), call -1 to -3% at 16 threads (job 61592695).
 - symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
-  CHANGELOG). ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
+  CHANGELOG), and so is the chunk-major coefficient table of the walk (#305, `TM_SYMCON_TABLE`, job 61594902:
+  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%). Next: #306
+  (chunk width per precision; the default 32 was chosen with the strided table, so re-measure 16/64 now). ZBL
+  still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
   fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
   12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
@@ -779,14 +782,30 @@ coefficients per edge.
   1-2%; 8 threads fp64 -4 to -5% in the combined tree; 4 threads not timed). Tried and not kept (same job): instruction-outer receiver and forward
   loops (per node, each instruction over all the node's edges, only its weight columns evaluated;
   `TM_CONV_IO` in the exploration build): 1080 atoms fp32 t1 +0-4%, t16 +1-3%, fp64 0 to +1.5%.
-  Next: an instruction-level receiver kernel (all groups of an instruction in one channel loop, dE/dweights in
-  registers), skipping the dE/dweights zero fill when the instructions cover every column.
+- Conv receiver kernel (#287, done: `recv_block`, `TM_CONV_RECV`, CHANGELOG): an instruction's pairs grouped by
+  the side with fewer components, blocks of up to 10 pairs in one channel loop with dE/dweights in a register,
+  each row loaded once, no dE/dweights zero fill when the instructions cover every column. Exclusive Ice Lake
+  node, MACE-OMAT-0 medium SrTiO3, three interleaved rounds against main (job 61595507): 320-1080 atoms fp32 -8.7
+  to -9.7%, fp64 -10.8 to -13.5% (1 and 16 threads); 40 atoms -8 to -11%; the conv backward itself -16 to -22%.
+  Not measured on an exclusive node: the parts on their own. On a shared node (job 61595218, 320 atoms, three
+  interleaved rounds whose medians spread by up to 11%, so indicative only) the single loads were worth 3-4% of
+  the call and the choice of hub side 2% or more; blocks of several hubs instead of one, and the store without
+  the zero fill, were within the noise. Open here: one transposed reduction for all accumulators of a block instead
+  of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
+  pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
+  accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
   thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
   lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
   After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
+- Serial O(N + E) passes (#299, job 61592692, SrTiO3 1080-98415 atoms, 16 and 64 threads): the host graph build is
+  parallel (`TM_PARALLEL_GRAPH`, CHANGELOG). Left serial because each is under 1% of a `compute()` call even at 64
+  threads: the finite check of positions (<0.03%), the copy of `r` (<0.4%), the energy sum and per-atom energy
+  scatter (<0.1%; a chunked energy sum would also change its rounding), `prepare_graph`'s image-shift min/max
+  scan (<0.4%), the halo key and `halo_map` (O(N)). The zero-filling `resize` of the edge geometry costs nothing on
+  repeated calls (same size). Still serial in the parallel build: the node sort below 32768 atoms (<0.1 ms).
 - Tried and rejected: storing only non-leaf monomials in `symcon` and 4-node coefficient blocks (#23: 5-15%
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
@@ -809,6 +828,28 @@ coefficients per edge.
   with `J` incomplete); their one-thread times are -7% to +4% against GCC 13 and the results are not bit-identical in
   any module; their 16-thread numbers are not valid (this build ran without OpenMP). Not measured: PGO with GCC 14,
   Clang with the LLVM OpenMP runtime, other CPUs.
+- 64-byte alignment and huge pages for the arena and spline tables (#297, done / not kept). Measured first (job
+  61591997, Ice Lake node, 1080 atoms): arena and table bases were 16 mod 64 with glibc's operator new (and the table
+  rows, 28704 / 57408 bytes in fp32 / fp64 at n_out 1794, are 32 bytes off a 64-byte multiple whatever the base:
+  the stride is shared with GPU host code, not padded). Kept: a 64-byte aligned allocator for the arena, tables
+  and owned buffers (`turbomace/aligned_alloc.hpp`, `TM_ALIGN=0` for A/B): 5-7% faster per call at 320 / 1080 /
+  10985 atoms, fp32 and fp64, 1 and 16 threads (job 61594062, 3 interleaved rounds, ranges within 1-2%), results
+  bit-identical. Tried and not kept: `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks (`TM_HUGEPAGE=1`
+  in the exploration build): -0.0 to -1.2% against the aligned build in the same job (noise level, under the 3% bar).
+  The compute nodes have `transparent_hugepage/enabled = always` (defrag `madvise`), so large blocks already get
+  huge pages; on a node with `madvise` or `never` the hint could matter and was not measured. `perf` is not
+  installed on the compute nodes, so cache-line-split loads and dTLB misses were not counted. Not separated: how
+  much of the 5-7% comes from the arena and how much from the tables (an ablation job would tell).
+- Tried and not kept (#309, under the 3% bar): engine-owned image shifts on the ASE calculator's CPU path (on a skin
+  rebuild `prepare_graph` takes the int32 image indices, other calls pass only positions and cell; `compute_graph`
+  accepted a graph without edge arrays). Bit-identical to `S @ cell` from numpy in every case probed (SrTiO3 40 atoms
+  cubic and sheared, synthetic triclinic cells, fp32/fp64, `TM_ISA` base/v3/default; job 61593845); targeted tests
+  passed (job 61592001). Exclusive Ice Lake 8360Y node, MACE-OMAT-0 medium, SrTiO3, energy + forces + stress, job
+  61592157: host overhead of the ASE call over the engine call on the same skin list (ase minus graphskin, 16
+  threads, fp32) 0.80 -> 0.76 ms at 40 atoms, 0.80 -> 0.72 at 135, 1.66 -> 0.91 at 1080, 4.3 -> 0.6 at 10985
+  (fp64 1080: 1.5 -> 0.8, 10985: 4.5 -> 1.2), i.e. at most 1.4% of the call (1080 atoms fp32 t16, 54.5 -> 54.0 ms);
+  at 40-135 atoms within noise. The ASE-scope gap at small sizes is not the shift path: 135 atoms fp32 t16 ASE 8.3
+  ms against 7.8 ms for the engine call alone. Patch: `scratch/2026-11/cpu-wave1/cpu-309-ase-images/owned-graph-309.patch`.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
@@ -826,6 +867,15 @@ coefficients per edge.
   process-exit crash was the reason for the drain) would remove it. Warm first calls from 8192 nodes are about 0.02-0.03 s (3%) slower than
   before (the multi-node sources are generated and hashed twice, once for the prefetch and once in `build_parts`): keep the sources from
   `prefetch_jit`.
+- CPU neighbour list (#311, `TM_NL_PAR`, CHANGELOG): setup, output and batches are parallel, same edge order.
+  `build_graph` (the `neighbors` benchmark scope and `compute(atoms)` batches) makes one
+  `_core.neighbor_list_batch` call for two or more structures (host group merge of #299/#310/#311; same arrays
+  bit for bit as the per-structure loop, which `TM_NL_PAR=0` keeps; 64 x 8 atoms 5.5 -> 1.15 ms on 16 threads,
+  job 61599401). Open: the counting sort of the
+  in-box image points is still serial (its share was not measured separately).
+  Tried and not kept (job 61593841): full-cutoff bins, 27 scanned instead of 125: 5-20% slower than half-cutoff bins
+  (nl 3456 atoms 7.2 -> 8.9 ms at one thread) and a different edge order. Not built: finding each pair once (the
+  mirrored edges would have to be merged back into the present order per atom).
 - Neighbour list: the native list is chunked over OpenMP threads and returns numpy arrays; the GPU cell list
   is `turbomace.neighbors.cuda_neighbor_list` (`cpp/src/cuda/cuda_neighbors.cu`, warp per atom, deterministic
   order; torch-sim signature, ASE `neighbor_backend="cuda"`), the `TorchSimModel` default on CUDA models. Not

@@ -53,6 +53,193 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   (`--profile-calls`, 0 for none).
 - Profile of the current main (MACE-OMAT-0 medium, SrTiO3 40-10985 atoms, fp32/fp64, 1/16 threads):
   `bench/baselines/cpu-profile-2026-11/`.
+
+### CPU conv backward: instruction-level receiver kernel (`cpu-287-recv-kernel`, #287)
+
+The receiver pass of the CPU convolution's backward ran one `recv_group` call per output component of every
+instruction. Each call reloaded the instruction's weights and loaded and stored its dE/dweights block, which
+was zeroed per edge first. `recv_block` (`cpp/src/cpu/conv_host.hpp`) now does an instruction in a few blocks:
+- The pairs (M, m1) of an instruction are grouped by "hub": the output component or the input component,
+  whichever the instruction has fewer of. A hub costs 2 + 2 x (its pairs) multiplications per vector, so an
+  l = 0 input with 7 output components is one hub with 7 partners: 16 multiplications instead of 28.
+- A block is 1-10 hubs with the same number of partners (at most 8 partners and 10 pairs). Inside it the channel
+  chunk is the outer loop and the hubs the inner one: the weights are loaded once per chunk, dE/dweights stays
+  in a register across the hubs and is stored once. The first block of an instruction stores instead of adding,
+  and the per-edge zero fill is gone when the instructions write every weight column exactly once.
+- Each row is loaded once into a register for its two uses. GCC had folded the load into both instructions, so
+  the old loops did 4 + 2 NP loads for 2 + 2 NP multiplications per vector.
+- MACE-OMAT-0 medium, counted from its instruction tables: 19 kernel calls per edge instead of 56, 232
+  multiplications per vector position instead of 296, 140 row loads instead of 408.
+- Register use, read from the generated code of every block shape in both precisions (GCC 13.3, job 61595662):
+  in the `v3` build (16 vector registers) and the `v4` build the shapes MACE-OMAT-0 uses keep every accumulator,
+  the weights and dE/dweights in registers through the channel loop. With 10 accumulators `v3` reads the
+  broadcast pair coefficients from the stack as memory operands of the multiplications and reloads two
+  pointers per chunk. The widest shapes (7-10 hubs of one partner, 5 hubs of two) also store one or two vectors
+  per chunk. The baseline x86-64 build (a 32-byte vector is two SSE registers) spills in every loop, as it did
+  in the old kernels.
+
+`TM_CONV_RECV=0` restores the per-component kernels and the zero fill (`TM_CONV_SIMD=0` selects them too).
+Results agree to rounding, not bit for bit: the pairs are grouped by another component and summed in another
+order. Over ten model cases (the seven of the new test and three more: spline and exact radial, attention
+weights, 5-32 channels, l up to 4; fused and asymmetric lists; ISA builds auto (v4), base and v3; 1 and 4
+threads) node energies, forces and virials differ by at most 7.3e-16 in fp64 and 3.1e-7 in fp32, relative to the
+larger of 1 and the largest value (job 61596151). The result does not depend on the thread count.
+
+Ice Lake Xeon 8360Y, exclusive node, one socket pinned, MACE-OMAT-0 medium on SrTiO3, graph-only energy, forces
+and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of the round medians in ms (job
+61595507; "old kernels" is `TM_CONV_RECV=0` of the same build):
+
+| precision | atoms | threads | main | new | change | old kernels, same build |
+|---|---|---|---|---|---|---|
+| fp32 | 40 | 1 | 25.98 | 23.90 | -8.0% | 26.09 |
+| fp32 | 40 | 16 | 2.887 | 2.624 | -9.1% | 2.719 |
+| fp32 | 320 | 1 | 221.4 | 200.0 | -9.7% | 224.6 |
+| fp32 | 320 | 16 | 16.43 | 15.00 | -8.7% | 16.47 |
+| fp32 | 1080 | 1 | 748.1 | 678.1 | -9.4% | 759.7 |
+| fp32 | 1080 | 16 | 52.24 | 47.23 | -9.6% | 52.31 |
+| fp64 | 40 | 1 | 45.94 | 41.09 | -10.6% | 45.03 |
+| fp64 | 40 | 16 | 4.633 | 4.242 | -8.4% | 4.587 |
+| fp64 | 320 | 1 | 396.2 | 352.5 | -11.0% | 394.7 |
+| fp64 | 320 | 16 | 29.50 | 25.71 | -12.8% | 29.29 |
+| fp64 | 1080 | 1 | 1369.0 | 1220.6 | -10.8% | 1363.1 |
+| fp64 | 1080 | 16 | 96.18 | 83.21 | -13.5% | 95.16 |
+
+- Spread of the three round medians: at most 1.5% in every 320- and 1080-atom cell of main and of the new kernel,
+  except fp64 on one thread (main 8%, from one slow round of 423 and 1457 ms; new 3%); 0.4-14% at 40 atoms. Round
+  by round the fp64 one-thread change is -10.8 to -16.2% against main and -8.9 to -13.0% against the old kernels
+  of the same build.
+- Per-op profile (`TM_PROFILE=1`, one run each): the convolution's backward at 1080 atoms 805.5 -> 641.7 ms in
+  fp64 and 472.5 -> 377.7 ms in fp32 on one thread (-20%), 54.4 -> 42.4 ms (-22%) and 29.2 -> 24.4 ms (-16%) on
+  16. Its forward (fp64, one thread: 345.1 -> 344.8 ms) and the other ops are within their single-run variation.
+  Peak RSS is unchanged (16 threads: fp64 1014 -> 1019 MiB, fp32 717 -> 708 MiB).
+- Atom-steps/s at 1080 atoms on 16 threads: fp32 20.7k -> 22.9k, fp64 11.2k -> 13.0k.
+- The other ISA builds, new against `TM_CONV_RECV=0` in the same job and rounds: `v3` -7.7 to -11.9% at 320 and
+  1080 atoms (fp32 -7.7 to -10.6%, fp64 -11.4 to -11.9%) and -2.0 to -10.7% at 40; baseline x86-64 -1.9 to -3.8%
+  at every size.
+- Not measured: 135 and 10985 atoms, 4 and 8 threads, `bench.suite`, any CPU other than Ice Lake, other models.
+- Tests: `tests/backends/test_kernel_conv_fuse.py` compares the two kernels under the ISA builds auto/base/v3,
+  fp64 and fp32, 1 and 4 threads, on fused and asymmetric lists (channel counts with and without a scalar tail,
+  attention weights, the exact radial path, l = 4), and checks every block shape against a long-double reference
+  (`tests/native/conv_recv_block_test.cpp`, compiled with the flags of each ISA build): 23 passed (job 61598110).
+  The conv-related tests of `tests/backends/cpu` under the default ISA, `TM_ISA=base` and `TM_ISA=v3`: 148 passed
+  each (job 61595460). `tests/qualification/test_q1_parity.py` under the same three: 73 passed, 2 skipped each
+  (job 61595461). The CUDA static library, whose host code includes the header, compiles (job 61597519, no GPU
+  run). The whole suite and the Metal build were not run.
+
+### CPU: 64-byte aligned arena, spline tables and owned buffers (#297)
+
+- The planned arena, the spline tables and the buffers of `TM_PLAN=0` now come from a 64-byte aligned
+  allocator (`turbomace/aligned_alloc.hpp`; arena and tables do not zero-initialise, as before for the tables).
+  Before, the 64-byte offsets inside the arena sat on a base that glibc aligned to 16 bytes (measured: base mod 64
+  = 16 for arena and table), so wide vector loads straddled cache lines (the likely cause; not counted, `perf` is
+  not available on the compute nodes). MACE-OMAT-0 medium on SrTiO3, one socket of an exclusive Ice Lake node, graph mode (job 61594062): 5-7%
+  faster per call at 320, 1080 and 10985 atoms, fp32 and fp64, 1 and 16 threads. Results are bit-identical;
+  `TM_ALIGN=0` restores the previous allocation for A/B. The table's row stride is unchanged (the layout is shared
+  with the CUDA, HIP and Metal host code).
+- `madvise(MADV_HUGEPAGE)` on 2 MiB aligned arena and table blocks was measured and not kept: within 1.2% of the
+  aligned build on a node whose transparent huge pages are `always`.
+
+### CPU: vectorised activations, one exponential for value and derivative (#304)
+
+- The `act`, `gate`, `nl_gate` and `edge_mlp` ops evaluate SiLU, sigmoid and tanh on whole vectors with
+  TurboMACE's own exponential (`cpp/src/cpu/simd.hpp`: Cody-Waite reduction, Taylor polynomial of degree 13 in
+  fp64 and 7 in fp32, scaling by 2^n in two exact steps) and get value and derivative from one exponential
+  (`act_eval` in `ops_common.hpp`, the switch on the activation hoisted out of the loops). No fast-math: NaN
+  propagates, +-inf and huge inputs give the limits. Measured against long-double references over dense ranges
+  in both precisions and every ISA module: exp within 1.0 ulp, values within 3 ulp, derivatives within 5.2 ulp
+  (the scalar derivatives `1 - s` and `1 - t^2` lost up to all digits for large |x|). Exponentials that would
+  be subnormal (below -708.39 in fp64, -87.33 in fp32) are flushed to 0: subnormal SiLU outputs fed to the next
+  SGEMM made a first version 40-75% slower in fp32 on a synthetic attention model (job 61595201).
+- Results change at rounding level against the C library path (fp64 energies, forces and virials within
+  1e-11 relative on residual, NonLinear and attention models; q1 parity unchanged). `TM_ACT_SIMD=0` keeps the
+  previous scalar code, bit for bit (checked against the pre-change build on four variants, both precisions,
+  base, v3 and v4). The host-side table construction keeps the scalar `act_f` / `act_df`.
+- Ice Lake 8360Y, exclusive node, one socket, SrTiO3 1080 atoms, energy + forces + stress, base against
+  candidate interleaved over 3 rounds (job 61598240): seeded synthetic attention model (128x0e+128x1o,
+  r_max 6) -11.7% / -10.3% fp64 and -10.9% / -9.3% fp32 per call at 1 / 16 threads (`edge_mlp` forward
+  1785 -> 1528 ms, backward 1883 -> 1559 ms fp64 t1); NonLinear model -1.3% to -2.4% (`nl_gate` forward and
+  backward 1.5-1.8x faster); MACE-OMAT-0 medium within +-1.5% (320 and 1080 atoms; `act` about 2x faster but
+  under 0.2 ms). `TM_ACT_SIMD=0` times as the baseline (+-2.5%).
+
+### CPU symmetric contraction: chunk-major coefficient table (`cpu-305-symcon-table`, #305)
+
+- The depth-first walk processes each node in chunks of W channels (32 by default) but read its coefficients from
+  the shared `[slot][P_total][C]` table: W values at each of P_total rows, a strided read across the whole table.
+  The CPU now keeps its own copy laid out `[slot][C / W][P_total][W]`, built in `SymconOp::prepare` for the chunk
+  width the walk runs at, so a (node, chunk) task reads its coefficients front to back. `coef_all` keeps its layout
+  (the CUDA generic walk uploads it; on the CPU it is released while the chunk-major copy is in use, so memory is
+  unchanged). The row and chunked-row fallbacks read the per-block tables as before.
+- **`TM_SYMCON_TABLE=0`**: the walk reads the shared `[slot][P_total][C]` table (the previous layout, for A/B).
+  Same values, same arithmetic order: the same bits (`test_cpu_symcon_chunk_table_is_bit_identical`, both
+  precisions, chunk widths 32 and 8, correlation 4, task split, row kernels).
+- Ice Lake Xeon 8360Y, one socket pinned, SrTiO3, graph-only energy + forces + virial, base 43d2fdf, candidate and
+  candidate with `TM_SYMCON_TABLE=0` interleaved, three rounds (job 61594902, median of the round medians).
+  Correlation-4 synthetic model (128x0e+128x1o, max_ell 3): fp64 per call -8.3% (320 atoms, 1 thread) and -6.2%
+  (1080 atoms, 16 threads), symcon forward / backward -27% / -19% and -35% / -20%; fp32 per call -2.9% / -1.7%,
+  symcon -11% / -9% at one thread, equal at 16. MACE-OMAT-0 medium: symcon forward -2 to -11%, backward -8 to +1%;
+  per call within +-1% (the symcon is 5-7% of an OMAT-0 call).
+
+### CPU: parallel host graph build (#299)
+
+- `build_graph_host` (index checks, the stable counting sorts of nodes by species and edges by receiver, the
+  sender transpose) runs on all OpenMP threads from 32768 atoms or edges: per-chunk bucket counts, prefix sums,
+  a stable scatter by bucket and one key range per thread, so `node_perm`, `row_ptr`, `edge_perm` and the
+  transpose are identical bit for bit to the serial build on any thread count, and a bad index raises the same
+  error. `TM_PARALLEL_GRAPH=0` keeps the serial build (A/B). Shared with the GPU engines' host graph build.
+- MACE-OMAT-0 medium, SrTiO3, `compute()` (graph rebuilt every call), Ice Lake 8360Y (job 61592692): the build
+  took 3.4% of the fp32 call at 16 threads and 5-9% at 64 threads; 192 -> 11 ms at 98415 atoms and 20.6 -> 1.6 ms
+  at 10985 atoms on 64 threads. The other serial passes of the executor (finite checks, the copy of `r`, the
+  energy sums and per-atom scatter, the image-shift scan of `prepare_graph`) stay serial: each is under 0.4%
+  of the call at 64 threads.
+
+### CPU compute(atoms): fewer copies between the neighbour list and the engine (#310)
+
+- `compute(atoms)` on the CPU engine keeps the native list's int32 indices and integer image indices up to the engine
+  (`build_graph(..., images=True)`, `compute_graph` passes them with `cells=`), which forms each shift as `n . cell`: no
+  int64/float64 conversions, no `S @ cell`, no int32 cast, and no concatenation of the edge arrays for one structure (one
+  fill of the final arrays for a batch). `TM_NL_IMAGES=0` restores the old path (A/B); CUDA, HIP, Metal and the `"cuda"` list
+  backend are unchanged, vesin works (int32 arrays).
+- Results are bit-identical to the old path (tested in fp64 and fp32, single and batched, including a triclinic cell and a
+  molecule). Bare `build_graph` on SrTiO3 (job 61592695, Ice Lake, one thread): 40 atoms 0.30 -> 0.22 ms, 320 2.16 -> 1.8,
+  1080 5.9 -> 5.0, 10985 74 -> 48 ms. Per `compute` call that is 0 to 1% at one thread and 1 to 3% at 16 threads
+  (10985 atoms fp32 -3.1%). With #299 and #311 merged (job 61599401, `compute` mode, 5 interleaved rounds against
+  `TM_NL_IMAGES=0`), the share grows as the rest of the host path gets faster: 1.5-3.7% of a call at 16 threads
+  (one socket) and 4.5-12% at 64 threads (both sockets) at 1080 and 10985 atoms; energies unchanged.
+
+### CPU neighbour list: parallel setup and batches of small systems (#311)
+
+- `_core.neighbor_list` (`cpp/src/common/neighbors.cpp`, `TM_NL_PAR`, default on; `0` = the earlier path): the wrap
+  and the periodic image points are computed in parallel; only the image points inside the search box are kept,
+  sorted by bin into one contiguous array (before, every image of every atom was stored as a 40-byte point and
+  gathered through an index); the bins of one row are scanned as one range; the search runs on threads from 64
+  atoms (was 256); each chunk's edges are written into the output in parallel instead of a serial concatenation,
+  and the output arrays are not zero-filled first.
+- `batched_neighbor_list` on the CPU makes one native call, `_core.neighbor_list_batch`, instead of a Python loop
+  over the systems: systems under 256 atoms are searched in parallel, one per thread; larger ones one after
+  another with all threads.
+- `build_graph` of two or more structures on the native list (`compute(atoms)` batches, with #310's int32 image
+  indices, and the `neighbors` benchmark scope) makes the same single `_core.neighbor_list_batch` call instead of
+  one `_core.neighbor_list` per structure. Every graph array is bit for bit the per-structure loop's
+  (`tests/interfaces/test_build_graph_batch.py`, with and without image indices); on any error the loop runs
+  again, so the error and its order (a list error or `species_of`) are unchanged. `TM_NL_PAR=0` keeps the loop.
+  64 eight-atom Si cells (job 61599401, 5 interleaved rounds): `build_graph` 5.52 -> 3.48 ms on one thread and
+  5.54 -> 1.15 ms on 16; with image indices (the `compute(atoms)` path) 4.10 -> 3.00 and 4.11 -> 0.59 ms against
+  `TM_NL_PAR=0`.
+- Same edges in the same order as before, at every thread count, and the same errors (coincident atoms including
+  periodic images, non-finite positions, wrap and shift range) naming the same atoms and systems:
+  `tests/interfaces/test_neighbors_order.py` checks hashes recorded at 43d2fdf for cubic, unwrapped, triclinic,
+  partially periodic, small-cell (many images) and open inputs and a 66-system batch, at 1, 4 and 16 threads on
+  both paths. Results downstream are therefore bit-identical.
+- Ice Lake 8360Y, one socket, cutoff 6 A, Li bcc (job 61593841, 5 interleaved rounds, base 43d2fdf), base -> new,
+  ms: `_core.neighbor_list` 512 atoms 1.81 -> 1.12 (1 thread), 0.85 -> 0.43 (16); 3456 atoms 11.2 -> 7.2, 5.05 ->
+  1.30; 16000 atoms 63.6 -> 38.7, 27.7 -> 5.4. `batched_neighbor_list` of 64 eight-atom Si cells 4.23 -> 2.98 (1
+  thread), 0.55 (16). `build_graph` (the `neighbors` benchmark scope, still one `_single_nl` per structure) 16000
+  atoms 89.1 -> 66.0 and 50.3 -> 27.9; 64 x 8 atoms 5.5 -> 5.1 (its Python loop dominates). Peak RSS unchanged.
+- Tried and not kept: full-cutoff bins (27 scanned instead of 125) are 5-20% slower than half-cutoff bins on the
+  new path (more distance tests per candidate found) and would change the edge order. Finding each pair once
+  was not built: the mirrored edges would have to be merged back into the present order per atom (an estimate,
+  not measured: that merge costs about what the halved distance tests save).
+
 ### Domains: a checkpoint restored on the same grid keeps every atom
 
 - `DistributedAtoms.load` on the grid a checkpoint was written with reads only the rank's own part, and it kept only

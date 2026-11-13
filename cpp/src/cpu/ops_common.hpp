@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
@@ -7,6 +8,7 @@
 
 #include "turbomace/engine.hpp"
 #include "turbomace/parallel.hpp"
+#include "simd.hpp"
 
 namespace turbomace {
 
@@ -48,6 +50,87 @@ inline T act_df(int fn, T x) {
     }
     default: return T(1);
   }
+}
+
+// Activation loops of the CPU ops (#304): f[i] = c f(x[i]) and df[i] = c f'(x[i]) for n contiguous elements
+// (f or df may be null; f may be x), with the switch on fn outside the loop. The default evaluates whole
+// vectors with simd.hpp's exp / sigmoid / SiLU / tanh, value and derivative from one exponential; results differ
+// from act_f / act_df at rounding level (a few ulp; the derivatives of SiLU, sigmoid and tanh far from 0 are more
+// accurate than act_df's 1 - s and 1 - t^2). TM_ACT_SIMD=0 calls act_f / act_df per element, the previous code
+// bit for bit. The host-side table construction keeps calling act_f / act_df directly.
+inline bool act_simd_enabled() {
+  static const bool on = [] { const char* v = std::getenv("TM_ACT_SIMD"); return !(v && std::string(v) == "0"); }();
+  return on;
+}
+constexpr int64_t ACT_BLOCK = 256;  // elements per block of the callers' blocked loops (stack scratch)
+
+template <class T>
+inline void act_eval_scalar(int fn, T c, const T* x, T* f, T* df, int64_t n) {
+  for (int64_t i = 0; i < n; ++i) {
+    const T xi = x[i];
+    if (f) f[i] = c * act_f(fn, xi);
+    if (df) df[i] = c * act_df(fn, xi);
+  }
+}
+template <class T, bool WF, bool WD, class VD>
+inline void act_loop(T c, const T* x, T* f, T* df, int64_t n, VD vd) {
+  typedef simd::Vec<T> V;
+  typedef typename V::v v;
+  constexpr int W = V::W;
+  const v cv = simd::splat<T>(c);
+  int64_t i = 0;
+  for (; i + W <= n; i += W) {
+    v a, b;
+    vd(simd::load(x + i), a, b);
+    if (WF) simd::store(f + i, cv * a);
+    if (WD) simd::store(df + i, cv * b);
+  }
+  if (i < n) {  // tail: one padded vector
+    T xt[W], ft[W], dt[W];
+    for (int k = 0; k < W; ++k) xt[k] = i + k < n ? x[i + k] : T(0);
+    v a, b;
+    vd(simd::load(xt), a, b);
+    simd::store(ft, cv * a);
+    simd::store(dt, cv * b);
+    for (int64_t k = 0; i + k < n; ++k) {
+      if (WF) f[i + k] = ft[k];
+      if (WD) df[i + k] = dt[k];
+    }
+  }
+}
+template <class T, class VD>
+inline void act_loop_any(T c, const T* x, T* f, T* df, int64_t n, VD vd) {
+  if (f && df) act_loop<T, true, true>(c, x, f, df, n, vd);
+  else if (f) act_loop<T, true, false>(c, x, f, df, n, vd);
+  else if (df) act_loop<T, false, true>(c, x, f, df, n, vd);
+}
+template <class T>
+inline void act_eval_simd(int fn, T c, const T* x, T* f, T* df, int64_t n) {
+  typedef typename simd::Vec<T>::v v;
+  switch (fn) {
+    case ACT_SILU:
+      return act_loop_any(c, x, f, df, n, [](v a, v& y, v& d) { simd::silu_vd<T>(a, y, d); });
+    case ACT_TANH:
+      return act_loop_any(c, x, f, df, n, [](v a, v& y, v& d) { simd::tanh_vd<T>(a, y, d); });
+    case ACT_SIGMOID:
+      return act_loop_any(c, x, f, df, n, [](v a, v& y, v& d) { simd::sigmoid_vd<T>(a, y, d); });
+    case ACT_ABS:
+      return act_loop_any(c, x, f, df, n, [](v a, v& y, v& d) {
+        const v one = simd::splat<T>(T(1)), zero = simd::splat<T>(T(0));
+        y = simd::vabs<T>(a);
+        d = simd::vselect<T>(a > zero, one, zero) - simd::vselect<T>(a < zero, one, zero);
+      });
+    default:
+      return act_loop_any(c, x, f, df, n, [](v a, v& y, v& d) {
+        y = a;
+        d = simd::splat<T>(T(1));
+      });
+  }
+}
+template <class T>
+inline void act_eval(int fn, T c, const T* x, T* f, T* df, int64_t n) {
+  if (act_simd_enabled()) act_eval_simd(fn, c, x, f, df, n);
+  else act_eval_scalar(fn, c, x, f, df, n);
 }
 
 TM_PREC_BEGIN
