@@ -1,0 +1,32 @@
+{
+  "base_commit": "39fc38780991b8299b475c09d3f874826a22fe16",
+  "cand_commit": "39fc38780991b8299b475c09d3f874826a22fe16",
+  "controlled": false,
+  "incomparable": [],
+  "inconclusive": [
+    "real-40-t1-fp32"
+  ],
+  "regressions": [],
+  "rounds": 3,
+  "same_build": true,
+  "spread_flagged_cases": [
+    "real-1080-t1-fp32",
+    "real-135-t1-fp32",
+    "real-135-t1-fp64",
+    "real-135-t16-fp32",
+    "real-135-t16-fp64",
+    "real-320-t1-fp64",
+    "real-40-t1-fp32",
+    "real-40-t1-fp64",
+    "real-40-t16-fp32",
+    "real-40-t16-fp64"
+  ],
+  "status": "inconclusive",
+  "threshold_fraction": 0.03,
+  "too_noisy_cases": [
+    "real-135-t16-fp32",
+    "real-40-t1-fp32",
+    "real-40-t1-fp64",
+    "real-40-t16-fp64"
+  ]
+}

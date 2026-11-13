@@ -20,6 +20,7 @@ test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
 turbomace-export = "turbomace.export.cli:main"
+turbomace-ipi = "turbomace.ipi:main"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

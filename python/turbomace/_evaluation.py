@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ._batching import _dispersion_charges, _dispersion_inputs
+from ._batching import _dispersion_charges, _dispersion_inputs, _polar_inputs
 from ._driver_graph import build_graph, graph_inputs
 
 
@@ -18,6 +18,7 @@ class BatchedEvaluator:
         self.model, self.r_list, self.stats = model, r_list, stats
         self.fixed_cell = fixed_cell
         self.charges = _dispersion_charges(model, structures)
+        self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True):
@@ -37,7 +38,7 @@ class BatchedEvaluator:
             )
             self.stats.rebuilds += 1
         graph = batch.nl
-        kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items)
+        kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items, self.polar)
         edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts))
         kw.update(extra)
         if out is not None:

@@ -42,7 +42,7 @@ class _Energy(torch.autograd.Function):
 
 def energy(model, positions, species, system, sender, receiver, shifts, n_systems: int,
            version: int = -1, *, cells=None, pbc=None, atomic_numbers=None,
-           total_charges=None) -> torch.Tensor:
+           total_charges=None, total_spins=None, external_fields=None) -> torch.Tensor:
     """Evaluate per-system energies as a differentiable torch op.
 
     Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
@@ -76,8 +76,10 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     cells, pbc, atomic_numbers, total_charges : optional
         Geometry and charge metadata for a dispersion-enabled model, with the conventions
         of :meth:`~turbomace.model.TurboMACE.compute_torch`. ``cells`` and ``pbc`` are
-        required with dispersion. Cells and total charges are treated as fixed inputs;
-        tensors requesting their gradients are rejected, as are differentiable Cartesian shifts.
+        required with dispersion and for polar models. Cells and total charges are treated as fixed
+        inputs; tensors requesting their gradients are rejected, as are differentiable Cartesian shifts.
+    total_spins, external_fields : optional
+        Polar models' spin multiplicities and external fields (see :mod:`turbomace.polar`), fixed inputs.
 
     Returns
     -------
@@ -100,13 +102,15 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     Saved force tensors belong to each forward call; another engine evaluation or workspace release
     does not replace them. Normal Torch producer/consumer stream ordering remains the caller's duty.
     """
-    for name, value in (("shifts", shifts), ("cells", cells), ("total_charges", total_charges)):
+    for name, value in (("shifts", shifts), ("cells", cells), ("total_charges", total_charges),
+                        ("external_fields", external_fields)):
         if torch.is_tensor(value) and value.requires_grad:
             raise ValueError(f"TurboMACE energy does not provide gradients with respect to {name}")
     metadata = {
         key: value
         for key, value in (("cells", cells), ("pbc", pbc),
-                           ("atomic_numbers", atomic_numbers), ("total_charges", total_charges))
+                           ("atomic_numbers", atomic_numbers), ("total_charges", total_charges),
+                           ("total_spins", total_spins), ("external_fields", external_fields))
         if value is not None
     }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,

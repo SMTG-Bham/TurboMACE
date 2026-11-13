@@ -20,7 +20,7 @@ from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -139,7 +139,7 @@ class Exporter:
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE`` or ``ScaleShiftMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``.
     ValueError
         If ``head`` is not one of the model's heads.
     """
@@ -460,7 +460,7 @@ class Exporter:
         e0 = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         e0 = e0[:, self.head_idx if e0.shape[1] > 1 else 0].copy()
         scale, shift = 1.0, 0.0
-        if self.cls == "ScaleShiftMACE":
+        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
             s = np.atleast_1d(_np(m.scale_shift.scale))
             t = np.atleast_1d(_np(m.scale_shift.shift))
             scale = float(s[self.head_idx] if s.size > 1 else s[0])
@@ -604,13 +604,25 @@ class Exporter:
             feats.append((h, h_irreps))
 
         # readouts
-        for i, ro in enumerate(m.readouts):
-            fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
-            energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+        polar = None
+        if self.cls == "PolarMACE":  # every layer through readouts[min(i, n - 1)] (mace's PolarMACE.forward)
+            from .polar import PolarExporter
+
+            polar = PolarExporter(self)
+            n_ro = len(m.readouts)
+            for i, (fh, f_irreps) in enumerate(feats):
+                ro = m.readouts[-1 if n_ro == 1 else min(i, n_ro - 1)]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+            unscaled += polar.emit(feats)
+        else:
+            for i, ro in enumerate(m.readouts):
+                fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
 
         P.add_op("energy", energy_terms + unscaled, "E",
                  {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                  {"e0": P.add_tensor("e0", e0)})
+        polar_meta = P.meta.get("polar")
         P.meta = {
             "model_class": self.cls,
             "atomic_numbers": Z,
@@ -621,6 +633,11 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if polar_meta is not None:
+            P.meta["polar"] = polar_meta
+            # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
+            # l >= 1 features are in that frame: the engines do the same
+            P.meta["sh_frame"] = "yzx"
         return P
 
     def export_joint_embedding(self, je, specs) -> Dict:
@@ -754,6 +771,15 @@ class Exporter:
         if _irreps(gate.irreps_in) != irreps_in:
             raise UnsupportedModelError("gate input irreps mismatch")
         ns = sum(m for m, l, _ in irreps_out if l == 0)
+        if len(irreps_in) == 1 and irreps_in == irreps_out and irreps_in[0][1] == 0:  # nothing gated: act
+            xs = np.linspace(-3, 3, 61)
+            with torch.no_grad():
+                act = _fit_act(xs, _np(gate(torch.as_tensor(np.repeat(xs[:, None], ns, 1))))[:, 0])
+            xr = np.random.default_rng(0).normal(size=(7, ns))
+            with torch.no_grad():
+                if not np.allclose(_np_act(xr, act), _np(gate(torch.as_tensor(xr))), rtol=1e-11, atol=1e-11):
+                    raise RuntimeError("gate layout not understood")
+            return self.prog.add_op("act", [x], out, act)
         assert irreps_in[0][1] == 0 and all(l > 0 for _, l, _ in irreps_in[1:])
         ng = irreps_in[0][0] - ns
         gated = []  # (in_block, out_block, gate offset)
