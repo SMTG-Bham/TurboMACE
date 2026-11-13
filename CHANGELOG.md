@@ -21,7 +21,6 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
-
 ### CUDA builds and runs on sm_70 again (#186)
 
 - `cuda_node_ops.cu` guards its sm_80-only instructions (fp64 DMMA, TF32 `mma.sync`, `cvt.rna.tf32`, `cp.async`) with
@@ -32,6 +31,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   (no tensor cores) still runs. `TM_CC_MAJOR=7` makes an A100 take these paths for testing.
 - Tested on an A100 (ASU Phoenix) with a `"70;80"` build: the CUDA linear and parity tests pass as before, and with
   `TM_CC_MAJOR=7` the forced kernels give cuBLAS's results bit for bit. Not yet run on a V100.
+
 ### Dependencies: NumPy 2
 
 - The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
