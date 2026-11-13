@@ -644,6 +644,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         gr.ish8 = DBuf<int8_t>();
         gr.ish32 = DBuf<int32_t>();
       }
+      // Host-offload planning may have materialised a counts-built graph. Once its edges are dropped again,
+      // a later plan using this graph version must be able to materialise them again (for example, tile_geometry=0).
+      if (gr.counts_built) gr.counts_only = true;
     }
   }
 

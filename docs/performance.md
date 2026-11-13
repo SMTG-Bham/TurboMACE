@@ -1,4 +1,17 @@
 # Performance
+
+HIP #218 avoids four redundant topology H2D submissions on stable host graph generations, while preserving per-call positions/shifts and output readback. Copy-count reductions alone are not a speed claim: the [MI210 report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) records whole-compute/ASE wall time, atom-steps/s, native peak/RSS and the unchanged124-case 3% gate. Observed ASE median falls1.555%, but the unaffected negative-version compute control also falls2.706%; the original timing magnitude is not isolated. Minimal candidate-before-baseline confirmation also lowers graph/ASE medians2.135%/1.878%. Both orders use the same small synthetic fixture; no universal percentage is claimed. Pinned staging and further batching remain separate alternatives until profiling justifies them.
+
+Resident `torch_op.energy` requests energy and forces during forward, saves its own force output,
+then performs a Torch gather/multiply in backward. Compare forward-plus-backward with direct resident
+energy/force inference on the same graph; include Torch-owned saved outputs separately from native
+capacity. It introduces no new native kernel or implicit host staging; first/new topology may block.
+The four MI210 wrapper comparisons pass the unchanged 3% cutoff (-0.256% to +0.199%);
+see the [cost and ownership scope](../bench/baselines/hip-autograd-2026-11/REPORT.md).
+
+HIP multi-GPU inference (#246, MI210-qualified) partitions independent structures by atom count and executes each device in a separate thread. Matched trained fp64 spline runs on two MI210 GPUs scale 1.800x for eight 128-atom structures and 2.066x for 32; the [report](../bench/baselines/hip-multigpu-2026-11/REPORT.md) gives wall time, throughput, memory and cold diagnostics. Scaling requires enough work per device; thread scheduling and host neighbor construction can dominate small batches. Report whole-call wall time, atom-steps/s and both per-device and summed native peak memory; do not equate the sum with total process VRAM.
+
+Dynamic LibSci HIP cold table builds serialize batched host MLP evaluations across engines and OpenMP workers. Measure this first-call cost separately from cached-table throughput; the lock is outside ordinary GPU computation. Compare one and two devices with identical source, runtime and BLAS settings.
 MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
@@ -256,6 +269,10 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
   call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; one call of 25.7 million fits, a second does not). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
   for that much host memory.
+  An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
+  guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
+  state; later calls using the same graph materialise them again if their geometry plan needs stored edges.
+  `memory_report()["graph_counts_only"]` reports the current state, not how the graph was originally built.
 - **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
   about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
   call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0

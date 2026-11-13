@@ -525,7 +525,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
                                 " edges, not " + std::to_string(Ne));
   g.n_active = N;
   g.owned_built = -1;
-  g.counts_only = true;
+  g.counts_only = g.counts_built = true;
   return true;
 }
 
