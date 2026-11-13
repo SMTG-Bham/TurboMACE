@@ -79,6 +79,58 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   new path (more distance tests per candidate found) and would change the edge order. Finding each pair once
   was not built: the mirrored edges would have to be merged back into the present order per atom (an estimate,
   not measured: that merge costs about what the halved distance tests save).
+### Domains: a checkpoint restored on the same grid keeps every atom
+
+- `DistributedAtoms.load` on the grid a checkpoint was written with reads only the rank's own part, and it kept only
+  the rows whose position lay in the rank's domain. Owned atoms may sit up to half a skin outside their domain
+  between rebuilds, so such atoms were dropped (no other rank reads that part): a resumed `MD(..., domains=)` run lost
+  atoms and its final gather failed with a CUDA device-side assert (found while testing #127 ramps across a
+  restart; 1 of 375 water atoms on 2 ranks). It now keeps the whole part, and the first `DomainSystem.build` sends
+  every atom that is outside its rank's domain to its owner (`_migrate`, as every later build does) before it makes
+  the ghosts and the neighbour list: an atom kept on the wrong side of the periodic face would otherwise have had
+  no neighbours on its rank until the next skin rebuild. Restored atoms are then checked to hold every id exactly
+  once over the ranks (`check_ids`: count, sum and sum of squares of the ids), so a lost or duplicated atom raises
+  at once. Loads on another grid already read every overlapping part and are unchanged.
+### MD: a structure that blows up fails instead of stopping the run
+
+- When a structure's atoms run away (too large a time step: water at 2 fs without constraints, found while measuring
+  #42), the neighbour search raised `RuntimeError: neighbour list: periodic wrap count exceeds int32 range` and the
+  whole `MD.run` stopped. `MD` now marks systems with non-finite positions or positions beyond 1e7 A when the
+  evaluation fails, so they finish with `failed=True` (a warning names them and quotes the error) and the rest of the
+  batch goes on from before the step, also when the structure arrives already blown up. A speculative chunk goes
+  back to its start and takes single steps up to the failing one, so the others' trajectories are those of one sync
+  per step. With `noise="hash"` the others match their runs without the failed structure; with torch noise their
+  batch is requeued with a new generator stream, as after any dropped structure. Other errors are raised as before;
+  a blow-up that keeps positions finite and in range (an NpT cell collapse) still stops the run (`TODO.md`).
+### MD: rigid bonds to hydrogen and hydrogen mass repartitioning (#42)
+
+- `turbomace.constraints.hydrogen_bonds(atoms, scale=1.2)`: the (heavy atom, hydrogen) pairs for
+  `FixBondLengths` (nearest non-hydrogen within `scale` times the covalent radii, minimum image; the pairing is
+  vectorised, linear in the number of hydrogens; a hydrogen with several heavy neighbours in range warns).
+- `turbomace.md.repartition_masses(atoms, hydrogen_mass=3.024)`: a copy with heavier hydrogens, the mass taken from
+  their heavy atoms (total unchanged) and the velocities of an input with momenta kept; works with `MD(...).run`
+  and with `domains=` for an in-memory `ase.Atoms` (out-of-core input gets per-element masses).
+- Water with MACE-OFF23 small (216 molecules, fp64): 2 and 5 fs with both are stable (NVE drift -0.0007 and +0.0009
+  meV/atom/ps against -0.008 at 0.5 fs without; plain 2 fs blows up). With acetamide in water 2-4 fs are stable and
+  5 fs blows up (the repartitioned heavy atoms are light), so the docs recommend up to 4 fs for organic molecules.
+  Documented in `docs/guide/constraints.md`.
+### MD: temperature ramps (#127)
+
+- `MD(...).run(..., temperature=Ramp(start, end, steps=None, hold=0))` moves every thermostat's and barostat's
+  target linearly from `start` to `end` K: the target of step n is `start + (end - start) clamp((n - hold) / steps, 0,
+  1)` (`steps=None`: the rest of the run). One `Ramp` for all structures or one per structure, mixed with constant
+  temperatures; initial velocities at `start`.
+- The target is written into the batch's `kt` at the start of every step from the step number alone
+  (`turbomace.md.schedule.KtSchedule`, also from the CUDA graphs' device step counter), so speculative chunks,
+  step graphs, restarts and `domains=` follow it; values derived from `kt` (Langevin, Andersen, GJF and VEC noise
+  scales, Nose-Hoover chain and MTK masses) are recomputed each step while it moves (`MDState.kt_cached`). A moving
+  target keeps CUDA batches off the fused Langevin step kernel.
+- The log has a new field, `target_temperature` (K). `Ramp(T, T)` and constant temperatures run as before, bit for
+  bit.
+- `NoseHooverChain` and the MTK barostats reject a ramp that starts or ends at 0 K (their masses scale with kT and
+  would reach 0); `NVE` with a ramp warns. The plateau is exactly `end`; `Ramp` takes NumPy scalars and rejects
+  bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
+  same `Ramp` and `steps`.
 ### Benchmarks: random displacements drawn outside the timed step (#108)
 
 - `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's

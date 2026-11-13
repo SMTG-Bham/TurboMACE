@@ -145,7 +145,7 @@ class MultiGPU:
         split_kw = {}
         for name in per_structure_kwargs:  # e.g. one temperature per structure
             val = kwargs.get(name)
-            if val is not None and not np.isscalar(val):
+            if val is not None and not np.isscalar(val) and not getattr(val, "_md_schedule", False):  # (a Ramp is one value)
                 vals = list(val)
                 if len(vals) != n:
                     raise ValueError(f"{name} needs one value per structure ({n}), got {len(vals)}")

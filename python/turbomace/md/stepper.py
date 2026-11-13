@@ -36,6 +36,7 @@ class MDState:
     timestep: float
     dt: float
     constraints = None  # a turbomace.constraints.BatchConstraints
+    kt_schedule = None  # a turbomace.md.schedule.KtSchedule when a target temperature moves (#127)
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
 
     @property
@@ -79,6 +80,11 @@ class MDState:
         if key not in cache:
             cache[key] = make()
         return cache[key]
+
+    def kt_cached(self, key, make):
+        """As :meth:`cached` for a value derived from ``kt``: made again at every use while a target-temperature
+        schedule moves ``kt`` (#127), so thermostats follow the ramp (and CUDA step graphs capture the recomputation)."""
+        return make() if self.kt_schedule is not None else self.cached(key, make)
 
     def clear_cache(self):
         self.__dict__["_cache"] = {}
@@ -193,6 +199,8 @@ class MDStepper:
     def before_forces(self, st):
         """Pre-step components, half kick, drift (split around the ``MID`` components)."""
         half = 0.5 * st.dt
+        if st.kt_schedule is not None:  # the target temperature of this step (#127; a function of st.nstep alone)
+            st.kt_schedule.apply(st)
         if st.constraints is not None:
             st.w_shake = None
         self._stage(st, Stage.PRE_STEP)
