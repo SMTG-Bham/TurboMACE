@@ -100,6 +100,29 @@ struct RadialOp : Op, RadialFn {
     int32_t start, n;
   };
   std::vector<PairSeg> pseg_rec;  // [n_el * n_el][nsp]
+  // What the last per-pair table build left behind (CPU, #295): one entry per table with its grid, errors, column
+  // maxima and rows. A later build for a larger element set reuses the entries of the pairs it already has when
+  // every input of their grids is unchanged (the stored column scale, tolerance, rmin, precision), so only the new
+  // pairs are searched and filled; the old rows are copied to their place in the new layout (TM_TABLE_INCR=0: always
+  // rebuild everything).
+  struct TableCacheEntry {
+    int64_t a = 0, b = 0;  // pair key: (sender, receiver), or the bits of the radius sum (b = -1)
+    std::vector<int32_t> nseg;
+    std::vector<uint8_t> capped;
+    std::vector<double> fail_min;  // per segment: smallest error among the levels that failed (at the stored scale)
+    std::vector<double> cm;        // raw column maxima of |R| over the sampled radii
+    std::vector<double> seg_sc;    // [segment][column]: largest stored-table difference measured, unscaled
+    int64_t row0 = 0, rows = 0;    // first row and row count in `table`
+  };
+  struct TableCache {
+    bool valid = false, store_float = false, fine_steps = false, dedup = false;
+    double tol = 0, rmin = 0;
+    int NS = 0;
+    int64_t n_out = 0;
+    size_t table_elems = 0;
+    std::vector<double> colmax;  // the column scales the grids were chosen with
+    std::vector<TableCacheEntry> entries;
+  } table_cache;
   std::string fallback_notice;  // set when the spline tables were dropped for the exact MLP
   std::string accuracy_notice;  // interpolation target not met at the interval cap
   std::string storage_notice;   // sampled error exceeds the target after coefficient storage
@@ -524,7 +547,7 @@ struct RadialOp : Op, RadialFn {
   // ------------------------------------------------------------ spline tables
   void prepare(Engine& eng, const Graph&) override {
     prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
-                   pair_grid_enabled());
+                   pair_grid_enabled(), true);
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
     if (!storage_notice.empty()) eng.notify(storage_notice);
@@ -551,7 +574,7 @@ struct RadialOp : Op, RadialFn {
 
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
-                      bool pair_grid = false);
+                      bool pair_grid = false, bool incremental = false);
 
   template <class O>
   inline void spline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {

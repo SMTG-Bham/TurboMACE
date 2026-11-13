@@ -853,10 +853,23 @@ coefficients per edge.
 
 ### Spline table build and neighbour list
 - Spline table build (radial, #23 follow-up): first call on MACE-OMAT-0 medium is now about 0.53 s on the CPU
-  (search 277 ms, fill 162 ms). Next: reuse the knots of n for 2n in the interval search (about 40% of its MLP
-  rows); on CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the interleaved
-  coefficients on the device. A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
-  optimisation: radial").
+  (search 277 ms, fill 162 ms). A predicted power-of-two search gave no gain (reverted, see PERF_NOTES "Kernel
+  optimisation: radial"). On CUDA, evaluate the table MLP on the GPU with the exact-path kernels and write the
+  interleaved coefficients on the device.
+  #295 (CPU, per-pair grids): adding an element to a prepared engine reuses the tables of the pairs it has (CHANGELOG,
+  `TM_TABLE_INCR=0`), bit-identical; whole call with one element added to 7: Li 2.5 -> 0.74 s, Hf 1.96 -> 0.12 s
+  (16 threads, fp64). Open there: the peak memory of that call holds the old and the new table (+1.9 GB at 8
+  elements); growing the table in place (new pairs sit between old ones in the layout, so rows would move) or a
+  layout with appended pairs (not the order of a full build) would avoid it. Reuse needs a larger column scale to
+  keep the old grids: a build for fewer elements, a different tolerance, `spline_rmin` or precision rebuilds all.
+  The CUDA, HIP and Metal hosts call `prepare_tables` without the flag and rebuild everything (not run here, no GPU).
+  Not done: reusing the knots of n for 2n in the interval search (about 40% of its MLP rows by count). Reasoned, not
+  tried: the 2n level evaluates a + k h and (a + k h) + h, which round differently from the n level's distances, so
+  only left knots could be reused bit for bit (about 20% of the rows at best), and a table row taken from another
+  batch size may differ in the last bit (OpenBLAS picks a kernel by size), which breaks the bit-identical tables of
+  this issue; it needs the previous level's rows kept per (segment, pair) or a segment-serial walk. `TM_TABLE_LEVEL=0`
+  (segment-serial) is not faster than the level-synchronous search with per-pair grids: cold first call 0 to 9%
+  slower than the unchanged build (job 61651269).
 - Cold first call (`cold-start` round; CHANGELOG has the numbers: 12 -> 1.4 s at 40 atoms). Open: the cold call is now the longest single NVRTC
   program (symcon backward of layer 1, 50 KB, or conv layer 2, 86 KB, 1.3-1.5 s with everything running) beside the 0.55 s table build, so
   the next gains need smaller programs: splitting a part adds partial sums in another order (not bit-identical unless the parts are

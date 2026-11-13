@@ -19,6 +19,32 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU radial: reuse of spline tables when an element is added (#295)
+
+- A call that brings a new element to a prepared CPU engine no longer rebuilds every spline table. The engine keeps,
+  per element pair, the grid, the column maxima and the measured stored-table error of the last build
+  (`RadialOp::table_cache`). The next build for a larger element set searches and fills only the pairs it has not
+  seen and the few segments whose grid could change, and copies the other rows to their place in the new layout.
+  The column scale (`colmax`) only grows when pairs are added, which can only lower the interpolation error of every
+  level, so an old segment keeps its grid when the levels that failed before still fail at the new scale (checked
+  with a bound on their recorded errors) and was not capped; every other segment is searched again. The stored-table
+  error is recorded per column and segment and divided by the scale at the end, so it is rescaled exactly.
+  The tables, `spline_error` and every result are bit-identical to the full rebuild, in fp64 and fp32 and under the
+  default ISA, `TM_ISA=base` and `v3` (`tests/backends/cpu/test_cpu_table_incremental.py` compares a hash of the
+  table bytes, pair index, grids and error, `TM_TABLE_HASH=1`, and the results). `TM_TABLE_INCR=0` rebuilds
+  everything as before. Applies to per-pair grids on the CPU only (the CUDA, HIP and Metal hosts rebuild).
+- MACE-OMAT-0 medium, SrTiO3 elements plus Ca, Zr, Fe, Mn (7 elements, 28 tables), one more element, whole call
+  (fresh process, 3 samples, median, jobs 61651269): Li (8 new tables) 2518 -> 743 ms on 16 threads, 35.2 -> 8.6 s on
+  one thread (fp64; fp32 2474 -> 703 ms and 36.6 -> 8.7 s); Hf (all its pairs share an existing table) 1961 -> 123
+  ms and 28.7 -> 0.61 s. Cost: the old and new tables exist together while the rows are copied, so the peak resident
+  memory of such a call grows by about the size of the old tables (fp64, 7 -> 8 elements: 3.3 -> 5.2 GB). The cold
+  first call (3 to 10 elements) is not changed (-1% to +5%, within the noise of the shared node).
+- Not done (reasoned from the code, not measured): reusing the knots of n for 2n in the interval search. The levels do not evaluate the same distances
+  bit for bit (the sum a + k h and (a + k h) + h round differently), so only a part of the rows could be reused, and
+  a batch of different size may go through another OpenBLAS kernel, so the reused rows could differ from a fresh
+  evaluation in the last bit; the tables would then be rounding-level, not bit-identical, for an estimated 10% of the cold
+  build at best.
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
