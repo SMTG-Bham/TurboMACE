@@ -96,14 +96,22 @@ def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
 
     monkeypatch.setenv("TM_MD_SYNC", sync)
     md = MD(LJModel(), ensemble=NVT(Bussi(100.0)), timestep=4.0, log_interval=1, seed=3, noise="hash")
+    from ase import units
+
     ok, wild = _structures()
-    wild.set_velocities(wild.get_velocities() * 3e11)  # ~3e9 A per step: the search fails some steps in
+    # the fastest atom moves an eighth of the neighbour search's int32 wrap range per step: the search fails some
+    # steps in, not at the first
+    v = thermal_argon((2, 2, 2), 40.0, 2, 5.26).get_velocities()
+    per_step = np.abs(v).max() * 4.0 * units.fs
+    wild.set_velocities(v * (2**31 * wild.cell.lengths().max() / 8) / per_step)
     with pytest.warns(UserWarning, match="blew up"):
         res = md.run([ok, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
     assert res[1].failed and 1 < res[1].steps < 20, res[1].steps
     assert list(res[1].log["step"]) == list(range(0, res[1].steps + 1))
     assert not res[0].failed and res[0].steps == 20
     (alone,) = md.run([ok], temperature=40.0, steps=20, structure_ids=[0])
-    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
-    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
-    assert np.array_equal(res[0].log["temperature"], alone.log["temperature"])
+    # batched and alone agree to rounding (the per-system sums of a batch of two round differently); a survivor
+    # restarted from a wrong state (a zero-force half kick, a stale Bussi state or step) would be far off
+    assert np.abs(res[0].atoms.positions - alone.atoms.positions).max() < 1e-10
+    assert np.abs(res[0].atoms.get_velocities() - alone.atoms.get_velocities()).max() < 1e-12
+    assert np.allclose(res[0].log["temperature"], alone.log["temperature"], rtol=1e-10, atol=0)
