@@ -18,7 +18,8 @@ source "${TURBOMACE_VENV:-$ROOT/.venv-cluster}/bin/activate"
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=${MASTER_PORT:-29500}
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
-srun python - "$@" <<'PY'
+# --export=ALL: some sites (BlueBEAR) submit with --export=NONE, which also gives srun steps an empty environment
+srun --export=ALL python - "$@" <<'PY'
 import sys, time
 import numpy as np
 from ase import Atoms

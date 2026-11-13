@@ -1039,14 +1039,10 @@ coefficients per edge.
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
-  GradientDescent,
-      RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
-      and
-      swap Monte Carlo (item 17) are not started; GPMin's marginal-likelihood hyperparameter update (eq. 15)
-      is not
-      implemented; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
-      constraint
-      solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
+      GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
+      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers and
+      `ContourExploration` do not run with `domains=`; the iterative constraint solvers check convergence once per
+      batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.
@@ -1095,9 +1091,7 @@ coefficients per edge.
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
   - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
     step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
-    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); a `domains=` test that a checkpoint
-    restart in the middle of a ramp equals the unbroken run; a ramp on a trained model (melt-quench) checked
-    against the target; NpT ramps (MTK, C-rescale, Melchionna) and Andersen/G-JF/VEC under a ramp in tests.
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked).
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports
