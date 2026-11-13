@@ -795,7 +795,8 @@ coefficients per edge.
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
 - Reverse edge's T by parity in the fused sender pass, and one reverse-edge map per engine verified once per call
-  instead of per conv op (#289): tried and not kept, under the 3% bar. The engine's Y is a sum of degree-l
+  instead of per conv op (#289, done: `TM_CONV_REVT`, CHANGELOG; kept by the maintainer although under the 3% bar,
+  as it is bit-identical). The engine's Y is a sum of degree-l
   monomials of the unit vector, which is exactly negated on the reverse edge, so the reverse edge's T is 0 - T for
   odd l and T for even l: no second `pair_T` and no gather of the reverse edge's Y row. Outputs were byte-identical
   to the old path (energy, node energies, forces, virial; `TM_ISA` default/base/v3, fp32 and fp64, 1, 4 and 16
@@ -803,7 +804,7 @@ coefficients per edge.
   differ in sign under FMA contraction (seen at l = 5 in a native check), which cannot change a result. Exclusive
   Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds against main (job 61649278): fp32 -2.0 to -3.0%
   at 320-1080 atoms (1 and 16 threads), fp64 -0.7 to -1.7%, 40 atoms -0.4 to -2.4%; conv backward -2.4 to -5.4%;
-  the old path (`TM_CONV_REVT=0`) timed as main. Worth reconsidering if the bar for exact changes drops to 1-2%.
+  the old path (`TM_CONV_REVT=0`) timed as main.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

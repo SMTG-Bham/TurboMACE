@@ -439,6 +439,20 @@ struct Instr {
   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
+// Reverse-edge map shared by the conv ops of one engine (#289; Engine::conv_rev): built once per graph and verified
+// once per compute call (the first conv op's forward starts a call) instead of once per op. TM_CONV_REVT=0: each op
+// keeps and verifies its own map and forms the reverse edge's T from that edge's harmonics, as before.
+struct ConvRevMap {
+  std::vector<int64_t> rev;
+  int64_t bad_e = -1, bad_E = 0;   // an edge without a unique reverse edge in the last failed scan
+  uint64_t call = 0, checked = 0;  // compute calls started; the call the map was last verified in (0: none)
+  bool ok = false;                 // the result of that verification
+};
+inline bool conv_revt() {
+  static const bool v = !env_flag_zero("TM_CONV_REVT");
+  return v;
+}
+
 struct ConvOp : Op {
   Irreps ir_in, ir_out;
   std::vector<Instr> ins;
@@ -454,15 +468,48 @@ struct ConvOp : Op {
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
   std::vector<int64_t> rev;
   int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
-  bool rev_sym = false;  // weights checked direction-independent for the current map
+  std::shared_ptr<ConvRevMap> rmap_;  // the engine's shared map (TM_CONV_REVT); null for host-only copies
+  bool rmap_first_ = false;           // the engine's first conv op: its forward starts a compute call
+  // Reverse edge's T by parity (#289): per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
+  // harmonic components are not one whole l block of the engine's Y layout (offset l * l, 2l + 1 components)
+  std::vector<int8_t> sh_par;
+  bool sh_par_ok = false;  // every instruction has a parity
+
+  void plan_parity() {
+    sh_par.clear();
+    sh_par_ok = !ins.empty();
+    for (const auto& I : ins) {
+      int l = 0;
+      while ((l + 1) * (l + 1) <= I.sh_off) ++l;
+      bool ok = l * l == I.sh_off;
+      for (int32_t m : I.tm2) ok = ok && m >= 0 && m < 2 * l + 1;
+      sh_par.push_back(int8_t(ok ? (l % 2 ? -1 : 1) : 0));
+      sh_par_ok = sh_par_ok && ok;
+    }
+  }
 
   // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
   bool reverse_map(const Graph& g, const WeightSource& R) {
-    const int64_t E = g.E;
     // The weights must not depend on the direction: decided from the radial's structure (no element-pair
     // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
     // pair-dependent radials, so a sampled check passed wrongly (review of #23).
-    if (!R.R || !R.R->direction_symmetric() || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
+    if (!R.R || !R.R->direction_symmetric()) return false;
+    return rev_scan(g, rev, bad_e, bad_E);
+  }
+  // the same from the engine's shared map, verified at most once per compute call (#289)
+  bool shared_reverse_map(const Graph& g, const WeightSource& R) {
+    if (!R.R || !R.R->direction_symmetric()) return false;
+    ConvRevMap& M = *rmap_;
+    if (M.call == 0 || M.checked != M.call) {
+      M.ok = rev_scan(g, M.rev, M.bad_e, M.bad_E);
+      M.checked = M.call;
+    }
+    return M.ok;
+  }
+  // true when rev (rebuilt if needed) pairs every edge e with the one edge rev[e] that has the exactly negated vector
+  static bool rev_scan(const Graph& g, std::vector<int64_t>& rev, int64_t& bad_e, int64_t& bad_E) {
+    const int64_t E = g.E;
+    if (E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
     auto valid = [&](int64_t e, int64_t q) {
       return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
              g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
@@ -483,7 +530,7 @@ struct ConvOp : Op {
 #pragma omp parallel for schedule(static) reduction(| : bad)
 #endif
       for (int64_t e = 0; e < E; ++e) bad |= valid(e, rev[size_t(e)]) ? 0 : 1;
-      if (!bad) return rev_sym;
+      if (!bad) return true;  // a map of size E is only kept after a scan that paired every edge
     }
     rev.assign(size_t(E), -1);
     bad = 0;
@@ -498,14 +545,12 @@ struct ConvOp : Op {
       if (nhit != 1) bad |= 1;
       rev[size_t(e)] = hit;
     }
-    rev_sym = false;
     if (bad) {
       rev.clear();
       for (int64_t e = 0; e < E; ++e)
         if (nhits(e) != 1) { bad_e = e; bad_E = E; break; }
       return false;
     }
-    rev_sym = true;
     return true;
   }
 
@@ -588,6 +633,7 @@ struct ConvOp : Op {
       }
     for (char h : hit) w_cover = w_cover && h;
     plan_recv();
+    plan_parity();
   }
 
   // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
@@ -701,6 +747,11 @@ struct ConvOp : Op {
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng_ = &eng;
+    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map (#289)
+      eng.conv_rev = std::make_shared<ConvRevMap>();
+      rmap_first_ = true;
+    }
+    rmap_ = std::static_pointer_cast<ConvRevMap>(eng.conv_rev);
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;
   }
@@ -772,6 +823,7 @@ struct ConvOp : Op {
   }
 
   void forward(Engine& eng, const Graph& g) override {
+    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again (#289)
     switch (C) {
       case 128: return forward_impl<128>(eng, g);
       case 64: return forward_impl<64>(eng, g);
@@ -884,7 +936,14 @@ struct ConvOp : Op {
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
     static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
-    const bool fuse = fuse_env && Hv.needs_grad && reverse_map(g, R);
+    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity (#289)
+    const bool fuse = fuse_env && Hv.needs_grad && (revt ? shared_reverse_map(g, R) : reverse_map(g, R));
+    const int64_t* const rv = fuse ? (revt ? rmap_->rev.data() : rev.data()) : nullptr;
+    // The engine's own Y is formed from the unit vector, which is exactly negated on the reverse edge (the map
+    // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
+    // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
+    // exactly zero sum can come out -0 there; a zero T adds nothing, so at most the sign of an exact zero differs).
+    const bool par = revt && sh_par_ok && in[1] == eng.Y_id;
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const bool simd_on = conv_simd();
@@ -979,8 +1038,17 @@ struct ConvOp : Op {
           }
           TM_PC(Scatter);
           if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
-            real* Tq = Tr.p + t_off[ii];
-            pair_T(I, Yv.data.data() + rev[size_t(e)] * nY, Tq);
+            const real* Tq = T;  // even l by parity: the reverse edge's T is the edge's T
+            if (!par) {
+              real* t = Tr.p + t_off[ii];
+              pair_T(I, Yv.data.data() + rv[size_t(e)] * nY, t);
+              Tq = t;
+            } else if (sh_par[ii] < 0) {  // odd l: 0 - T (+0 stays +0)
+              real* t = Tr.p + t_off[ii];
+              const int npr = int(I.pM.size());
+              for (int p = 0; p < npr; ++p) t[p] = real(0) - T[p];
+              Tq = t;
+            }
             send_instr<CC>(I, Tq, GO + N * Bo.off + s * I.d2 * Cn, wb, gacc.p + Bi.off, tmp.p, Cn);
             TM_PC(Sender);
           }

@@ -19,6 +19,42 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv backward: reverse edge's T by parity, one reverse-edge map per engine (#289)
+
+- The fused sender pass took the reverse edge's T from a second `pair_T` over that edge's row of harmonics. The
+  engine's Y is a sum of degree-l monomials of the unit vector, and the reverse-edge map already requires the
+  reverse vector to be the exact negation, so Y of the reverse edge is (-1)^l Y bit for bit: its T is now 0 - T
+  for odd l and T for even l. This applies when the conv's second input is the engine's own Y and each instruction
+  reads one whole l block; otherwise the old path runs.
+- The conv ops of an engine share one reverse-edge map (`Engine::conv_rev`), built once per graph and checked once
+  per compute call instead of once per op and call.
+- Outputs are identical bit for bit to the old path (`TM_CONV_REVT=0`): energy, node energies, forces and virial
+  compared byte for byte under `TM_ISA` default, `base` and `v3`, fp32 and fp64, 1, 4 and 16 threads, on one
+  engine over a symmetric list (with periodic self-images), an asymmetric one and moved atoms. A native check of
+  the identity (base, v3, v4) found that under FMA contraction an exactly zero sum can come out -0 on one side and
+  +0 on the other (l = 5); a zero T adds nothing to the gradient, so this cannot change a result.
+- Exclusive Ice Lake node, MACE-OMAT-0 medium on SrTiO3, three interleaved rounds against main (job 61649278),
+  median of the round medians in ms:
+
+  | prec | atoms | threads | main | #289 | change |
+  | --- | --- | --- | --- | --- | --- |
+  | fp32 | 40 | 1 | 23.77 | 23.20 | -2.4% |
+  | fp32 | 40 | 16 | 2.517 | 2.508 | -0.4% |
+  | fp32 | 320 | 1 | 191.0 | 187.2 | -2.0% |
+  | fp32 | 320 | 16 | 14.50 | 14.08 | -3.0% |
+  | fp32 | 1080 | 1 | 649.0 | 633.2 | -2.4% |
+  | fp32 | 1080 | 16 | 45.63 | 44.37 | -2.7% |
+  | fp64 | 40 | 1 | 40.72 | 40.05 | -1.6% |
+  | fp64 | 40 | 16 | 4.233 | 4.190 | -1.0% |
+  | fp64 | 320 | 1 | 330.3 | 324.8 | -1.7% |
+  | fp64 | 320 | 16 | 24.27 | 24.11 | -0.7% |
+  | fp64 | 1080 | 1 | 1145.3 | 1125.3 | -1.7% |
+  | fp64 | 1080 | 16 | 78.57 | 77.81 | -1.0% |
+
+  The conv backward itself is 2.4-5.4% faster (per-op profiles, one run each); `TM_CONV_REVT=0` timed as main.
+  Under the usual 3% bar, kept because it is exact. Tests: `test_cpu_conv_reverse_t_parity_bit_identical` and
+  `test_cpu_sph_parity_native` in `tests/backends/test_kernel_conv_fuse.py`.
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
