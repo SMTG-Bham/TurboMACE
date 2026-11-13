@@ -32,6 +32,15 @@ jobs:
       - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
+      # Keep the ordinary suite on its pinned MACE API; the polar oracle needs a newer one.
+      - name: Install polar oracle
+        run: pip install mace-torch==0.3.17 graph_longrange==0.4.4
+      - name: Require a working polar oracle
+        run: >-
+          PYTHONPATH=tests python -c "from support.polar_cases import oracle_skip;
+          reason = oracle_skip(); assert reason is None, reason"
+      - name: Polar CPU accuracy and batch consistency
+        run: python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
       - uses: actions/upload-artifact@v4
         if: always()
         with:

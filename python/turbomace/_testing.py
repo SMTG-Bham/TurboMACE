@@ -86,6 +86,67 @@ def make_model(
     return model.double().eval()
 
 
+def make_polar_model(
+    *,
+    block="RealAgnosticResidualInteractionBlock",
+    hidden="16x0e+16x1o",
+    max_ell=2,
+    correlation=2,
+    num_interactions=2,
+    zs=(1, 6, 8),
+    r_max=4.0,
+    readout="NonLinearReadoutBlock",
+    multipoles_l=1,
+    field_l=1,
+    widths=(1.2, 2.5),
+    density_width=1.4,
+    recursion_steps=2,
+    electrostatic_si=True,
+    field_si=False,
+    local_electron_energy=True,
+    kspace_cutoff_factor=1.0,
+    field_norm_factor=0.5,
+    field_feature_norms=None,
+    pbc_handling="auto",
+    seed=0,
+):
+    """A seeded synthetic mace-torch ``PolarMACE`` (needs graph_longrange and a mace-torch whose PolarMACE runs
+    with it, 0.3.17 or later).
+
+    Parameters are randomised as in :func:`make_model`, so no path of the electrostatic stage is trivially zero.
+    """
+    import numpy as np
+    import torch
+    from e3nn import o3
+    from mace import modules
+    from mace.modules import blocks
+    from mace.modules.extensions import PolarMACE
+
+    torch.manual_seed(seed)
+    cls = getattr(modules, block) if hasattr(modules, block) else getattr(blocks, block)
+    kw = dict(
+        r_max=r_max, num_bessel=6, num_polynomial_cutoff=5, max_ell=max_ell, interaction_cls=cls,
+        interaction_cls_first=cls, num_interactions=num_interactions, num_elements=len(zs),
+        hidden_irreps=o3.Irreps(hidden), MLP_irreps=o3.Irreps("8x0e"),
+        atomic_energies=np.random.default_rng(seed).normal(size=len(zs)), avg_num_neighbors=7.3,
+        atomic_numbers=list(zs), correlation=correlation, gate=torch.nn.functional.silu,
+        radial_MLP=[16, 16], readout_cls=getattr(blocks, readout), atomic_inter_scale=1.3,
+        atomic_inter_shift=-0.2,
+    )
+    model = PolarMACE(
+        kspace_cutoff_factor=kspace_cutoff_factor, atomic_multipoles_max_l=multipoles_l,
+        atomic_multipoles_smearing_width=density_width, field_feature_max_l=field_l,
+        field_feature_widths=list(widths), num_recursion_steps=recursion_steps, field_si=field_si,
+        include_electrostatic_self_interaction=electrostatic_si, add_local_electron_energy=local_electron_energy,
+        field_norm_factor=field_norm_factor, field_feature_norms=field_feature_norms,
+        fixedpoint_update_config={"type": "AgnosticEmbeddedOneBodyVariableUpdate"},
+        field_readout_config={"type": "OneBodyMLPFieldReadout"}, pbc_handling=pbc_handling, **kw)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.3 * torch.randn_like(p))
+    return model.double().eval()
+
+
 def bulk_structures(n_atoms: int, count: int, atomic_numbers, seed: int = 1, rattle: float = 0.05):
     """``count`` rattled diamond-cubic cells of about ``n_atoms`` atoms with up to three elements."""
     import numpy as np
