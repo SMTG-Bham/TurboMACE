@@ -162,7 +162,7 @@ Set these before starting Python (they are read once per process).
 | Variable | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | CPU threads. |
-| `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. |
+| `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. On the CPU it also turns on the engine's time record (`model.engine.profile()`, see {doc}`../performance`). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
 | `TM_PLAN=0` | CPU/CUDA/HIP: give values separate buffers instead of the lifetime-planned arena; also disables CUDA tiling. CPU planner comparisons retain exact outputs in both precisions. For debugging and comparisons. |
 | `TM_OVERWRITE=0` | CPU: zero gradients and accumulate every contribution instead of letting the first writer overwrite. Results remain exact with the default path, including NonLinear density gradients. For comparisons. |
@@ -263,5 +263,6 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU and for HIP host spline preparation. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native`, for builds used only on the build machine. |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
+| `TURBOMACE_PROFILE_CONV` | `ON`, `OFF` | `OFF` | Diagnostic: per-thread clocks in the CPU convolution split its time in the engine's time record into spline evaluation, receiver groups, dE/dY scatter and sender part. Slows the convolution; never for timing runs. |
 
 See {doc}`../getting-started/installation` for complete build commands.

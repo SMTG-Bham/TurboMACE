@@ -16,6 +16,10 @@
 #include <limits>
 #include <cstdlib>
 #include <string>
+#ifdef TM_PROFILE_CONV
+#include <chrono>
+#include <vector>
+#endif
 
 #include "ops_common.hpp"
 #include "simd.hpp"
@@ -125,6 +129,73 @@ inline int conv_chunk(int64_t n_nodes) {
   const int64_t c = n_nodes / (16 * int64_t(tm_max_threads()));
   return int(c < 1 ? 1 : c > 4 ? 4 : c);
 }
+
+// TURBOMACE_PROFILE_CONV builds (TM_PROFILE_CONV, #284; a diagnostic, it slows the conv): per-thread lap clocks
+// in the node loops split the conv's time into spline evaluation, receiver groups, dE/dY scatter and the sender
+// part; at the end of a parallel loop each part's thread time / threads is added to the engine profile
+// (Engine::add_profile_part) and the rest of the loop's wall time (idle threads, scheduling) as "other".
+// Without the option the TM_PC* macros are empty.
+#ifdef TM_PROFILE_CONV
+struct ConvProf {
+  enum Part { FwdSpline, FwdProducts, Spline, Recv, Scatter, Sender, NParts };
+  struct alignas(64) Slot {
+    double ms[NParts];
+    int64_t n[NParts];  // clock reads charged to the part (their cost is subtracted at the end)
+  };
+  std::vector<Slot> t;
+  std::chrono::steady_clock::time_point r0;
+  double read_ms = -1;  // cost of one clock read, measured once
+  void begin() {
+    if (read_ms < 0) {
+      const int k = 4096;
+      const auto a = std::chrono::steady_clock::now();
+      for (int i = 0; i < k; ++i) (void)std::chrono::steady_clock::now();
+      read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / k;
+    }
+    t.assign(size_t(tm_max_threads()), Slot{});
+    r0 = std::chrono::steady_clock::now();
+  }
+  void end(Engine& eng, bool fwd) {
+    static const char* const names[NParts] = {"conv fwd: spline", "conv fwd: products", "conv bwd: spline",
+                                             "conv bwd: receiver groups", "conv bwd: dE/dY scatter",
+                                             "conv bwd: sender"};
+    const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
+    double sum = 0, clock = 0;
+    for (int k = 0; k < NParts; ++k) {
+      double v = 0, c = 0;
+      for (const Slot& s : t) v += s.ms[k], c += double(s.n[k]) * read_ms;
+      v = std::max(0.0, v - c) / double(t.size());
+      c /= double(t.size());
+      if (v > 0) eng.add_profile_part(names[k], v);
+      sum += v;
+      clock += c;
+    }
+    eng.add_profile_part(fwd ? "conv fwd: clock reads" : "conv bwd: clock reads", clock);
+    eng.add_profile_part(fwd ? "conv fwd: other" : "conv bwd: other", wall - sum - clock);
+  }
+};
+inline ConvProf& conv_prof() {
+  static ConvProf p;
+  return p;
+}
+#define TM_PC_REGION_BEGIN conv_prof().begin()
+#define TM_PC_REGION_END(fwd) conv_prof().end(eng, fwd)
+#define TM_PC_BEGIN                                               \
+  ConvProf::Slot& pc_s = conv_prof().t[size_t(tm_thread_id())]; \
+  auto pc_t = std::chrono::steady_clock::now()
+#define TM_PC(k)                                                                             \
+  do {                                                                                       \
+    const auto pc_n = std::chrono::steady_clock::now();                                      \
+    pc_s.ms[ConvProf::k] += std::chrono::duration<double, std::milli>(pc_n - pc_t).count(); \
+    ++pc_s.n[ConvProf::k];                                                                   \
+    pc_t = pc_n;                                                                             \
+  } while (0)
+#else
+#define TM_PC_REGION_BEGIN (void)0
+#define TM_PC_REGION_END(fwd) (void)0
+#define TM_PC_BEGIN (void)0
+#define TM_PC(k) (void)0
+#endif
 
 // Explicit-SIMD conv kernels (TM_CONV_SIMD=0: the previous auto-vectorised sender loops and two horizontal sums
 // per receiver dot product, A/B; results differ at rounding level)
@@ -729,8 +800,10 @@ struct ConvOp : Op {
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
     [[maybe_unused]] const int chunk = conv_chunk(N);
+    TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
+      TM_PC_BEGIN;
       thread_local ScratchBuf acc, w, hw, Tb;
       acc.resize(size_t(odim));
       acc.zero(size_t(odim));
@@ -739,7 +812,9 @@ struct ConvOp : Op {
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
+        TM_PC(FwdProducts);
         R.get(g, e, w.p, nullptr);
+        TM_PC(FwdSpline);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
         for (size_t ii = 0; ii < ins.size(); ++ii) {
@@ -791,7 +866,9 @@ struct ConvOp : Op {
         const int64_t w_ = ir_out.block_dim(int(b));
         std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, w_ * sizeof(real));
       }
+      TM_PC(FwdProducts);
     }
+    TM_PC_REGION_END(true);
   }
 
   template <int CC>
@@ -823,8 +900,10 @@ struct ConvOp : Op {
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
+    TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)
     for (int64_t n = 0; n < N; ++n) {
+      TM_PC_BEGIN;
       thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
       w.resize(size_t(wncol));
       dw.resize(size_t(wncol));
@@ -839,8 +918,10 @@ struct ConvOp : Op {
       }
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
+        TM_PC(Recv);
         R.get(g, e, w.p, dw.p);
         if (gw_zero) gw.zero(size_t(wncol));
+        TM_PC(Spline);
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -889,19 +970,23 @@ struct ConvOp : Op {
                 }
             }
           }
+          TM_PC(Recv);
           const int npair = int(I.pM.size());
           for (int pi = 0; pi < npair; ++pi) {
             const real gp = gt[pi];
             for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
               gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
           }
+          TM_PC(Scatter);
           if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
             real* Tq = Tr.p + t_off[ii];
             pair_T(I, Yv.data.data() + rev[size_t(e)] * nY, Tq);
             send_instr<CC>(I, Tq, GO + N * Bo.off + s * I.d2 * Cn, wb, gacc.p + Bi.off, tmp.p, Cn);
+            TM_PC(Sender);
           }
         }
         R.add_grad(e, gw.p, dw.p, gr, gw_set);
+        TM_PC(Spline);
       }
       if (fuse)
         for (size_t b = 0; b < ir_in.b.size(); ++b) {
@@ -914,15 +999,19 @@ struct ConvOp : Op {
           else
             for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
         }
+      TM_PC(Sender);
     }
+    TM_PC_REGION_END(false);
     if (fuse) return;
 
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
     const bool set = setf;  // every sender row is written
+    TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)
     for (int64_t s = 0; s < N; ++s) {
+      TM_PC_BEGIN;
       thread_local ScratchBuf w, gacc, Tb, tmp;
       w.resize(size_t(wncol));
       gacc.resize(size_t(idim));
@@ -933,7 +1022,9 @@ struct ConvOp : Op {
         const int64_t e = g.send_edges[q0];
         const int64_t n = g.receiver[e];
         if (!R.active(g, e)) continue;
+        TM_PC(Sender);
         R.get(g, e, w.p, nullptr);
+        TM_PC(Spline);
         const real* Y = Yv.data.data() + e * nY;
         for (size_t ii = 0; ii < ins.size(); ++ii) {
           const Instr& I = ins[ii];
@@ -956,7 +1047,9 @@ struct ConvOp : Op {
         else
           for (int64_t k = 0; k < w_; ++k) dst[k] += src[k];
       }
+      TM_PC(Sender);
     }
+    TM_PC_REGION_END(false);
   }
 };
 

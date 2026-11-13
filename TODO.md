@@ -102,7 +102,7 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one
       spline-table
       build). The current set (`a100-relax-md-2026-10`) is single runs on a shared cluster.
-- [ ] Re-record the benchmark baselines on idle, controlled hardware: the M1 Max baseline
+- [ ] Re-record the benchmark baselines on idle, controlled hardware (the Ice Lake CPU one is done: `bench/baselines/icelake-cpu-controlled-2026-11/`, #283): the M1 Max baseline
       (`bench/baselines/m1max-metal.json`) was taken on a busy laptop (up to 2x run-to-run variation) and the
       Ice Lake CPU baseline on a shared node. Use repeats and report spread.
 - [ ] Redo the symmetrix-xl comparison on one machine with matched threads and precision, ideally with a CUDA
@@ -751,6 +751,13 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
 ### CPU
 The conv is 55-80% of the step; spline evaluation about 20%, bound by L2 bandwidth reading ~20 KB of
 coefficients per edge.
+- Profile of main (#284, job 61593843, `bench/baselines/cpu-profile-2026-11/`; SrTiO3, OMAT-0 medium): conv
+  backward 43-62% and forward 20-27% of the call; symcon 5-9%, linear layers 6-18% (largest at 40 atoms,
+  16 threads); everything outside the ops (geometry, harmonics, zeroing, dE/dvec, forces, virial) 0.6-3%,
+  Python front end 0.02-0.08 ms. Conv split (`TURBOMACE_PROFILE_CONV` build, shares of the conv): backward
+  receiver groups 37-46%, fused sender 18-27%, spline evaluation 17-28%, dE/dY scatter 2-4%; forward spline
+  25-40%, products the rest. The 40-atom call at 16 threads is bimodal per process (fp64 4.58 or 4.9 ms,
+  fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293): time small cases over several processes.
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
   receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
@@ -803,6 +810,24 @@ coefficients per edge.
   slower symcon at 1 thread, no gain at 16; PERF_NOTES), 512-bit vectors (auto-vectorised or explicit: slower
   on Ice Lake), the `T[M,m1]` staging as a conv speed-up (only 12% fewer vector ops on CPU, pairs ~ triples),
   removing table reads (saved 5-12%).
+- Compiler flags, link-time optimisation, PGO, other compilers (#313; SrTiO3, OMAT-0 medium, graph-only energy +
+  forces + virial, Ice Lake 8360Y, exclusive node, one socket pinned, three interleaved rounds against the
+  unchanged build; jobs 61591617, 61595978, 61602897). Bit identity was checked on energy, forces and virial at 40,
+  320 and 1080 atoms for all three ISA modules, fp32 and fp64, 1 and 16 threads. Nothing became a default.
+  `-fno-math-errno`: bit-identical, no measurable change (within +-0.7% at 320 and 1080 atoms; two identical
+  builds differ by up to +-0.6% there). `-fno-trapping-math`: not bit-identical (fp32 `v3`/`v4` forces change at
+  3e-10), no change in time. Link-time optimisation (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, per module):
+  bit-identical, no measurable change (-0.4 to +0.8%, the 40-atom and fp64 base outliers are run-to-run noise).
+  PGO (GCC `-fprofile-generate -fprofile-update=atomic`, trained on 40/320/1080 atoms in every module, then
+  `-fprofile-use -fprofile-partial-training`): bit-identical, but fp32 gains only above 300 atoms (-6% at 1 thread,
+  -2 to -3% at 16) and fp64 -1.4% at 1 thread and nothing at 16; at 135 atoms (not in the training set) fp64 was
+  +7% slower, so no recipe is documented. GCC 14.3 (`GCCcore` 14.3.0 of the 2025b tree) instead of 13.3: 4-11%
+  faster in 15 of 16 cases (fp32 and fp64, 1 and 16 threads, 40-1080 atoms), but `v3` and `v4` are not bit-identical
+  (fp64 1e-15, fp32 forces 6e-7; `base` is identical), so it stays an option for a later accuracy decision. Clang 18.1.8
+  and 20.1.8 need a one-line change in `tmace_reader.cpp` to compile (recursive `std::vector<std::pair<std::string, J>>`
+  with `J` incomplete); their one-thread times are -7% to +4% against GCC 13 and the results are not bit-identical in
+  any module; their 16-thread numbers are not valid (this build ran without OpenMP). Not measured: PGO with GCC 14,
+  Clang with the LLVM OpenMP runtime, other CPUs.
 - 64-byte alignment and huge pages for the arena and spline tables (#297, done / not kept). Measured first (job
   61591997, Ice Lake node, 1080 atoms): arena and table bases were 16 mod 64 with glibc's operator new (and the table
   rows, 28704 / 57408 bytes in fp32 / fp64 at n_out 1794, are 32 bytes off a 64-byte multiple whatever the base:

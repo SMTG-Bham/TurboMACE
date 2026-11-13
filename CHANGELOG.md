@@ -19,6 +19,41 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: controlled timing gate and benchmark matrix (#283)
+
+- `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
+  pins one socket and times both with `bench/cpu_gate.py`: fresh process per case, build and round, at least three
+  interleaved rounds with the build order alternating. It writes one `bench.suite` report per build, the comparison
+  and a pass/fail table. The procedure is in `bench/README.md` ("Controlled CPU timing gate").
+- New configs: `cpu-fp32.json` (fp32 twins), `cpu-16t.json` (16 threads, 64 to 10648 atoms, fp64 and fp32),
+  `cpu-sweep.json` (1 to 64 threads at 1000 atoms), `cpu-large.json` (97336 atoms) and `cpu-real.json` (the SrTiO3
+  matrix for a real checkpoint through `--model`). `bench.suite` gains the `perovskite` structure kind and the
+  optional case field `"validate": "repeat"`.
+- Noise-aware `compare`: reports with per-round medians fail a case only when every candidate round is slower than
+  every base round and the median is more than 3% slower; overlapping rounds are `inconclusive`, and a spread above
+  the threshold marks the case `noisy`. `--strict` keeps the plain median rule. CPU workers record
+  `environment_check` (unset pinning, oversubscription, a busy node); `--require-controlled` refuses such runs.
+  Reports and runner hash change, so older CPU reports are not comparable with new ones.
+- Baseline set `bench/baselines/icelake-cpu-controlled-2026-11/` recorded with the gate script itself on the tree
+  with #284 merged (`BASE=CAND`, jobs 61619782 and 61622341), so its runner hash matches the merged `suite.py`;
+  `manifest.json` lists the cases too noisy to gate on. The gate runs #284's profile pass in round 1 only.
+  `OPENBLAS_NUM_THREADS` (set to the case's thread count by `bench.suite`) does not affect the timed calls: the
+  engine sets OpenBLAS to one thread on its first call.
+
+### CPU: per-op and per-stage time record in the engine and in benchmark reports (#284)
+
+- `Engine.set_profiling(True)` / `profile()` / `reset_profile()` (both precisions): accumulated forward and
+  backward time of every op and of the stages outside the ops (graph, prepare, geometry, plan, harmonics, halo,
+  energy, zero_grad, dE_dvec, forces, virial). A lap clock on the calling thread charges every interval of the
+  call to one stage or op, so they add up to the engine's call time. Off (the default) nothing is timed; results
+  are bit-identical either way (tested). `TM_PROFILE=1` turns the record on and keeps its stderr lines.
+- `TURBOMACE_PROFILE_CONV=ON` (diagnostic build) splits the CPU conv into spline evaluation, receiver groups,
+  dE/dY scatter and sender part with per-thread clocks.
+- `bench.suite run` adds a `profile` table to every CPU case from three extra calls after the timed samples
+  (`--profile-calls`, 0 for none).
+- Profile of the current main (MACE-OMAT-0 medium, SrTiO3 40-10985 atoms, fp32/fp64, 1/16 threads):
+  `bench/baselines/cpu-profile-2026-11/`.
+
 ### CPU conv backward: instruction-level receiver kernel (`cpu-287-recv-kernel`, #287)
 
 The receiver pass of the CPU convolution's backward ran one `recv_group` call per output component of every

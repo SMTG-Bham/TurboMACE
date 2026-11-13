@@ -1,0 +1,52 @@
+{
+  "base_commit": "39fc38780991b8299b475c09d3f874826a22fe16",
+  "cand_commit": "39fc38780991b8299b475c09d3f874826a22fe16",
+  "controlled": false,
+  "incomparable": [],
+  "inconclusive": [
+    "graph-64-spline"
+  ],
+  "regressions": [
+    "graph-1000-spline"
+  ],
+  "rounds": 3,
+  "same_build": true,
+  "spread_flagged_cases": [
+    "ase-64",
+    "e2e-64",
+    "graph-1000-t16-fp64",
+    "graph-216-spline",
+    "graph-216-spline-fp32",
+    "graph-216-t16-fp32",
+    "graph-216-t16-fp64",
+    "graph-512-spline-fp32",
+    "graph-512-t16-fp32",
+    "graph-64-4threads",
+    "graph-64-batch4",
+    "graph-64-energy",
+    "graph-64-forces",
+    "graph-64-spline",
+    "graph-64-t16-fp32",
+    "graph-64-t16-fp64",
+    "graph-8-batch8",
+    "graph-8-spline-fp32",
+    "graph-molecule",
+    "sweep-1000-t1-fp64",
+    "sweep-1000-t32-fp32",
+    "sweep-1000-t4-fp64",
+    "sweep-1000-t64-fp32",
+    "sweep-1000-t8-fp64",
+    "vesin-neighbors-512",
+    "wide-64",
+    "zbl-64"
+  ],
+  "status": "fail",
+  "threshold_fraction": 0.03,
+  "too_noisy_cases": [
+    "graph-1000-spline",
+    "graph-1000-t16-fp64",
+    "graph-64-energy",
+    "graph-64-spline",
+    "wide-64"
+  ]
+}

@@ -188,6 +188,41 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
+      // per-call time record (#284): set_profiling(True) starts accumulating, profile() returns the sums since
+      // the last reset_profile(); TM_PROFILE=1 turns it on as well
+      .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
+      .def_prop_ro("profiling", &Engine::profiling)
+      .def("reset_profile", &Engine::reset_profile)
+      .def("profile",
+           [](const Engine& e) {
+             const ProfileRecord& P = e.profile();
+             nb::dict d, stages;
+             d["calls"] = P.calls;
+             d["total_ms"] = P.total_ms;
+             for (int s = 0; s < ProfileRecord::NStages; ++s) stages[ProfileRecord::stage_name(s)] = P.stage_ms[s];
+             d["stages"] = stages;
+             const std::vector<std::string> names = e.op_names();
+             nb::list ops;
+             for (size_t i = 0; i < names.size(); ++i) {
+               nb::dict o;
+               o["index"] = int64_t(i);
+               o["name"] = names[i];
+               o["forward_ms"] = i < P.fwd_ms.size() ? P.fwd_ms[i] : 0.0;
+               o["backward_ms"] = i < P.bwd_ms.size() ? P.bwd_ms[i] : 0.0;
+               ops.append(o);
+             }
+             d["ops"] = ops;
+             nb::list parts;
+             for (const auto& [key, ms] : P.part_ms) {
+               nb::dict p;
+               p["op"] = key.first;
+               p["part"] = key.second;
+               p["ms"] = ms;
+               parts.append(p);
+             }
+             d["parts"] = parts;
+             return d;
+           })
       .def_prop_ro("owned_version", &Engine::owned_version)
       .def(
           "prepare_graph",
