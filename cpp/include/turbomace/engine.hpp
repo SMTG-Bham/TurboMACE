@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "turbomace/aligned_alloc.hpp"
 #include "turbomace/precision.hpp"
 
 namespace turbomace {
@@ -60,7 +61,7 @@ using real = float;  // feature type of the float32 CPU engine
 // A value's data or gradient: its own vector (TM_PLAN=0), or a view into the engine's lifetime-planned arena
 // (#23, F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
 struct Buf {
-  std::vector<real> own;
+  std::vector<real, AlignedAlloc<real>> own;  // 64-byte aligned (TM_ALIGN=0: plain)
   real* p = nullptr;
   size_t n = 0;
   real* data() { return p; }
@@ -79,12 +80,12 @@ struct Buf {
     n = m;
   }
   void bind(real* q, size_t m) {  // view of arena memory
-    std::vector<real>().swap(own);
+    decltype(own)().swap(own);
     p = q;
     n = m;
   }
   void release() {
-    std::vector<real>().swap(own);
+    decltype(own)().swap(own);
     p = nullptr;
     n = 0;
   }
@@ -305,7 +306,7 @@ class Engine {
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use
   } plan_;
-  std::vector<real> arena;
+  std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
   bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
