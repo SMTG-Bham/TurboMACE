@@ -79,6 +79,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   new path (more distance tests per candidate found) and would change the edge order. Finding each pair once
   was not built: the mirrored edges would have to be merged back into the present order per atom (an estimate,
   not measured: that merge costs about what the halved distance tests save).
+
 ### Domains: a checkpoint restored on the same grid keeps every atom
 
 - `DistributedAtoms.load` on the grid a checkpoint was written with reads only the rank's own part, and it kept only
