@@ -173,6 +173,83 @@ def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, recv_programs, preci
         assert np.array_equal(by_threads["1"][k], by_threads["4"][k]), k
 
 
+REVT_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import sample_structures
+from turbomace import load, Graph
+from turbomace.neighbors import build_graph
+
+precision = sys.argv[2]
+out = {}
+for name, program, load_kw in CASES:
+    tm = load(program, device="cpu", precision=precision, **load_kw)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    keep = np.ones(len(g.sender), bool)
+    keep[len(keep) // 3] = False
+    drop = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[keep],
+                 receiver=g.receiver[keep], shifts=g.shifts[keep], n_systems=g.n_systems)
+    moved = Graph(positions=g.positions + 0.01 * np.sin(np.arange(g.positions.size)).reshape(g.positions.shape),
+                  species=g.species, system=g.system, sender=g.sender, receiver=g.receiver, shifts=g.shifts,
+                  n_systems=g.n_systems)
+    # one engine, three calls: symmetric list, asymmetric list (separate sender pass), symmetric with moved atoms
+    for tag, gg in (("sym", g), ("drop", drop), ("moved", moved)):
+        for k, v in tm.compute_graph(gg, node_energy=True, forces=True, virial=True).items():
+            out[f"{name}/{tag}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+# lmax4: odd and even l up to 4; three_layers: three conv ops share one reverse map; att: materialised weights
+# (no fused pass); exact: the radial network
+REVT_CASES = RECV_CASES + [("three_layers", dict(VARIANTS["three_layers"]), {})]
+
+
+@pytest.fixture(scope="module")
+def revt_programs(tmp_path_factory):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("revt-programs")
+    cases = []
+    for name, model_kw, load_kw in REVT_CASES:
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**model_kw)).save(str(path))
+        cases.append((name, str(path), load_kw))
+    return cases
+
+
+def _run_revt(tmp_path, cases, precision, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"revt_{precision}_{tag}.npz"
+    env = python_env()
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE"):
+        env.pop(k, None)
+    env.update(env_extra)
+    run_python(REVT_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs, precision, isa):
+    """TM_CONV_REVT (default on, #289): the fused sender pass forms the reverse edge's T from the edge's T by the
+    parity of the harmonic's l (Y(-v) = (-1)^l Y(v) exactly for the engine's Y) and the conv ops share one
+    reverse-edge map, verified once per call. Byte-identical outputs to the previous path (TM_CONV_REVT=0):
+    each ISA module, both precisions, one, four and sixteen threads, one engine over a symmetric list (periodic
+    self-images included), an asymmetric one and moved atoms."""
+    for threads in ("1", "4", "16"):
+        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
+        ref = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_REVT="0"))
+        got = _run_revt(tmp_path, revt_programs, precision, env)
+        assert ref.keys() == got.keys()
+        for k in ref:  # byte for byte (the sign of a zero too)
+            assert got[k].dtype == ref[k].dtype and got[k].tobytes() == ref[k].tobytes(), \
+                (k, float(np.abs(got[k] - ref[k]).max()))
+        if threads == "1":  # the fused pass ran on the symmetric lists (it changes the summation order)
+            unfused = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_FUSE="0"))
+            assert any(not np.array_equal(got[k], unfused[k]) for k in got if "/sym/forces" in k)
+
+
 ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
              "v4": ["-march=x86-64-v4", "-mprefer-vector-width=256"]}
 ISA_CPU = {"base": set(), "v3": {"avx2", "fma", "bmi2"}, "v4": {"avx512f", "avx512bw", "avx512dq", "avx512vl"}}
@@ -208,6 +285,84 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "25 shapes, 0 failures" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision, isa):
+    """TM_CONV_FWD (default on, #288): the instruction-level forward kernel (weighted inputs in registers, blocks
+    of output or input components) keeps the sums of the previous loops (TM_CONV_FWD=0) term for term, so
+    energies, forces and virials are bit-identical. Each ISA module (an unsupported one falls back to base), one
+    and four threads; l = 2 hidden features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9
+    pairs, split), channel counts with a scalar tail, materialised weights and the exact radial path."""
+    cases, _ = recv_programs
+    for threads in ("1", "4"):
+        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
+        ref = _run_recv(tmp_path, cases, precision, dict(env, TM_CONV_FWD="0"))
+        got = _run_recv(tmp_path, cases, precision, env)
+        assert ref.keys() == got.keys()
+        for k in ref:
+            assert np.array_equal(got[k], ref[k]), (k, float(np.abs(got[k] - ref[k]).max()))
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
+    """Every fwd_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; the three modes, and two hubs on one
+    accumulator row) bit for bit against the previous forward loops and to rounding against a long-double
+    reference, for channel counts with whole vectors, an odd vector and a scalar tail. Compiled with the flags of
+    each ISA build; a build this CPU or compiler does not support is skipped."""
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("a C++ compiler is required")
+    if isa != "base":
+        try:
+            with open("/proc/cpuinfo") as f:
+                cpu = set(next(line for line in f if line.startswith("flags")).split())
+        except (OSError, StopIteration):
+            pytest.skip("no x86 CPU flags to check")
+        if not ISA_CPU[isa] <= cpu:
+            pytest.skip(f"this CPU does not run x86-64-{isa} code")
+    exe = tmp_path / "conv_fwd_block_test"
+    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa],
+               *(["-DTM_CPU_F32"] if precision == "fp32" else []),
+               f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
+               str(ROOT / "tests/native/conv_fwd_block_test.cpp"), "-o", str(exe)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
+        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
+    assert build.returncode == 0, build.stdout + build.stderr
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "25 shapes, 0 failures" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+def test_cpu_sph_parity_native(tmp_path, isa):
+    """#289: the engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
+    a CG-weighted sum of them (pair_T) is 0 - T, in float64 and float32, compiled with the flags of each ISA build
+    (v3/v4: FMA contraction). Random directions, axis-aligned ones (zero components) and tiny components."""
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("a C++ compiler is required")
+    if isa != "base":
+        try:
+            with open("/proc/cpuinfo") as f:
+                cpu = set(next(line for line in f if line.startswith("flags")).split())
+        except (OSError, StopIteration):
+            pytest.skip("no x86 CPU flags to check")
+        if not ISA_CPU[isa] <= cpu:
+            pytest.skip(f"this CPU does not run x86-64-{isa} code")
+    exe = tmp_path / "sph_parity_test"
+    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa], f"-I{ROOT / 'cpp/include'}",
+               str(ROOT / "tests/native/sph_parity_test.cpp"), "-o", str(exe)]
+    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
+        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
+    assert build.returncode == 0, build.stdout + build.stderr
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ", 0 failures" in result.stdout, result.stdout
 
 
 def test_cpu_asymmetric_graph_falls_back(tmp_path):

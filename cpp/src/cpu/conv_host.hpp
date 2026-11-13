@@ -422,6 +422,153 @@ inline RecvFn recv_block_fn(int nh, int np) {
   }
 }
 
+// Instruction-level forward kernel (#288). TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
+// scratch row per input component, then one auto-vectorised pass over the channels per output component; A/B,
+// bit-identical).
+inline bool conv_fwd() {
+  static const bool v = !env_flag_zero("TM_CONV_FWD");
+  return v;
+}
+
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_CONV_FWD_UNROLL _Pragma("GCC unroll 16")
+#else
+#define TM_CONV_FWD_UNROLL
+#endif
+
+// One block of an instruction's forward work, the channel chunk (one vector) outermost: the weights are loaded
+// once per chunk, the weighted inputs x = h * w are formed in registers (never written to scratch), and each
+// accumulator row is loaded and stored once per chunk. NH hubs with NP partners each.
+//  MODE kFwdByM: hubs are output components (rows of the accumulator ab), partners input components (rows of hb):
+//    a[M] += t0 x0 + t1 x1 + t2 x2       NP <= 3: the sum of the previous loops, in the same order
+//    a[M] += t_i x_i, i = 0, 1, ...      NP >= 4: one term at a time, as the previous loop over the pairs
+//  so results are bit-identical to the previous loops. An input row used by several hubs is weighted once per
+//  hub (one multiplication more per pair, against two loads and a store per row saved).
+//  MODE kFwdShared: the same sums, but every hub of the block has the same partner rows (given once, part[0..NP)):
+//  each weighted input is formed once per chunk and kept in a register across the hubs.
+//  MODE kFwdByM1 (every output component of the instruction has a single pair): hubs are input components,
+//  weighted once per chunk, partners the output rows they feed: a[M] += t x, again bit-identical.
+// hub, part: element offsets of the rows (component * C); pid: pair ids. The accumulator rows of two hubs of one
+// block may coincide (pieces of a hub with more than kRecvMaxPartners pairs), so ab is not restrict.
+enum { kFwdByM = 0, kFwdByM1 = 1, kFwdShared = 2 };
+template <int NH, int NP, int MODE>
+void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part, const int32_t* pid,
+               const real* T, const real* __restrict wb, int64_t Cn) {
+  using V = simd::Vec<real>;
+  typedef typename V::v vec;
+  constexpr bool BYM1 = MODE == kFwdByM1;
+  constexpr int W = V::W, NK = NH * NP;
+  const real* x[NH];  // hub rows
+  const real* y[NK];  // partner rows
+  real ts[NK];
+  vec tv[NK];
+  TM_CONV_FWD_UNROLL
+  for (int h = 0; h < NH; ++h) x[h] = (BYM1 ? hb : ab) + hub[h];
+  TM_CONV_FWD_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    y[k] = (BYM1 ? ab : hb) + part[MODE == kFwdShared ? k % NP : k];
+    ts[k] = T[pid[k]];
+    tv[k] = simd::bcast<real>(ts[k]);
+  }
+  const int64_t nv = Cn & ~int64_t(W - 1);
+  for (int64_t o = 0; o < nv; o += W) {
+    const vec wv = simd::load(wb + o);
+    if constexpr (MODE == kFwdShared) {
+      vec xs[NP];
+      TM_CONV_FWD_UNROLL
+      for (int i = 0; i < NP; ++i) xs[i] = simd::load(y[i] + o) * wv;
+      TM_CONV_FWD_UNROLL
+      for (int h = 0; h < NH; ++h) {
+        real* p = const_cast<real*>(x[h]) + o;
+        vec a = simd::load(p);
+        if constexpr (NP <= 3) {
+          vec s = tv[h * NP] * xs[0];
+          TM_CONV_FWD_UNROLL
+          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * xs[i];
+          a = a + s;
+        } else {
+          TM_CONV_FWD_UNROLL
+          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * xs[i];
+        }
+        simd::store(p, a);
+      }
+      continue;
+    }
+    TM_CONV_FWD_UNROLL
+    for (int h = 0; h < NH; ++h) {
+      if constexpr (BYM1) {
+        const vec xv = simd::load(x[h] + o) * wv;
+        TM_CONV_FWD_UNROLL
+        for (int i = 0; i < NP; ++i) {
+          real* p = const_cast<real*>(y[h * NP + i]) + o;
+          simd::store(p, simd::load(p) + tv[h * NP + i] * xv);
+        }
+      } else {
+        real* p = const_cast<real*>(x[h]) + o;
+        vec a = simd::load(p);
+        if constexpr (NP <= 3) {
+          vec s = tv[h * NP] * (simd::load(y[h * NP] + o) * wv);
+          TM_CONV_FWD_UNROLL
+          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+          a = a + s;
+        } else {
+          TM_CONV_FWD_UNROLL
+          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+        }
+        simd::store(p, a);
+      }
+    }
+  }
+  for (int64_t u = nv; u < Cn; ++u) {  // the channels after the last whole vector
+    const real wu = wb[u];
+    TM_CONV_FWD_UNROLL
+    for (int h = 0; h < NH; ++h) {
+      if constexpr (BYM1) {
+        const real xu = x[h][u] * wu;
+        TM_CONV_FWD_UNROLL
+        for (int i = 0; i < NP; ++i) {
+          real* p = const_cast<real*>(y[h * NP + i]) + u;
+          *p = *p + ts[h * NP + i] * xu;
+        }
+      } else {
+        real* p = const_cast<real*>(x[h]) + u;
+        real a = *p;
+        if constexpr (NP <= 3) {
+          real s = ts[h * NP] * (y[h * NP][u] * wu);
+          TM_CONV_FWD_UNROLL
+          for (int i = 1; i < NP; ++i) s = s + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+          a = a + s;
+        } else {
+          TM_CONV_FWD_UNROLL
+          for (int i = 0; i < NP; ++i) a = a + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+        }
+        *p = a;
+      }
+    }
+  }
+}
+#undef TM_CONV_FWD_UNROLL
+
+using FwdFn = void (*)(const real*, real*, const int32_t*, const int32_t*, const int32_t*, const real*, const real*,
+                       int64_t);
+// the kernel of an (nh, np) block: the shapes of recv_block_fn (nh * np <= kRecvMaxPairs, np <= kRecvMaxPartners)
+template <int MODE>
+inline FwdFn fwd_block_fn(int nh, int np) {
+  switch (nh * 16 + np) {
+#define TM_FWD_SHAPE(H, P) \
+  case H * 16 + P: return &fwd_block<H, P, MODE>;
+    TM_FWD_SHAPE(1, 1) TM_FWD_SHAPE(2, 1) TM_FWD_SHAPE(3, 1) TM_FWD_SHAPE(4, 1) TM_FWD_SHAPE(5, 1)
+    TM_FWD_SHAPE(6, 1) TM_FWD_SHAPE(7, 1) TM_FWD_SHAPE(8, 1) TM_FWD_SHAPE(9, 1) TM_FWD_SHAPE(10, 1)
+    TM_FWD_SHAPE(1, 2) TM_FWD_SHAPE(2, 2) TM_FWD_SHAPE(3, 2) TM_FWD_SHAPE(4, 2) TM_FWD_SHAPE(5, 2)
+    TM_FWD_SHAPE(1, 3) TM_FWD_SHAPE(2, 3) TM_FWD_SHAPE(3, 3)
+    TM_FWD_SHAPE(1, 4) TM_FWD_SHAPE(2, 4)
+    TM_FWD_SHAPE(1, 5) TM_FWD_SHAPE(2, 5)
+    TM_FWD_SHAPE(1, 6) TM_FWD_SHAPE(1, 7) TM_FWD_SHAPE(1, 8)
+#undef TM_FWD_SHAPE
+    default: return nullptr;
+  }
+}
+
 struct Instr {
   int in_block, out_block, sh_off;
   int64_t w_off;  // column in the radial function
@@ -439,6 +586,20 @@ struct Instr {
   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
+// Reverse-edge map shared by the conv ops of one engine (#289; Engine::conv_rev): built once per graph and verified
+// once per compute call (the first conv op's forward starts a call) instead of once per op. TM_CONV_REVT=0: each op
+// keeps and verifies its own map and forms the reverse edge's T from that edge's harmonics, as before.
+struct ConvRevMap {
+  std::vector<int64_t> rev;
+  int64_t bad_e = -1, bad_E = 0;   // an edge without a unique reverse edge in the last failed scan
+  uint64_t call = 0, checked = 0;  // compute calls started; the call the map was last verified in (0: none)
+  bool ok = false;                 // the result of that verification
+};
+inline bool conv_revt() {
+  static const bool v = !env_flag_zero("TM_CONV_REVT");
+  return v;
+}
+
 struct ConvOp : Op {
   Irreps ir_in, ir_out;
   std::vector<Instr> ins;
@@ -454,15 +615,48 @@ struct ConvOp : Op {
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
   std::vector<int64_t> rev;
   int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
-  bool rev_sym = false;  // weights checked direction-independent for the current map
+  std::shared_ptr<ConvRevMap> rmap_;  // the engine's shared map (TM_CONV_REVT); null for host-only copies
+  bool rmap_first_ = false;           // the engine's first conv op: its forward starts a compute call
+  // Reverse edge's T by parity (#289): per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
+  // harmonic components are not one whole l block of the engine's Y layout (offset l * l, 2l + 1 components)
+  std::vector<int8_t> sh_par;
+  bool sh_par_ok = false;  // every instruction has a parity
+
+  void plan_parity() {
+    sh_par.clear();
+    sh_par_ok = !ins.empty();
+    for (const auto& I : ins) {
+      int l = 0;
+      while ((l + 1) * (l + 1) <= I.sh_off) ++l;
+      bool ok = l * l == I.sh_off;
+      for (int32_t m : I.tm2) ok = ok && m >= 0 && m < 2 * l + 1;
+      sh_par.push_back(int8_t(ok ? (l % 2 ? -1 : 1) : 0));
+      sh_par_ok = sh_par_ok && ok;
+    }
+  }
 
   // true when rev (rebuilt if needed) pairs every edge with its reverse and the weights are symmetric
   bool reverse_map(const Graph& g, const WeightSource& R) {
-    const int64_t E = g.E;
     // The weights must not depend on the direction: decided from the radial's structure (no element-pair
     // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
     // pair-dependent radials, so a sampled check passed wrongly (review of #23).
-    if (!R.R || !R.R->direction_symmetric() || E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
+    if (!R.R || !R.R->direction_symmetric()) return false;
+    return rev_scan(g, rev, bad_e, bad_E);
+  }
+  // the same from the engine's shared map, verified at most once per compute call (#289)
+  bool shared_reverse_map(const Graph& g, const WeightSource& R) {
+    if (!R.R || !R.R->direction_symmetric()) return false;
+    ConvRevMap& M = *rmap_;
+    if (M.call == 0 || M.checked != M.call) {
+      M.ok = rev_scan(g, M.rev, M.bad_e, M.bad_E);
+      M.checked = M.call;
+    }
+    return M.ok;
+  }
+  // true when rev (rebuilt if needed) pairs every edge e with the one edge rev[e] that has the exactly negated vector
+  static bool rev_scan(const Graph& g, std::vector<int64_t>& rev, int64_t& bad_e, int64_t& bad_E) {
+    const int64_t E = g.E;
+    if (E == 0 || int64_t(g.vec.size()) != 3 * E) return false;
     auto valid = [&](int64_t e, int64_t q) {
       return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
              g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
@@ -483,7 +677,7 @@ struct ConvOp : Op {
 #pragma omp parallel for schedule(static) reduction(| : bad)
 #endif
       for (int64_t e = 0; e < E; ++e) bad |= valid(e, rev[size_t(e)]) ? 0 : 1;
-      if (!bad) return rev_sym;
+      if (!bad) return true;  // a map of size E is only kept after a scan that paired every edge
     }
     rev.assign(size_t(E), -1);
     bad = 0;
@@ -498,14 +692,12 @@ struct ConvOp : Op {
       if (nhit != 1) bad |= 1;
       rev[size_t(e)] = hit;
     }
-    rev_sym = false;
     if (bad) {
       rev.clear();
       for (int64_t e = 0; e < E; ++e)
         if (nhits(e) != 1) { bad_e = e; bad_E = E; break; }
       return false;
     }
-    rev_sym = true;
     return true;
   }
 
@@ -588,6 +780,8 @@ struct ConvOp : Op {
       }
     for (char h : hit) w_cover = w_cover && h;
     plan_recv();
+    plan_fwd();
+    plan_parity();
   }
 
   // Blocks of the instruction-level receiver kernel (recv_block; CPU schedule, built once per op).
@@ -686,6 +880,121 @@ struct ConvOp : Op {
       rb_ptr.push_back(int32_t(rblk.size()));
     }
   }
+
+  // Blocks of the instruction-level forward kernel (fwd_block, #288; CPU schedule, built once per op).
+  struct FwdBlock {
+    FwdFn fn;
+    int32_t hub_off, pair_off;  // into fb_hub; into fb_part and fb_pid
+  };
+  std::vector<FwdBlock> fblk;
+  std::vector<int32_t> fb_ptr;  // blocks of instruction k: [fb_ptr[k], fb_ptr[k + 1])
+  std::vector<int32_t> fb_hub, fb_part, fb_pid;  // as rb_hub, rb_part, rb_pid
+  bool fwd_ok = false;  // every block has a kernel
+
+  void plan_fwd() {
+    fwd_ok = true;
+    fblk.clear();
+    fb_hub.clear();
+    fb_part.clear();
+    fb_pid.clear();
+    fb_ptr.assign(1, 0);
+    struct Hub {
+      int32_t row;
+      std::vector<int32_t> part, pid;
+    };
+    for (const auto& I : ins) {
+      // input components as hubs only when every output component has one pair (any order is then the same sum)
+      // and there are fewer of them; otherwise the output components, in the pair order of the previous loops
+      int n_m1 = 0;
+      for (int m = 0; m < I.d1; ++m) n_m1 += I.mm_ptr[m + 1] > I.mm_ptr[m] ? 1 : 0;
+      const int n_M = int(I.grp_M.size());
+      const bool by_m1 = n_m1 < n_M && int(I.pM.size()) == n_M;
+      fwd_ok = fwd_ok && int64_t(std::max(I.d1, I.d2)) * C <= INT32_MAX;
+      // a hub with more than kRecvMaxPartners partners is split into equal pieces, in pair order; this happens
+      // only for hubs of 9 or more pairs, whose pieces (4 or more pairs) add one term at a time: the same sum
+      std::vector<Hub> hubs;
+      auto add_hub = [&](int32_t row, const std::vector<int32_t>& part, const std::vector<int32_t>& pid) {
+        const int n = int(part.size()), pieces = (n + kRecvMaxPartners - 1) / kRecvMaxPartners;
+        for (int q = 0; q < pieces; ++q) {
+          const int a = n * q / pieces, b = n * (q + 1) / pieces;
+          Hub piece;
+          piece.row = row;
+          piece.part.assign(part.begin() + a, part.begin() + b);
+          piece.pid.assign(pid.begin() + a, pid.begin() + b);
+          hubs.push_back(std::move(piece));
+        }
+      };
+      if (by_m1) {
+        for (int m = 0; m < I.d1; ++m) {
+          std::vector<int32_t> part, pid;
+          for (int q = I.mm_ptr[m]; q < I.mm_ptr[m + 1]; ++q) {
+            pid.push_back(I.mm_pairs[q]);
+            part.push_back(I.pM[I.mm_pairs[q]]);
+          }
+          if (!pid.empty()) add_hub(m, part, pid);
+        }
+      } else {
+        for (int gi = 0; gi < n_M; ++gi) {
+          std::vector<int32_t> part, pid;
+          for (int p = I.grp_p[gi]; p < I.grp_p[gi + 1]; ++p) {
+            pid.push_back(p);
+            part.push_back(I.pm1[p]);
+          }
+          add_hub(I.grp_M[gi], part, pid);
+        }
+      }
+      // blocks of hubs (indices into hubs) with np partners each, split evenly into blocks of at most
+      // kRecvMaxPairs pairs (pieces of one hub stay in order: within a block the hubs run in order per chunk)
+      auto emit = [&](const std::vector<size_t>& hs, int np, int mode) {
+        const int run = int(hs.size()), per = std::max(1, kRecvMaxPairs / np), nb = (run + per - 1) / per;
+        for (int q = 0; q < nb; ++q) {
+          const int h0 = run * q / nb, h1 = run * (q + 1) / nb, nh = h1 - h0;
+          FwdBlock B;
+          B.fn = mode == kFwdByM1     ? fwd_block_fn<kFwdByM1>(nh, np)
+                 : mode == kFwdShared ? fwd_block_fn<kFwdShared>(nh, np)
+                                      : fwd_block_fn<kFwdByM>(nh, np);
+          B.hub_off = int32_t(fb_hub.size());
+          B.pair_off = int32_t(fb_part.size());
+          for (int h = h0; h < h1; ++h) {
+            const Hub& H = hubs[hs[size_t(h)]];
+            fb_hub.push_back(int32_t(H.row * C));
+            for (int32_t row : H.part) fb_part.push_back(int32_t(row * C));
+            fb_pid.insert(fb_pid.end(), H.pid.begin(), H.pid.end());
+          }
+          fwd_ok = fwd_ok && B.fn != nullptr;
+          fblk.push_back(B);
+        }
+      };
+      // output-component hubs, none split: each has its own accumulator row, so their order is free. Sorted by
+      // partner rows, hubs with the same input rows share their weighted inputs (kFwdShared)
+      const bool share = !by_m1 && int(hubs.size()) == n_M;
+      if (share)
+        std::stable_sort(hubs.begin(), hubs.end(), [](const Hub& p, const Hub& q) {
+          return p.part.size() != q.part.size() ? p.part.size() < q.part.size() : p.part < q.part;
+        });
+      // runs of hubs with the same number of partners
+      for (size_t a = 0; a < hubs.size();) {
+        const int np = int(hubs[a].part.size());
+        size_t b = a;
+        while (b < hubs.size() && int(hubs[b].part.size()) == np) ++b;
+        std::vector<size_t> rest;
+        for (size_t c = a; c < b;) {
+          size_t d = c + 1;
+          while (share && d < b && hubs[d].part == hubs[c].part) ++d;
+          if (d - c >= 2) {
+            std::vector<size_t> same;
+            for (size_t h = c; h < d; ++h) same.push_back(h);
+            emit(same, np, kFwdShared);
+          } else
+            rest.push_back(c);
+          c = d;
+        }
+        if (!rest.empty()) emit(rest, np, by_m1 ? kFwdByM1 : kFwdByM);
+        a = b;
+      }
+      fb_ptr.push_back(int32_t(fblk.size()));
+    }
+  }
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
   // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
   bool w_cover = false;
@@ -701,6 +1010,11 @@ struct ConvOp : Op {
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng_ = &eng;
+    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map (#289)
+      eng.conv_rev = std::make_shared<ConvRevMap>();
+      rmap_first_ = true;
+    }
+    rmap_ = std::static_pointer_cast<ConvRevMap>(eng.conv_rev);
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir_out;
   }
@@ -772,6 +1086,7 @@ struct ConvOp : Op {
   }
 
   void forward(Engine& eng, const Graph& g) override {
+    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again (#289)
     switch (C) {
       case 128: return forward_impl<128>(eng, g);
       case 64: return forward_impl<64>(eng, g);
@@ -799,6 +1114,13 @@ struct ConvOp : Op {
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
+    // instruction-level forward kernel (TM_CONV_FWD=0 or TM_CONV_SIMD=0: the previous loops; bit-identical)
+    const bool fwd_ins = conv_simd() && conv_fwd() && fwd_ok;
+    const FwdBlock* const fbk = fblk.data();
+    const int32_t* const fbp = fb_ptr.data();
+    const int32_t* const fbh = fb_hub.data();
+    const int32_t* const fbq = fb_part.data();
+    const int32_t* const fbi = fb_pid.data();
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)
@@ -808,7 +1130,7 @@ struct ConvOp : Op {
       acc.resize(size_t(odim));
       acc.zero(size_t(odim));
       w.resize(size_t(wncol));
-      hw.resize(size_t(max_d1 * Cn));
+      if (!fwd_ins) hw.resize(size_t(max_d1 * Cn));
       Tb.resize(size_t(n_pairs_total));
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
@@ -825,6 +1147,14 @@ struct ConvOp : Op {
           const real* __restrict wb = w.p + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           pair_T(I, Y, T);
+          if (fwd_ins) {
+            real* ab = acc.p + Bo.off;
+            for (int32_t bi = fbp[ii]; bi < fbp[ii + 1]; ++bi) {
+              const FwdBlock& B = fbk[bi];
+              B.fn(hb, ab, fbh + B.hub_off, fbq + B.pair_off, fbi + B.pair_off, T, wb, Cn);
+            }
+            continue;
+          }
           for (int m1 = 0; m1 < I.d1; ++m1) {
             if (I.mm_ptr[m1] == I.mm_ptr[m1 + 1]) continue;
             const real* __restrict h = hb + m1 * Cn;
@@ -884,7 +1214,14 @@ struct ConvOp : Op {
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
     static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
-    const bool fuse = fuse_env && Hv.needs_grad && reverse_map(g, R);
+    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity (#289)
+    const bool fuse = fuse_env && Hv.needs_grad && (revt ? shared_reverse_map(g, R) : reverse_map(g, R));
+    const int64_t* const rv = fuse ? (revt ? rmap_->rev.data() : rev.data()) : nullptr;
+    // The engine's own Y is formed from the unit vector, which is exactly negated on the reverse edge (the map
+    // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
+    // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
+    // exactly zero sum can come out -0 there; a zero T adds nothing, so at most the sign of an exact zero differs).
+    const bool par = revt && sh_par_ok && in[1] == eng.Y_id;
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const bool simd_on = conv_simd();
@@ -979,8 +1316,17 @@ struct ConvOp : Op {
           }
           TM_PC(Scatter);
           if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
-            real* Tq = Tr.p + t_off[ii];
-            pair_T(I, Yv.data.data() + rev[size_t(e)] * nY, Tq);
+            const real* Tq = T;  // even l by parity: the reverse edge's T is the edge's T
+            if (!par) {
+              real* t = Tr.p + t_off[ii];
+              pair_T(I, Yv.data.data() + rv[size_t(e)] * nY, t);
+              Tq = t;
+            } else if (sh_par[ii] < 0) {  // odd l: 0 - T (+0 stays +0)
+              real* t = Tr.p + t_off[ii];
+              const int npr = int(I.pM.size());
+              for (int p = 0; p < npr; ++p) t[p] = real(0) - T[p];
+              Tq = t;
+            }
             send_instr<CC>(I, Tq, GO + N * Bo.off + s * I.d2 * Cn, wb, gacc.p + Bi.off, tmp.p, Cn);
             TM_PC(Sender);
           }
