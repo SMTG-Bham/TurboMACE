@@ -38,6 +38,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   -3.6 to -3.7% (1 thread) and -2.9 to -3.2% (16 threads) at 320 and 1080 atoms; against `TM_CONV_FWD=0` in the same
   build 3.6-4.9% faster. Conv forward (TM_PROFILE) 99.6 -> 82.4 ms (fp64, 320 atoms, 1 thread), 20.8 -> 18.0 ms
   (fp64, 1080 atoms, 16 threads), 11.4 -> 10.0 ms (fp32, 1080, 16): 11-17% less; conv backward unchanged.
+
 ### CPU conv backward: reverse edge's T by parity, one reverse-edge map per engine (#289)
 
 - The fused sender pass took the reverse edge's T from a second `pair_T` over that edge's row of harmonics. The
