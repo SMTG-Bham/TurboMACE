@@ -138,12 +138,23 @@ dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` a
 their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
 1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
 
-The 13 November PR #193 integration check found an unresolved CPU fp32 discrepancy on the synthetic
-`si_flags` model: the two-atom periodic HO case has an energy error of 2.0814e-5 eV/atom against the unchanged
-2e-5 limit (GCC 15.3, AVX2, one thread). The original PR head also fails fp32 batch-consistency checks on this
-host. CPU fp64, the CPU MACE-POLAR-1-S checks in both precisions, and all CUDA polar checks on RTX 4080 SUPER
-pass. These results do not qualify arbitrary polar models in CPU fp32; use fp64 pending resolution. The
-oracle requires mace-torch 0.3.17 and graph_longrange; the standard 0.3.16 development environment skips it.
+The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
+including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
+CPU polar models now keep readout/field linear-map weights and accumulation, node-MLP hidden layers and adjoints, and
+`uvu` tensor-product channel/path sums in float64. Feature buffers remain fp32. This clears the original
+checks without changing their limits, including native-neighbour batches with reordered/repeated systems
+and workspace release. The portable and AVX2 CPU builds pass with both MKL and OpenBLAS (one/four threads);
+CUDA also passes the polar checks, including MACE-POLAR-1-S in both precisions. A shared-input tensor-product
+regression checks both derivative contributions against the independent autograd reference.
+
+The wider accumulation costs 15–48% in four local MACE-POLAR-1-S CPU fp32 exact-mode workloads;
+fp64 timings are similar to the previous implementation. Message-passing backbone linears retain fp32
+arithmetic. The [measurement report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) gives the timing,
+throughput and memory changes. This is a correctness tradeoff, not a passing 3% performance gate.
+
+The polar oracle requires mace-torch 0.3.17 and graph_longrange 0.4.4. CPU CI runs the ordinary suite on its
+existing 0.3.16 pin, then installs these dependencies, requires a working oracle and runs the polar tests
+explicitly; missing oracle dependencies can no longer produce a passing polar qualification through skips.
 
 For the energy, force and dynamics checks above, fp64 with splines closely matches mace-torch; fp32 is
 the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to screening. These force

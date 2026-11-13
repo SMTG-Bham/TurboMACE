@@ -25,9 +25,17 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Update the PIMD benchmark, umbrella restart example and polar driver test to the `MD` / `Relaxation` API.
 - Route CUDA polar host-array and ASE calls through the path that carries charge, spin, field, cells and
   periodic flags and returns multipoles; the packed-output shortcuts only carry energy, forces and virial.
-- CPU and sm_80/sm_89 CUDA builds pass locally. On RTX 4080 SUPER, all 40 targeted CUDA polar, PIMD and
-  packed-I/O checks pass, including MACE-POLAR-1-S in both precisions. The outstanding CPU fp32 polar
-  qualification discrepancy is recorded in `TODO.md`; the accuracy limits are unchanged.
+- Fix CPU fp32 polar accuracy and batch consistency with float64 accumulation in polar readout/field linear maps, MLP
+  internals and tensor-product mixes/path sums, keeping fp32 feature storage. The accuracy limits are unchanged.
+  A regression covers native-neighbour batches, system order/size changes and workspace release.
+- CPU and sm_80/sm_89 CUDA builds pass locally. CPU polar/export/fallback validation passes 151 checks (one
+  optional checkpoint-reader skip). The expanded 37-check polar suite also passes on portable and AVX2 builds
+  with MKL and OpenBLAS, including a shared-input gradient check. On RTX 4080 SUPER,
+  all 40 targeted CUDA polar, PIMD and packed-I/O checks pass, including MACE-POLAR-1-S in both precisions.
+- CPU CI explicitly installs the compatible polar oracle after the ordinary suite and fails if it cannot run,
+  instead of silently skipping it under the standard mace-torch 0.3.16 development pin.
+- The CPU fp32 accuracy fix costs 15–48% in four local MACE-POLAR-1-S exact-mode cases; fp64 timings are similar.
+  The [measurement report](bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput, memory and scope.
 
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
