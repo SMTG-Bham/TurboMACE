@@ -1,5 +1,9 @@
 # Several GPUs: batches of structures
 
+HIP cold spline preparation shares a lock around batched host MLP evaluations when `cblas_dgemm` resolves to a dynamic LibSci library. This covers both table-build OpenMP workers and independent engines; cached-table GPU execution remains parallel. Other BLAS providers and backends retain their existing preparation path. Static or unrecognized BLAS providers cannot be identified by this runtime check.
+
+HIP inference (#246, qualified on MI210) accepts explicit `devices=["hip:0", "hip:1"]`. Each model owns its native device; host-array dispatch needs no Torch device context. Keep all models on the same backend and potential. The CUDA MD/relaxation examples below do not apply to HIP; those operations still reject HIP models.
+
 {class}`turbomace.MultiGPU` spreads a batch of independent structures over the GPUs of one node. It holds one
 model per CUDA device, sends each structure to one device, runs the devices in parallel and returns the
 results in input order. Use it for high-throughput screening: many relaxations, many MD replicas, or large

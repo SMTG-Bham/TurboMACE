@@ -157,15 +157,16 @@ def main(argv=None):
                         cc=cc, torch=torch, np=np, ts=ts, spec=spec, torch_dev=res["dev"], dtype=res["dtype"],
                         sync=syncer(spec), tm=res.get("tm"), mace_model=res["mace_model"], state_cache=state_cache))
                     t0 = time.perf_counter()
-                    first = run(perturb=False)
+                    first = run(perturb_first=False)
                     row["first_call_s"] = round(time.perf_counter() - t0, 2)
                     outputs[tool] = read(first, n)
                     for _ in range(args.warmup):
                         run()
                     times = []
                     for _ in range(args.steps):
+                        run.perturb()  # the displacements are drawn outside the timed call (#108)
                         t0 = time.perf_counter()
-                        run()
+                        run(perturb_first=False)
                         times.append(time.perf_counter() - t0)
                     row.update(cc.summarize(times))
                     row["atom_steps_per_s"] = total / row["median_s"]
@@ -226,8 +227,9 @@ state_cache = {}
 
 
 def make_runner(spec, systems, args, locals_):
-    """Return ``(run, read)``: ``run(perturb=True)`` evaluates the whole batch once, ``read(result, n)`` turns
-    its output into numpy ``energy`` (B,) and ``forces`` (B*N, 3) for the agreement check."""
+    """Return ``(run, read)``: ``run(perturb_first=True)`` displaces the batch (``run.perturb``, which the timed loop
+    calls before starting its clock) and evaluates it once; ``read(result, n)`` turns its output into numpy
+    ``energy`` (B,) and ``forces`` (B*N, 3) for the agreement check."""
     cc, torch, np, ts = locals_["cc"], locals_["torch"], locals_["np"], locals_["ts"]
     dev, dtype, sync = locals_["torch_dev"], locals_["dtype"], locals_["sync"]
     tool = spec["tool"]
@@ -255,33 +257,42 @@ def make_runner(spec, systems, args, locals_):
             for a in atoms:
                 a.calc = TurboMACECalculator(locals_["tm"])
 
-        def run(perturb=True):
+        def perturb():
+            for a in atoms:
+                a.positions += jitter * rng.normal(size=a.positions.shape)
+
+        def run(perturb_first=True):
+            if perturb_first:
+                perturb()
             if tool == "mace-serial":
                 torch.set_default_dtype(dtype)
             out = []
             for a in atoms:
-                if perturb:
-                    a.positions += jitter * rng.normal(size=a.positions.shape)
                 out.append((a.get_potential_energy(), a.get_forces(), a.get_stress()))
             return out
 
         def read(result, n):
             return {"energy": np.array([r[0] for r in result]), "forces": np.concatenate([r[1] for r in result])}
 
+        run.perturb = perturb
         return run, read
 
     if tool == "turbomace-batch":
         atoms = [a.copy() for a in systems]
 
-        def run(perturb=True):
-            if perturb:
-                for a in atoms:
-                    a.positions += jitter * rng.normal(size=a.positions.shape)
+        def perturb():
+            for a in atoms:
+                a.positions += jitter * rng.normal(size=a.positions.shape)
+
+        def run(perturb_first=True):
+            if perturb_first:
+                perturb()
             return locals_["tm"].compute(atoms, forces=True, stress=True)
 
         def read(result, n):
             return {"energy": np.asarray(result["energy"]).reshape(-1), "forces": np.asarray(result["forces"])}
 
+        run.perturb = perturb
         return run, read
 
     # torch-sim tools: one batched state
@@ -297,10 +308,14 @@ def make_runner(spec, systems, args, locals_):
         model = TorchSimModel(locals_["tm"], device=dev, dtype=dtype)
     gen = torch.Generator(device="cpu").manual_seed(0)
 
-    def run(perturb=True):
-        if perturb:
-            noise = jitter * torch.randn(state.positions.shape, generator=gen, dtype=torch.float64)
-            state.positions = state.positions + noise.to(device=dev, dtype=dtype)
+    def perturb():
+        noise = jitter * torch.randn(state.positions.shape, generator=gen, dtype=torch.float64)
+        state.positions = state.positions + noise.to(device=dev, dtype=dtype)
+        sync()
+
+    def run(perturb_first=True):
+        if perturb_first:
+            perturb()
         out = model(state)
         res = {k: out[k].detach().cpu().numpy() for k in ("energy", "forces", "stress")}
         sync()
@@ -309,6 +324,7 @@ def make_runner(spec, systems, args, locals_):
     def read(result, n):
         return {"energy": result["energy"].reshape(-1), "forces": result["forces"]}
 
+    run.perturb = perturb
     return run, read
 
 

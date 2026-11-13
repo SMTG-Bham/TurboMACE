@@ -65,8 +65,9 @@ class _DomainState(MDState):
 
     S = 1
 
-    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref):
+    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref, kt_schedule=None):
         f64 = torch.float64
+        self.kt_schedule = kt_schedule  # before the components' init_state, which may check the ramp's end (#127)
         self.dom, self.comm = dom, dom.comm
         dev = dom.atoms.device
         self.n_total, self.ndof = int(n_total), int(dof)
@@ -205,13 +206,19 @@ class _DomainMDRun:
             tag == "atom" for c in self.ensemble.components for tag in c.state_tags.values()
         ):
             raise ValueError("checkpoints do not store per-atom thermostat or barostat state yet")
-        if np.ndim(self.temperature) != 0:
-            if np.size(self.temperature) != 1:
+        from ..md.schedule import is_schedule, resolve, warn_unfollowed
+
+        temp = self.temperature
+        if not is_schedule(temp) and np.ndim(temp) != 0:
+            vals = list(temp) if isinstance(temp, (list, tuple)) else list(np.asarray(temp).reshape(-1))
+            if len(vals) != 1:
                 raise ValueError("domains= runs one structure: give one temperature")
-            self.temperature = float(np.asarray(self.temperature).reshape(-1)[0])
-        self.temperature = float(self.temperature)
-        if not math.isfinite(self.temperature) or self.temperature < 0:
-            raise ValueError("temperature must be finite and non-negative")
+            temp = vals[0]
+        # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
+        (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
+        warn_unfollowed(t1 != t0, self.ensemble)
+        self.temperature = float(t0)
+        self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
         self.kt = float(self.units.kB * self.temperature)
         t_start = time.perf_counter()
@@ -271,6 +278,12 @@ class _DomainMDRun:
         if self.balance is not None:
             self.dom.rebalance("edges")
             self.dom.reset_timing()
+        kt_schedule = None
+        if self.kt_schedule_args is not None:  # a moving target temperature (#127)
+            from ..md.schedule import KtSchedule
+
+            kt1, hold, length = self.kt_schedule_args
+            kt_schedule = KtSchedule([self.kt], [kt1], [hold], [length], self.dev)
         self.st = _DomainState(
             self.dom,
             self.ensemble.components,
@@ -283,6 +296,7 @@ class _DomainMDRun:
             float(self.timestep) * self.units.fs,
             float(self.timestep),
             cell_ref,
+            kt_schedule=kt_schedule,
         )
         if constrained:
             self.st.constraints = DomainConstraints(bound, self.at, n_total, self.comm, unit_weights=False, wrapped=True)
@@ -426,7 +440,8 @@ class _DomainMDRun:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
         conserved = out["energy"] + k + (0.0 if ext is None else float(ext[0]))
-        row = (step, out["energy"], k, temp, pres, vol, conserved)
+        target = float(self.st.kt[0]) / self.units.kB  # the thermostat target of this step (#127)
+        row = (step, out["energy"], k, temp, pres, vol, conserved, target)
         if self.log_stress:
             if "w" in out:
                 stress = ((out["w"] - 2 * self.st.kinetic_tensor()[0]) / vol / self.units.GPa).cpu().numpy()
@@ -445,6 +460,7 @@ class _DomainMDRun:
                     np.array([pres]),
                     np.array([vol]),
                     np.array([conserved]),
+                    np.array([target]),
                 )
             )
 
