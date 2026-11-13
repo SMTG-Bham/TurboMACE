@@ -182,13 +182,14 @@ class GPMin(Optimizer):
         weight``) of each system's data at length scales ``l`` ``[S]``, counting only its own ``dims`` ``[S]``
         coordinates: a padding coordinate is zero in every observation, so its gradient components form a block
         independent of the rest (``k / l^2 + r^2 I`` over the valid observations, observed values 0), whose log
-        determinant is subtracted once per padding coordinate."""
+        determinant is subtracted once per padding coordinate. A system whose factorisation fails (or whose value is
+        not finite) gets ``-inf``, so the search never picks that length scale."""
         S, M, D = X.shape
         n = D + 1
         r = self.noise / self.weight
         prior = self._prior(E, valid)
         y = (torch.cat([(E - prior[:, None])[..., None], G], -1) * valid[..., None]).reshape(S, M * n, 1)
-        L, _ = torch.linalg.cholesky_ex(self._kernel(X, valid, l, 1.0, r))
+        L, info = torch.linalg.cholesky_ex(self._kernel(X, valid, l, 1.0, r))
         quad = (y * torch.cholesky_solve(y, L)).sum((1, 2))
         logdet = 2 * torch.log(torch.diagonal(L, dim1=1, dim2=2)).sum(1)
         diff = X[:, :, None, :] - X[:, None, :, :]
@@ -196,14 +197,17 @@ class GPMin(Optimizer):
         vm = valid[:, :, None] & valid[:, None, :]
         A = k * vm / (l * l)[:, None, None] + torch.diag_embed(torch.where(valid, X.new_full((), r * r),
                                                                            X.new_ones(())))
-        La, _ = torch.linalg.cholesky_ex(A)
+        La, info_a = torch.linalg.cholesky_ex(A)
         logdet = logdet - (D - dims) * 2 * torch.log(torch.diagonal(La, dim1=1, dim2=2)).sum(1)
         N = valid.sum(1) * (dims + 1)
-        return -0.5 * N * torch.log(quad.clamp_min(1e-300) / N.clamp_min(1)) - 0.5 * logdet
+        ll = -0.5 * N * torch.log(quad.clamp_min(1e-300) / N.clamp_min(1)) - 0.5 * logdet
+        ok = (info == 0) & (info_a == 0) & torch.isfinite(ll)
+        return torch.where(ok, ll, torch.full_like(ll, -torch.inf))  # argmax would pick a NaN
 
     def _best_scale(self, X, G, E, valid, dims):
         """Length scale ``[S]`` of largest likelihood: nine log-spaced values over ``[scale_min, scale_max]``, then
-        nine from the best one's lower to its upper neighbour."""
+        nine from the best one's lower to its upper neighbour. NaN for a system with no usable value (every
+        factorisation failed); the caller then keeps its current length scale."""
         lo, hi = self._scale_range()
         t = torch.linspace(0, 1, 9, dtype=X.dtype, device=X.device)
         coarse = lo * (hi / lo) ** t                                  # [9]
@@ -213,7 +217,9 @@ class GPMin(Optimizer):
         a, b = coarse[(i - 1).clamp_min(0)], coarse[(i + 1).clamp_max(8)]
         fine = a[:, None] * (b / a)[:, None] ** t[None, :]           # [S, 9]
         ll = torch.stack([self._log_likelihood(X, G, E, valid, fine[:, j], dims) for j in range(9)], 1)
-        return fine[torch.arange(S, device=X.device), ll.argmax(1)]
+        top, j = ll.max(1)
+        best = fine[torch.arange(S, device=X.device), j]
+        return torch.where(torch.isfinite(top), best, torch.full_like(best, torch.nan))
 
     def _surrogate(self, x, X, prior, aE, aG, scale=None):
         """Posterior mean and its gradient at points ``x`` ``[S, P, D]``."""
@@ -308,7 +314,8 @@ class GPMin(Optimizer):
             due = live & (n >= 2) & (n % self.update_every == 0)
             if bool(due.any()):  # the step's one extra host read
                 dims = 3 * torch.bincount(lay.row_sys, minlength=lay.n_sys).to(x.dtype)
-                st["scale"] = torch.where(due, self._best_scale(X, G, E, valid, dims), st["scale"])
+                best = self._best_scale(X, G, E, valid, dims)
+                st["scale"] = torch.where(due & torch.isfinite(best), best, st["scale"])
         scale = st["scale"]
         prior, aE, aG = self._fit(X, G, E, valid, scale)
         xd = self._dense_hist(lay, x[None])[:, 0]

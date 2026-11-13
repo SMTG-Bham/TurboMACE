@@ -888,12 +888,10 @@ coefficients per edge.
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
-  GradientDescent,
-      RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
-      and
-      swap Monte Carlo (item 17) are not started; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
-      constraint
-      solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
+      GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
+      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers and
+      `ContourExploration` do not run with `domains=`; the iterative constraint solvers check convergence once per
+      batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.

@@ -27,13 +27,14 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   posterior mean unchanged). The search is a two-level grid of 9 + 9 log-spaced values over `[scale_min, scale_max]`
   (default `scale / 10` to `10 scale`), batched on the device; deciding whether any structure is due costs one host
   read per step. Padding rows of a batch are taken out of the likelihood exactly, so the choice is the same alone and
-  batched. The default (`update_hyperparams=False`) is unchanged.
+  batched. A length scale whose kernel does not factorise is never chosen; if none does, the structure keeps its
+  current one. The default (`update_hyperparams=False`) is unchanged.
 - It is not faster on the Lennard-Jones test structures. Steps to fmax 1e-4 for five structures: fixed scale
   11, 16, 8, 10, 12; updated every 5 observations 68, 15, 71, 9, 13; every 3: 9, 13, 6, 9, 16. The likelihood
   in `l` has two peaks there, and an early update that takes the wider one (1.1 Angstrom at the 5th observation
   against the default 0.4) costs many steps before later updates bring it back to 0.3-0.35. Hence off by default.
 - Tests: the likelihood against a covariance built with autograd and a scan over `sigma_f`, padding invariance, the
-  grid against a fine scan, the update schedule, and LJ minima against ASE BFGS alone and batched
+  grid against a fine scan, the update schedule, failed factorisations, and LJ minima against ASE BFGS alone and batched
   (`tests/relax/test_relax_more_optimizers.py`).
 
 ### Benchmarks: random displacements drawn outside the timed step (#108)

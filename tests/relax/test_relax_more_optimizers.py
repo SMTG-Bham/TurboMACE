@@ -317,6 +317,37 @@ def test_gpmin_updates_the_scale_on_schedule():
     assert changed[2], changed
 
 
+def test_gpmin_failed_factorisation_is_never_chosen(monkeypatch):
+    """A length scale whose kernel does not factorise scores -inf (torch's argmax would pick a NaN); when none
+    factorises the search returns NaN and the step keeps the current length scale."""
+    opt = GPMin(update_hyperparams=True, scale=0.4)
+    X, G, E, valid = _gp_data(M=5, D=6)
+    dims = torch.tensor([6.0])
+    kernel = opt._kernel
+
+    def bad(X, valid, l, sf2, sn):  # negative definite: cholesky_ex reports a failure
+        return -torch.eye(X.shape[1] * (X.shape[2] + 1)).expand(X.shape[0], -1, -1)
+
+    def wide_fails(X, valid, l, sf2, sn):
+        return bad(X, valid, l, sf2, sn) if float(l.max()) > 0.5 else kernel(X, valid, l, sf2, sn)
+
+    monkeypatch.setattr(opt, "_kernel", wide_fails)
+    assert float(opt._log_likelihood(X, G, E, valid, torch.tensor([1.0]), dims)) == -math.inf
+    assert math.isfinite(float(opt._log_likelihood(X, G, E, valid, torch.tensor([0.3]), dims)))
+    assert float(opt._best_scale(X, G, E, valid, dims)) <= 0.5
+    monkeypatch.setattr(opt, "_kernel", bad)
+    assert torch.isnan(opt._best_scale(X, G, E, valid, dims)).all()
+    opt = GPMin(update_hyperparams=True, update_every=3, maxstep=0.2).fresh()
+    monkeypatch.setattr(opt, "_log_likelihood", lambda X, G, E, valid, l, dims: torch.full_like(l, torch.nan))
+    lay, x = _two_systems()
+    st = opt.new_state(x.shape[0], lay.n_sys, lay.max_rows, x)
+    live = torch.ones(lay.n_sys, dtype=torch.bool)
+    for _ in range(4):
+        e_row, g = rosenbrock_rows(x)
+        x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
+    assert torch.equal(st["scale"], torch.full_like(st["scale"], 0.4)) and torch.isfinite(x).all()
+
+
 def test_gpmin_with_updates_reaches_the_minimum_and_is_batch_invariant():
     """With the length-scale update GPMin reaches ASE BFGS's minima at fixed cell, and each structure's run is the
     same alone and in a batch (to the batched Cholesky's rounding, as without the update)."""
