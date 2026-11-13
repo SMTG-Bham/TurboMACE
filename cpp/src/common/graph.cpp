@@ -2,7 +2,14 @@
 // Linked privately into each backend module; no dependency on CPU execution.
 #include "turbomace/engine.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
+#include <memory>
+
+#include "../graph_build.hpp"
+#ifdef TURBOMACE_OPENMP
+#include <omp.h>
+#endif
 
 namespace turbomace {
 
@@ -28,16 +35,115 @@ const std::vector<double>& Params::reals(const std::string& k) const {
 }
 
 
-void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
-                      std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
-                      int64_t S, const int32_t* species, const int32_t* system,
-                      const int32_t* sender, const int32_t* receiver) {
-  // A rejected rebuild must leave the previous cached graph and permutations intact.
-  const int64_t max_index = std::numeric_limits<int32_t>::max();
-  if (N < 0 || N > max_index || E < 0 || E > max_index || S < 0 || S > max_index)
-    throw std::runtime_error("graph counts must be nonnegative and fit int32 indices");
-  if (N > 0 && S == 0)
-    throw std::runtime_error("graph system count must be positive for nonempty positions");
+namespace detail {
+
+int64_t parallel_graph_min() {
+  const char* v = std::getenv("TM_PARALLEL_GRAPH");
+  if (!v || !*v) return kParallelGraphMin;
+  char* end = nullptr;
+  const long long x = std::strtoll(v, &end, 10);
+  if (end == v || x < 0) return kParallelGraphMin;
+  return x == 0 ? std::numeric_limits<int64_t>::max() : int64_t(x);
+}
+
+bool parallel_pass(int64_t n, int64_t min_parallel) {
+#ifdef TURBOMACE_OPENMP
+  return n >= min_parallel && omp_get_max_threads() > 1;
+#else
+  (void)n;
+  (void)min_parallel;
+  return false;
+#endif
+}
+
+void stable_counting_sort(int64_t n, int64_t K, const int32_t* key, int64_t* ptr, int64_t* out, int32_t* out_key,
+                          int64_t min_parallel) {
+  if (K <= 0 || !parallel_pass(n, min_parallel)) {
+    std::fill(ptr, ptr + K + 1, int64_t(0));
+    for (int64_t i = 0; i < n; ++i) ptr[key[i] + 1]++;
+    for (int64_t k = 0; k < K; ++k) ptr[k + 1] += ptr[k];
+    std::vector<int64_t> cur(ptr, ptr + K);
+    for (int64_t i = 0; i < n; ++i) {
+      const int64_t j = cur[size_t(key[i])]++;
+      out[j] = i;
+      if (out_key) out_key[j] = key[i];
+    }
+    return;
+  }
+#ifdef TURBOMACE_OPENMP
+  const int64_t T = omp_get_max_threads();
+#else
+  const int64_t T = 1;
+#endif
+  // C item chunks (static, in item order) and B buckets of contiguous key ranges; key k is in bucket k B / K
+  const int64_t C = T, B = std::min<int64_t>(K, 8 * T);
+  auto first_key = [&](int64_t b) { return (b * K + B - 1) / B; };
+  std::vector<int64_t> cnt(size_t(C * B), 0);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+  for (int64_t c = 0; c < C; ++c) {
+    int64_t* h = cnt.data() + c * B;
+    for (int64_t i = n * c / C, i1 = n * (c + 1) / C; i < i1; ++i) h[int64_t(key[i]) * B / K]++;
+  }
+  // bucket-major output offsets, chunk order within a bucket: the scatter below is stable
+  std::vector<int64_t> bstart(size_t(B + 1));
+  int64_t run = 0;
+  for (int64_t b = 0; b < B; ++b) {
+    bstart[size_t(b)] = run;
+    for (int64_t c = 0; c < C; ++c) {
+      const int64_t v = cnt[size_t(c * B + b)];
+      cnt[size_t(c * B + b)] = run;
+      run += v;
+    }
+  }
+  bstart[size_t(B)] = run;
+  std::unique_ptr<int32_t[]> ti(new int32_t[size_t(n)]), tk(new int32_t[size_t(n)]);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+  for (int64_t c = 0; c < C; ++c) {
+    int64_t* o = cnt.data() + c * B;
+    for (int64_t i = n * c / C, i1 = n * (c + 1) / C; i < i1; ++i) {
+      const int32_t k = key[i];
+      const int64_t j = o[int64_t(k) * B / K]++;
+      ti[size_t(j)] = int32_t(i);
+      tk[size_t(j)] = k;
+    }
+  }
+  // each bucket: a serial stable counting sort of its keys into its own output range
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+  for (int64_t b = 0; b < B; ++b) {
+    const int64_t k0 = first_key(b), k1 = first_key(b + 1), s = bstart[size_t(b)], e = bstart[size_t(b + 1)];
+    std::vector<int64_t> cur(size_t(k1 - k0 + 1), 0);
+    for (int64_t j = s; j < e; ++j) cur[size_t(tk[size_t(j)] - k0 + 1)]++;
+    cur[0] = s;
+    for (int64_t q = 0; q < k1 - k0; ++q) {
+      cur[size_t(q + 1)] += cur[size_t(q)];
+      ptr[k0 + q] = cur[size_t(q)];
+    }
+    for (int64_t j = s; j < e; ++j) {
+      const int32_t k = tk[size_t(j)];
+      const int64_t p = cur[size_t(k - k0)]++;
+      out[p] = ti[size_t(j)];
+      if (out_key) out_key[p] = k;
+    }
+  }
+  ptr[K] = n;
+}
+
+}  // namespace detail
+
+namespace {
+
+// The serial build (TM_PARALLEL_GRAPH=0, and graphs below the parallel minimum), as before #299; the counts are
+// checked by the caller.
+void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                        std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
+                        int64_t S, const int32_t* species, const int32_t* system,
+                        const int32_t* sender, const int32_t* receiver) {
   for (int64_t i = 0; i < N; ++i) {
     if (species[i] < 0 || species[i] >= n_elements)
       throw std::runtime_error("species index out of range for atom " + std::to_string(i));
@@ -108,6 +214,119 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
   g.vec.resize(3 * E);
   g.r.resize(E);
   g.unit.resize(3 * E);
+}
+
+// The same arrays as build_graph_serial, with the O(N) and O(E) passes on all threads (#299). Validation is a
+// min-reduction of the first offending atom or edge, then the serial checks of that one: the same error.
+void build_graph_parallel(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                          std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,
+                          const int32_t* species, const int32_t* system, const int32_t* sender,
+                          const int32_t* receiver, int64_t min_parallel) {
+  [[maybe_unused]] const bool par_n = detail::parallel_pass(N, min_parallel);
+  [[maybe_unused]] const bool par_e = detail::parallel_pass(E, min_parallel);
+  int64_t bad = N;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(min : bad) if (par_n)
+#endif
+  for (int64_t i = 0; i < N; ++i)
+    if (species[i] < 0 || species[i] >= n_elements || system[i] < 0 || system[i] >= S) bad = std::min(bad, i);
+  if (bad < N) {
+    if (species[bad] < 0 || species[bad] >= n_elements)
+      throw std::runtime_error("species index out of range for atom " + std::to_string(bad));
+    throw std::runtime_error("system index out of range for atom " + std::to_string(bad));
+  }
+  bad = E;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(min : bad) if (par_e)
+#endif
+  for (int64_t e = 0; e < E; ++e)
+    if (sender[e] < 0 || sender[e] >= N || receiver[e] < 0 || receiver[e] >= N ||
+        system[sender[e]] != system[receiver[e]])
+      bad = std::min(bad, e);
+  if (bad < E) {
+    const int64_t e = bad;
+    if (sender[e] < 0 || sender[e] >= N)
+      throw std::runtime_error("sender index out of range for edge " + std::to_string(e));
+    if (receiver[e] < 0 || receiver[e] >= N)
+      throw std::runtime_error("receiver index out of range for edge " + std::to_string(e));
+    throw std::runtime_error("edge " + std::to_string(e) + " connects different systems");
+  }
+  g.N = N;
+  g.E = E;
+  g.S = S;
+  g.n_el = n_elements;
+  // nodes: stable counting sort by species (the sorted keys are the internal species)
+  g.elem_ptr.resize(size_t(n_elements) + 1);
+  node_perm.resize(N);
+  node_inv.resize(N);
+  g.species.resize(N);
+  g.system.resize(N);
+  detail::stable_counting_sort(N, n_elements, species, g.elem_ptr.data(), node_perm.data(), g.species.data(),
+                               min_parallel);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (par_n)
+#endif
+  for (int64_t j = 0; j < N; ++j) {
+    const int64_t i = node_perm[size_t(j)];
+    node_inv[size_t(i)] = j;
+    g.system[size_t(j)] = system[i];
+  }
+  g.NA = N;
+  // edges: stable counting sort by internal receiver
+  std::unique_ptr<int32_t[]> key(new int32_t[size_t(E)]);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (par_e)
+#endif
+  for (int64_t e = 0; e < E; ++e) key[size_t(e)] = int32_t(node_inv[size_t(receiver[e])]);
+  g.row_ptr.resize(size_t(N) + 1);
+  edge_perm.resize(E);
+  g.sender.resize(E);
+  g.receiver.resize(E);
+  detail::stable_counting_sort(E, N, key.get(), g.row_ptr.data(), edge_perm.data(), g.receiver.data(),
+                               min_parallel);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (par_e)
+#endif
+  for (int64_t k = 0; k < E; ++k) g.sender[size_t(k)] = int32_t(node_inv[size_t(sender[edge_perm[size_t(k)]])]);
+  // transpose CSR (edges grouped by sender, ascending internal edge id)
+  g.send_ptr.resize(size_t(N) + 1);
+  g.send_edges.resize(E);
+  detail::stable_counting_sort(E, N, g.sender.data(), g.send_ptr.data(), g.send_edges.data(), nullptr,
+                               min_parallel);
+  g.vec.resize(3 * E);
+  g.r.resize(E);
+  g.unit.resize(3 * E);
+}
+
+}  // namespace
+
+namespace detail {
+
+void build_graph_host_min(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                          std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,
+                          const int32_t* species, const int32_t* system, const int32_t* sender,
+                          const int32_t* receiver, int64_t min_parallel) {
+  // A rejected rebuild must leave the previous cached graph and permutations intact.
+  const int64_t max_index = std::numeric_limits<int32_t>::max();
+  if (N < 0 || N > max_index || E < 0 || E > max_index || S < 0 || S > max_index)
+    throw std::runtime_error("graph counts must be nonnegative and fit int32 indices");
+  if (N > 0 && S == 0)
+    throw std::runtime_error("graph system count must be positive for nonempty positions");
+  if (parallel_pass(N, min_parallel) || parallel_pass(E, min_parallel))
+    build_graph_parallel(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
+                         min_parallel);
+  else
+    build_graph_serial(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+}
+
+}  // namespace detail
+
+void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                      std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
+                      int64_t S, const int32_t* species, const int32_t* system,
+                      const int32_t* sender, const int32_t* receiver) {
+  detail::build_graph_host_min(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender,
+                               receiver, detail::parallel_graph_min());
 }
 
 }  // namespace turbomace

@@ -92,7 +92,7 @@ Every public function and class, all options and environment variables.
 | Vibrational analysis | {doc}`Molecular vibrations and periodic phonons <guide/vibrations>` from batched finite-displacement forces; ASE bands, DOS and thermochemistry inputs |
 | Devices | CPU (OpenMP, BLAS), NVIDIA GPUs (CUDA), Apple GPUs (Metal) |
 | Precision | fp64 or fp32 on CPU and CUDA; fp32 on Metal |
-| Models | MACE models exported from mace-torch, including multi-head models and charge/spin embeddings |
+| Models | MACE models exported from mace-torch, including multi-head models, charge/spin embeddings and polar models with long-range electrostatics (MACE-POLAR) |
 | Extras | D3(BJ) and D4 dispersion, constraints, several GPUs, domain decomposition |
 | Not provided | Training, gradients with respect to weights, analytic/autograd second derivatives |
 

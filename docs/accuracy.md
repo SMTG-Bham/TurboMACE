@@ -125,6 +125,37 @@ The regression tests use these absolute tolerances. The unresolved ARCHER2 cases
 | fp32 | 5e-7 | 1e-5 | 5e-8 | 1e-5 |
 | fp32 + TF32 | 2e-3 | 1e-2 | 2e-4 | 1e-2 |
 
+Polar models (MACE-POLAR, {doc}`guide/polar`) are compared the same way on MACE-POLAR-1-S (NaCl, a charged
+doublet cation, water in a field) and on synthetic `PolarMACE` models covering charges and dipoles, scalar and
+vector field features, one and two field steps and both self-interaction flags, on a crystal (k-space), an open
+molecule (real space), a slab with the dipole correction and a cell too small for any k-vector, each with its
+own charge, spin and field. With `radial="exact"` the CPU and CUDA engines agree with mace-torch to about
+1e-12 eV/atom, 2e-10 eV/Å and 3e-12 eV/Å³ in fp64 (rounding level; synthetic models reach 1000 eV per structure)
+and to about 1e-7 eV/atom and 2e-6 eV/Å on MACE-POLAR-1-S in fp32; forces and stress also match central finite
+differences of the energy. Per-atom energies of polar models include the electrostatic terms, so they sum to the
+total energy but differ from mace-torch's `node_energy`, which leaves those terms out. The atomic charges, atomic
+dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` and `dipole` to about 1e-13 of
+their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
+1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
+
+The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
+including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
+CPU polar models now keep readout/field linear-map weights and accumulation, node-MLP hidden layers and adjoints, and
+`uvu` tensor-product channel/path sums in float64. Feature buffers remain fp32. This clears the original
+checks without changing their limits, including native-neighbour batches with reordered/repeated systems
+and workspace release. The portable and AVX2 CPU builds pass with both MKL and OpenBLAS (one/four threads);
+CUDA also passes the polar checks, including MACE-POLAR-1-S in both precisions. A shared-input tensor-product
+regression checks both derivative contributions against the independent autograd reference.
+
+The wider accumulation costs 15–48% in four local MACE-POLAR-1-S CPU fp32 exact-mode workloads;
+fp64 timings are similar to the previous implementation. Message-passing backbone linears retain fp32
+arithmetic. The [measurement report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) gives the timing,
+throughput and memory changes. This is a correctness tradeoff, not a passing 3% performance gate.
+
+The polar oracle requires mace-torch 0.3.17 and graph_longrange 0.4.4. CPU CI runs the ordinary suite on its
+existing 0.3.16 pin, then installs these dependencies, requires a working oracle and runs the polar tests
+explicitly; missing oracle dependencies can no longer produce a passing polar qualification through skips.
+
 For the energy, force and dynamics checks above, fp64 with splines closely matches mace-torch; fp32 is
 the usual choice for MD and relaxations on GPUs; TF32 is opt-in and suited to screening. These force
 tolerances do not establish Hessian or phonon accuracy; finite differences need separate convergence checks.
@@ -190,6 +221,88 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
   rounding of the total energy, which is the same size on both paths.
 
+## Path-integral MD
+
+The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
+coverage by adding twice the maximum bead spread to the centroid search radius. Tests compare CPU/CUDA fp64
+and fp32 energies, forces and strain derivatives with per-bead searches on mixed periodic/isolated walkers,
+including microbatches and workspace release. Independent edge-set checks cover centroid motion and growing
+bead spread while reusing lists; CUDA allocation retries and coincident-centroid fallback are also checked.
+The physical force pairs agree; floating-point summation order can differ between strategies.
+
+`turbomace.pimd` ({doc}`guide/pimd`) reuses the force evaluation above, one engine system per bead, so its forces
+are as accurate as any other call. The tests check that batched, microbatched and per-bead evaluation agree to
+1e-10, and that CUDA with and without receiver tiles agrees with the CPU engine. Its sampling is checked against
+exact results and against i-PI:
+
+| Check | Result |
+| --- | --- |
+| Harmonic trap, P = 1, 4, 16 (128 hydrogens at 300 K, `beta hbar omega = 2.5`) | Exact finite-P bead variance, potential, centroid-virial and primitive kinetic energies, total energy, centroid variance and radius of gyration within the 2-4% test tolerances |
+| Deuterium by `masses={"H": 2.014}` | Exact finite-P kinetic energy of mass 2.014 within 2.5% |
+| H and D in one walker (`kinetic_cv_atoms`), P = 8 | Each isotope's exact finite-P kinetic energy within 2.5% |
+| Isotope FEP (`isotope_fep`), trap, 2 H -> D, P = 8, 8 replicas of 2 ps | Within 4 standard errors (0.1%) of the exact finite-P value and of TI; P = 1 classical exactly |
+| Liquid-vapour D/H fractionation of water (`examples/pimd/water_fractionation.py`, MACE-OFF23 small, P = 32, 32 molecules, 298 K, FEP per site) | `1000 ln alpha` = 95 +- 10 against 76 from experiment (Horita and Wesolowski 1994): sign and magnitude; P and box-size convergence not checked |
+| Isotope TI (`isotope_free_energy`), trap, 4 of 8 H -> D, P = 8, 3 points x 6 replicas, 8000 steps | F(m1) - F(m0) = -0.14344 +- 0.00009 eV (exact -0.14360; classical term -0.10737), quantum excess -0.03608 eV (exact -0.03623) |
+| P = 1, no thermostat | ASE `VelocityVerlet` to 1e-10 Å |
+| RPMD and TRPMD, harmonic trap, P = 8, 48 trajectories | Centroid `<x x(t)>` and `<v v(t)>` follow `cos(omega t)` within 4 standard errors at every lag (about 4% at `t = 0`); TRPMD centroids equal RPMD's |
+| RPMD, quartic `x^4/4` (Craig and Manolopoulos 2004), beta = 1 (P = 8) and 8 (P = 32), 64 trajectories | `C_xx(0)` 0.608 +- 0.010 and 0.1057 +- 0.0020 (exact DVR 0.6160 and 0.1047); within 3% of `C(0)` up to `t = 1.5`; at beta = 1 the amplitude decays after `t ~ 4` (exact does not) |
+| TRPMD power spectrum, harmonic trap, P = 8, 32 trajectories of 400 fs (`spectrum`, #141) | Line at the trap frequency (519 cm^-1) within half the 1/t_max resolution; area `kB T / m` within 10% |
+| TRPMD against classical power spectrum of liquid water (`examples/pimd/water_spectra.py`, MACE-OFF23 small, P = 32, 32 molecules, 298 K, 8 x 2 ps) | O-H stretch red-shifted by 129 +- 15 cm^-1 (maximum, 3657 -> 3528) and 140 +- 6 cm^-1 (band mean); q-TIP4P/F gives about 50 cm^-1 (Rossi et al. 2014) |
+| RPMD rate, symmetric Eckart barrier (H, V0 = 0.425 eV, a = 0.388 Å, crossover 283 K) | k_RPMD / k_exact = 0.97 at 600 K (P = 16) and 0.77 at 200 K (P = 48); exact / classical TST = 1.5 and 113; one bead gives classical TST |
+| RPMD QTST, bound reactant, double well (H, V0 = 0.25 eV, 300 K) | One bead: classical TST; P = 32: centroid barrier 0.175 eV (classical 0.25), k_QTST 15.6 +- 0.8 times classical TST |
+| RPMD QTST along a `DistanceCV`, harmonic traps (centroids exactly Gaussian at any P), P = 2, 300 K | O-H distance: mean force within 4.5 standard errors of `-kB T r / s^2 + 2 kB T / r` at 11 nodes (the Jacobian term over 10 standard errors at each), k_QTST equal to the exact value within 4 standard errors; bond-distance difference `r_OH - r_HN` with an off-axis H trap: `<Z^(-1/2)>` in the constrained runs equals `1/<Z^(1/2)>` of the exact density within 2% (it changes by 36% along `s`), and the profile to `s = 0.9` and k_QTST match a Monte Carlo reference (slow) |
+| Constant `H_P` | Fluctuation of `H_P` scales with `dt^2` |
+| Cayley free ring step (#139), harmonic trap, P = 32, 1 fs | Exact finite-P potential and `K_cv` within 2.5%; the step keeps each mode's energy to 1e-12 |
+| Cayley vs exact free ring step, water (MACE-OFF23 small), P = 32, 300 K, PILE (tau 50 fs), 16 walkers x 2 ps, A100 | `K_cv` (eV): 0.3514 +- 0.0008 at 0.25 fs (exact step); exact / Cayley 0.3557 / 0.3537 at 0.5 fs, 0.3707 / 0.3661 at 0.75 fs, 0.3946 / 0.3814 at 1.0 fs; at 1.25 fs the exact step diverges, Cayley gives 0.4023 +- 0.0011 |
+| The same at constant `H_P`, 8 walkers x 500 fs | Drift of `H_P` (eV/ps per molecule), exact / Cayley: -0.014 / +0.0004 at 0.25 fs, -0.14 / +0.05 at 0.5 fs, +6.8 / +3.6 at 0.75 fs; at 1.0 fs the exact step diverges, Cayley drifts +16 |
+| BCOCB splitting with the Cayley step (#139), harmonic trap, P = 32, 2 fs | Exact finite-P potential and `K_cv` within 2.5%; NVE identical to OBABO to rounding; CUDA follows the CPU engine |
+| Cayley + BCOCB vs exact + OBABO at 0.25 fs, water molecule (MACE-OFF23 small), P = 32, 300 K, PILE (tau 50 fs), 32 walkers x 2 ps, A100 | `K_cv` 0.3506 +- 0.0004 eV at the reference; BCOCB -0.1% (0.5 fs), +0.2% (0.75 fs), +0.7% (1.0 fs), +1.6% (1.25 fs); Cayley with OBABO +1.6%, +4.2%, +8.7%, +14.7%; the potential follows (BCOCB within errors to 0.75 fs) |
+| RPMD with the Cayley step vs the exact step, same water, 32 trajectories of 250 fs at 0.25 and 0.5 fs | Centroid velocity and position autocorrelations within errors at every lag (largest deviation 0.4 standard errors) |
+| i-PI 3.3.1, trap, P = 8 | K_cv 0.22572 +- 0.00024 eV (exact 0.22575; i-PI 0.22430 +- 0.00069), potential 0.2240 +- 0.0016 eV (i-PI 0.2246 +- 0.0065) |
+| i-PI 3.3.1 served by four `turbomace-ipi` clients (#145), water, MACE-OFF23 small, P = 32, 300 K | K_cv 0.3519 +- 0.0007 eV (i-PI 0.3545 +- 0.0021; classical 3N kT/2 = 0.116), potential -2080.8375 +- 0.0012 eV (i-PI -2080.8327 +- 0.0036); i-PI's step-0 potential is the model energy to 1e-7 (the unit constants). At P = 16 through ASE's calculator: K_cv 0.3288 +- 0.0008 eV (i-PI 0.3281 +- 0.0022) |
+
+Umbrella analysis (`turbomace.pimd.free_energy_profile`): on exact samples of 17 harmonic windows over a double well
+(0.12 eV barrier), MBAR and WHAM recover the analytic profile to better than 0.01 eV, and the bootstrap errors cover
+the deviations. MBAR's window free energies equal pymbar 4.0.3's to 1e-6. The statistical inefficiency of an AR(1)
+series is within 10% of `(1 + phi)/(1 - phi)`.
+
+### Liquid water
+
+`examples/pimd/liquid_water.py` (#146) runs 32 water molecules at 1 g/cm^3 and 300 K (box 9.856 A, built and relaxed
+for 2 ps by classical Langevin MD with the same model) with MACE-OFF23 small in fp64 (exported with
+`turbomace-export`, mace-torch 0.3.16), PILE (centroid tau 100 fs), `init="classical"`, 8 walkers of 5 ps each,
+the first ps discarded; errors are correlation-aware standard errors over the walkers. A100-PCIE-40GB, 11 November
+2026; the raw results, with the RDFs, are in `bench/baselines/pimd-water-2026-11/`.
+
+| Run | K_cv per H (D) atom (meV) | K_cv per O atom (meV) | g_OO first peak (A, height) | g_OH intermolecular (A, height) | g_HH (A, height) | bead-steps/s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 | 4,195 |
+| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 | 8,790 |
+| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 | 9,181 |
+| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 | 8,522 |
+| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 | 8,849 |
+
+- **Kinetic energies.** Deep inelastic neutron scattering gives 143 +- 3 meV per proton at 300 K and 1 bar (Pantalei
+  et al., Phys. Rev. Lett. 100, 177801 (2008), Table I). PIMD with q-TIP4P/F gives 14.28 kJ/mol (148 meV) per H and
+  5.04 kJ/mol (52 meV) per O at 270 K (Ramirez and Herrero, arXiv:1108.2145, Table 1). MACE-OFF23 small gives
+  155.0 meV at P = 32 and 157.8 meV at P = 64; extrapolated as `1/P^2`, about 159 meV, 11% above experiment and 7%
+  above q-TIP4P/F (at 270 K). The O value, 55 meV, is close to q-TIP4P/F's.
+- **Convergence.** P = 32 is 1.8% below P = 64 for H (0.5% for O); 0.5 fs raises K_H by 1.5% against 0.25 fs; five
+  ps per walker give 0.1 meV errors (the run length is not the limit).
+- **Structure.** Quantum nuclei soften the liquid: the first O-O peak falls from 2.77 to 2.61-2.65 and moves out by
+  0.03-0.05 A, and the H-bond (intermolecular O-H) peak falls from 1.27 to 1.13. The quantum RDFs are from the beads
+  (each imaginary-time slice with itself); the 32-molecule box limits them to r < 4.9 A.
+- **Isotope effect.** D2O is more structured than H2O (O-O peak 2.66 against 2.61, H-bond peak 1.20 against 1.13), D
+  has 26% less kinetic energy than H, and O gains 4 meV in D2O (a heavier partner gives O a larger share of the
+  stretch and bend zero-point motion).
+- **Cost and i-PI.** P = 32 runs 8,790 bead-steps/s (0.84 M atom-steps/s, fp64), so K_H to 0.1 meV takes about 10
+  GPU-minutes. i-PI on the same box and GPU with `turbomace-ipi` clients reaches 92 bead evaluations/s with one GPU
+  client, 160 with four, and 85 with four CPU clients: about 55 times fewer than the batched driver (#145).
+
+The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
+executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with
+correlation-aware errors.
+
 ## Known limits
 
 - **Chebyshev radial basis.** mace-torch does not differentiate its Chebyshev basis, so its forces miss the
@@ -226,6 +339,8 @@ errors you can meet:
 | Spline tables over the memory budget on Metal | `RuntimeError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
+| A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it

@@ -1,0 +1,9 @@
+gate 61619782 2026-11-13T01:41:36Z host bear-pg0105u18b.bear.cluster rounds 3
+base /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-w1-measure 39fc38780991b8299b475c09d3f874826a22fe16
+cand /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-w1-measure 39fc38780991b8299b475c09d3f874826a22fe16
+Thread(s) per core:  1
+Core(s) per socket:  36
+Socket(s):           2
+Model name:          Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz
+NUMA node0 CPU(s):   0-35
+NUMA node1 CPU(s):   36-71

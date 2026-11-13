@@ -1,0 +1,142 @@
+"""Per-system inputs of polar models (mace-torch's ``PolarMACE``, MACE-POLAR).
+
+A polar model adds long-range electrostatics to the local MACE energy: spin-resolved atomic multipoles,
+equilibrated to each system's total charge and spin, interact through Gaussian-type-orbital potentials (k-space
+for systems with a periodic direction, real space for open ones), optionally in a uniform external field. The
+engine therefore needs, per system, the cell and periodic flags, the total charge, the spin multiplicity
+(``2S + 1``) and the external field.
+
+Attributes
+----------
+KEYS : dict of str to tuple of str
+    ``atoms.info`` keys read for each input, in order of preference (mace-torch's calculator reads ``charge``,
+    ``spin`` and ``external_field``).
+DEFAULTS : dict of str to object
+    Values used when an input is not given: neutral, singlet (multiplicity 1), no field.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, Optional
+
+import numpy as np
+
+KEYS = {
+    "total_charge": ("total_charge", "charge"),
+    "total_spin": ("total_spin", "spin"),
+    "external_field": ("external_field",),
+}
+DEFAULTS = {"total_charge": 0.0, "total_spin": 1.0, "external_field": (0.0, 0.0, 0.0)}
+
+
+def is_polar(program) -> bool:
+    """Whether a program has the long-range ops of a polar model."""
+    return "polar" in getattr(program, "meta", {})
+
+
+def inputs_from_atoms(atoms_list) -> Dict[str, np.ndarray]:
+    """Total charge, spin multiplicity and external field of each structure, from ``atoms.info``.
+
+    Parameters
+    ----------
+    atoms_list : sequence of ase.Atoms
+        Structures in batch order.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        ``"total_charge"`` ``(S,)``, ``"total_spin"`` ``(S,)`` and ``"external_field"`` ``(S, 3)``, float64.
+
+    Raises
+    ------
+    ValueError
+        If a value is not real and finite, or an external field is not a 3-vector.
+    """
+    out = {}
+    for name, keys in KEYS.items():
+        vals = []
+        for at in atoms_list:
+            v = None
+            for k in keys:
+                if at.info.get(k) is not None:
+                    v = at.info[k]
+                    break
+            vals.append(DEFAULTS[name] if v is None else v)
+        out[name] = vals
+    return check_inputs(len(atoms_list), out["total_charge"], out["total_spin"], out["external_field"])
+
+
+def check_inputs(n_systems: int, total_charges=None, total_spins=None, external_fields=None) -> Dict[str, np.ndarray]:
+    """Validate the per-system inputs (``None`` takes the defaults) and return them as float64 arrays."""
+    S = int(n_systems)
+
+    def arr(name, v, shape):
+        if v is None:
+            return np.broadcast_to(np.asarray(DEFAULTS[name], dtype=np.float64), shape).copy()
+        if hasattr(v, "detach"):
+            v = v.detach().cpu().numpy()
+        a = np.asarray(v)
+        if np.iscomplexobj(a) or a.dtype == object:
+            raise ValueError(f"{name} must contain real values")
+        a = np.asarray(a, dtype=np.float64)
+        if a.size == int(np.prod(shape)):
+            a = a.reshape(shape)
+        elif name == "external_field" and a.shape == (3,):
+            a = np.broadcast_to(a, shape).copy()
+        else:
+            raise ValueError(f"{name} must have shape {shape}, got {a.shape}")
+        if not np.all(np.isfinite(a)):
+            raise ValueError(f"{name} must be finite")
+        return np.ascontiguousarray(a)
+
+    return {"total_charge": arr("total_charge", total_charges, (S,)),
+            "total_spin": arr("total_spin", total_spins, (S,)),
+            "external_field": arr("external_field", external_fields, (S, 3))}
+
+
+def set_inputs(engine, n_systems: int, cells, pbc, total_charges=None, total_spins=None,
+               external_fields=None) -> None:
+    """Hand the per-system inputs of the next evaluation to a polar engine.
+
+    Parameters
+    ----------
+    engine : object
+        A CPU or CUDA engine of a polar model.
+    n_systems : int
+        Number of systems.
+    cells : array_like
+        Row-vector cells ``(S, 3, 3)`` in Angstrom (also for open systems, where they are not used).
+    pbc : array_like
+        Periodic flags ``(S, 3)`` (or ``(3,)`` for all systems).
+    total_charges, total_spins, external_fields : array_like, optional
+        Total charge ``(S,)`` in e, spin multiplicity ``(S,)`` and external field ``(S, 3)`` (or ``(3,)``) in
+        V/Angstrom; defaults :data:`DEFAULTS`.
+
+    Raises
+    ------
+    ValueError
+        If ``cells`` or ``pbc`` is missing or has the wrong shape, or an input is invalid.
+    """
+    S = int(n_systems)
+    if cells is None or pbc is None:
+        raise ValueError("polar models need the cells and periodic flags of every system (cells=, pbc=)")
+    c = cells.detach().cpu().numpy() if hasattr(cells, "detach") else np.asarray(cells)
+    c = np.asarray(c, dtype=np.float64).reshape(-1, 3, 3) if np.size(c) == 9 * S else None
+    if c is None:
+        raise ValueError(f"cells must have shape ({S}, 3, 3)")
+    p = pbc.detach().cpu().numpy() if hasattr(pbc, "detach") else np.asarray(pbc)
+    p = np.asarray(p, dtype=bool)
+    if p.shape == (3,):
+        p = np.broadcast_to(p, (S, 3))
+    if p.size != 3 * S:
+        raise ValueError(f"pbc must have shape ({S}, 3) or (3,)")
+    x = check_inputs(S, total_charges, total_spins, external_fields)
+    engine.set_system_inputs(S, np.ascontiguousarray(c.reshape(-1)), np.ascontiguousarray(p.reshape(-1), dtype=np.float64),
+                             x["total_charge"], x["total_spin"], x["external_field"].reshape(-1))
+
+
+def inputs_key(inputs: Optional[Dict[str, np.ndarray]]):
+    """A comparable copy of :func:`inputs_from_atoms` output (for calculators' change checks)."""
+    if inputs is None:
+        return None
+    return tuple((k, inputs[k].tobytes()) for k in sorted(inputs))

@@ -1,0 +1,250 @@
+"""Collective-variable dividing surfaces for RPMD rates (#66): ``CartesianCV``, ``DistanceCV``,
+``pimd(..., constrain_centroid=...)`` and ``rpmd_rate(..., cv=...)``.
+
+References are exact because every model here is harmonic in each atom's position: the ring polymer's centroid
+mode then decouples from the internal modes, so at any ``P`` the centroids are independent Gaussians about the trap
+centres with variance ``kB T / k`` per component. The free energy of a collective variable follows from that density
+alone: analytically for one distance, by Monte Carlo over the Gaussian for a bond-distance difference.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace import units
+from turbomace.pimd import CartesianCV, DistanceCV, pimd, rpmd_rate
+
+torch.set_default_dtype(torch.float64)
+
+
+class SpeciesTraps(HarmonicTrap):
+    """Each element in its own isotropic trap ``k[Z]/2 |r - centre[Z]|^2``."""
+
+    def __init__(self, k, centres):
+        super().__init__(k)
+        self.centres = {int(z): np.asarray(c, dtype=np.float64) for z, c in centres.items()}
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        table = torch.zeros((int(species.max()) + 1, 3), dtype=torch.float64, device=positions.device)
+        for z, c in self.centres.items():
+            if z < len(table):
+                table[z] = torch.as_tensor(c)
+        k = self._k(species)
+        d = positions - table[species.long()]
+        e = 0.5 * k * (d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k[:, None] * d}
+        if virial:
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(
+                0, system.long(), d[:, :, None] * (k[:, None] * d)[:, None, :])
+        return out
+
+
+def _fd_check(cv, x, h=1e-5):
+    g = np.zeros_like(x)
+    div = 0.0
+    for i in range(x.shape[0]):
+        for a in range(3):
+            e = np.zeros_like(x)
+            e[i, a] = h
+            g[i, a] = (cv.value(x + e) - cv.value(x - e)) / (2 * h)
+            gp, gm = cv.gradient(x + e), cv.gradient(x - e)
+            div += (gp[i, a] / (gp * gp).sum() - gm[i, a] / (gm * gm).sum()) / (2 * h)
+    np.testing.assert_allclose(cv.gradient(x), g, atol=1e-8)
+    assert cv.divergence(x) == pytest.approx(div, abs=1e-6)
+
+
+@pytest.mark.parametrize("cv", [CartesianCV(2, 1), DistanceCV([(0, 1)]), DistanceCV([(0, 1), (1, 2)], [1, -1]),
+                                DistanceCV([(0, 1), (2, 3), (1, 3)], [0.5, -2.0, 1.3])],
+                         ids=["cartesian", "distance", "difference", "combination"])
+def test_cv_derivatives_and_placement(cv):
+    """Gradients and the divergence of ``grad xi / |grad xi|^2`` (the Jacobian term) match finite differences; the
+    torch terms batched over two walkers match numpy; ``place`` lands on the requested value."""
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(4, 3)) * 1.5
+    _fd_check(cv, x)
+    both = torch.as_tensor(np.concatenate([x, x + 0.3]))
+    v, g = cv.torch_terms(both, torch.tensor([0, 4]))
+    np.testing.assert_allclose(v.numpy(), [cv.value(x), cv.value(x + 0.3)], atol=1e-14)
+    np.testing.assert_allclose(g.numpy(), np.concatenate([cv.gradient(x), cv.gradient(x + 0.3)]), atol=1e-14)
+    y = cv.place(x, np.array([1.0, 16.0, 2.0, 12.0]), cv.value(x) + 0.2)
+    assert cv.value(y) == pytest.approx(cv.value(x) + 0.2, abs=1e-12)
+    X = rng.normal(size=(5, 7, 4, 3))  # batched leading axes
+    assert cv.value(X).shape == cv.divergence(X).shape == cv.metric(X, np.ones(4)).shape == (5, 7)
+
+
+def test_cartesian_constraint_is_the_frozen_coordinate():
+    """RATTLE on a linear variable is the momentum mask: ``constrain_centroid`` with a ``CartesianCV`` reproduces
+    ``freeze_centroid`` to rounding."""
+    at = Atoms("H2", positions=[[0.3, 0, 0], [-0.2, 0.1, 0]])
+    mask = np.zeros((2, 3), dtype=bool)
+    mask[0, 0] = True
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=200, seed=1, trajectory_interval=5)
+    a = pimd(at, HarmonicTrap(2.0), freeze_centroid=[mask], **kw)
+    b = pimd(at, HarmonicTrap(2.0), constrain_centroid=(CartesianCV(0, 0), 0.3), **kw)
+    np.testing.assert_allclose(b.trajectory, a.trajectory, atol=1e-12)
+    np.testing.assert_allclose(b.centroid_momenta, a.centroid_momenta, atol=1e-12)
+    np.testing.assert_allclose(b.beads, a.beads, atol=1e-12)
+
+
+def test_distance_difference_constraint_holds():
+    """Two walkers held at different values of ``r_01 - r_12``: the centroid stays on its surface, ``d xi/dt = 0``,
+    while the transferred atom's centroid moves along the surface and the beads spread."""
+    o = Atoms("OHO", positions=[[-1.1, 0, 0], [0.05, 0.2, 0], [1.0, 0.1, 0]])
+    cv = DistanceCV([(0, 1), (1, 2)], [1, -1])
+    res = pimd([o, o], HarmonicTrap({8: 2.0, 1: 0.5}), constrain_centroid=(cv, [0.2, -0.3]), beads=8,
+               temperature=300.0, timestep=0.5, steps=400, seed=2, trajectory_interval=1)
+    m = o.get_masses()
+    for r, s in zip(res, [0.2, -0.3]):
+        np.testing.assert_allclose(cv.value(r.trajectory), s, atol=1e-9)
+        xidot = np.einsum("tia,tia->t", cv.gradient(r.trajectory), r.centroid_momenta / m[:, None])
+        assert abs(xidot).max() < 1e-12
+        assert np.ptp(r.trajectory[:, 1], axis=0).min() > 0.3
+        assert r.beads.std(0).mean() > 0.01
+
+
+def test_restart_keeps_the_constraint(tmp_path):
+    """The configuration records the variable and its values: a restart with another value is refused."""
+    o = Atoms("OHO", positions=[[-1.1, 0, 0], [0.05, 0.2, 0], [1.0, 0.1, 0]])
+    cv = DistanceCV([(0, 1), (1, 2)], [1, -1])
+    kw = dict(beads=2, steps=20, checkpoint_dir=tmp_path / "c", checkpoint_interval=10)
+    pimd(o, HarmonicTrap(1.0), constrain_centroid=(cv, 0.1), **kw)
+    with pytest.raises(ValueError, match="constrain_centroid"):
+        pimd(o, HarmonicTrap(1.0), constrain_centroid=(cv, 0.2), **kw)
+
+
+def test_constraint_argument_checks():
+    o = Atoms("OHO", positions=[[-1.1, 0, 0], [0.05, 0.2, 0], [1.0, 0.1, 0]])
+    cv = DistanceCV([(0, 1), (1, 2)], [1, -1])
+    for bad in [(cv,), (cv, [0.1, 0.2]), (cv, np.nan), (DistanceCV([(0, 3)]), 0.5)]:
+        with pytest.raises(ValueError):
+            pimd(o, HarmonicTrap(1.0), beads=2, steps=2, constrain_centroid=bad)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        pimd(o, HarmonicTrap(1.0), beads=2, steps=2, constrain_centroid=(cv, 0.1),
+             freeze_centroid=[np.zeros((3, 3), dtype=bool)])
+    with pytest.raises(TypeError):
+        pimd(o, HarmonicTrap(1.0), beads=2, steps=2, constrain_centroid=(object(), 0.1))
+    periodic = o.copy()
+    periodic.cell, periodic.pbc = [8, 8, 8], True
+    with pytest.raises(ValueError, match="isolated"):
+        pimd(periodic, HarmonicTrap(1.0), beads=2, steps=2, constrain_centroid=(cv, 0.1))
+    for args in ([(0, 0)], None), ([(0, 1)], [1, 2]), ([(0, 1)], [0.0]), ([], None), ([(0, -1)], None):
+        with pytest.raises(ValueError):
+            DistanceCV(*args)
+    with pytest.raises(ValueError):
+        CartesianCV(0, 3)
+    base = dict(x_reactant=0.2, x_barrier=0.5, beads=1, sampling_steps=10, discard=0, shooting=2, shooting_steps=2)
+    with pytest.raises(ValueError, match="not both"):
+        rpmd_rate(o, HarmonicTrap(1.0), atom=0, axis=0, cv=cv, **base)
+    with pytest.raises(ValueError, match="atom and axis"):
+        rpmd_rate(o, HarmonicTrap(1.0), **base)
+    with pytest.raises(TypeError):
+        rpmd_rate(o, HarmonicTrap(1.0), cv=object(), **base)
+    with pytest.raises(ValueError, match="x_reactant"):
+        rpmd_rate(o, HarmonicTrap(1.0), cv=cv, x_barrier=0.5, beads=1)
+
+
+def test_cartesian_cv_rate_is_the_coordinate_rate():
+    """``rpmd_rate(cv=CartesianCV(a, x))`` is ``rpmd_rate(atom=a, axis=x)``, bit for bit."""
+    h = Atoms("H", positions=[[0.0, 0.0, 0.0]])
+    kw = dict(x_reactant=-0.4, x_barrier=0.1, beads=2, temperature=300.0, points=4, replicas=2, sampling_steps=40,
+              discard=0, shooting=4, shooting_steps=6, seed=5, reactant="bound")
+    a = rpmd_rate(h, HarmonicTrap(1.0), atom=0, axis=0, **kw)
+    b = rpmd_rate(h, HarmonicTrap(1.0), cv=CartesianCV(0, 0), **kw)
+    assert (a.k, a.k_qtst, a.delta_f) == (b.k, b.k_qtst, b.delta_f)
+    np.testing.assert_array_equal(a.kappa, b.kappa)
+
+
+KO, KH = 4.0, 0.5  # eV/A^2
+
+
+def test_distance_profile_has_the_jacobian_term():
+    """O and H in harmonic traps about one point: the centroid separation is Gaussian with variance
+    ``s^2 = kB T (1/kO + 1/kH)`` per component at any ``P``, so ``F(r) = kB T (r^2 / (2 s^2) - 2 ln r)`` and
+    ``-dF/dr = -kB T r / s^2 + 2 kB T / r``. ``rpmd_rate`` along ``DistanceCV([(0, 1)])`` recovers this mean force
+    (the ``2 kB T / r`` Jacobian term is up to 0.5 eV/A here, many standard errors) and the QTST rate
+    ``(2 pi beta)^(-1/2) Z^(1/2) / int exp(-beta (F - F_b)) dr`` with ``Z = 1/m_O + 1/m_H``."""
+    T = 300.0
+    kt = units.kB * T
+    s2 = kt * (1 / KO + 1 / KH)
+    at = Atoms("OH", positions=[[0.0, 0, 0], [0.3, 0, 0]])
+    r = rpmd_rate(at, HarmonicTrap({8: KO, 1: KH}), cv=DistanceCV([(0, 1)]), x_reactant=0.1, x_barrier=0.6, beads=2,
+                  temperature=T, points=11, replicas=16, sampling_steps=2000, discard=100.0, shooting=16,
+                  shooting_steps=4, timestep=0.5, seed=7, reactant="bound")
+    exact = -kt * r.nodes / s2 + 2 * kt / r.nodes
+    z = (exact - r.mean_force) / r.mean_force_error
+    assert np.abs(z).max() < 4.5, z
+    assert (2 * kt / r.nodes > 10 * r.mean_force_error).all()  # the Jacobian term is resolved at every node
+    f = kt * (r.nodes ** 2 / (2 * s2) - 2 * np.log(r.nodes))
+    np.testing.assert_allclose(r.profile, f - f.min(), atol=4 * r.delta_f_error + 0.02 * kt)
+    beta = 1 / kt
+    m = at.get_masses()
+    c = np.full(len(r.nodes), r.nodes[1] - r.nodes[0])
+    c[0] = c[-1] = 0.5 * c[0]
+    k_ref = np.sqrt((1 / m[0] + 1 / m[1]) / (2 * np.pi * beta)) * units.fs / (c @ np.exp(-beta * (f - f[-1])))
+    assert r.k_qtst == pytest.approx(k_ref, abs=4 * r.k_qtst_error)
+    assert r.k_qtst_error < 0.1 * r.k_qtst
+
+
+K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
+C3 = {8: (-0.6, 0, 0), 1: (0, 0.4, 0), 7: (0.6, 0, 0)}
+XI3 = DistanceCV([(0, 1), (1, 2)], [1, -1])  # r_OH - r_HN
+
+
+def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
+    """Samples of the exact centroid density of ``SpeciesTraps(K3, C3)`` (any P): ``[n, 3, 3]``."""
+    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
+    c = np.array([C3[8], C3[1], C3[7]])
+    return c + np.random.default_rng(seed).normal(size=(n, 3, 3)) * sd[None, :, None]
+
+
+def _ohn():
+    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
+
+
+def test_constraint_samples_the_blue_moon_weight():
+    """RATTLE samples the surface with the weight ``Z^(1/2)``, the premise of the reweighting: in the constrained runs
+    ``<Z^(-1/2)>_c = 1 / <Z^(1/2)>`` on the surface, with the right side from the exact Gaussian centroid density.
+    Along ``r_OH - r_HN`` with the H trap off the O-N axis the angle at H changes, and with it ``Z``: the
+    expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%."""
+    values = [0.0, 0.6, 1.1]
+    n = 32
+    res = pimd([_ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
+               steps=3000, seed=3, trajectory_interval=10,
+               constrain_centroid=(XI3, [v for v in values for _ in range(n)]))
+    m = _ohn().get_masses()
+    x = _gaussian_centroids(4_000_000)
+    s = XI3.value(x)
+    for j, v in enumerate(values):
+        got = np.concatenate([XI3.metric(r.trajectory[r.trajectory_steps >= 200], m) ** -0.5
+                              for r in res[n * j:n * (j + 1)]]).mean()
+        exact = 1.0 / np.sqrt(XI3.metric(x[np.abs(s - v) < 0.01], m)).mean()
+        assert got == pytest.approx(exact, rel=0.02), (v, got, exact)
+
+
+@pytest.mark.slow
+def test_bond_difference_profile_and_rate():
+    """``rpmd_rate`` along ``r_OH - r_HN`` (the system above) against ``F(s) = -kB T ln p(s)`` from 4e6 samples of
+    the exact centroid density, and ``k_QTST`` against ``(2 pi beta)^(-1/2) <Z^(1/2)>_b / int p(s)/p(s_b) ds``.
+    The dividing surface stays clear of the end of the variable's range (``|s| -> r_ON``, where the surface pinches
+    around N and the ``1/r_HN`` term of ``div b`` makes the mean force heavy-tailed)."""
+    T = 300.0
+    kt = units.kB * T
+    r = rpmd_rate(_ohn(), SpeciesTraps(K3, C3), cv=XI3, x_reactant=0.0, x_barrier=0.9, beads=2, temperature=T,
+                  points=10, replicas=64, sampling_steps=3000, discard=100.0, shooting=256, shooting_steps=4,
+                  timestep=0.5, seed=11, reactant="bound")
+    x = _gaussian_centroids(4_000_000)
+    s = XI3.value(x)
+    half = 0.01
+    p = np.array([(np.abs(s - v) < half).mean() for v in r.nodes]) / (2 * half)
+    f = -kt * np.log(p)
+    sigma = np.sqrt(r.delta_f_error ** 2 + (kt * 0.02) ** 2)
+    assert sigma < 0.05 * kt
+    np.testing.assert_allclose(r.profile, f - f.min(), atol=4 * sigma)
+    sqrt_z = np.sqrt(XI3.metric(x[np.abs(s - 0.9) < half], _ohn().get_masses())).mean()
+    w = np.full(len(r.nodes), r.nodes[1] - r.nodes[0])
+    w[0] = w[-1] = 0.5 * w[0]
+    k_ref = np.sqrt(kt / (2 * np.pi)) * sqrt_z * units.fs / (w @ (p / p[-1]))
+    assert r.k_qtst == pytest.approx(k_ref, abs=4 * r.k_qtst_error + 0.02 * k_ref)
