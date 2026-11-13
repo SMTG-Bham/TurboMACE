@@ -347,6 +347,7 @@ class Engine {
   const double* image_cells = nullptr;
   std::vector<Value> values;
   std::vector<std::unique_ptr<Op>> ops;
+  size_t first_conv_ = size_t(-1);  // index of the first "conv" op (set by add_op), or -1
   Graph g;
   int64_t graph_version = -1;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal

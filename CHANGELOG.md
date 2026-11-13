@@ -19,6 +19,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: node-operation clean-ups (#307)
+
+- The unfused `gate` op's backward (models without the `nl_gate` fusion, or `TM_NL_FUSE=0`) walks each gated block in
+  contiguous rows of channels and stores into the input gradient when it is the first writer, as `nl_gate` does;
+  `gate` and `nl_gate` keep their per-thread scratch in the op (indexed by thread, counted in `workspace_bytes`,
+  freed by `release_workspace`) instead of `thread_local` vectors. ZBL keeps dV/dr from its forward pass for the
+  backward (8 bytes per edge, freed with the workspace) and sizes its parallel grain from the node count. The
+  energy op sums each node in one pass, and the executor caches the index of the first conv instead of comparing
+  op names on every call. No switches; results are bit-identical to the previous code (energy, forces and virial,
+  fp64 and fp32, default, `TM_ISA=base` and `v3`, 1 and 4 threads, fused and unfused gate; job 61650761).
+  Exclusive Ice Lake node, job 61651625: `bwd gate` on an OMAT-sized nonlinear model with ZBL (`TM_NL_FUSE=0`,
+  SrTiO3 320 atoms) 7.8 -> 4.0 ms (fp64, 1 thread), 0.60 -> 0.30 ms (fp64, 16 threads), 2.6 -> 1.5 ms (fp32, 1
+  thread); the whole call -0.3% to -3.8% (320 atoms fp64: -1.5% at 1 thread, -2.4% at 16). MACE-OMAT-0 per call
+  within noise (-0.6% to +0.2% at 320 and 1080 atoms), because it has no gate op.
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
