@@ -73,6 +73,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   a batch of different size may go through another OpenBLAS kernel, so the reused rows could differ from a fresh
   evaluation in the last bit; the tables would then be rounding-level, not bit-identical, for an estimated 10% of the cold
   build at best.
+
 ### CPU: instruction-level forward kernel of the convolution (#288)
 
 - The conv forward pass runs each instruction as a few blocks of up to 10 (output component, input component)
