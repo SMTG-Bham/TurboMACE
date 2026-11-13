@@ -103,6 +103,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   SrTiO3 320 atoms) 7.8 -> 4.0 ms (fp64, 1 thread), 0.60 -> 0.30 ms (fp64, 16 threads), 2.6 -> 1.5 ms (fp32, 1
   thread); the whole call -0.3% to -3.8% (320 atoms fp64: -1.5% at 1 thread, -2.4% at 16). MACE-OMAT-0 per call
   within noise (-0.6% to +0.2% at 320 and 1080 atoms), because it has no gate op.
+
 ### CPU: instruction-level forward kernel of the convolution (#288)
 
 - The conv forward pass runs each instruction as a few blocks of up to 10 (output component, input component)
