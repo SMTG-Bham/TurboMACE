@@ -392,6 +392,9 @@ struct PolarLinearOp : LinearOp {
       for (auto bo : p.ints("bias_blocks")) biases.push_back({int(bo), p.reals("b" + std::to_string(bo))});
     decltype(W)().swap(W);
     decltype(bias)().swap(bias);
+    // forward/backward below always run the double GEMMs: no packed-weight kernel (#302), drop its packed bias
+    kern_ = false;
+    decltype(bias_pk_)().swap(bias_pk_);
   }
   size_t workspace_bytes() const override { return (input.capacity() + output.capacity()) * sizeof(double); }
   void release_workspace() override {
