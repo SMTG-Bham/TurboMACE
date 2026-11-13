@@ -128,7 +128,8 @@ def test_cpu_fp32_batches_with_native_neighbors(cases, name):
 
 
 @needs_oracle
-def test_cpu_fp32_tensor_product_shared_input(cases):
+@pytest.mark.parametrize("width", [16, 65])
+def test_cpu_fp32_tensor_product_shared_input(cases, width):
     """Both derivative contributions survive when the dot product reads one feature value twice."""
     from copy import deepcopy
 
@@ -136,6 +137,11 @@ def test_cpu_fp32_tensor_product_shared_input(cases):
     from turbomace.reference.executor import compute as ref_compute
 
     _, original, singles, _, _ = cases["charges_one_step"]
+    if width != 16:
+        from turbomace._testing import make_polar_model
+        from turbomace.export.mace_export import export_model
+
+        original = export_model(make_polar_model(hidden=f"{width}x0e+{width}x1o", **CONFIGS["charges_one_step"]))
     prog = deepcopy(original)
     dot = next(op for op in prog.ops if op.op == "dot_uvu")
     assert dot.attrs["irreps_in1"] == dot.attrs["irreps_in2"]
@@ -149,6 +155,36 @@ def test_cpu_fp32_tensor_product_shared_input(cases):
     g, kw = graph_inputs(o, [at])
     result = load(prog, radial="exact", precision="fp32").compute_graph(g, **kw)
     _check(at, ref, result, 2e-5, 2e-4, 2e-5, rel=True)
+
+
+@needs_oracle
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cpu_polar_channel_tails_and_workspace(precision):
+    """Wide odd channel counts enter the packed kernel, including its padded tail and cache reuse."""
+    from turbomace import load
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_polar_model(hidden="65x0e+65x1o", num_interactions=1, recursion_steps=1)
+    tm = load(export_model(model), radial="exact", precision=precision)
+    ats = with_inputs(structures())[:2]
+    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 2e-5)
+    for at in ats:
+        ref = oracle(model, [at])
+        graph, kw = graph_inputs(ref, [at])
+        _check(at, ref, tm.compute_graph(graph, **kw), *tol, rel=precision == "fp32")
+    singles = [tm.compute(at) for at in ats]
+    rel = 1e-11 if precision == "fp64" else 1e-5
+    for ids in ([0, 1], [1, 0, 1], [0, 1] * 9):
+        got = tm.compute([ats[i] for i in ids])
+        offset = 0
+        for s, i in enumerate(ids):
+            want, n = singles[i], len(ats[i])
+            assert abs(got["energy"][s] - want["energy"]) <= rel * max(n, abs(want["energy"]))
+            assert np.abs(got["forces"][offset:offset + n] - want["forces"]).max() <= rel * max(1, np.abs(want["forces"]).max())
+            offset += n
+        tm.engine.release_workspace()
+        assert tm.engine.memory_report()["op_workspaces"] == 0
 
 
 @needs_oracle

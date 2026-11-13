@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#120): `md(..., domains=)` and `relax(..., domains=)` run on a single rank. A one-domain grid has no exchange directions, and `Grid.neighbours` returned a `(0,)` image array, so `DomainSystem` failed on `image @ cell`; it now returns `(0, 3)`, and `DomainSystem.build` takes the received ghost rows without concatenating an empty list. `test_domain_grid_matches_one_gpu[1]` checks one rank against the plain engine and MD. This is the 1-GPU baseline of strong-scaling runs.
+
 Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
 
 - Resident ROCm first-order `torch_op.energy` qualification covers weighted batched VJPs and
@@ -33,6 +35,37 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   repeat of the numpy path had a 1.2 s outlier in `compute_torch`) and -1.0 to -1.3% (L-BFGS). Energies, step counts,
   convergence and rebuild counts identical. A search alone (`_cuda_nl_core`, same edges): 16 systems 0.48 -> 0.35 ms,
   256 systems 0.87 -> 0.69 ms.
+### Dependencies: NumPy 2
+
+- The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
+  `numpy.trapezoid`, which NumPy 1.x does not have. On BlueBEAR the PyTorch 2.7.1 module still puts NumPy
+  1.26 on `PYTHONPATH` ahead of the venv, so the PIMD spectrum, rate and bias tests fail there until the cluster
+  environment moves to NumPy 2.
+
+### Benchmarks: LAMMPS pair style parity, memory and two-node scaling (#121)
+
+- `bench/baselines/lammps-2026-11/` archives the KOKKOS plugin measurements on A100-80 nodes (MACE-OMAT-0 medium fp32,
+  SrTiO3): at 40,000 atoms the plugin is within 0.6-1.3% of the bare engine on main (3.3% before #276), and with
+  `ghbuf no` it peaks at 4.9 GB (1.4x Symmetrix-XL); on two nodes, 975,560 atoms run 1.92x faster than on one GPU
+  (95.8% strong- and 96.0% weak-scaling efficiency), with communication 0.14% of the loop.
+
+### Relaxation: GPMin length scale by maximum likelihood (#45)
+
+- `GPMin(update_hyperparams=True, update_every=5, scale_min=None, scale_max=None)` chooses each structure's kernel
+  length scale every `update_every` observations by maximising the log marginal likelihood of its data (eq. 15 of
+  Garijo del Rio et al. 2019), with `sigma_f` in closed form at the fixed ratio `noise / weight` (which leaves the
+  posterior mean unchanged). The search is a two-level grid of 9 + 9 log-spaced values over `[scale_min, scale_max]`
+  (default `scale / 10` to `10 scale`), batched on the device; deciding whether any structure is due costs one host
+  read per step. Padding rows of a batch are taken out of the likelihood exactly, so the choice is the same alone and
+  batched. A length scale whose kernel does not factorise is never chosen; if none does, the structure keeps its
+  current one. The default (`update_hyperparams=False`) is unchanged.
+- It is not faster on the Lennard-Jones test structures. Steps to fmax 1e-4 for five structures: fixed scale
+  11, 16, 8, 10, 12; updated every 5 observations 68, 15, 71, 9, 13; every 3: 9, 13, 6, 9, 16. The likelihood
+  in `l` has two peaks there, and an early update that takes the wider one (1.1 Angstrom at the 5th observation
+  against the default 0.4) costs many steps before later updates bring it back to 0.3-0.35. Hence off by default.
+- Tests: the likelihood against a covariance built with autograd and a scan over `sigma_f`, padding invariance, the
+  grid against a fine scan, the update schedule, failed factorisations, and LJ minima against ASE BFGS alone and batched
+  (`tests/relax/test_relax_more_optimizers.py`).
 
 ### PIMD neighbour-list follow-up (#138)
 
@@ -337,7 +370,10 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
 - `NoseHooverChain` and the MTK barostats reject a ramp that starts or ends at 0 K (their masses scale with kT and
   would reach 0); `NVE` with a ramp warns. The plateau is exactly `end`; `Ramp` takes NumPy scalars and rejects
   bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
-  same `Ramp` and `steps`.
+  same `Ramp` and `steps`. `tests/domain_decomposition/test_md_ramp_domains.py` checks that a run checkpointed in
+  the middle of the ramp and resumed equals the unbroken run (positions and velocities within 1e-8, equal logged
+  targets). `tests/md/test_md_ramp.py` also follows a ramp under the Andersen, G-JF and VEC Langevin
+  thermostats and in NpT under C-rescale, isotropic and full MTK, Melchionna and the Langevin piston.
 ### Benchmarks: random displacements drawn outside the timed step (#108)
 
 - `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's

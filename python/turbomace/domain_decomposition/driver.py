@@ -59,14 +59,15 @@ class DomainSystem:
 
     # ---------------------------------------------------------------- halo
     def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
-        """Move per-direction rows of ``values`` (owned) to the neighbours; return the received segments."""
+        """Move per-direction rows of ``values`` (owned) to the neighbours; return the received rows in direction
+        order (no rows when a single domain has no neighbours)."""
         import torch
 
         sends = [values[idx] for idx in send_rows]
         recvs = [torch.empty((int(n),) + tuple(values.shape[1:]), dtype=dtype, device=values.device)
                  for n in recv_counts]
         self.comm.exchange(sends, self.send_rank, recvs, self.recv_rank)
-        return recvs
+        return torch.cat([values[:0].to(dtype)] + recvs)
 
     def build(self):
         """Ghosts, local neighbour list, prepared graph and engine halo for the current positions."""
@@ -105,12 +106,12 @@ class DomainSystem:
         ghost_pos = torch.cat(recv_pos) if rc else torch.empty((0, 3), dtype=torch.float64, device=dev)
         n_gh = int(ghost_pos.shape[0])
         self.send_rows, self.recv_counts = send_rows, rc
-        self.ghost_ids = torch.cat(recv_ids)
+        self.ghost_ids = recv_ids
         self.send_off = [0] + np.cumsum([len(x) for x in send_rows]).tolist()
         self.recv_off = [0] + np.cumsum(rc).tolist()
 
         pos = torch.cat([at.positions, ghost_pos]).contiguous()
-        numbers = torch.cat([at.numbers, torch.cat(recv_num)])
+        numbers = torch.cat([at.numbers, recv_num])
         N = n_own + n_gh
         large = N >= _RELEASE_ATOMS
         if large and self._release_needed(dev):

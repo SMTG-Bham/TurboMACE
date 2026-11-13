@@ -967,12 +967,18 @@ coefficients per edge.
     MACE-POLAR-1-S in both precisions), 8 PIMD and 8 packed-I/O. Polar host-array/ASE calls bypass packed
     shortcuts that had omitted their extra inputs/outputs. CPU CI now explicitly requires the compatible
     polar oracle (mace-torch 0.3.17 and graph_longrange 0.4.4) after the ordinary suite on the 0.3.16 pin.
-    GitHub Actions is still blocked by account billing. CPU fp32 polar exact-mode calls are 15–48% slower
-    in the four measured MACE-POLAR-1-S cases; retaining accuracy justifies this cost. TODO(perf): reduce
-    the cost of polar readout/field linears and tensor products while preserving the new batch checks (#333).
-    The [local measurement report](bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput,
-    memory and the limits of the classical CPU comparison. It is not a fresh controlled 3% gate;
-    the earlier CPU/CUDA gates apply to the 11 November branch.
+    GitHub Actions is still blocked by account billing. The CPU fp32 polar optimization (#333) now
+    packs double weights for AVX2 channel-parallel products and reuses backward scratch. Reported
+    four-thread full calls are 12.7–48.6% shorter than the corrected baseline; the controlled subset
+    shows 29.7–48.6% reductions. Serial gains are mixed (MKL ethanol is 3.3% slower), and packed paths
+    retain roughly 49–62 MiB extra workspace. Tiny polar maps also retain double accumulation to
+    prevent BLAS-dependent native-batch failures; wide backbone selection remains dependency-based.
+    All 40 polar checks pass across MKL/OpenBLAS, portable/AVX2 and one/four threads; 156 broader CPU
+    checks and 47 CUDA checks pass, with one unrelated optional checkpoint-reader skip. The ordinary
+    CPU medians change by -2.0% to +1.3%, but the formal 3% gate remains incomparable under current
+    workstation load. The [optimization report](bench/baselines/cpu-polar-2026-11/OPTIMIZATION-333.md)
+    records timings, throughput, memory, retained attempts and remaining serial overhead; the
+    [original repair report](bench/baselines/cpu-polar-2026-11/REPORT.md) records the initial accuracy cost.
   - [ ] Stage 4 left: isotropic path-integral NPT with a documented barostat and centroid-virial pressure, after
         validating the bias strain term (#65); ring-polymer instantons (#143). RPMD rates (#66) closed 11 November:
         Cartesian coordinates for unbound and bound reactants, and `DistanceCV` collective variables with RATTLE on
@@ -1035,14 +1041,10 @@ coefficients per edge.
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
-  GradientDescent,
-      RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range electrostatics (item 16)
-      and
-      swap Monte Carlo (item 17) are not started; GPMin's marginal-likelihood hyperparameter update (eq. 15)
-      is not
-      implemented; the new optimisers and `ContourExploration` do not run with `domains=`; the iterative
-      constraint
-      solvers check convergence once per batch, so batches agree with single runs only to their tolerance.
+      GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
+      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers and
+      `ContourExploration` do not run with `domains=`; the iterative constraint solvers check convergence once per
+      batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.
@@ -1091,9 +1093,7 @@ coefficients per edge.
   - Then decide whether to deprecate `turbomace.torchsim` (torch-sim kept only as a benchmark reference).
   - Temperature ramps (#127) leftovers: a `first_step` for single-device `MD.run` so a ramp (and the hash-noise
     step) continues across calls (today each call starts the ramp again); store the schedule in `domains=`
-    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked); a `domains=` test that a checkpoint
-    restart in the middle of a ramp equals the unbroken run; a ramp on a trained model (melt-quench) checked
-    against the target; NpT ramps (MTK, C-rescale, Melchionna) and Andersen/G-JF/VEC under a ramp in tests.
+    checkpoints (a resume needs the same `Ramp` and `steps`, unchecked).
 
 ## Documentation and housekeeping
 - [ ] Get the docs build warning-free with `-W`: in a bare venv with `docs/requirements.txt`, autodoc reports
