@@ -45,6 +45,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
            total_charges=None) -> torch.Tensor:
     """Evaluate per-system energies as a differentiable torch op.
 
+    Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
     Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
     Metal model, which are evaluated in place without copies). Backward requests with
     ``create_graph=True`` and higher-derivative APIs raise ``RuntimeError``.
@@ -76,7 +77,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         Geometry and charge metadata for a dispersion-enabled model, with the conventions
         of :meth:`~turbomace.model.TurboMACE.compute_torch`. ``cells`` and ``pbc`` are
         required with dispersion. Cells and total charges are treated as fixed inputs;
-        tensors requesting their gradients are rejected.
+        tensors requesting their gradients are rejected, as are differentiable Cartesian shifts.
 
     Returns
     -------
@@ -95,9 +96,11 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     Notes
     -----
     The backward pass returns ``-forces`` weighted by the incoming gradient, which gives
-    dE/dpositions in eV/Angstrom. Gradients with respect to model weights are not provided.
+    dE/dpositions in eV/Angstrom. Exported model weights are fixed, not trainable tensor inputs.
+    Saved force tensors belong to each forward call; another engine evaluation or workspace release
+    does not replace them. Normal Torch producer/consumer stream ordering remains the caller's duty.
     """
-    for name, value in (("cells", cells), ("total_charges", total_charges)):
+    for name, value in (("shifts", shifts), ("cells", cells), ("total_charges", total_charges)):
         if torch.is_tensor(value) and value.requires_grad:
             raise ValueError(f"TurboMACE energy does not provide gradients with respect to {name}")
     metadata = {
@@ -107,4 +110,4 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         if value is not None
     }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,
-                         n_systems, int(version), metadata)
+                         n_systems, version, metadata)

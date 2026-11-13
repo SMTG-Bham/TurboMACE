@@ -1,5 +1,17 @@
 # Changelog
 
+Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
+
+- Resident ROCm first-order `torch_op.energy` qualification covers weighted batched VJPs and
+  saved-force/caller-stream lifetime. Reject differentiable Cartesian shifts and preserve strict
+  version validation instead of coercing version values. Exported weights and higher derivatives
+  remain unsupported. Four MI210 GPU cases pass; all four before/after wrapper cost comparisons
+  pass the unchanged 3% cutoff (-0.256% to +0.199%). See the autograd qualification report (#251).
+
+Unreleased, MI210-qualified (#246): enable independent host-array inference on multiple HIP devices, preserve result order and feature routing, reject mixed backends, and retain explicit HIP MD/relaxation rejection.
+
+HIP cold spline preparation: serialize batched host MLP evaluations across engines/OpenMP workers only for a resolved dynamic LibSci BLAS provider, after isolating a LibSci 25.09 concurrent DGEMM fault. Cached-table GPU execution and other providers/backends retain their existing paths; cold trained-model two-engine preparation passes with four effective host OpenMP threads per worker.
+
 Unreleased, MI210-qualified: add explicit HIP receiver tiling, retained/replayed tile values and eager/lazy receiver lists (#214/#228/#230). Keep automatic sizing disabled, refresh retention choices after workspace release, retry automatic-retention typed OOM once with replay, and publish exact radial uploads only after all allocations complete.
 Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections with HIP host-array inference, using the existing float64 host component after HIP output readback. Preserve charge/ATM/PBC/output/cache contracts; resident execution remains unsupported for corrected models.
 
@@ -24,6 +36,28 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   would reach 0); `NVE` with a ramp warns. The plateau is exactly `end`; `Ramp` takes NumPy scalars and rejects
   bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
   same `Ramp` and `steps`.
+### Benchmarks: random displacements drawn outside the timed step (#108)
+
+- `bench/compare_common.time_calculator` (serial comparison) and `bench/compare_batched.py` drew each step's
+  random displacements inside the timed step, which added about 40 ns per atom to every tool (4 ms of the 210 ms
+  call at 102k atoms, so the measured times were about 2% high there). They are now drawn before the clock starts,
+  with the same random sequence, so the positions and results are unchanged.
+- The plan harness's Symmetrix-XL ASE runner (`bench/plan/common.py`) drew new displacements in every timed call
+  while the TurboMACE ASE runner evaluates an unchanged structure. It now draws one displacement per structure up
+  front and flips its sign each call.
+- Published numbers from earlier runs include the draw; rerun before quoting large-system differences of a few
+  percent.
+
+### A second MD run at capacity no longer runs out of memory (#123)
+
+- A counts-only graph (`prepare_graph_counts`) whose edges the host offload filled in to count each tile's senders
+  (`materialise_edges`) now still regenerates them per tile under automatic `regen_edges`, and the plan drops them
+  again. Before, the graph then counted as stored: when the tile lists were kept (room enough, as at the start of a
+  second `MD.run` in one process at 19.7M atoms fp32 on an 80 GB A100) the plan held 8.1 GiB of stored edges and
+  10 GiB of kept lists that the lazy-list estimate does not count, ran out of memory, and the retry repeated it, so
+  the structure failed. `TM_COUNTS_REGEN=0` restores the earlier rule (A/B).
+- Dropping those materialised edges restores the graph's counts-only state. A later `compute_torch` call using the
+  same prepared graph can switch to graph-sized geometry and materialise its edges again, without a graph rebuild.
 
 ### CUDA graph replay with tiled host work
 
