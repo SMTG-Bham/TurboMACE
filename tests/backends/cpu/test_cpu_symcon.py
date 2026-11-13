@@ -43,7 +43,7 @@ VARIANTS = {
 
 
 def _run(kw, env_add, isa=None):
-    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_SYMCON_TABLE", "TM_PROFILE"))
+    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_SYMCON_TABLE", "TM_SYMCON_REGACC", "TM_PROFILE"))
     if isa:
         env["TM_ISA"] = isa
     r = run_python(SCRIPT, json.dumps(kw), env=env)
@@ -95,3 +95,43 @@ def test_cpu_symcon_chunk_table_is_bit_identical(case, variant):
     for p in ("fp64", "fp32"):
         for key in ("energy", "forces", "stress"):
             assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, variant, p, key)
+
+
+# 128 channels: every walk width 8-64 divides C (in c96, 64 does not and the walk would fall back to the rows)
+C128 = dict(hidden="128x0e+128x1o", max_ell=3, correlation=[3, 2])
+
+
+@pytest.mark.parametrize("regacc", ["default", "0"])
+def test_cpu_symcon_chunk_width_is_bit_identical(regacc):
+    """The walk's chunk width (TM_SYMCON_CHUNK=8/16/32/64, #306) only changes how many channels one task carries:
+    every channel's products and sums are lane-wise and in the same order, so all widths give the same bits."""
+    base = {} if regacc == "default" else {"TM_SYMCON_REGACC": regacc}
+    ref = _run(C128, dict(base, TM_SYMCON_CHUNK="32"))
+    for w in ("8", "16", "64"):
+        out = _run(C128, dict(base, TM_SYMCON_CHUNK=w))
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (regacc, w, p, key)
+
+
+@pytest.mark.parametrize(
+    "case,variant",
+    [
+        ("c96", "default"),  # four output slots (0e + 1o), then one (0e)
+        ("c96", "walk_w8"),
+        ("c24", "default"),  # the default width falls back to 8 channels
+        ("corr4_l2", "default"),  # correlation 4: a deeper walk
+        ("c96", "tasks"),  # (node, chunk) tasks on several threads
+        ("hidden_l2", "default"),  # 0e + 1o + 2e: nine outputs, above kRegOut: accumulator rows either way
+    ],
+)
+def test_cpu_symcon_register_accumulators_are_bit_identical(case, variant):
+    """The forward walk's register accumulators (#306, default) add each output's pairs in the same walk order as
+    the accumulator rows in memory (TM_SYMCON_REGACC=0): the same bits, also when forced on (=1)."""
+    base = {"tasks": {"OMP_NUM_THREADS": "4", "TM_SYMCON_TASKS": "1000000"}}.get(variant, VARIANTS.get(variant, {}))
+    ref = _run(CASES[case], dict(base, TM_SYMCON_REGACC="0"))
+    for ra in (None, "1"):
+        out = _run(CASES[case], base if ra is None else dict(base, TM_SYMCON_REGACC=ra))
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, variant, ra, p, key)

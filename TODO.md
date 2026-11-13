@@ -770,9 +770,15 @@ coefficients per edge.
 - `compute(atoms)` host copies (#310, done, `TM_NL_IMAGES=0` for A/B): int32 indices and image indices kept from the native list to the engine; bit-identical, build_graph 0.30 -> 0.22 (40 atoms) to 74 -> 48 ms (10985), call -1 to -3% at 16 threads (job 61592695).
 - symcon kernels themselves (5-7% of the call at one thread); the small-N schedule is done (`TM_SYMCON_TASKS`,
   CHANGELOG), and so is the chunk-major coefficient table of the walk (#305, `TM_SYMCON_TABLE`, job 61594902:
-  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%). Next: #306
-  (chunk width per precision; the default 32 was chosen with the strided table, so re-measure 16/64 now). ZBL
-  still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`; below 1% of the call).
+  correlation 4 fp64 -6 to -8% per call, OMAT-0 per call within noise, symcon forward -2 to -11%), and so are
+  #306's register accumulators and per-precision chunk width (`TM_SYMCON_REGACC`, `TM_SYMCON_CHUNK`, job
+  61650008 and 61656326: correlation 4 -1 to -4.5% per call, OMAT-0 0 to -1.6%, under 3% and within the noise in
+  the second job). Measured there and not kept: 8 and 64
+  channels (fp32 8: +21 to +28% per call on correlation 4; fp64 64: +3 to +16%, its backward 1.5-1.7x slower).
+  Open: the backward walk still accumulates dE/dX in memory (16 input components for max_ell 3, too many for
+  registers) and is now the larger half of the symcon (fp32 2x the forward); the widths were timed only in the
+  `v4` build (Ice Lake), not in `v3` or on AMD. ZBL still uses the fixed 16-node grain (`TM_PARALLEL_FOR_DYN`;
+  below 1% of the call).
 - Conv backward (`cpu-opt-conv-recv`, job 61324156, timing-only ablation at SrTiO3 1080 atoms, one thread, fp32 /
   fp64 share of the call): receiver groups 25 / 25%, fused sender 21 / 22%, spline evaluation in the backward
   12 / 10% (forward 9 / 11%), dE/dY scatter 2 / 4%. Per atom the 40-atom call (everything in L2) costs only
