@@ -75,6 +75,22 @@ the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar model
 not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
 walker's cell, periodicity and charge.
 
+### Shared centroid neighbour lists
+
+Set `TM_PIMD_CENTROID=1` before starting a run to search for candidate pairs once per walker and replicate
+them across its beads. If the largest bead distance from its centroid is `s`, the search radius is
+`r_max + skin + 2*s`. The triangle inequality guarantees that every pair within the ordinary Verlet radius
+of every bead is included. The existing displacement check still covers both centroid motion and growing
+bead spread; the model ignores the additional pairs outside its cutoff. Microbatches, periodic image shifts
+and CUDA allocation retries use the same candidates.
+
+This option can shorten rebuilds, but retaining additional pairs can increase force time and memory.
+Per-bead searches remain the default. Compare complete runs with `python -m bench.pimd --neighbor-list bead`
+and `--neighbor-list centroid` using the same model, bead count and skin. Shared searches fall back to the
+per-bead path for one bead, when `s > (r_max + skin)/4`, for at least `2^20` bead atoms, for regenerated
+graphs, or when coincident centroids prevent a search even though the beads themselves are valid.
+Changing the neighbour strategy can change floating-point summation order; it does not change the potential.
+
 ## Conventions
 
 `pimd` and its drivers follow `turbomace.md.MD` where both have the same thing to say (#95):

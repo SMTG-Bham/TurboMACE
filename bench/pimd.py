@@ -4,6 +4,7 @@ Memory: ``engine_device_bytes`` is what the CUDA engine holds in its planned buf
 arena, workspaces; ``memory_report()``), ``peak_torch_bytes`` torch's allocator peak (the ring-polymer state, CUDA
 graphs and the neighbour list; not the engine), and ``device_used_since_start_bytes`` the device-wide change since
 before the model was loaded (everything, including spline tables, but also other processes' changes).
+``process_peak_rss_bytes`` is the whole process high-water mark, including earlier cases, not a per-case delta.
 
 Times ``turbomace.pimd.pimd`` on boxes of liquid-density water (one walker per box, ``P`` beads) and, for the same
 number of bead atoms, classical ``turbomace.md`` on ``P`` replicas, so the ring-polymer overhead (normal modes,
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -119,11 +121,18 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
     if tmp is not None:
         tmp.cleanup()
     n_bead_atoms = beads * len(box)
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    except ImportError:
+        rss = None
     return {"molecules": n_mol, "atoms": len(box), "beads": beads, "plumed": plumed, "steps": steps, "skin": skin,
             "ms_per_step": 1e3 * wall / steps, "bead_atom_steps_per_s": n_bead_atoms * steps / wall,
             "classical_replicas_ms_per_step": 1e3 * min(classical) / steps,
             "overhead_vs_classical": wall / min(classical), "peak_torch_bytes": peak,
             "engine_device_bytes": engine_bytes, "device_used_since_start_bytes": used,
+            "process_peak_rss_bytes": rss,
             "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
             "host_syncs": getattr(stats, "host_syncs", None),
             "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
@@ -141,9 +150,12 @@ def main(argv=None):
     p.add_argument("--plumed", action="store_true")
     p.add_argument("--skin", type=float, default=0.5)
     p.add_argument("--repeat", type=int, default=3)
+    p.add_argument("--neighbor-list", choices=["bead", "centroid"], default="bead",
+                   help="Per-bead searches (default), or opt-in shared centroid candidates (#138)")
     p.add_argument("--output")
     args = p.parse_args(argv)
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    os.environ["TM_PIMD_CENTROID"] = "1" if args.neighbor_list == "centroid" else "0"
     import torch
 
     import turbomace
@@ -154,6 +166,7 @@ def main(argv=None):
         used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     meta = {"model": args.model, "device": args.device, "precision": args.precision,
+            "neighbor_list": args.neighbor_list,
             "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
             "turbomace": turbomace.__version__, "torch": torch.__version__}
     rows = []

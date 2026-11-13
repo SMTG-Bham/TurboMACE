@@ -23,6 +23,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 - Fix CUDA force microbatches: compact neighbour searches omit per-edge system ids, so recover them from
   the sender atoms before forming Cartesian image shifts. Tiled and untiled microbatches match CPU forces.
+- Add opt-in shared centroid neighbour searches (`TM_PIMD_CENTROID=1`), with a bead-spread bound, per-bead
+  fallback, microbatch support and CUDA retry coverage. The ordinary per-bead skin test remains conservative.
+  Keep per-bead searches as the default: fewer searches can be offset by extra candidate-pair work.
+- `bench.pimd --neighbor-list bead|centroid` records the selected strategy and reports process peak RSS
+  separately from CUDA engine and Torch allocation scopes.
 
 ### Path-integral and polar merge integration (#193)
 
