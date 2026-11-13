@@ -1,7 +1,7 @@
 # Used by Read the Docs (.readthedocs.yaml) and by `make -C docs html`.
 # Build the docs without compiling the C++ extension: autodoc mocks the native
 # module and the heavy optional dependencies (see conf.py).
-numpy>=1.24
+numpy>=2
 myst-nb>=1.2,<2
 pydata-sphinx-theme>=0.16,<0.21
 sphinx>=8,<10

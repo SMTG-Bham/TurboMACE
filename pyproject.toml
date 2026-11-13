@@ -9,7 +9,7 @@ description = "Fast standalone inference engine for MACE interatomic potentials 
 readme = "README.md"
 license = { text = "MIT AND LGPL-3.0-or-later AND Apache-2.0" }
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "safetensors>=0.4"]
+dependencies = ["numpy>=2", "safetensors>=0.4"]
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
