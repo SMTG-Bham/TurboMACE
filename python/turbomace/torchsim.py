@@ -101,6 +101,10 @@ class TorchSimModel(ModelInterface):
                  compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
                  spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None):
         super().__init__()
+        if (getattr(model, "is_hip", False)
+                or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
+            raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
+                                      "the ASE calculator with host arrays")
         if (device is not None and torch.device(device).type == "mps"
                 and not isinstance(model, TurboMACE)):
             # Apple GPU: the model is loaded for Metal in float32 (the GPU has no float64)
@@ -112,6 +116,9 @@ class TorchSimModel(ModelInterface):
         self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
                            device=None if device is None or isinstance(model, TurboMACE)
                            else str(torch.device(device)), dispersion=dispersion)
+        if getattr(self.tm, "is_hip", False):
+            raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
+                                      "the ASE calculator with host arrays")
         # torch's name for the Metal device is "mps"; a Gaudi model takes host (CPU) tensors
         tm_device = (torch.device("mps") if self.tm.is_metal else torch.device("cpu") if self.tm.device == "hpu"
                      else torch.device(self.tm.device))

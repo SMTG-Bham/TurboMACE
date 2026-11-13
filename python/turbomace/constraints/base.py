@@ -102,7 +102,7 @@ class Constraint:
     Subclasses set ``params`` (constructor argument names, also attributes: ``repr``, ``to_dict``), ``order`` (the
     position in the sequence of projections), and the capability flags
 
-    * ``in_md`` / ``in_relax``: usable in :func:`turbomace.md.md` / :func:`turbomace.relax.relax`;
+    * ``in_md`` / ``in_relax``: usable in :class:`turbomace.md.MD` / :class:`turbomace.relax.Relaxation`;
     * ``variable_cell``: usable in a variable-cell relaxation (it then acts in the reference frame of the cell);
     * ``anchors``: the structure's centre of mass is not free (fixed atoms, lines, a spring to a point, ...), so
       ``md(..., fix_com=True)`` does not remove its centre-of-mass motion or count those 3 degrees of freedom.
@@ -132,6 +132,14 @@ class Constraint:
     def removed_dof(self, data) -> int:
         """Degrees of freedom this constraint removes from a structure."""
         return 0
+
+    def free_translations(self, data) -> int:
+        """Uniform translations of the structure this constraint leaves free (3 unless it restricts them, e.g.
+        :class:`FixSymmetry` with an inversion): what ``md(..., fix_com=True)`` removes from the degrees of freedom."""
+        return 3
+
+    def check_md(self, data) -> None:
+        """Raise ``ValueError`` if the bound constraint cannot be used in MD (beyond ``in_md``)."""
 
     def atom_rows(self, data):
         """Rows of the linearised constraint that involve a single atom, as ``(idx, rows)`` with ``rows`` of shape
@@ -176,6 +184,7 @@ class _Packed:
     :class:`BatchConstraints`)."""
 
     projects = True  # False for restraints, which only add forces
+    internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
 
     def add_forces(self, ctx, pos, forces, energy):
         pass

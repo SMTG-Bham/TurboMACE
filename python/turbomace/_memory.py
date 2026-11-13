@@ -19,6 +19,21 @@ def _is_oom(exc: BaseException) -> bool:
 def _auto_max_atoms(dev, kind, tm):
     if kind == "cpu":  # also host-tensor models with their own device (Gaudi: default_max_atoms)
         return int(getattr(tm, "default_max_atoms", _DEFAULT_CPU_MAX_ATOMS))
+    if kind == "hip":
+        from ._hip_backend import load_backend
+
+        backend = load_backend()
+        query = getattr(backend, "mem_get_info", None)
+        if not callable(query):
+            raise RuntimeError("HIP automatic batching requires a rebuilt HIP extension with mem_get_info")
+        index = int(str(dev).split(":", 1)[1]) if ":" in str(dev) else 0
+        free, _ = query(index)
+        # Initial bound for the untiled generic path, not an AMD working-set
+        # measurement: leave 20% free and budget four times the CUDA estimate.
+        # A fixed 4096-atom cap split roomy MI210 batches and added launch/host
+        # overhead. Allocation failures determine the actual fit by retry.
+        per_atom = 4 * _BYTES_PER_ATOM["fp32" if getattr(tm, "precision", "fp64") == "fp32" else "fp64"]
+        return int(max(1, min(1 << 17, 0.8 * free / per_atom)))
     import torch
 
     free, _ = torch.cuda.mem_get_info(dev)

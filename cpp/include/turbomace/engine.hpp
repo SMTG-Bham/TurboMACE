@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "turbomace/aligned_alloc.hpp"
 #include "turbomace/precision.hpp"
 
 namespace turbomace {
@@ -60,7 +61,7 @@ using real = float;  // feature type of the float32 CPU engine
 // A value's data or gradient: its own vector (TM_PLAN=0), or a view into the engine's lifetime-planned arena
 // (#23, F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
 struct Buf {
-  std::vector<real> own;
+  std::vector<real, AlignedAlloc<real>> own;  // 64-byte aligned (TM_ALIGN=0: plain)
   real* p = nullptr;
   size_t n = 0;
   real* data() { return p; }
@@ -79,12 +80,12 @@ struct Buf {
     n = m;
   }
   void bind(real* q, size_t m) {  // view of arena memory
-    std::vector<real>().swap(own);
+    decltype(own)().swap(own);
     p = q;
     n = m;
   }
   void release() {
-    std::vector<real>().swap(own);
+    decltype(own)().swap(own);
     p = nullptr;
     n = 0;
   }
@@ -197,6 +198,27 @@ struct Options {
   }
 };
 
+// Time record of the CPU engine's compute calls (#284), accumulated while profiling is on (Engine::set_profiling,
+// or TM_PROFILE=1) until reset_profile(). A lap clock on the calling thread charges every interval of a call to one
+// stage or one op, so the stages and the ops' forward and backward times add up to the call (total_ms is read
+// separately at the call's end). With profiling off nothing is timed.
+struct ProfileRecord {
+  enum Stage { Graph, Prepare, Geometry, Plan, Harmonics, Halo, Energy, ZeroGrad, DEdVec, Forces, Virial, Output,
+               NStages };
+  static const char* stage_name(int s) {
+    static const char* const names[NStages] = {"graph", "prepare", "geometry", "plan", "harmonics", "halo",
+                                               "energy", "zero_grad", "dE_dvec", "forces", "virial",
+                                               "profile_output"};
+    return names[s];
+  }
+  int64_t calls = 0;
+  double total_ms = 0;
+  double stage_ms[NStages] = {};
+  std::vector<double> fwd_ms, bwd_ms;  // per op
+  // parts of an op's time, keyed by (op index, part name): the conv split of TURBOMACE_PROFILE_CONV builds
+  std::map<std::pair<int, std::string>, double> part_ms;
+};
+
 TM_PREC_BEGIN
 class Engine {
  public:
@@ -292,6 +314,17 @@ class Engine {
     halo = Halo{};
     graph_version = -1;
   }
+  // Per-call time record (#284; see ProfileRecord). TM_PROFILE=1 also turns it on (and prints per-op lines).
+  void set_profiling(bool on) { profiling_ = on; }
+  bool profiling() const { return profiling_ || profile_env(); }
+  static bool profile_env();
+  void reset_profile() { profile_ = ProfileRecord{}; }
+  const ProfileRecord& profile() const { return profile_; }
+  std::vector<std::string> op_names() const;
+  // an op's part of its own time (TURBOMACE_PROFILE_CONV builds): charged to the op that is running
+  void add_profile_part(const char* part, double ms) {
+    if (profiling()) profile_.part_ms[{profile_op_, part}] += ms;
+  }
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input
   // Long-range (polar) models: per-system inputs for the next compute calls (see SystemData), copied into the
   // engine; null arrays use the defaults. pbc as 0/1 per axis.
@@ -364,7 +397,7 @@ class Engine {
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use
   } plan_;
-  std::vector<real> arena;
+  std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
   bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
@@ -383,6 +416,9 @@ class Engine {
   std::map<int, std::vector<real>> inputs;
   std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;
+  bool profiling_ = false;
+  ProfileRecord profile_;
+  int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)
   struct Halo {
     bool on = false;
     std::vector<int64_t> send_off, recv_off;

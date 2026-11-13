@@ -2,7 +2,7 @@ turbomace.domain_decomposition
 ==============================
 
 One periodic structure over many GPUs (:doc:`../../guide/large-systems`). Most runs only need
-``md(..., domains=...)`` or ``relax(..., domains=...)`` and :func:`init_from_slurm`.
+``MD(..., domains=...).run(...)`` or ``Relaxation(..., domains=...).run(...)`` and :func:`init_from_slurm`.
 
 .. automodule:: turbomace.domain_decomposition
    :members:

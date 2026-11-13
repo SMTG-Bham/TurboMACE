@@ -2,7 +2,8 @@
 
 FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45, so their
 cases no longer match ``relax.npz`` (the string API before #48). This script records those cases with the classes
-of #45 into ``relax_45.npz``; ``tests/md/test_ensembles_golden.py`` replays them bit for bit. Rerun it from the
+of #45 into ``relax_45.npz``; ``tests/md/test_ensembles_golden.py`` checks portable FP64 agreement with the
+recordings and exact repeated runs (see README.md). Rerun it from the
 repository root only for an intended change of these optimisers, and say why in the commit:
 
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record_45.py
@@ -26,14 +27,14 @@ torch.set_default_dtype(torch.float64)
 
 
 def main():
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     out = {}
     for name in sorted(RELAX_CASES):
         if not name.startswith(CHANGED_IN_45):
             continue
         kw = _relax_new()[name]
-        res = relax(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
+        res = Relaxation._run_with_options(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
         out.update(relax_record(name, res))
     np.savez(os.path.join(HERE, "relax_45.npz"), **out)
     print(f"wrote {len({k.split('.')[0] for k in out})} cases")

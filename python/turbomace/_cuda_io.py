@@ -72,7 +72,8 @@ class CudaIO:
         self._in_dev[:pos].copy_(self._in_host[:pos], non_blocking=True)
         if self._ev is None:
             self._ev = torch.cuda.Event()
-        self._ev.record()
+        # A caller may have switched devices since this model's previous upload.
+        self._ev.record(torch.cuda.current_stream(self.device))
         out = []
         for a, o in zip(arrays, offs):
             if a is None:

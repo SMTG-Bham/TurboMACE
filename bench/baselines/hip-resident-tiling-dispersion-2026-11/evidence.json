@@ -1,0 +1,307 @@
+{
+  "baseline": "948abad7b33389ce358f44d55f108604ca030dee",
+  "status": "complete; minimum accepted scope",
+  "merge": "accepted measurement scope; publication integration pending",
+  "bundles": [
+    {
+      "sha256": "d466e1516802e0a8025fbd7d139166b7d4c42a291f25584877b3c7de49f94b6f",
+      "verified_artifacts": 114,
+      "bytes": 757904,
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next/evidence-completed-r1/raw.tar.xz",
+      "name": "completed-r1",
+      "scope": "baseline/resident default124, builds/correctness, correctedresident4, CPUON6reference and21520correctness only",
+      "full_index_sha256": "30ea4a5a6ea8afd463191ee6ce95ebcd0d5008cd4689b5f0f4de7842486d0bdf"
+    },
+    {
+      "bytes": 382784,
+      "sha256": "feb5356e8937009e2ebdcab36083c1ba6ae142deeafd93dcbd8e80be8bc20b4f",
+      "full_index_sha256": "8efcd1858ee5686c49dae7465c24dfbddc2b219e83c896887d9fd198438d5c3c",
+      "scope": "tiling124/build13correctness,combinedbuild77unioncorrectness,fp64exact injection notphysical; residentenabled absent",
+      "name": "completed-r2",
+      "verified_artifacts": 117,
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next/evidence-completed-r2/raw.tar.xz"
+    },
+    {
+      "name": "completed-r3",
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next/evidence-completed-r3/raw.tar.xz",
+      "bytes": 2158196,
+      "sha256": "f3dbd290835501aa066cc1e638876f1345ac74aaad9df7d098858750305d8309",
+      "full_index_sha256": "f0a8bbe130277af977d7bcdaf771e612cc144b14f7693ac26dd4d6b74be3ba02",
+      "verified_artifacts": 260,
+      "scope": "resident32/8profiles/8multigpu; four cached traces+uncached control; physical ONEfp64exact real typed OOM/recovery; ONbaseline124; final899build/CPU140 proof+ONEcachedtrace; failed setups retained; final124 and enabledtiling/dispersion costs absent"
+    },
+    {
+      "name": "completed-r4",
+      "local_path": "D:/TurboMACE/wt/amd-engine-plan/build/amd-next/evidence-completed-r4/raw.tar.xz",
+      "bytes": 3405092,
+      "sha256": "abf822ea3823eecda4153aeef9c51e370c09e9900a13a84c8c9aac144ce0ada5",
+      "full_index_sha256": "73066eb5d8f79443921ea90e971d0b1b98616549470acc3003d02f5b93ec73af",
+      "verified_artifacts": 92,
+      "scope": "final899 strict124; corrected4crossfeature;13enabledworkers+profiles/fullendproof; exactcomparisonadapter/dependencies"
+    }
+  ],
+  "production_integration": "main899 plus frozen73 overlay; publication-only docs subsequently updated",
+  "source": {
+    "verified_staged_blobs": 51,
+    "publication_markdown_excluded": true,
+    "files": [
+      {
+        "path": "bench/baselines/amd-pr271-evidence-2026-11.json",
+        "sha256": "379e9cf9357ec065c63074420c69954e7bf6a8353a25d4a5eccf05a64b3011f7",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "build_tools/hip_backend.cmake",
+        "sha256": "4be502d485a9d23c6c795eecd8b55d28557a2c3551050fc8390aa3a47ba44215",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "build_tools/hip_generic_ops.py",
+        "sha256": "31ce5118c6688b0dde2f351a11fbf4847d6e505da5b6ac2919c48d5c25ad73b2",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "build_tools/hip_transpile.py",
+        "sha256": "7db612f01d563aff9c72ef84a19acf7e2dba5be1d0e2d72d0007c2db9f3fa720",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "CMakeLists.txt",
+        "sha256": "7e55601c3aeaaf05df0c306a785efe5abc910a164dcb332c965e536e0c6f2b6e",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/bindings/hip_binding.cpp",
+        "sha256": "59da5d6b7eb42e60091120cfd13096e3a34097bb075145da19cb717759e25d95",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/bindings/hip_engine_binding.cpp",
+        "sha256": "a472ed8ee8285a215e66cc633348ad3320f7b5058f38d49ca0d34bc328b6271e",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/include/turbomace/hip_runtime.hpp",
+        "sha256": "3903206708f0ae3b7ed13047899ccd42a548306a439634fd743949dec0aced52",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/cpu/radial_host.hpp",
+        "sha256": "523d4335d98d70df0194ba862f8948755f598ac6d97d151dbcf1dc8910f6cbf1",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/cpu/radial_prepare_f32.cpp",
+        "sha256": "5ed8499755ab3323506305f601212043c60e8b8d720c8ed03cb31dbc788aea71",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/cpu/radial_prepare.cpp",
+        "sha256": "baba57c9e0a8cdac1f40c95f996ebeaba5b1e19fd42564628a68fd29c94f1e8e",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/hip/hip_buffer.hpp",
+        "sha256": "bdaeaef4d071f3992090526979970526e2a5d330b472403a2c096f9ff3430453",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/hip/hip_errors.hpp",
+        "sha256": "7277e37263702b02fc6065ed38023c35d27b77bbf6f67857c169eb8bf5fa8e90",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/hip/hip_host_engine.hpp",
+        "sha256": "f8c168e164da29e3e6a31afbaadc97c2d636e2009206f3ae50b7fa47eab752af",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/hip/hip_resident.hpp",
+        "sha256": "b4d5086a1f8d21ec6ec9a6bff361c0591e7d2a508a22f652b2a9e5e3f1006e6b",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "cpp/src/hip/hip_runtime.hip",
+        "sha256": "7323715f45fafb8fd947fe52c3d473972893745a261dc7ab05db238e7cbca657",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_batching.py",
+        "sha256": "a57d762db0251c91b2d380aea7d0fd5aa43c327eb896a164ccc85379b64b719b",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_displacement_evaluation.py",
+        "sha256": "9a377c8ee94b16e9ed95ffea24eb50a0524cf1244907e4451c906d3906095413",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_displacement_run.py",
+        "sha256": "4f012a823b02dd7c019fec92fe53781b0d351426725582076807381782ef29de",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_displacement_store.py",
+        "sha256": "9136a2c3b779391c5c5295ae2bfca80733c52e311ed2ea86baf5f7ae21bc6c75",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_hip_backend.py",
+        "sha256": "1aca8d7ea5d8717570b4d72c93af6a149e77b4d0b25f26fedfd95a12cc361e99",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_hip_torch.py",
+        "sha256": "388dadeb6ba68e9e942f758437a6d2ad68cfaf623b29bd7b055e95ed264c1e3a",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_memory.py",
+        "sha256": "a0d6916a879500fcf3623d2a521b7b0775cb4eca7d8ebd6d05f469fbc6f39a2f",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/_simulation.py",
+        "sha256": "212aeb9ff48d6d7e785fe564b022b883e747bb416c9b9a486ed9177fd8b16218",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/dispersion.py",
+        "sha256": "e48d04fc0c4bf1b5795379c1d43c61d6e2b72f25003c9542e19bef66a76f596e",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/model.py",
+        "sha256": "84a384a71b065752563f66524bfdcfba3ef550e7e0ab187d5225872e679c1d33",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/phonons.py",
+        "sha256": "b8a7cdea10d8f2af3b34965f6edcea7054a669c6373b4b7761680819db4ba4c9",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "python/turbomace/vibrations.py",
+        "sha256": "44e40deec2e85c800bcd500e4b486ca516e25f13867adaa9ecb5be16b8b3191b",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "scripts/hip/bench_displacements.py",
+        "sha256": "54e980d1928bab786c1313a220765b8b2c2ce6d360d51eeef32d337c8490271f",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "scripts/hip/qualify_batching.py",
+        "sha256": "cd98bdc8dd004117cc1a44a0726f5d92527ba585571ef0ebfdea8a7d99732887",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "scripts/hip/qualify_foundation.py",
+        "sha256": "222e8bc29cae5a57fa5a0517e3893cf16f14896cb1da40d6ccb8c05f5f79b6e1",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_batching_runner.py",
+        "sha256": "2118a850b3c9fd18e1789a1ae21801266a1d8d0d0100ef2e2a60e587a80b7dbe",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_displacement_benchmark.py",
+        "sha256": "d6bb7ec10b4dd7a43598d348c999324d49b2aa64919cef1d17ea246b7dda37ad",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_foundation_runner.py",
+        "sha256": "2e76d3cc1c24b647a3d01aa8ceaa3c59376ad75f10762a765f65c027f4a8db9d",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_checkpoint.py",
+        "sha256": "23bc827253cd3d9cb528d48d29dcc304e978e71dbd2fd6f37631eb2cb501a8ff",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_displacements.py",
+        "sha256": "3416bfb39cf55beec4e864e7faa2a2f7c29126993dcba70101ec5531dcd5bf0d",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_host_routing.py",
+        "sha256": "7bbf199c04f3b4cc8b28d39675177be3630872983f656d079fc6f48b808ab40c",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_inference.py",
+        "sha256": "31ab83e8add3b4f32b7744d19915f4b8c1672d98dc53157c1f5b1dbdf5097dac",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_phonons.py",
+        "sha256": "218063389bf94bb300005fd97bef9a8693688513653a1b59a97b3bab6d190726",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_resident_contracts.py",
+        "sha256": "e8f806bf95632db900c1089cad571f3573a32e3fd0bb336aa6d9fa13bcb23629",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/hip/test_hip_runtime.py",
+        "sha256": "1810cab299fbceff35f96d1e3803c1489e3277eeb16a0bb6876459e94780a5c6",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/backends/test_spline_accuracy.py",
+        "sha256": "ded43f05330347b6a80dad7dc4fc7b558efb88ee2bd24d3b6232ae17b9315008",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/hip_host_engine_test.cpp",
+        "sha256": "ce183ef8ce43770325025e83a8c71ed810f8570691869f18291aa4b7612d9141",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/hip_resident_test.cpp",
+        "sha256": "c0ea7b9e0f4175c7a293d06d2fedb529829fa2998e78e20aecddf5883040bbdf",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/hip_runtime_test.cpp",
+        "sha256": "1ce0cf64db8ac048dd2c05786add781f037fc3a7a41385c45fdc04e8bdb0c357",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/hip_stub/hip/hip_runtime.h",
+        "sha256": "2d271007b8a79f7016adc9f8b9ea4cac5ee4f531161a872743af65a9bed7f623",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/spline_accuracy_test.cpp",
+        "sha256": "53ba1f9177f592bf71659f8d20c01fe120d5a8678f6b5039714080a83ce5eb93",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/test_hip_exact_upload_failure.py",
+        "sha256": "8076b993c769e06280bbecd308fd0ada7dfb9071698360b910db08e2423a8c77",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/test_hip_native.py",
+        "sha256": "81ae5baf3aeda1e3fde6474fa6e69e85a3dc74952e7cc8809b74c6fc7e6d84d2",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/native/test_hip_transpile.py",
+        "sha256": "11bc6d0e7fbf5e6379636215088adfe72dfe1764949965994e0009736bcbc042",
+        "staged_matches_measured": true
+      },
+      {
+        "path": "tests/support/process_helpers.py",
+        "sha256": "e9c176ff9d8a260bac7db0838f6916619d5cd86a0414fe4874da15f153b30344",
+        "staged_matches_measured": true
+      }
+    ]
+  },
+  "final_native_sha256": "b3af1cc6469ddc60b31a3d0bfa595140c9a5e2b47ebab9ba96a8c5e583ccb238",
+  "cpu_core_sha256": "c235bfec7417aba76c012fa1e968dd87ef99c87a2d378b0a83bcdd794309dddf"
+}

@@ -80,13 +80,13 @@ def test_hpu_nve_10ps(qual):
     _runtime_or_skip()
     from ase import Atoms
     from turbomace.gaudi import GaudiModel
-    from turbomace.md import NVE, md
+    from turbomace.md import MD, NVE
 
     g = GaudiModel(_mp0())
     z = np.load(os.path.join(FIX, "mp0_864.npz"))
     at = Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0])
     steps, dt, every = 10000, 1.0, 20
-    run = md([at], g, ensemble=NVE(), temperature=300, timestep=dt, steps=steps, seed=7, log_interval=every)[0]
+    run = MD(g, ensemble=NVE(), timestep=dt, seed=7, log_interval=every).run([at], temperature=300, steps=steps)[0]
     assert not run.failed
     c = np.asarray(run.log["conserved"])
     t_ps = np.arange(len(c)) * every * dt / 1000
@@ -105,13 +105,13 @@ def test_hpu_relax_to_1e3(qual):
     import turbomace as tm
     from ase import Atoms
     from turbomace.gaudi import GaudiModel
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     z = np.load(os.path.join(FIX, "mp0_ops_108.npz"))
     at = Atoms(numbers=z["numbers"], positions=z["positions"], cell=z["cells"][0], pbc=z["pbcs"][0])
     at.rattle(0.05, seed=4)
     g, cpu = GaudiModel(_mp0()), tm.load(_mp0(), device="cpu")
-    out = [relax([at.copy()], m, fmax=1e-3, steps=3000, cell=NoCell())[0] for m in (g, cpu)]
+    out = [Relaxation(m, cell=NoCell()).run([at.copy()], fmax=1e-3, steps=3000)[0] for m in (g, cpu)]
     assert out[0].converged, "the card's relaxation did not reach fmax 1e-3 eV/A"
     fmax = np.linalg.norm(cpu.compute(out[0].atoms)["forces"], axis=1).max()
     qual.note("7 hpu relax", "108 atoms FIRE steps (card / CPU fp64)", out[0].steps)

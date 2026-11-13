@@ -1,9 +1,9 @@
-"""The ensemble, thermostat, barostat, optimiser and cell-filter classes (#48) reproduce the trajectories of the
-string API they replaced bit for bit.
+"""Historical trajectory parity and exact same-environment reproducibility.
 
 The fixtures were recorded with the code before the classes (``tests/fixtures/ensembles_golden/record.py``, which
 lists the old arguments of every case); the inputs are in ``golden_cases``. The FIRE variants, changed in #45, are
-compared with ``relax_45.npz`` (``record_45.py``) instead.
+compared with ``relax_45.npz`` (``record_45.py``) instead. Cross-environment
+recordings admit FP64 roundoff; repeated runs remain exactly equal.
 """
 
 import os
@@ -12,7 +12,10 @@ import numpy as np
 import pytest
 import torch
 
-from support.golden_cases import MD_CASES, RELAX_CASES, md_record, md_structures, relax_record, relax_structures
+from support.golden_cases import (
+    MD_CASES, RELAX_CASES, assert_record_matches as _compare,
+    md_record, md_structures, relax_record, relax_structures,
+)
 from support.relax_helpers import LJModel
 
 torch.set_default_dtype(torch.float64)
@@ -59,20 +62,15 @@ def _relax_new():
     return out
 
 
-def _compare(got, ref, name):
-    keys = sorted(k for k in ref.files if k.startswith(name + "."))
-    assert keys and sorted(got) == keys
-    for k in keys:
-        assert np.array_equal(got[k], ref[k], equal_nan=True), k
-
-
 @pytest.mark.parametrize("name", sorted(MD_CASES))
-def test_md_matches_the_string_api_bit_for_bit(name):
-    from turbomace.md import md
+def test_md_matches_recording_and_repeats_exactly(name):
+    from turbomace.md import MD
 
     ref = np.load(os.path.join(HERE, "md.npz"))
-    res = md(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
+    res = MD._run_with_options(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
     _compare(md_record(name, res), ref, name)
+    repeated = MD._run_with_options(md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
+    _compare(md_record(name, repeated), md_record(name, res), name, exact=True)
     for r in res:  # no extended variables: the logged conserved quantity is E + K (#45)
         assert np.array_equal(r.log["conserved"], r.log["energy"] + r.log["kinetic"], equal_nan=True)
 
@@ -86,11 +84,51 @@ CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
 
 
 @pytest.mark.parametrize("name", sorted(RELAX_CASES))
-def test_relax_matches_the_recorded_trajectories_bit_for_bit(name):
-    from turbomace.relax import NoCell, relax
+def test_relax_matches_recording_and_repeats_exactly(name):
+    from turbomace.relax import NoCell, Relaxation
 
     fixture = "relax_45.npz" if name.startswith(CHANGED_IN_45) else "relax.npz"
     ref = np.load(os.path.join(HERE, fixture))
     kw = _relax_new()[name]
-    res = relax(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
+    res = Relaxation._run_with_options(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(), **RELAX_CASES[name], **kw)
     _compare(relax_record(name, res), ref, name)
+    repeated = Relaxation._run_with_options(relax_structures(not isinstance(kw.get("cell"), NoCell)), LJModel(),
+                                           **RELAX_CASES[name], **_relax_new()[name])
+    _compare(relax_record(name, repeated), relax_record(name, res), name, exact=True)
+
+
+@pytest.mark.parametrize("change", ["step_count", "status", "missing_key", "extra_key", "shape", "dtype",
+                                   "unexpected_nan", "energy_error", "force_error"])
+def test_recorded_trajectory_comparison_rejects_regressions(change):
+    """Roundoff allowance must not hide changed trajectories or result contracts."""
+    ref = {"case.0.energy": np.array([-0.3]), "case.0.forces": np.array([[0.0, 0.01, -0.01]]),
+           "case.0.steps": np.array([25]), "case.0.flags": np.array([False, False])}
+    got = {key: value.copy() for key, value in ref.items()}
+    if change == "step_count":
+        got["case.0.steps"][0] += 1
+    elif change == "status":
+        got["case.0.flags"][0] = True
+    elif change == "missing_key":
+        del got["case.0.energy"]
+    elif change == "extra_key":
+        got["case.0.extra"] = np.array([0])
+    elif change == "shape":
+        got["case.0.forces"] = got["case.0.forces"].reshape(3)
+    elif change == "dtype":
+        got["case.0.energy"] = got["case.0.energy"].astype(np.float32)
+    elif change == "unexpected_nan":
+        got["case.0.energy"][0] = np.nan
+    elif change == "energy_error":
+        got["case.0.energy"][0] += 1e-9
+    elif change == "force_error":
+        got["case.0.forces"][0, 0] += 1e-9
+    with pytest.raises(AssertionError):
+        _compare(got, ref, "case")
+
+
+def test_same_environment_comparison_rejects_one_bit_of_roundoff():
+    ref = {"case.0.energy": np.array([-0.3])}
+    got = {"case.0.energy": np.nextafter(ref["case.0.energy"], 0.0)}
+    _compare(got, ref, "case")  # valid for a historical cross-environment recording
+    with pytest.raises(AssertionError):
+        _compare(got, ref, "case", exact=True)

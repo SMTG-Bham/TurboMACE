@@ -102,6 +102,92 @@ def test_cpu_engine_against_mace(cases, name, precision):
 
 
 @needs_oracle
+@pytest.mark.parametrize("name", ["dipoles_scalar_field", "si_flags"])
+def test_cpu_fp32_batches_with_native_neighbors(cases, name):
+    """Changing batch size/order must not amplify fp32 rounding through charge normalization."""
+    from turbomace import load
+
+    _, prog, _, _, ats = cases[name]
+    tm = load(prog, radial="exact", precision="fp32")
+    singles = [tm.compute(at) for at in ats]
+    # Native neighbour ordering differs from the oracle's; cross the row-block boundary too.
+    for ids in (list(range(5)), list(reversed(range(5))), list(range(5)) * 2, list(range(5)) * 4):
+        batch = [ats[i] for i in ids]
+        got = tm.compute(batch)
+        offset = 0
+        for s, i in enumerate(ids):
+            want, n = singles[i], len(ats[i])
+            assert abs(got["energy"][s] - want["energy"]) <= 1e-5 * max(n, abs(want["energy"]))
+            f = got["forces"][offset:offset + n]
+            assert np.abs(f - want["forces"]).max() <= 2e-4 * max(1.0, np.abs(want["forces"]).max())
+            offset += n
+        tm.engine.release_workspace()
+        again = tm.compute(batch)
+        for key in ("energy", "forces", "stress", "charges", "dipoles", "dipole"):
+            np.testing.assert_array_equal(again[key], got[key], err_msg=key)
+
+
+@needs_oracle
+@pytest.mark.parametrize("width", [16, 65])
+def test_cpu_fp32_tensor_product_shared_input(cases, width):
+    """Both derivative contributions survive when the dot product reads one feature value twice."""
+    from copy import deepcopy
+
+    from turbomace import load
+    from turbomace.reference.executor import compute as ref_compute
+
+    _, original, singles, _, _ = cases["charges_one_step"]
+    if width != 16:
+        from turbomace._testing import make_polar_model
+        from turbomace.export.mace_export import export_model
+
+        original = export_model(make_polar_model(hidden=f"{width}x0e+{width}x1o", **CONFIGS["charges_one_step"]))
+    prog = deepcopy(original)
+    dot = next(op for op in prog.ops if op.op == "dot_uvu")
+    assert dot.attrs["irreps_in1"] == dot.attrs["irreps_in2"]
+    dot.inputs[1] = dot.inputs[0]
+    at, o = singles[0]
+    b = o["batch"]
+    ref = ref_compute(prog, b["positions"].detach().numpy(), b["node_attrs"].argmax(-1).numpy(),
+                      b["edge_index"].numpy(), b["unit_shifts"].numpy(), b["cell"].numpy().reshape(-1, 3, 3),
+                      b["batch"].numpy(), 1, pbc=np.array([at.pbc]), total_charge=[at.info["total_charge"]],
+                      total_spin=[at.info["total_spin"]], external_field=[at.info["external_field"]])
+    g, kw = graph_inputs(o, [at])
+    result = load(prog, radial="exact", precision="fp32").compute_graph(g, **kw)
+    _check(at, ref, result, 2e-5, 2e-4, 2e-5, rel=True)
+
+
+@needs_oracle
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cpu_polar_channel_tails_and_workspace(precision):
+    """Wide odd channel counts enter the packed kernel, including its padded tail and cache reuse."""
+    from turbomace import load
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_polar_model(hidden="65x0e+65x1o", num_interactions=1, recursion_steps=1)
+    tm = load(export_model(model), radial="exact", precision=precision)
+    ats = with_inputs(structures())[:2]
+    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 2e-5)
+    for at in ats:
+        ref = oracle(model, [at])
+        graph, kw = graph_inputs(ref, [at])
+        _check(at, ref, tm.compute_graph(graph, **kw), *tol, rel=precision == "fp32")
+    singles = [tm.compute(at) for at in ats]
+    rel = 1e-11 if precision == "fp64" else 1e-5
+    for ids in ([0, 1], [1, 0, 1], [0, 1] * 9):
+        got = tm.compute([ats[i] for i in ids])
+        offset = 0
+        for s, i in enumerate(ids):
+            want, n = singles[i], len(ats[i])
+            assert abs(got["energy"][s] - want["energy"]) <= rel * max(n, abs(want["energy"]))
+            assert np.abs(got["forces"][offset:offset + n] - want["forces"]).max() <= rel * max(1, np.abs(want["forces"]).max())
+            offset += n
+        tm.engine.release_workspace()
+        assert tm.engine.memory_report()["op_workspaces"] == 0
+
+
+@needs_oracle
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", list(CONFIGS))
@@ -264,13 +350,21 @@ def test_finite_differences(cases, which):
 
 
 @needs_oracle
-def test_compute_and_ase_calculator_read_inputs(cases):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_compute_and_ase_calculator_read_inputs(cases, device, monkeypatch):
     """compute() and the ASE calculator read charge, spin and field from atoms.info and notice their changes."""
+    if device == "cuda":
+        import torch
+
+        if not torch.cuda.is_available():
+            pytest.skip("no CUDA device")
+        # The packed host shortcuts must preserve polar inputs and charge/dipole outputs too.
+        monkeypatch.setenv("TM_PACKED_IO", "1")
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
     model, prog, singles, _, _ = cases["dipoles"]
-    tm = load(prog, radial="exact")
+    tm = load(prog, radial="exact", device=device)
     at, o = singles[2]  # the slab
     r = tm.compute(at)
     assert abs(float(r["energy"]) - float(o["energy"][0])) < 1e-9
@@ -284,7 +378,11 @@ def test_compute_and_ase_calculator_read_inputs(cases):
     a.info.update(at.info)
     a.calc = calc
     e1 = a.get_potential_energy()
-    assert np.array_equal(a.get_charges(), r["charges"]) and np.array_equal(a.get_dipole_moment(), r["dipole"])
+    if device == "cpu":
+        assert np.array_equal(a.get_charges(), r["charges"]) and np.array_equal(a.get_dipole_moment(), r["dipole"])
+    else:  # the CUDA skin list and compute() can order the edges differently
+        np.testing.assert_allclose(a.get_charges(), r["charges"], rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(a.get_dipole_moment(), r["dipole"], rtol=1e-10, atol=1e-10)
     a.info["total_charge"] = a.info["total_charge"] + 1.0
     e2 = a.get_potential_energy()
     assert e2 != e1
@@ -299,18 +397,18 @@ def test_compute_and_ase_calculator_read_inputs(cases):
 def test_batched_drivers_pass_inputs(cases):
     """relax and md read each structure's charge, spin and field: their first energies equal compute()'s."""
     from turbomace import load
-    from turbomace.md import NVE, md
-    from turbomace.relax import NoCell, relax
+    from turbomace.md import MD, NVE
+    from turbomace.relax import NoCell, Relaxation
 
     _, prog, singles, _, _ = cases["dipoles"]
     tm = load(prog, radial="exact")
     ats = [at for at, _ in singles[:3]]  # crystal, molecule, slab
     ref = [float(tm.compute(at)["energy"]) for at in ats]
-    res = md(ats, tm, ensemble=NVE(), temperature=50.0, steps=2, log_interval=1)
+    res = MD(tm, ensemble=NVE(), log_interval=1).run(ats, temperature=50.0, steps=2)
     for r, e in zip(res, ref):
         assert not r.failed
         assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
-    rel = relax(ats, tm, cell=NoCell(), steps=3)
+    rel = Relaxation(tm, cell=NoCell()).run(ats, steps=3)
     assert all(np.isfinite(r.energy) and not r.failed for r in rel)
 
 

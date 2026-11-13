@@ -601,6 +601,36 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
   L.value_ids.resize(ids.size());
   for (const auto& [name, id] : ids) L.value_ids[size_t(id)] = {name, id};
 
+  std::set<std::string> polar_linears;
+  if (meta.has("polar")) {
+    // Widen the polar readout/field subgraph, retaining fp32 message-passing linears.
+    // Use dependencies rather than exporter-generated names so older checkpoints work too.
+    std::map<std::string, const J*> producers;
+    std::vector<std::string> backbone_roots, polar_roots;
+    for (const auto& op : ops.arr) {
+      const auto& name = op.at("output").s();
+      const auto& kind = op.at("op").s();
+      producers[name] = &op;
+      if (kind == "conv" || kind == "symcon") backbone_roots.push_back(name);
+      if (kind == "fukui" || kind == "lr_feat" || kind == "lr_energy" || kind == "node_mlp" ||
+          kind == "dot_uvu" || kind == "scale_uvu") polar_roots.push_back(name);
+    }
+    auto ancestors = [&](std::vector<std::string> pending) {
+      std::set<std::string> seen;
+      while (!pending.empty()) {
+        const auto name = pending.back();
+        pending.pop_back();
+        if (!seen.insert(name).second) continue;
+        const auto it = producers.find(name);
+        if (it != producers.end())
+          for (const auto& input : it->second->at("inputs").arr) pending.push_back(input.s());
+      }
+      return seen;
+    };
+    polar_linears = ancestors(polar_roots);
+    for (const auto& name : ancestors(backbone_roots)) polar_linears.erase(name);
+  }
+
   for (const auto& op : ops.arr) {
     const std::string k = op.at("op").s();
     const J& a = op.at("attrs");
@@ -610,6 +640,17 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.weight("table", tensor(prm, "table"));
     } else if (k == "linear" || k == "elem_linear") {
+      // CPU fp32 polar source maps need wider accumulation before charge normalization.
+      // Backends with their own accumulation policy may ignore this lowering hint.
+      // Small polar backbones also need wider products: signed charge normalization
+      // can amplify BLAS-dependent float32 reduction differences across batch shapes.
+      // Keep the dependency-based policy for the wide, expensive backbone maps.
+      const bool small_polar = meta.has("polar") && std::all_of(
+          a.at("paths").arr.begin(), a.at("paths").arr.end(), [&](const J& path) {
+            return a.at("irreps_in").arr.at(size_t(path.arr.at(0).i())).arr.at(0).i() <= 64 &&
+                   a.at("irreps_out").arr.at(size_t(path.arr.at(1).i())).arr.at(0).i() <= 64;
+          });
+      if (small_polar || polar_linears.count(op.at("output").s())) B.i1("accumulate_f64", 1);
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);

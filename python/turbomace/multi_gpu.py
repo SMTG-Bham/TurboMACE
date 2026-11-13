@@ -1,6 +1,6 @@
 """Batches of independent structures on several GPUs (#37).
 
-:class:`MultiGPU` holds one loaded model per CUDA device and splits a list of structures across them: the
+:class:`MultiGPU` holds one loaded model per CUDA or HIP device and splits a list of structures across them: the
 largest structures first, each to the device with the least work so far (atoms as the measure of work). Every
 device runs its share in its own thread (the engine releases the GIL while it computes), with the same
 single-device code paths as :meth:`TurboMACE.compute`, :func:`turbomace.relax` and :func:`turbomace.md`.
@@ -38,18 +38,23 @@ def split_by_work(work: Sequence[float], n: int) -> list[list[int]]:
 
 
 class MultiGPU:
-    """One model per CUDA device; batches of structures split across the devices.
+    """One model per CUDA or HIP device; batches split across the devices.
 
     Parameters
     ----------
     models : sequence of TurboMACE
-        Loaded models, one per device (``device="cuda:<k>"``), all of the same potential and precision.
+        Loaded models, one per device (``cuda:<k>`` or ``hip:<k>``), all of the same
+        backend, potential and precision. HIP supports inference only.
     """
 
     def __init__(self, models: Sequence):
         if not models:
             raise ValueError("MultiGPU needs at least one model")
         self.models = list(models)
+        hip = [bool(getattr(model, "is_hip", False)) for model in self.models]
+        if any(hip) and not all(hip):
+            raise ValueError("MultiGPU cannot mix HIP and other backends")
+        self.is_hip = all(hip)
         devs = [str(m.device) for m in self.models]
         if len(set(devs)) != len(devs):
             raise ValueError(f"MultiGPU needs one model per device, got {devs}")
@@ -59,14 +64,13 @@ class MultiGPU:
         """Load ``path_or_program`` on each of ``devices`` (default: every visible CUDA device).
 
         ``load_kwargs`` are passed to :func:`turbomace.load` (``precision``, ``radial``, ...)."""
-        import torch
-
         from .model import load
 
         if devices is None:
+            import torch
             devices = [f"cuda:{k}" for k in range(torch.cuda.device_count())]
         if not devices:
-            raise ValueError("no CUDA devices")
+            raise ValueError("no visible GPU devices")
         return cls([load(path_or_program, device=str(d), **load_kwargs) for d in devices])
 
     def __len__(self) -> int:
@@ -74,16 +78,21 @@ class MultiGPU:
 
     def _run(self, fn, items: list, work: Sequence[float]):
         """``fn(model, sub_items, indices)`` on every device's share, in parallel; per-device results."""
-        import torch
-
         groups = split_by_work(work, len(self.models))
 
         def task(d):
             model = self.models[d]
+            if self.is_hip:
+                # Native HIP entry points select and restore their owned device.
+                # Host inference needs neither ROCm Torch nor its CUDA namespace.
+                return fn(model, [items[i] for i in groups[d]], groups[d])
+            import torch
             with torch.cuda.device(model.device):
                 return fn(model, [items[i] for i in groups[d]], groups[d])
 
         busy = [d for d in range(len(self.models)) if groups[d]]
+        if not busy:
+            return groups, {}
         if len(busy) == 1:
             return groups, {busy[0]: task(busy[0])}
         with ThreadPoolExecutor(max_workers=len(busy)) as pool:
@@ -126,6 +135,8 @@ class MultiGPU:
         return out
 
     def _per_structure(self, driver, structures, per_structure_kwargs, kwargs, global_ids=False):
+        if self.is_hip:
+            raise NotImplementedError("HIP MultiGPU supports inference only; MD and relaxation are not implemented")
         from ase import Atoms
 
         single = isinstance(structures, Atoms)
@@ -134,7 +145,7 @@ class MultiGPU:
         split_kw = {}
         for name in per_structure_kwargs:  # e.g. one temperature per structure
             val = kwargs.get(name)
-            if val is not None and not np.isscalar(val):
+            if val is not None and not np.isscalar(val) and not getattr(val, "_md_schedule", False):  # (a Ramp is one value)
                 vals = list(val)
                 if len(vals) != n:
                     raise ValueError(f"{name} needs one value per structure ({n}), got {len(vals)}")
@@ -171,15 +182,19 @@ class MultiGPU:
         """:func:`turbomace.relax` with the structures split across the devices; results in input order.
 
         With ``return_stats=True`` the statistics come back per device (a dict keyed by device)."""
-        from .relax import relax
+        if self.is_hip:
+            raise NotImplementedError("HIP MultiGPU relaxation is not implemented")
+        from .relax import Relaxation
 
-        return self._per_structure(relax, structures, (), kwargs)
+        return Relaxation._run_with_options(structures, self, **kwargs)
 
     def md(self, structures, **kwargs):
         """:func:`turbomace.md` with the structures split across the devices; results in input order.
 
         A per-structure ``temperature`` sequence is split with them. ``callback`` runs in the devices'
         threads. With ``return_stats=True`` the statistics come back per device."""
-        from .md import md
+        if self.is_hip:
+            raise NotImplementedError("HIP MultiGPU MD is not implemented")
+        from .md import MD
 
-        return self._per_structure(md, structures, ("temperature",), kwargs, global_ids=True)
+        return MD._run_with_options(structures, self, **kwargs)

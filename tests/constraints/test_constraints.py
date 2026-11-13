@@ -19,9 +19,9 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
 from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import BatchConstraints, Constraint, constraints_from_ase, find_symmetry
-from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, md
+from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, MD
 from turbomace.relax import (LBFGS, ExpCell, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom,
-                             FixedLine, FixedPlane, FixSymmetry, Hookean, NoCell, relax)
+                             FixedLine, FixedPlane, FixSymmetry, Hookean, NoCell, Relaxation)
 
 torch.set_default_dtype(torch.float64)
 
@@ -98,7 +98,7 @@ def test_invalid_constraints_are_rejected(make):
 
 def test_indices_are_checked_against_the_structure():
     with pytest.raises(ValueError, match="structure 1.*out of range"):
-        md([argon(), argon((1, 1, 1))], LJModel(), constraints=[FixAtoms([10])], steps=1)
+        MD(LJModel(), constraints=[FixAtoms([10])]).run([argon(), argon((1, 1, 1))], steps=1)
 
 
 # ---------------------------------------------------------------- restraint forces: gradients of their energies
@@ -138,8 +138,7 @@ def test_md_fixed_atoms_do_not_move_and_temperature_counts_constrained_dof():
     of freedom (no centre-of-mass term: fixed atoms anchor the structure) and its mean is the target."""
     structures = [argon(seed=s) for s in range(4)]
     fixed = list(range(0, 32, 4))
-    rs = md(structures, LJModel(), ensemble=NVT(Langevin(friction=0.05)), temperature=60.0, timestep=5.0,
-            steps=1500, constraints=[FixAtoms(fixed)], log_interval=5, seed=3)
+    rs = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=5.0, constraints=[FixAtoms(fixed)], log_interval=5, seed=3).run(structures, temperature=60.0, steps=1500)
     temps = []
     for at0, r in zip(structures, rs):
         assert not r.failed
@@ -157,8 +156,7 @@ def test_md_fixed_atoms_do_not_move_and_temperature_counts_constrained_dof():
 def test_md_fix_com_keeps_the_centre_of_mass():
     at = argon(seed=4)
     at.set_velocities(at.get_velocities() + np.array([0.01, -0.02, 0.005]))  # a drifting start
-    r = md(at, LJModel(), ensemble=NVE(), fix_com=False, constraints=[FixCom()], timestep=4.0, steps=200,
-           trajectory_interval=10)
+    r = MD(LJModel(), ensemble=NVE(), fix_com=False, constraints=[FixCom()], timestep=4.0, trajectory_interval=10).run(at, steps=200)
     m = at.get_masses()
     com = (m[:, None, None] * np.moveaxis(r.trajectory, 1, 0)).sum(0) / m.sum()
     com0 = (m[:, None] * at.positions).sum(0) / m.sum()
@@ -172,8 +170,7 @@ def test_md_lines_planes_and_cartesian_components():
     at = argon(seed=5)
     d, n = np.array([1.0, 2.0, 2.0]) / 3, np.array([0.0, 0.6, 0.8])
     cons = [FixedLine([0, 5], d), FixedPlane([1, 7], n), FixCartesian([2], (True, False, True))]
-    r = md(at, LJModel(), ensemble=NVT(Langevin(friction=0.05)), temperature=80, timestep=4.0, steps=300,
-           constraints=cons, trajectory_interval=1)
+    r = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=4.0, constraints=cons, trajectory_interval=1).run(at, temperature=80, steps=300)
     disp = r.trajectory - at.positions[None]
     for i in (0, 5):
         perp = disp[:, i] - np.outer(disp[:, i] @ d, d)
@@ -191,8 +188,7 @@ def test_md_rattle_keeps_bond_lengths_and_conserves_energy(kind):
     conserved as by velocity Verlet (the triangles exercise the coupled, coloured SHAKE sweeps)."""
     at, pairs = molecules(kind, bond=3.3)
     MaxwellBoltzmannDistribution(at, temperature_K=120, rng=np.random.default_rng(2))
-    r = md(at, LJModel(), ensemble=NVE(), constraints=[FixBondLengths(pairs)], timestep=5.0, steps=400,
-           trajectory_interval=1, log_interval=1)
+    r = MD(LJModel(), ensemble=NVE(), constraints=[FixBondLengths(pairs)], timestep=5.0, trajectory_interval=1, log_interval=1).run(at, steps=400)
     assert not r.failed
     cell = at.cell.array
     for frame in r.trajectory:
@@ -216,8 +212,7 @@ def test_md_rattle_thermostat_temperature(thermostat):
     """Rigid triangles thermostatted: the mean temperature over 3n - n_bonds - 3 degrees of freedom is the target."""
     structures = [molecules("triangle", seed=s)[0] for s in range(2)]
     pairs = molecules("triangle")[1]
-    rs = md(structures, LJModel(), ensemble=NVT(thermostat), temperature=100.0, timestep=5.0, steps=1000,
-            constraints=[FixBondLengths(pairs)], log_interval=5, seed=1)
+    rs = MD(LJModel(), ensemble=NVT(thermostat), timestep=5.0, constraints=[FixBondLengths(pairs)], log_interval=5, seed=1).run(structures, temperature=100.0, steps=1000)
     t = np.concatenate([r.log["temperature"][len(r.log) // 3:] for r in rs])
     # without the bonds in the count (3n - 3) the mean would read 100 * 159 / 240 = 66 K
     assert abs(t.mean() - 100.0) < 5.0, t.mean()
@@ -226,9 +221,9 @@ def test_md_rattle_thermostat_temperature(thermostat):
 def test_md_hookean_and_external_force_conserve_energy():
     at = argon(seed=6, temperature=40)
     cons = [Hookean(0, 9, k=0.5, rt=3.0), Hookean(4, at.positions[4] + 0.1, k=0.3, rt=0.0), ExternalForce(1, 2, 0.02)]
-    r = md(at, LJModel(), ensemble=NVE(), constraints=cons, timestep=2.0, steps=500, log_interval=1)
+    r = MD(LJModel(), ensemble=NVE(), constraints=cons, timestep=2.0, log_interval=1).run(at, steps=500)
     etot = r.log["energy"] + r.log["kinetic"]
-    plain = md(at, LJModel(), ensemble=NVE(), constraints=[], timestep=2.0, steps=1, log_interval=1)
+    plain = MD(LJModel(), ensemble=NVE(), constraints=[], timestep=2.0, log_interval=1).run(at, steps=1)
     assert r.log["energy"][0] != plain.log["energy"][0]  # the restraint energy is in the reported energy
     assert np.abs(etot - etot[0]).max() < 2e-3 * len(at) * units.kB * 40
     # a spring to a point anchors the structure: no centre-of-mass term in the degrees of freedom
@@ -241,9 +236,9 @@ def test_md_per_structure_constraints_batch_like_single_runs():
     MaxwellBoltzmannDistribution(mol, temperature_K=80, rng=np.random.default_rng(1))
     per = [[FixAtoms([1, 2, 3])], None, [FixBondLengths(pairs), Hookean(0, 3, k=0.2, rt=4.0)]]
     kw = dict(ensemble=NVE(), timestep=4.0, steps=60)
-    batched = md([a, b, mol], LJModel(), constraints=per, **kw)
+    batched = MD._run_with_options([a, b, mol], LJModel(), constraints=per, **kw)
     for at, c, rb in zip([a, b, mol], per, batched):
-        alone = md(at, LJModel(), constraints=c or [], **kw)
+        alone = MD._run_with_options(at, LJModel(), constraints=c or [], **kw)
         assert np.abs(alone.atoms.positions - rb.atoms.positions).max() < 1e-12
         assert np.allclose(alone.log["temperature"], rb.log["temperature"], rtol=1e-12, atol=0)
 
@@ -251,9 +246,9 @@ def test_md_per_structure_constraints_batch_like_single_runs():
 def test_md_reads_ase_constraints():
     at = argon(seed=9)
     at.set_constraint(AseFixAtoms(indices=[0, 1]))
-    r = md(at, LJModel(), ensemble=NVT(Langevin()), steps=50)
+    r = MD(LJModel(), ensemble=NVT(Langevin())).run(at, steps=50)
     assert np.array_equal(r.atoms.positions[:2], at.positions[:2])
-    free = md(at, LJModel(), ensemble=NVT(Langevin()), steps=50, constraints=[])
+    free = MD(LJModel(), ensemble=NVT(Langevin()), constraints=[]).run(at, steps=50)
     assert not np.allclose(free.atoms.positions[:2], at.positions[:2])
 
 
@@ -277,22 +272,20 @@ def test_ase_constraints_convert():
         Hookean(0, 1, 2.0, 1.0), Hookean(2, (1.0, 1.0, 1.0), 1.0, 0.5), ExternalForce(0, 3, 0.1)]
     at.set_constraint(FixScaled(0, mask=(True, False, False)))  # no equivalent (FixInternals now converts)
     with pytest.raises(ValueError, match="no unambiguous"):
-        md(at, LJModel(), steps=1)
-    md(at, LJModel(), steps=1, constraints=None)  # ignored on request
+        MD(LJModel()).run(at, steps=1)
+    MD(LJModel(), constraints=None).run(at, steps=1)  # ignored on request
 
 
 def test_md_rejects_unsupported_combinations():
     at = argon()
-    with pytest.raises(NotImplementedError, match="barostat"):
-        md(at, LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[FixAtoms([0])], steps=1)
-    with pytest.raises(NotImplementedError, match="relax only"):
-        md(at, LJModel(), constraints=[FixSymmetry()], steps=1)
-    with pytest.raises(NotImplementedError, match="domains"):
-        md(at, LJModel(), constraints=[FixAtoms([0])], domains="auto", steps=1)
+    MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[FixAtoms([0])]).run(at, steps=1)
+    MD(LJModel(), constraints=[FixSymmetry()]).run(at, steps=1)
+    with pytest.raises(ValueError, match="distributed"):
+        MD(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at, steps=1)
     with pytest.raises(ValueError, match="constraints must be"):
-        md(at, LJModel(), constraints="all", steps=1)
+        MD(LJModel(), constraints="all").run(at, steps=1)
     with pytest.raises(ValueError, match="one list per structure"):
-        md([at, at], LJModel(), constraints=[[FixAtoms([0])]], steps=1)
+        MD(LJModel(), constraints=[[FixAtoms([0])]]).run([at, at], steps=1)
 
 
 # ---------------------------------------------------------------- relax against ASE's optimisers (oracles)
@@ -313,7 +306,7 @@ def test_relax_fixed_atoms_matches_ase():
     at.positions += rng.normal(0, 0.15, at.positions.shape)
     fixed = [0, 3, 9, 20]
     ref = ase_relax(at, AseFixAtoms(indices=fixed), 1e-5)
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, constraints=[FixAtoms(fixed)])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[FixAtoms(fixed)]).run(at, fmax=1e-5)
     assert r.converged
     assert np.array_equal(r.atoms.positions[fixed], at.positions[fixed])
     assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
@@ -322,7 +315,7 @@ def test_relax_fixed_atoms_matches_ase():
     # ASE constraints on the input are used by default
     at2 = at.copy()
     at2.set_constraint(AseFixAtoms(indices=fixed))
-    r2 = relax(at2, LJModel(), cell=NoCell(), fmax=1e-5)
+    r2 = Relaxation(LJModel(), cell=NoCell()).run(at2, fmax=1e-5)
     assert np.allclose(r2.atoms.positions, r.atoms.positions, atol=1e-12)
 
 
@@ -337,8 +330,7 @@ def test_relax_bonds_and_plane_match_ase():
             pairs.append((i, j))
             used |= {i, j}
     ref = ase_relax(at, [AseFixBondLengths(pairs), AseFixedPlane([5], (0, 0, 1))], 1e-5)
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, steps=3000,
-              constraints=[FixBondLengths(pairs), FixedPlane([5], (0, 0, 1))])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[FixBondLengths(pairs), FixedPlane([5], (0, 0, 1))]).run(at, fmax=1e-5, steps=3000)
     assert r.converged
     assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
     # the minimum is degenerate under x/y translations and rotations about z: compare the shapes
@@ -352,7 +344,7 @@ def test_relax_bonds_and_plane_match_ase():
 def test_relax_variable_cell_with_fixed_atoms_and_rejections():
     at = argon(seed=1)
     at.positions += np.random.default_rng(2).normal(0, 0.1, at.positions.shape)
-    r = relax(at, LJModel(), cell=ExpCell(), fmax=1e-4, constraints=[FixAtoms([0, 1])])
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[FixAtoms([0, 1])]).run(at, fmax=1e-4)
     assert r.converged
     # a fixed atom keeps its position in the reference frame: it moves affinely with the cell
     s0 = at.positions[:2] @ np.linalg.inv(at.cell.array)
@@ -360,21 +352,20 @@ def test_relax_variable_cell_with_fixed_atoms_and_rejections():
     assert np.abs(s1 - s0).max() < 1e-10
     for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), Hookean(0, 1, 1.0)):
         with pytest.raises(NotImplementedError, match="variable cell"):
-            relax(at, LJModel(), cell=ExpCell(), constraints=[c])
-    with pytest.raises(NotImplementedError, match="domains"):
-        relax(at, LJModel(), constraints=[FixAtoms([0])], domains="auto")
+            Relaxation(LJModel(), cell=ExpCell(), constraints=[c]).run(at)
+    with pytest.raises(ValueError, match="distributed"):
+        Relaxation(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at)
 
 
 def test_relax_fix_com_and_restraints():
     rng = np.random.default_rng(3)
     at = Atoms("Ar6", positions=rng.uniform(0, 7, (6, 3)) + 5, cell=[20.0] * 3, pbc=False)
     m = at.get_masses()
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, steps=3000, constraints=[FixCom()])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[FixCom()]).run(at, fmax=1e-5, steps=3000)
     assert r.converged
     assert np.abs((m[:, None] * (r.atoms.positions - at.positions)).sum(0)).max() < 1e-9
     # a spring between atoms 0 and 1 and a pulling force on 2-3: at the minimum every projected force vanishes
-    r = relax(at, LJModel(), cell=NoCell(), fmax=1e-5, steps=3000,
-              constraints=[Hookean(0, 1, k=1.0, rt=3.0), ExternalForce(2, 3, 0.002)])
+    r = Relaxation(LJModel(), cell=NoCell(), constraints=[Hookean(0, 1, k=1.0, rt=3.0), ExternalForce(2, 3, 0.002)]).run(at, fmax=1e-5, steps=3000)
     assert r.converged
 
 
@@ -416,11 +407,11 @@ def test_relax_fix_symmetry_keeps_the_space_group():
     at.positions += np.random.default_rng(5).normal(0, 1e-4, at.positions.shape)
     n_ops = len(find_symmetry(ideal.cell.array, ideal.positions, ideal.numbers, 1e-3)[0])
     assert n_ops == 384
-    sym = relax(at, LJModel(), cell=ExpCell(), fmax=1e-5, steps=2000, constraints=[FixSymmetry(symprec=1e-3)])
+    sym = Relaxation(LJModel(), cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)]).run(at, fmax=1e-5, steps=2000)
     assert sym.converged
     a = sym.atoms
     assert len(find_symmetry(a.cell.array, a.positions, a.numbers, 1e-3)[0]) == n_ops
-    hydro = relax(ideal, LJModel(), cell=ExpCell(hydrostatic_strain=True), fmax=1e-6, constraints=[])
+    hydro = Relaxation(LJModel(), cell=ExpCell(hydrostatic_strain=True), constraints=[]).run(ideal, fmax=1e-6)
     assert abs(sym.energy - hydro.energy) / len(at) < 1e-8
     assert np.allclose(sym.atoms.cell.lengths(), hydro.atoms.cell.lengths(), atol=1e-3)
 
@@ -437,7 +428,7 @@ def test_relax_fix_symmetry_matches_ase():
     ref.set_constraint(AseFixSymmetry(ref, symprec=1e-3))
     ref.calc = LJCalculator()
     AseLBFGS(FrechetCellFilter(ref), logfile=None).run(fmax=1e-5, steps=2000)
-    r = relax(at, LJModel(), cell=ExpCell(), fmax=1e-5, constraints=[FixSymmetry(symprec=1e-3)])
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)]).run(at, fmax=1e-5)
     assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
 
 
@@ -449,8 +440,7 @@ def test_md_bonds_with_fixed_atoms_and_planes_on_shared_atoms():
     i0, j0 = pairs[0]
     i1, _ = pairs[1]
     n = np.array([0.0, 0.0, 1.0])
-    r = md(at, LJModel(), ensemble=NVT(Langevin(friction=0.05)), temperature=100, timestep=4.0, steps=150,
-           constraints=[FixBondLengths(pairs), FixAtoms([i0]), FixedPlane([i1], n)], trajectory_interval=1)
+    r = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=4.0, constraints=[FixBondLengths(pairs), FixAtoms([i0]), FixedPlane([i1], n)], trajectory_interval=1).run(at, temperature=100, steps=150)
     lengths = np.array([at.get_distance(i, j, mic=True) for i, j in pairs])
     for frame in r.trajectory:
         assert np.allclose(frame[i0], at.positions[i0], rtol=0, atol=0)

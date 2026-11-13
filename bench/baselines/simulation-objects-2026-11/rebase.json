@@ -1,0 +1,54 @@
+{
+  "baseline_commit": "98923ba2703c5c276032b1b987827c9842391e15",
+  "branch": "refactor/simulation-objects",
+  "merge_qualified": true,
+  "prior_qualification": "comparison.json records the earlier baseline; this report tracks qualification after rebasing onto merged main.",
+  "native_sources": "Identical to merged main; rebuilt with external engine reservation support.",
+  "structural_audit": "MD run_batch, retry_alone and nine state/logging/recovery helpers have identical AST operations to main after binding closure state to the run object.",
+  "focused_cpu": {
+    "passed": 134,
+    "failed": 0,
+    "deselected": 15
+  },
+  "validation_scope": "Minimum targeted checks requested by the user. The full CPU run and broad GPU/CPU benchmark jobs were stopped; the partial full-suite run is not counted as a pass.",
+  "github_actions": "Jobs did not start: account payment/spending-limit restriction (check run 130490992650).",
+  "pending": {},
+  "remaining_release_validation": "macOS/Metal",
+  "tested_code_commit": "ea16dc6",
+  "binding_audit": "All former MD closure variables are resolved in their new method scopes.",
+  "focused_cuda": {
+    "passed": 9,
+    "failed": 0,
+    "initial_job": 61466258,
+    "followup_job": 61466843,
+    "note": "Eight tests passed initially. Fixed two missing run-state references for trajectory sampling in captured MD steps; the single failed capture/replay check then passed.",
+    "coverage": [
+      "Single-structure MD OOM retries: NVE, Langevin and NpT, initial and mid-run failures (6).",
+      "Captured versus eager MD, with static I/O, fused kernels and rebuild-cache toggles (1).",
+      "Counts-only versus stored-edge relaxation with L-BFGS in fp32, small and 2,162,688-atom systems (2)."
+    ]
+  },
+  "performance": {
+    "precision": "fp32",
+    "shape": "4x16",
+    "rounds": 7,
+    "calls_per_sample": 5,
+    "change_pct": {
+      "md": -0.02791909701410633,
+      "relax": 0.028836874636839482
+    },
+    "numerical_results": "bit-identical to current main",
+    "host_sync_and_rebuild_counts": "identical",
+    "timing_gate": "Both representative cases within 3%; broader prior qualification is in comparison.json.",
+    "torch_peak_bytes": {
+      "md": {
+        "baseline": 8759296,
+        "candidate": 8759296
+      },
+      "relax": {
+        "baseline": 8678400,
+        "candidate": 8672256
+      }
+    }
+  }
+}

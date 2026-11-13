@@ -1,4 +1,4 @@
-"""Melchionna NpT for :func:`turbomace.md.md`: a Hoover-type barostat on a shape-varying cell
+"""Melchionna NpT for :class:`turbomace.md.MD`: a Hoover-type barostat on a shape-varying cell
 (:class:`Melchionna`) and the Nose-Hoover thermostat it is coupled with (:class:`MelchionnaThermostat`).
 
 Written from S. Melchionna, G. Ciccotti and B. L. Holian, Mol. Phys. 78, 533 (1993) ("MCH") and S. Melchionna,

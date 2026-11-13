@@ -159,11 +159,10 @@ def check(results, tm, fmax, cell):
 
 
 def run_turbomace(structures, tm, opt, cell, refill, max_atoms, args):
-    from turbomace.relax import relax
+    from turbomace.relax import Relaxation
 
     t = time.perf_counter()
-    res, st = relax(structures, tm, **turbomace_relax_args(opt, cell), fmax=args.fmax, steps=args.steps,
-                    refill=refill, max_atoms=max_atoms, return_stats=True)
+    res, st = Relaxation._run_with_options(structures, tm, **turbomace_relax_args(opt, cell), fmax=args.fmax, steps=args.steps, refill=refill, max_atoms=max_atoms, return_stats=True)
     wall = time.perf_counter() - t
     import numpy as np
 

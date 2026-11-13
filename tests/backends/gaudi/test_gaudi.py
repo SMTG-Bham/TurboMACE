@@ -449,11 +449,11 @@ def test_compute_torch_matches_compute(model):
 def test_md_driver_nve_follows_cpu_engine(model):
     """turbomace.md (NVE) with the Gaudi model follows the fp64 CPU engine's trajectory."""
     import turbomace as tm
-    from turbomace.md import NVE, md
+    from turbomace.md import MD, NVE
 
     at, _ = atoms_of("mp0_ops_108")
     cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
-    runs = [md([at.copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=40, seed=3, log_interval=10)[0]
+    runs = [MD(m, ensemble=NVE(), timestep=1.0, seed=3, log_interval=10).run([at.copy()], temperature=300, steps=40)[0]
             for m in (model, cpu)]
     assert not runs[0].failed and runs[0].steps == 40
     assert np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
@@ -463,7 +463,7 @@ def test_md_driver_nve_follows_cpu_engine(model):
 def test_relax_driver_matches_cpu_engine(model):
     """turbomace.relax with the Gaudi model reaches the CPU engine's energies."""
     import turbomace as tm
-    from turbomace.relax import NoCell, relax
+    from turbomace.relax import NoCell, Relaxation
 
     at, _ = atoms_of("mp0_ops_108")
     structs = []
@@ -472,7 +472,7 @@ def test_relax_driver_matches_cpu_engine(model):
         s.rattle(0.05, seed=i)
         structs.append(s)
     cpu = tm.load(os.path.join(FIX, "mp0_medium.tmace"), device="cpu")
-    out = [relax([s.copy() for s in structs], m, fmax=0.02, steps=300, cell=NoCell()) for m in (model, cpu)]
+    out = [Relaxation(m, cell=NoCell()).run([s.copy() for s in structs], fmax=0.02, steps=300) for m in (model, cpu)]
     for a, b in zip(*out):
         assert a.converged and b.converged
         assert abs(a.energy - b.energy) < 1e-4
@@ -627,7 +627,7 @@ def test_dispersion_on_host_matches_cpu_engine(kind):
     import turbomace as tm
     from ase.build import bulk, graphene, molecule
     from turbomace.gaudi import GaudiModel
-    from turbomace.md import NVE, md
+    from turbomace.md import MD, NVE
 
     if not getattr(__import__("turbomace._core", fromlist=["x"]), "has_host_dispersion", False):
         pytest.skip("turbomace built without host dispersion")
@@ -653,8 +653,8 @@ def test_dispersion_on_host_matches_cpu_engine(kind):
             assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
     r, c = g.compute(cases, stress=False), cpu.compute(cases, stress=False)
     assert np.abs(np.asarray(r["energy"]) - np.asarray(c["energy"])).max() < TOL_E * len(mol)
-    runs = [md([(gr + benz).copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=10, seed=3,
-               log_interval=5)[0] for m in (g, cpu)]
+    runs = [MD(m, ensemble=NVE(), timestep=1.0, seed=3, log_interval=5).run(
+        [(gr + benz).copy()], temperature=300, steps=10)[0] for m in (g, cpu)]
     assert not runs[0].failed and np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
 
 

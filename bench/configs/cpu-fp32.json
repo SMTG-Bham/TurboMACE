@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "cpu-fp32",
+  "defaults": {"device": "cpu", "threads": 1, "warmup": 3, "samples": 7, "iterations": 3, "precision": "fp32"},
+  "cases": [
+    {"name": "graph-8-spline-fp32"},
+    {"name": "graph-64-spline-fp32", "structure": {"repeat": 2}},
+    {"name": "graph-216-spline-fp32", "structure": {"repeat": 3}},
+    {"name": "graph-512-spline-fp32", "structure": {"repeat": 4}},
+    {"name": "graph-1000-spline-fp32", "structure": {"repeat": 5}}
+  ]
+}

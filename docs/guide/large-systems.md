@@ -18,9 +18,10 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
   a small cell raises `ValueError` naming the domain thickness.
-- No constraints (`NotImplementedError`; pass `constraints=[]` if the structure carries ASE constraints).
+- Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
+  field on every rank, see {doc}`constraints`.
 
-## MD over many GPUs with `md(domains=...)`
+## MD over many GPUs with `MD(..., domains=...).run(...)`
 
 Write a script that every rank runs with the same arguments:
 
@@ -30,14 +31,13 @@ from ase.build import bulk
 
 from turbomace import load
 from turbomace.domain_decomposition import init_from_slurm
-from turbomace.md import NVT, Langevin, md
+from turbomace.md import NVT, Langevin, MD
 
 rank, size, device = init_from_slurm()             # one process per GPU
 model = load("model.tmace", device=device, precision="fp32")
 atoms = bulk("Cu", "fcc", a=3.61, cubic=True) * (40, 40, 40)   # 256,000 atoms, built on every rank
 
-r = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, timestep=2.0, steps=1000,
-       domains="auto", log_interval=100)
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, domains="auto", log_interval=100).run(atoms, temperature=300, steps=1000)
 if rank == 0:
     print(r.log["temperature"][-1], r.atoms.get_potential_energy())
 ```
@@ -47,9 +47,10 @@ Launch it with one task per GPU, for example on two nodes with four GPUs each:
 ```bash
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
+srun --export=ALL --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
 ```
 
+(`--export=ALL` keeps the job's environment in the tasks where the site submits with `--export=NONE`; see {doc}`hpc`.)
 On one node, `torchrun --nproc-per-node=4 run_md.py` works too. {doc}`hpc` has complete job scripts.
 
 `md` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),
@@ -76,12 +77,17 @@ Options that only apply with `domains`:
 `result.domain` is this rank's {class}`~turbomace.domain_decomposition.DomainSystem` (its atoms are in
 `result.domain.atoms`).
 
-## Relaxation over many GPUs with `relax(domains=...)`
+A reusable configuration keeps its own grid settings, and each run has independent cell and cut-plane
+metadata. `DistributedAtoms` supplies the run's owned buffers directly, retaining the existing in-place
+behaviour; the configuration does not copy large per-rank atom tensors. Supply fresh distributed input
+buffers when starting an independent run from the same initial state.
+
+## Relaxation over many GPUs with `Relaxation(..., domains=...).run(...)`
 
 ```python
-from turbomace.relax import FIRE, ExpCell, relax
+from turbomace.relax import FIRE, ExpCell, Relaxation
 
-r = relax(atoms, model, optimizer=FIRE(), cell=ExpCell(), fmax=0.02, domains="auto")
+r = Relaxation(model, optimizer=FIRE(), cell=ExpCell(), domains="auto").run(atoms, fmax=0.02)
 ```
 
 Every rank calls `relax` with the same arguments. The optimisers `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
@@ -93,7 +99,7 @@ for large systems. `balance=True` balances the domains by neighbour counts befor
 
 ## Structures too large to build on every rank
 
-`md(domains=...)` with an `ase.Atoms` needs the whole structure in every process. Beyond a few tens of
+`MD(..., domains=...).run(...)` with an `ase.Atoms` needs the whole structure in every process. Beyond a few tens of
 millions of atoms, give each rank only its own atoms, as a
 {class}`~turbomace.domain_decomposition.DistributedAtoms`.
 
@@ -111,8 +117,7 @@ reps, skin = 200, 0.5                               # 40 million atoms
 grid = Grid(unit.cell.array * reps, size, model.r_max + skin)
 atoms = DistributedAtoms.from_unit_cell(unit, (reps,) * 3, grid, rank, device, rattle=0.02, seed=0)
 
-r = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, steps=1000, skin=skin,
-       domains=grid, gather=False, trajectory_dir="traj", trajectory_interval=100)
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, skin=skin, domains=grid, gather=False, trajectory_interval=100).run(atoms, steps=1000, trajectory_dir="traj")
 ```
 
 The grid's halo must be at least the model cutoff plus the MD `skin` (`ValueError` otherwise).
@@ -138,8 +143,7 @@ from turbomace.domain_decomposition.io import read_gro
 cell = read_gro("system.gro").cell                     # the box, read from the end of the file
 grid = Grid(np.asarray(cell), size, model.r_max + 0.5)
 atoms, _ = restart("system.tmd", grid, rank, device)
-r = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, steps=10_000, domains=grid,
-       gather=False, balance=1.1)
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, domains=grid, gather=False, balance=1.1).run(atoms, steps=10_000)
 ```
 
 - `read_gro` converts nm to Å and nm/ps to ASE velocity units, and finds elements from residue and atom
@@ -156,8 +160,7 @@ r = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, steps=
 Pass `checkpoint_dir` and `checkpoint_interval`, and submit the same command again when a job ends:
 
 ```python
-r = md(atoms, model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, steps=1_000_000,
-       domains="auto", checkpoint_dir="ckpt", checkpoint_interval=5000)
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, domains="auto").run(atoms, steps=1_000_000, checkpoint_dir="ckpt", checkpoint_interval=5000)
 ```
 
 - Each rank writes its own part (`ckpt/step<n>/rank<r>/`); `ckpt/latest` is moved only after every rank has

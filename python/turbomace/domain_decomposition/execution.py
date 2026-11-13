@@ -1,0 +1,254 @@
+"""Execution setup, geometry and checkpoint utilities shared by distributed simulations."""
+
+from __future__ import annotations
+
+import math
+import numpy as np
+import torch
+
+from ..md import integrators as integ
+
+GATHER_AUTO_ATOMS = 20_000_000
+ENSEMBLE_FILE = "ensemble.json"
+
+
+def _require_dist():
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()):
+        raise ValueError(
+            "domains= needs a torch.distributed job "
+            "(e.g. turbomace.domain_decomposition.init_from_slurm())"
+        )
+
+
+def _device():
+    if not torch.cuda.is_available():
+        raise ValueError("domains= needs CUDA (one GPU per rank)")
+    return torch.device("cuda", torch.cuda.current_device())
+
+
+def _model(model, dev, precision="fp64"):
+    if hasattr(model, "compute_torch"):
+        if not getattr(model, "is_cuda", False):
+            raise ValueError(
+                "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
+            )
+        return model
+    from ..model import load
+
+    return load(str(model), device=str(dev), precision=precision)
+
+
+def _grid(domains, cell, P, cutoff):
+    from .grid import Grid
+
+    if isinstance(domains, Grid):
+        if domains.P != P:
+            raise ValueError(f"the grid has {domains.P} domains but the job has {P} ranks")
+        if domains.cutoff < cutoff - 1e-12:
+            raise ValueError(
+                f"the grid's halo ({domains.cutoff} A) is below the cutoff plus skin ({cutoff} A)"
+            )
+        # Rebalancing and cell moves belong to this execution, not its reusable
+        # configuration. Only small grid metadata is copied, never atom tensors.
+        from copy import deepcopy
+
+        return deepcopy(domains)
+    if domains is True or domains == "auto":
+        return Grid(cell, P, cutoff)
+    dims = tuple(int(x) for x in domains)
+    if len(dims) != 3:
+        raise ValueError("domains must be 'auto', (px, py, pz) or a turbomace.domain_decomposition.Grid")
+    return Grid(cell, P, cutoff, dims=dims)
+
+
+def _resume(directory, comm, tm, skin, dev):
+    """(DistributedAtoms, step) of the latest complete checkpoint in ``directory``, on a grid for this job (the
+    saved cell, and the saved domains and cut planes when the number of ranks is the same), or None."""
+    import json
+    import os
+
+    from .driver import restart
+    from .grid import Grid
+
+    latest = os.path.join(directory, "latest")
+    if not os.path.exists(latest):
+        return None
+    with open(latest) as f:
+        sub = os.path.join(directory, f.read().strip())
+    with open(os.path.join(sub, "meta.json")) as f:
+        meta = json.load(f)
+    cell, dims = np.asarray(meta["cell"], dtype=np.float64), tuple(int(x) for x in meta["dims"])
+    if int(np.prod(dims)) == comm.size:
+        grid = Grid(cell, comm.size, tm.r_max + skin, dims=dims, cuts=meta.get("cuts"))
+    else:
+        grid = Grid(cell, comm.size, tm.r_max + skin)
+    return restart(directory, grid, comm.rank, dev)
+
+
+def setup(
+    structures,
+    model,
+    domains,
+    skin,
+    seed,
+    fix_com,
+    kt_of,
+    structure_id,
+    halo_buffer_mb,
+    need_velocities,
+    resume_dir=None,
+    constraints=None,
+):
+    """Common set-up of the multi-GPU md and relax: (tm, dev, comm, DomainSystem, input ase.Atoms or None,
+    total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
+    """
+    from .comm import Comm
+    from .driver import DomainSystem
+    from .system import DistributedAtoms
+    from .._batching import _structure_list
+
+    _require_dist()
+    dev = _device()
+    comm = Comm()
+    from .._simulation import _SimulationConfig
+
+    if isinstance(model, _SimulationConfig):
+        model = model._resolve_model(dev)
+    tm = _model(model, dev)
+    dev = torch.device(tm.device)
+    at = None
+    step0 = 0
+    resumed = _resume(resume_dir, comm, tm, skin, dev) if resume_dir is not None else None
+    if resumed is not None:
+        da, step0 = resumed
+        if not isinstance(structures, DistributedAtoms):
+            structures, single = _structure_list(structures)
+            at = structures[0] if len(structures) == 1 else None
+        else:
+            single = True
+    elif isinstance(structures, DistributedAtoms):
+        da, single = structures, True
+        grid = da.grid
+        if grid.cutoff < tm.r_max + skin - 1e-12:
+            raise ValueError("the atoms' grid halo is below the model cutoff plus skin")
+    else:
+        structures, single = _structure_list(structures)
+        if len(structures) != 1:
+            raise ValueError(
+                "domains= runs one structure over many GPUs; for batches of structures use "
+                "turbomace.MultiGPU"
+            )
+        at = structures[0]
+        if not np.asarray(at.pbc, dtype=bool).all():
+            raise ValueError("domains= needs a structure periodic in all three directions")
+        if not (np.isfinite(at.positions).all() and np.isfinite(at.cell.array).all()):
+            raise ValueError("non-finite positions or cell")
+        grid = _grid(domains, np.asarray(at.cell.array, dtype=np.float64), comm.size, tm.r_max + skin)
+        da = DistributedAtoms.from_replicated(at, grid, comm.rank, dev)
+        if need_velocities:  # the single-GPU stream: velocities of the whole structure, then this rank's rows
+            from ..constraints import anchors
+            from .constraints import domain_constraints
+
+            bound, _ = domain_constraints(constraints, at, "md")
+            fix_com = fix_com and not anchors(bound)
+            masses = np.asarray(at.get_masses(), dtype=np.float64)
+            if at.has("momenta"):
+                vel = np.array(at.get_velocities(), dtype=np.float64)
+                if fix_com and len(at):
+                    vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+            else:
+                vel = integ.maxwell_boltzmann(
+                    masses, kt_of(), np.random.default_rng([int(seed), int(structure_id)]), fix_com
+                )
+            if not np.isfinite(vel).all():
+                raise ValueError("non-finite velocities")
+            da.velocities = torch.as_tensor(vel, dtype=torch.float64, device=dev)[da.ids]
+    n = torch.tensor([float(len(da))], dtype=torch.float64, device=dev)
+    comm.allreduce(n)
+    n_total = int(n.item())
+    if need_velocities and da.velocities is None:  # distributed input without velocities: counter-based draw
+        from .system import _hash_normal
+
+        kt = kt_of()
+        da.velocities = _hash_normal(da.ids, 2 * int(seed) + 1) * torch.sqrt(kt / da.masses)[:, None]
+        if fix_com:
+            _remove_com(da, comm)
+    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb)
+    return tm, dev, comm, dom, at, n_total, single, step0
+
+
+class SkinRule:
+    """When the domains' neighbour lists and ghosts must be rebuilt: the rule of
+    :func:`turbomace.neighbors.skin_bound` (``2 u + eps (r_max + skin) >= skin``, ``u`` the largest displacement
+    from the affinely deformed positions of the last build, ``eps`` the strain since then), the largest over the
+    ranks. With a fixed cell it is ``u >= skin / 2``."""
+
+    def __init__(self, dom, r_list):
+        self.dom, self.r_list = dom, float(r_list)
+        self.take()
+
+    def take(self):
+        at, g = self.dom.atoms, self.dom.grid
+        self.frac = at.positions @ torch.as_tensor(g.cinv, dtype=torch.float64, device=at.device)
+        self.cell = g.cell.copy()
+        self.cinv = g.cinv.copy()
+
+    def due(self):
+        at, g = self.dom.atoms, self.dom.grid
+        cell = torch.as_tensor(g.cell, dtype=torch.float64, device=at.device)
+        u = (
+            torch.linalg.vector_norm(at.positions - self.frac @ cell, dim=-1).max().reshape(1)
+            if len(at)
+            else torch.zeros(1, dtype=torch.float64, device=at.device)
+        )
+        self.dom.comm.allreduce(u, "max")
+        eps = float(np.linalg.norm(self.cinv @ (g.cell - self.cell)))
+        bound = 2 * float(u.item()) + eps * self.r_list
+        if not math.isfinite(bound):
+            raise FloatingPointError("non-finite positions or cell")
+        return bound >= self.dom.skin
+
+
+def _remove_com(da, comm):
+    p = torch.cat([(da.masses[:, None] * da.velocities).sum(0), da.masses.sum().reshape(1)])
+    comm.allreduce(p)
+    da.velocities.sub_(p[:3] / p[3])
+
+
+def gather_rows(da, n_total, comm, values):
+    """Rows of per-atom ``values`` (this rank's atoms) placed by atom id into a full array on every rank."""
+    out = torch.zeros((n_total,) + tuple(values.shape[1:]), dtype=values.dtype, device=values.device)
+    out[da.ids] = values
+    comm.allreduce(out)
+    return out
+
+
+def unwrapped(da):
+    cell = torch.as_tensor(da.grid.cell, dtype=torch.float64, device=da.device)
+    return da.positions + da.image.to(torch.float64) @ cell
+
+
+def want_gather(gather, n_total):
+    if gather == "auto":
+        return n_total <= GATHER_AUTO_ATOMS
+    if not isinstance(gather, bool):
+        raise ValueError("gather must be True, False or 'auto'")
+    return gather
+
+
+def read_checkpoint_ensemble(directory):
+    """The ``ensemble.json`` of the latest checkpoint in ``directory`` (a dict) or ``None``."""
+    import json
+    import os
+
+    latest = os.path.join(directory, "latest")
+    if not os.path.exists(latest):
+        return None
+    with open(latest) as f:
+        path = os.path.join(directory, f.read().strip(), ENSEMBLE_FILE)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)

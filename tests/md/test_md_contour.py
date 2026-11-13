@@ -16,7 +16,7 @@ import torch
 
 from support.relax_helpers import LJModel
 from support.md_helpers import HarmonicModel, argon
-from turbomace.md import Contour, ContourExploration, Ensemble, ensemble_from_dict, md
+from turbomace.md import Contour, ContourExploration, Ensemble, ensemble_from_dict, MD
 
 torch.set_default_dtype(torch.float64)
 
@@ -50,9 +50,8 @@ def test_harmonic_contour_is_a_hypersphere(angle):
     d0 = at.positions - ref.positions
     r0 = float(np.sqrt((d0 * d0).sum()))
     chord = math.sqrt(2 - 2 * math.cos(math.radians(angle))) * r0
-    res = md([at], model, ensemble=Contour(ContourExploration(angle_limit=angle, maxstep=1.5 * chord,
-                                                              parallel_drift=0.0)),
-             steps=40, trajectory_interval=1, log_interval=1, fix_com=False, skin=0.0)[0]
+    res = MD(model, ensemble=Contour(ContourExploration(angle_limit=angle, maxstep=1.5 * chord,
+                                                              parallel_drift=0.0)), trajectory_interval=1, log_interval=1, fix_com=False, skin=0.0).run([at], steps=40)[0]
     frames = np.array(res.trajectory)
     rad = np.sqrt(((frames - ref.positions) ** 2).sum((1, 2)))[3:]
     assert np.abs(rad / r0 - 1).max() < 0.01, np.abs(rad / r0 - 1).max()
@@ -67,8 +66,7 @@ def test_harmonic_contour_is_a_hypersphere(angle):
 
 def test_maxstep_bounds_the_step():
     at, ref = _displaced(2)
-    res = md([at], HarmonicModel([ref], 0.5), ensemble=Contour(ContourExploration(maxstep=0.05, parallel_drift=0.0)),
-             steps=20, trajectory_interval=1, fix_com=False, skin=0.0)[0]
+    res = MD(HarmonicModel([ref], 0.5), ensemble=Contour(ContourExploration(maxstep=0.05, parallel_drift=0.0)), trajectory_interval=1, fix_com=False, skin=0.0).run([at], steps=20)[0]
     frames = np.array(res.trajectory)
     steps = np.sqrt(((frames[1:] - frames[:-1]) ** 2).sum((1, 2)))
     assert steps.max() < 0.05 * 1.01
@@ -77,8 +75,7 @@ def test_maxstep_bounds_the_step():
 def test_lennard_jones_energy_stays_on_the_contour():
     at = argon(cells=(2, 2, 2), temperature=40.0, seed=3)
     at.rattle(0.1, seed=3)
-    res = md([at], LJModel(), ensemble=Contour(ContourExploration(maxstep=0.3, parallel_drift=0.15)), steps=300,
-             log_interval=1, trajectory_interval=50, seed=4)[0]
+    res = MD(LJModel(), ensemble=Contour(ContourExploration(maxstep=0.3, parallel_drift=0.15)), log_interval=1, trajectory_interval=50, seed=4).run([at], steps=300)[0]
     e = res.log["energy"]
     print(f"LJ contour: energy spread {np.ptp(e):.2e} eV, travelled {np.abs(res.atoms.positions - at.positions).max():.3f} A")
     assert np.abs(e[5:] - e[0]).max() < 5e-3  # 32 atoms: 1.5e-4 eV/atom
@@ -91,10 +88,9 @@ def test_lennard_jones_energy_stays_on_the_contour():
 def test_potentiostat_reaches_a_new_target():
     at = argon(cells=(2, 2, 2), temperature=40.0, seed=5)
     at.rattle(0.05, seed=5)
-    e0 = md([at], LJModel(), ensemble=Contour(ContourExploration(parallel_drift=0.0)), steps=1, log_interval=1)[0]
+    e0 = MD(LJModel(), ensemble=Contour(ContourExploration(parallel_drift=0.0)), log_interval=1).run([at], steps=1)[0]
     target = float(e0.log["energy"][0]) + 0.05
-    res = md([at], LJModel(), ensemble=Contour(ContourExploration(energy_target=target, maxstep=0.3)), steps=200,
-             log_interval=1)[0]
+    res = MD(LJModel(), ensemble=Contour(ContourExploration(energy_target=target, maxstep=0.3)), log_interval=1).run([at], steps=200)[0]
     late = res.log["energy"][res.log["step"] >= 100]
     assert np.abs(late - target).max() < 5e-3 and abs(late.mean() - target) < 2e-3, np.abs(late - target).max()
 
@@ -104,6 +100,6 @@ def test_batching_invariance():
     a, b = argon(seed=1), argon(seed=2, cells=(3, 2, 2))
     a.rattle(0.05, seed=1)
     b.rattle(0.05, seed=2)
-    alone = md([a], LJModel(), **kw)[0]
-    both = md([b, a], LJModel(), structure_ids=[1, 0], **kw)[1]
+    alone = MD._run_with_options([a], LJModel(), **kw)[0]
+    both = MD._run_with_options([b, a], LJModel(), structure_ids=[1, 0], **kw)[1]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10

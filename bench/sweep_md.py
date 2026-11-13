@@ -139,7 +139,7 @@ def main(argv=None):
             torch.cuda.empty_cache()
         print(rows[-1], flush=True)
 
-    from turbomace.md import md
+    from turbomace.md import MD
 
     for size in sizes:
         count = max(1, min(args.max_count, args.total_atoms // size))
@@ -151,15 +151,14 @@ def main(argv=None):
         base = {"atoms": n}
         print(f"\n== {n} atoms x {count} structures")
         if "turbomace" in tools:
-            md(structs[:2], tm, steps=3, **md_kw)  # warm-up
+            MD._run_with_options(structs[:2], tm, steps=3, **md_kw)  # warm-up
             variants = [(b, li, sk, None) for b in budgets for li in log_intervals for sk in skins]
             if args.serial:
                 variants.append((budgets[0], log_intervals[0], skins[0], 1))
             for budget, log_every, skin, cap in variants:
                 sync()
                 t = time.perf_counter()
-                res, st = md(structs, tm, steps=args.steps, max_atoms=budget, max_systems=cap,
-                             log_interval=log_every, skin=skin, return_stats=True, **md_kw)
+                res, st = MD._run_with_options(structs, tm, steps=args.steps, max_atoms=budget, max_systems=cap, log_interval=log_every, skin=skin, return_stats=True, **md_kw)
                 sync()
                 wall = time.perf_counter() - t
                 add(base, "turbomace", wall, count, batching="serial" if cap == 1 else "batched",

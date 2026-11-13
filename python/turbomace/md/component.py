@@ -1,4 +1,4 @@
-"""The extension point of :func:`turbomace.md.md`: thermostats and barostats as components of an ensemble.
+"""The extension point of :class:`turbomace.md.MD`: thermostats and barostats as components of an ensemble.
 
 The driver runs one velocity-Verlet skeleton per step and calls every component of the ensemble at the named
 stages it declares (:class:`Stage`), in the order thermostat, barostat (at ``PRE_STEP`` the reverse order, barostat,
@@ -81,6 +81,7 @@ class Component:
     varies_cell = False
     inner = False
     graph_safe = False  # apply() is pure device work (no host reads, no state beyond torch ops): may be CUDA-graphed
+    evaluates = False  # apply() calls state.trial_energy / state.request_forces (the driver then syncs every step)
     state_tags: dict = {}
 
     def __init_subclass__(cls, **kw):

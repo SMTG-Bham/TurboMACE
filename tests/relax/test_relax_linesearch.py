@@ -17,7 +17,7 @@ from ase.optimize import MDMin as ASE_MDMin
 from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
                                   strained_argon as argon)
 from turbomace.relax import (LBFGS, BFGSLineSearch, ExpCell, LBFGSLineSearch, LineSearchOptimizer, MDMin, NoCell,
-                             Optimizer, relax)
+                             Optimizer, Relaxation)
 from turbomace.relax.linesearch import BRACKET, IDLE, ZOOM
 from turbomace.relax.optimizers import Layout
 
@@ -140,8 +140,7 @@ def fixed_structures():
 @pytest.mark.parametrize("case", list(CASES))
 def test_fixed_cell_reaches_ase_minimum(case, fixed_structures):
     cls, ase_cls = CASES[case]
-    res = relax([a.copy() for a in fixed_structures], LJModel(), optimizer=cls(), cell=NoCell(), fmax=1e-4,
-                steps=5000)
+    res = Relaxation(LJModel(), optimizer=cls(), cell=NoCell()).run([a.copy() for a in fixed_structures], fmax=1e-4, steps=5000)
     for a, r in zip(fixed_structures, res):
         ref = ase_minimum(a, ase_cls, cell=False, fmax=1e-4)
         assert r.converged and not r.failed
@@ -156,8 +155,7 @@ def test_variable_cell_reaches_ase_minimum(case, pressure):
     """``ExpCell(pressure)``: the line search minimises the enthalpy E + pV, as ASE's filter does."""
     cls, ase_cls = CASES[case]
     structures = argon(2, seed=5)
-    res = relax([a.copy() for a in structures], LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure),
-                fmax=1e-5, steps=8000)
+    res = Relaxation(LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure)).run([a.copy() for a in structures], fmax=1e-5, steps=8000)
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ase_cls, cell=True, fmax=1e-5, pressure=pressure)
         assert r.converged and not r.failed, (r.steps, r.converged)
@@ -166,7 +164,7 @@ def test_variable_cell_reaches_ase_minimum(case, pressure):
         assert abs(h - h_ref) / len(a) < 1e-8
         assert np.allclose(r.atoms.cell.cellpar()[:3], ref.cell.cellpar()[:3], atol=5e-4)
     if pressure:  # the pressure changes the minimum: it is not the zero-pressure cell
-        zero = relax([structures[0].copy()], LJModel(), optimizer=cls(), cell=ExpCell(), fmax=1e-5, steps=8000)[0]
+        zero = Relaxation(LJModel(), optimizer=cls(), cell=ExpCell()).run([structures[0].copy()], fmax=1e-5, steps=8000)[0]
         assert res[0].atoms.get_volume() < zero.atoms.get_volume() - 0.05
 
 
@@ -174,7 +172,7 @@ def test_variable_cell_reaches_ase_minimum(case, pressure):
 
 def _calls(opt, structures):
     model = LJModel()
-    res = relax([a.copy() for a in structures], model, optimizer=opt, cell=NoCell(), fmax=1e-3, steps=3000)
+    res = Relaxation(model, optimizer=opt, cell=NoCell()).run([a.copy() for a in structures], fmax=1e-3, steps=3000)
     assert all(r.converged for r in res)
     return model.calls, res
 
@@ -200,11 +198,9 @@ def test_batch_invariance(case):
     cells = ExpCell(), NoCell()
     for cell in cells:
         group = structures[:4] if cell.variable_cell else structures
-        alone = [relax([a.copy()], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3, steps=2000)[0] for a in group]
-        batched = relax([a.copy() for a in group], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3, steps=2000,
-                        max_atoms=10_000)
-        refilled, st = relax([a.copy() for a in group], LJModel(), optimizer=cls(), cell=cell, fmax=1e-3,
-                             steps=2000, max_atoms=13, refill="eager", return_stats=True)
+        alone = [Relaxation(LJModel(), optimizer=cls(), cell=cell).run([a.copy()], fmax=1e-3, steps=2000)[0] for a in group]
+        batched = Relaxation(LJModel(), optimizer=cls(), cell=cell, max_atoms=10_000).run([a.copy() for a in group], fmax=1e-3, steps=2000)
+        refilled, st = Relaxation(LJModel(), optimizer=cls(), cell=cell, max_atoms=13, refill="eager").run([a.copy() for a in group], fmax=1e-3, steps=2000, return_stats=True)
         assert st.refills >= 2
         for a, b, c in zip(alone, batched, refilled):
             assert a.converged and a.steps == b.steps == c.steps
@@ -217,11 +213,11 @@ def test_batch_invariance(case):
 @pytest.mark.parametrize("case", list(CASES))
 def test_step_limit_and_non_finite_energy(case):
     cls = CASES[case][0]
-    r = relax(argon(1), LJModel(), optimizer=cls(), fmax=1e-7, steps=3)[0]
+    r = Relaxation(LJModel(), optimizer=cls()).run(argon(1), fmax=1e-7, steps=3)[0]
     assert not r.converged and not r.failed and r.steps == 3
     structures = argon(3)
     structures[1].numbers[0] = 36  # the model makes this structure's energy NaN
-    res = relax(structures, LJModel(nan_element=36), optimizer=cls(), fmax=1e-3, max_atoms=10_000)
+    res = Relaxation(LJModel(nan_element=36), optimizer=cls(), max_atoms=10_000).run(structures, fmax=1e-3)
     assert res[1].failed and np.isnan(res[1].energy)
     assert res[0].converged and res[2].converged
 
@@ -238,7 +234,7 @@ def test_step_limit_reports_the_best_point_of_the_line(cls, make, cell):
     best = None
     retreated = False
     for k in range(1, 26):
-        res = relax(make(), LJModel(), optimizer=cls(), cell=cell, fmax=1e-6, steps=k)
+        res = Relaxation(LJModel(), optimizer=cls(), cell=cell).run(make(), fmax=1e-6, steps=k)
         h = np.array([r.energy + cell.pressure * r.atoms.get_volume() for r in res])
         for r in res:
             assert not r.failed and r.steps <= k
@@ -278,8 +274,8 @@ def test_line_search_base_is_extensible():
         def hess_reset(self, st, mask):
             pass
 
-    r = relax([cluster()], LJModel(), optimizer=Steepest(), cell=NoCell(), fmax=1e-3, steps=3000)[0]
-    ref = relax([cluster()], LJModel(), optimizer=LBFGSLineSearch(), cell=NoCell(), fmax=1e-3)[0]
+    r = Relaxation(LJModel(), optimizer=Steepest(), cell=NoCell()).run([cluster()], fmax=1e-3, steps=3000)[0]
+    ref = Relaxation(LJModel(), optimizer=LBFGSLineSearch(), cell=NoCell()).run([cluster()], fmax=1e-3)[0]
     assert r.converged and abs(r.energy - ref.energy) < 1e-4 and r.steps > ref.steps
 
 

@@ -10,6 +10,8 @@ and moves the cell through the domains.
 
 from __future__ import annotations
 
+import torch
+
 from .._segsum import Segments
 from . import integrators as integ
 from .component import Stage
@@ -33,7 +35,8 @@ class MDState:
     S: int
     timestep: float
     dt: float
-    constraints = None  # a turbomace.constraints.BatchConstraints (single-device batches only)
+    constraints = None  # a turbomace.constraints.BatchConstraints
+    kt_schedule = None  # a turbomace.md.schedule.KtSchedule when a target temperature moves (#127)
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
 
     @property
@@ -78,8 +81,24 @@ class MDState:
             cache[key] = make()
         return cache[key]
 
+    def kt_cached(self, key, make):
+        """As :meth:`cached` for a value derived from ``kt``: made again at every use while a target-temperature
+        schedule moves ``kt`` (#127), so thermostats follow the ramp (and CUDA step graphs capture the recomputation)."""
+        return make() if self.kt_schedule is not None else self.cached(key, make)
+
     def clear_cache(self):
         self.__dict__["_cache"] = {}
+
+    def trial_energy(self, pos, cell):
+        """Potential energy ``(S,)`` of every system at trial positions and cells (no forces, no virial), for
+        components with ``evaluates`` (:class:`turbomace.md.MonteCarloBarostat`). The single-device driver provides it."""
+        raise NotImplementedError("this MD driver does not evaluate trial geometries (MonteCarloBarostat runs on "
+                                  "one device, without domains=)")
+
+    def request_forces(self, which):
+        """Ask the driver for a force evaluation at the current geometry before the next step (``which``: per system,
+        a bool tensor; the driver re-evaluates the whole batch when any is set)."""
+        raise NotImplementedError("this MD driver does not re-evaluate forces inside a step")
 
 
 class MDStepper:
@@ -108,13 +127,49 @@ class MDStepper:
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell
+        # stages at which a barostat acts: with constraints the cell move is followed by _constrain_cell
+        self.cell_stages = {stage: any(getattr(c, "varies_cell", False) for _, c in self.at[stage]) for stage in Stage}
 
     def _stage(self, st, stage):
+        cons = st.constraints
+        moves_cell = cons is not None and self.cell_stages.get(stage, False)
+        if moves_cell:
+            x0, cell0 = st.pos.clone(), st.cell.clone()
         for k, c in self.at[stage]:
             st.cstate = st.comp_state[k]
             c.apply(st, stage)
-        if self.at[stage] and st.constraints is not None:
-            st.constraints.project(st, st.vel, st.pos)
+        if moves_cell:
+            self._constrain_cell(st, x0, cell0)
+        if self.at[stage] and cons is not None:
+            cons.project(st, st.vel, st.pos)
+
+    @staticmethod
+    def _constrain_cell(st, x0, cell0):
+        """Put the constraints back after a barostat moved the cell and the atoms (only with constraints and a
+        barostat). The deformation ``F`` (``cell = cell0 F``) is averaged over :class:`FixSymmetry`'s group, so the
+        cell keeps the symmetry (the atoms follow ``F^-1 F_sym``); then the positions are moved back onto the
+        constraints from the old positions carried affinely by ``F``: position constraints (fixed atoms, lines,
+        planes, the centre of mass, the symmetrised displacements) hold in the reference frame of the cell, as in a
+        variable-cell relaxation, and bond lengths and internal coordinates hold as they are (SHAKE after the
+        coordinate scaling, as GROMACS constrains after pressure coupling)."""
+        cons = st.constraints
+        cell = st.cell
+        if torch.equal(cell, cell0):  # a stage that moved no cell (MTK's and the piston's momentum half steps)
+            return
+        f = torch.linalg.solve(cell0, cell)  # cell0 F = cell
+        if cons.has_cell:
+            f_sym = cons.cell(st, f)  # FixSymmetry's systems only; the others' F is returned as it is
+            changed = (f_sym != f).any(-1).any(-1)
+            if bool(changed.any()):
+                fix = torch.linalg.solve(f, f_sym)  # F^-1 F_sym
+                moved = changed[st.system]
+                st.pos.copy_(torch.where(moved[:, None], torch.einsum("ni,nij->nj", st.pos, fix[st.system]),
+                                         st.pos))
+                cell = torch.where(changed[:, None, None], cell0 @ f_sym, cell)
+                st.set_cell(cell, torch.linalg.det(cell).abs())
+                f = torch.where(changed[:, None, None], f_sym, f)
+        ref = torch.einsum("ni,nij->nj", x0, f[st.system])
+        cons.adjust_positions(st, ref, st.pos)
 
     def _drift(self, st, h):
         c = st.constraints
@@ -124,17 +179,30 @@ class MDStepper:
         x_old = st.pos.clone()
         st.pos.add_(st.vel, alpha=h)
         x_free = st.pos.clone()
+        if self.varies_cell and c.has_bonds:  # a barostat sees the bond constraints' centripetal forces too
+            w = c.shake_virial(st, x_old, x_free, h, st.dt)
+            st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
         c.adjust_positions(st, x_old, st.pos)
         st.vel.add_(st.pos - x_free, alpha=1.0 / h)  # RATTLE: the constraint impulse of the position correction
 
     def constrain_forces(self, st):
-        """Add restraint forces and energies and project the forces (after every force evaluation)."""
+        """Add restraint forces and energies and project the forces (after every force evaluation). With a barostat
+        the bond constraints' virial is added to ``st.W`` (fixed-cell runs keep the unconstrained virial they log)."""
         if st.constraints is not None:
-            st.constraints.forces(st, st.pos, st.forces, st.energy)
+            virial = st.W if self.varies_cell and st.W is not None else None
+            if virial is not None and st.constraints.has_bonds:
+                st.W = virial = virial.clone()  # the engine's output stays untouched
+                if getattr(st, "w_shake", None) is not None:  # this step's drift (not consumed: re-evaluations
+                    virial.add_(st.w_shake)                    # of the same step add it again to fresh W)
+            st.constraints.forces(st, st.pos, st.forces, st.energy, virial=virial)
 
     def before_forces(self, st):
         """Pre-step components, half kick, drift (split around the ``MID`` components)."""
         half = 0.5 * st.dt
+        if st.kt_schedule is not None:  # the target temperature of this step (#127; a function of st.nstep alone)
+            st.kt_schedule.apply(st)
+        if st.constraints is not None:
+            st.w_shake = None
         self._stage(st, Stage.PRE_STEP)
         integ.half_kick(st.vel, st.forces, st.inv_mass, half)
         self._stage(st, Stage.AFTER_KICK)

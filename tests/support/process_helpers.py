@@ -30,7 +30,7 @@ def run_python(source, *args, env=None, timeout=600, cwd=None, options=()):
     return result
 
 
-def run_native_test(tmp_path, source, *, flags=(), includes=(), timeout=10):
+def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10):
     """Compile and run one standalone native test without requiring a CUDA toolkit."""
     compiler = shutil.which("c++")
     if compiler is None:
@@ -38,7 +38,7 @@ def run_native_test(tmp_path, source, *, flags=(), includes=(), timeout=10):
     source = TESTS / "native" / source
     executable = tmp_path / source.stem
     command = [compiler, "-std=c++20", *flags, *(f"-I{ROOT / path}" for path in includes),
-               str(source), "-o", str(executable)]
+               str(source), *(str(ROOT / path) for path in sources), "-o", str(executable)]
     for command, limit in ((command, 60), ([str(executable)], timeout)):
         result = subprocess.run(command, capture_output=True, text=True, timeout=limit)
         assert result.returncode == 0, result.stdout + result.stderr

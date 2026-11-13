@@ -1,8 +1,8 @@
 # Constraints and restraints
 
-Both batched drivers, {func}`turbomace.relax.relax` and {func}`turbomace.md.md`, take a `constraints=`
+Both batched drivers, {class}`turbomace.relax.Relaxation` and {class}`turbomace.md.MD`, take a `constraints=`
 argument. Use it to fix atoms, keep atoms on lines or planes, hold bond lengths, angles and dihedrals, keep
-the space group in a relaxation, or add springs and constant pulling forces. Constraints that ASE structures
+the space group in MD or a relaxation, or add springs and constant pulling forces. Constraints that ASE structures
 already carry are converted for you.
 
 The examples on this page assume a model file `model.tmace` that covers the elements used (for example
@@ -15,7 +15,7 @@ from ase.build import add_adsorbate, fcc111
 from ase.constraints import FixAtoms as AseFixAtoms
 
 import turbomace as tm
-from turbomace.relax import FIRE, NoCell, relax
+from turbomace.relax import FIRE, NoCell, Relaxation
 
 model = tm.load("model.tmace")                      # or device="cuda"
 slab = fcc111("Cu", size=(3, 3, 3), vacuum=10.0)
@@ -23,7 +23,7 @@ add_adsorbate(slab, "O", height=1.5, position="fcc")
 bottom = [a.index for a in slab if a.tag == 3]      # the lowest layer
 slab.set_constraint(AseFixAtoms(indices=bottom))    # an ordinary ASE constraint
 
-r = relax(slab, model, optimizer=FIRE(), cell=NoCell(), fmax=0.02)
+r = Relaxation(model, optimizer=FIRE(), cell=NoCell()).run(slab, fmax=0.02)
 print(r.converged, r.energy)
 print(abs(r.atoms.positions[bottom] - slab.positions[bottom]).max())   # 0.0
 ```
@@ -36,7 +36,7 @@ untouched:
 from turbomace.constraints import FixAtoms
 
 slab.set_constraint()                                # no ASE constraint
-r = relax(slab, model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)])
+r = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).run(slab)
 ```
 
 ## How the argument works
@@ -59,7 +59,7 @@ structures do.
 
 ## Available constraints
 
-| Class | What it does | Degrees of freedom removed | `relax` | `md` |
+| Class | What it does | Degrees of freedom removed | `Relaxation` | `MD` |
 | --- | --- | --- | --- | --- |
 | `FixAtoms(indices=None, mask=None)` | Atoms do not move (zero force and velocity). | 3 per atom | yes, also with a variable cell | yes |
 | `FixCartesian(indices, mask=(True, True, True))` | Fix the Cartesian components marked `True` for the listed atoms. | 1 per fixed component | yes | yes |
@@ -68,7 +68,7 @@ structures do.
 | `FixCom()` | The centre of mass stays where it is. | 3 | yes, also with a variable cell | yes |
 | `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | Rigid bonds (SHAKE/RATTLE in MD), for example rigid water. Lengths default to the starting ones. | 1 per pair | yes | yes |
 | `FixInternals(bonds=, angles_deg=, dihedrals_deg=, bondcombos=, ...)` | Fix bond lengths, angles, dihedrals and linear combinations of bond lengths, with ASE's argument layout. | 1 per coordinate | yes | yes |
-| `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True)` | Keep the space group of the starting structure (forces, steps and the cell are symmetrised). | | yes, also with a variable cell | no |
+| `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None, translations=None)` | Keep the space group of the starting structure (forces, steps, velocities and the cell are symmetrised). | `3n` less the rank of the group average | yes, also with a variable cell | yes, also with a barostat (equal masses within each orbit) |
 | `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes | yes |
 | `ExternalForce(a1, a2, f_ext)` | A constant force `f_ext` pulling atoms `a1` and `a2` apart (negative pushes them together). | none (adds energy) | yes | yes |
 
@@ -91,15 +91,14 @@ from ase.build import molecule
 
 import turbomace as tm
 from turbomace.constraints import FixBondLengths
-from turbomace.md import NVT, Langevin, md
+from turbomace.md import NVT, Langevin, MD
 
 model = tm.load("model.tmace")
 water = molecule("H2O")
 water.center(vacuum=5.0)
 water.pbc = True
 
-r = md(water, model, ensemble=NVT(Langevin(friction=0.01)), temperature=300, timestep=1.0, steps=500,
-       constraints=[FixBondLengths([(0, 1), (0, 2), (1, 2)])])
+r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, constraints=[FixBondLengths([(0, 1), (0, 2), (1, 2)])]).run(water, temperature=300, steps=500)
 pos = r.atoms.positions
 print(np.linalg.norm(pos[1] - pos[0]), np.linalg.norm(water.positions[1] - water.positions[0]))
 ```
@@ -107,19 +106,82 @@ print(np.linalg.norm(pos[1] - pos[0]), np.linalg.norm(water.positions[1] - water
 The temperature and the thermostats count `3n` minus the constrained degrees of freedom (minus 3 more when
 `fix_com=True` and no constraint anchors the structure).
 
+### Larger time steps: rigid X-H bonds and heavier hydrogens
+
+The fastest motions in organic and biological systems are the bonds to hydrogen. Constraining them and moving
+mass from each heavy atom onto its hydrogens (hydrogen mass repartitioning: Feenstra, Hess and Berendsen 1999;
+Hopkins et al. 2015) lets the time step grow from 0.5 fs to 4 fs (pure water to 5 fs; see the measurements below):
+
+```python
+from turbomace.constraints import FixBondLengths, hydrogen_bonds
+from turbomace.md import MD, NVT, Bussi, repartition_masses
+
+system = repartition_masses(water_box, hydrogen_mass=3.024)  # a copy; total mass unchanged
+rigid = FixBondLengths(hydrogen_bonds(system))                 # every X-H bond
+r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).run(system, temperature=300, steps=25000)
+```
+
+- `hydrogen_bonds(atoms, scale=1.2)` pairs each hydrogen with its nearest non-hydrogen atom within `scale` times the
+  sum of the covalent radii (minimum image across periodic boundaries); H2 and isolated hydrogens get none. A
+  hydrogen with several non-hydrogen atoms in range (bridging H as in B2H6, metal hydrides, H on a metal surface)
+  is paired with the nearest one and a warning names it: there is no single X-H bond to make rigid there, so check
+  those pairs or pass your own list to `FixBondLengths`.
+- `FixBondLengths` keeps each pair at its length in the starting structure, so start from a relaxed or
+  representative geometry: from a thermal snapshot every X-H bond is frozen at a slightly different length. To
+  impose chosen lengths instead, pass them: `FixBondLengths(pairs, bondlengths=[...])`.
+- `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
+  `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
+  set is respected), keeps the velocities of a structure that has them (for example the atoms of an earlier run's
+  result), and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and `domains=` both
+  take the structure's masses; for `domains=` that means an in-memory `ase.Atoms`, since structures read out of core
+  (`turbomace.domain_decomposition.io.convert`, `read_gro`, `read_pdb`) get per-element masses.
+- An explicit `constraints=` list replaces the default `"auto"`, so the structure's own ASE constraints (a
+  `FixAtoms` on a slab, say) are dropped unless you add them:
+  `constraints=[rigid, *constraints_from_ase(system)]` (`turbomace.constraints.constraints_from_ase`).
+- In a batch each structure has its own pairs: pass one list per structure. `FixBondLengths` needs at least one
+  pair, so give a structure without X-H bonds an empty list:
+
+  ```python
+  per = [[FixBondLengths(p)] if (p := hydrogen_bonds(a)) else [] for a in batch]
+  r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=per).run(batch, temperature=300, steps=1000)
+  ```
+- Static properties do not depend on the masses; dynamical ones (diffusion, spectra) do.
+- Keep to 4 fs with organic molecules: repartitioning makes their heavy atoms light (a methyl carbon drops to
+  about 6 amu), so their C-C, C=O and C-N stretches get faster; 5 fs blew up with acetamide in water.
+
+Measured on water (216 molecules, MACE-OFF23 small, fp64, one A100, 2 ps per run; #42):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.008 | 307.9 +- 10.4 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid O-H | -0.0007 | 309.8 +- 12.0 |
+| 5 fs | heavier H + rigid O-H | +0.0009 | 304.7 +- 10.4 |
+
+With a peptide group (one acetamide, CH3CONH2, in 207 waters; rigid C-H, N-H and O-H):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.005 | 307.4 +- 11.0 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid X-H | +0.002 | 311.2 +- 11.7 |
+| 3 fs | heavier H + rigid X-H | -0.014 | 302.8 +- 11.8 |
+| 4 fs | heavier H + rigid X-H | -0.019 | 304.5 +- 12.1 |
+| 5 fs | heavier H + rigid X-H | blows up | |
+
 ### Hold a dihedral during a relaxation
 
 ```python
 from ase.build import molecule
 
 from turbomace.constraints import FixInternals
-from turbomace.relax import LBFGS, NoCell, relax
+from turbomace.relax import LBFGS, NoCell, Relaxation
 
 butane = molecule("trans-butane")
 butane.center(vacuum=6.0)
 # (value, (a, b, c, d)); None keeps the starting value
 fix = FixInternals(dihedrals_deg=[(None, (0, 1, 2, 3))])
-r = relax(butane, model, optimizer=LBFGS(), cell=NoCell(), constraints=[fix])
+r = Relaxation(model, optimizer=LBFGS(), cell=NoCell(), constraints=[fix]).run(butane)
 print(r.atoms.get_dihedral(0, 1, 2, 3), butane.get_dihedral(0, 1, 2, 3))
 ```
 
@@ -129,15 +191,45 @@ print(r.atoms.get_dihedral(0, 1, 2, 3), butane.get_dihedral(0, 1, 2, 3))
 from ase.build import bulk
 
 from turbomace.constraints import FixSymmetry
-from turbomace.relax import ExpCell, relax
+from turbomace.relax import ExpCell, Relaxation
 
 atoms = bulk("Si", "diamond", a=5.5, cubic=True)
-r = relax(atoms, model, cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)])
+r = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)]).run(atoms)
 print(r.atoms.cell.cellpar())
 ```
 
 `FixSymmetry` finds the operations itself (no spglib needed) and needs a structure periodic in all three
-directions. A structure that is only nearly symmetric keeps its asymmetric part unchanged.
+directions. A structure that is only nearly symmetric keeps its asymmetric part unchanged; move it onto the
+exact symmetric structure first with `symmetrize`. `angle_tolerance` (degrees) matches the cell angles as
+angles when searching; `rotations` and `translations` (fractional, e.g. from spglib or moyopy, in the
+structure's own cell and atom order) give the operations instead of searching.
+
+### Symmetric MD, a fixed-symmetry anneal
+
+```python
+from turbomace.constraints import FixSymmetry, space_group, symmetrize
+from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, Langevin, MD
+from turbomace.relax import ExpCell, Relaxation
+
+start = symmetrize(atoms, symprec=0.01)          # exact symmetric structure, same cell orientation
+fix = FixSymmetry(symprec=0.01)
+hot = MD(model, ensemble=NVT(Langevin()), constraints=[fix]).run(start, temperature=1500.0, steps=20000)
+# or with the cell free and kept symmetric:
+# MD(model, ensemble=NPT(Bussi(), BerendsenBarostat(mode="anisotropic")), constraints=[fix]).run(start)
+r = Relaxation(model, cell=ExpCell(), constraints=[fix]).run(hot.atoms)
+print(r.symmetry_kept, r.space_group_start, r.space_group_end)
+```
+
+In MD the velocities are averaged over the group after every kick and thermostat stage, which is the
+mass-weighted projection when the atoms each operation maps onto each other have equal masses (checked:
+`ValueError` otherwise). The temperature counts `3n` less the rank of the group average, and with `fix_com`
+only the translations every rotation keeps (none with an inversion centre). With a barostat the cell's
+deformation is averaged over the group too, so the cell keeps its shape class (anisotropic barostats included).
+
+Results of runs with `FixSymmetry` carry `symmetry_kept` (whether the starting operations still map the final
+structure within `symprec`) and, when moyopy is installed (`pip install moyopy`), `space_group_start` and
+`space_group_end` as `(number, symbol)`; `turbomace.constraints.space_group(atoms, symprec)` gives the same
+for any structure. Without `FixSymmetry` these fields stay `None`.
 
 ### Different constraints per structure
 
@@ -152,7 +244,7 @@ per_structure = [
     [FixAtoms(indices=bottom), Hookean(a1=len(slab) - 1, a2=[4.0, 4.0, 14.0], k=5.0)],
     None,                                            # this one is unconstrained
 ]
-results = relax(structures, model, cell=NoCell(), constraints=per_structure)
+results = Relaxation(model, cell=NoCell(), constraints=per_structure).run(structures)
 ```
 
 `turbomace.MultiGPU` splits per-structure lists together with the structures ({doc}`multi-gpu`).
@@ -169,19 +261,32 @@ ValueError: structure 0: the ASE constraint ... has no unambiguous TurboMACE equ
 constraints=[] to ignore the structures' constraints or give them explicitly (turbomace.constraints)
 ```
 
-## What is not supported
+## With a barostat and over many GPUs
 
-These combinations raise `NotImplementedError` before a run starts:
+Position and bond constraints also work with supported barostats (`MD(model, ensemble=NPT(...), constraints=[...])`). After
+each barostat step the positions are moved back onto the constraints: fixed atoms, lines, planes, the centre of
+mass and the symmetrised displacements hold in the reference frame of the cell (as in a variable-cell
+relaxation), and bond lengths and internal coordinates hold as they are (SHAKE after the coordinate scaling).
+The barostat sees the virial of the bond constraints' forces, so the pressure of rigid molecules is the one of
+the constrained system.
+
+Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
+whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
+grows with the structure, not the number of constrained atoms. Constraints need the structure as an
+`ase.Atoms` (not `DistributedAtoms` or a resumed checkpoint).
+
+## What is not supported
 
 | Combination | What to do instead |
 | --- | --- |
-| Any constraint with a barostat (`md(..., ensemble=NPT(...))`) | Equilibrate the cell first, then run NVT with the constraints. |
-| Any constraint with `domains=` (one structure over many GPUs) | Pass `constraints=[]` if the structure carries ASE constraints you do not need. |
-| `FixSymmetry` in `md` | Use it in `relax` only. |
 | A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with anything other than `FixAtoms`, `FixCom` or `FixSymmetry` | Use `cell=NoCell()`. |
+| `FixSymmetry` in MD with unequal masses on atoms its operations swap (`ValueError`) | Give those atoms equal masses, or lower the symmetry. |
 
-`Hookean` and `ExternalForce` forces are not in the virial, which is why they cannot be combined with a
-changing cell.
+`Hookean` and `ExternalForce` forces are not in the virial, so they cannot be combined with a barostat or a
+variable-cell relaxation. Constraints with `MonteCarloBarostat` remain unsupported: its volume proposal and
+acceptance Jacobian assume unconstrained atoms. `FixSymmetry` also rejects anisotropic `LangevinPiston`,
+`MaskedMTK` and masked `Melchionna`, whose per-axis state cannot be kept consistent by averaging the cell.
+Use `CRescale`, `BerendsenBarostat`, unmasked `MTK`/`Melchionna`, or an isotropic piston instead.
 
 When several constraint types act on the same atoms (a bond whose atom also sits in a fixed plane), the
 projections are applied in turn until they agree; incompatible constraints that never agree produce a

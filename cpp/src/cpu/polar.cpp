@@ -20,6 +20,7 @@
 
 #include "../polar_common.hpp"
 #include "ops_common.hpp"
+#include "polar_gemm.hpp"
 #include "turbomace/env.hpp"
 
 #if defined(__linux__)
@@ -372,32 +373,44 @@ struct FukuiOp : Op {
 };
 
 // --------------------------------------------------------------------------------------------- uvu products
+// As for the polar MLP, keep the channel mixes and path sums in double. Rounding an
+// intermediate SGEMM differently for short and long batches can change the equilibrated charges.
 struct UvuOp : Op {
   bool dot;  // l x l -> 0 (else l x 0 -> l)
   Irreps ir1, ir2, iro;
   std::vector<std::array<int, 3>> paths;
-  std::vector<std::vector<real>> W;  // [mul2, mul1]
-  std::vector<real> z;
-  std::vector<std::vector<real>> zs;  // z of every path from the forward pass, read by backward
+  std::vector<std::vector<double>> W;  // [mul2, mul1]
+  std::vector<double> z, mix_input, output, gz, dx1, dx2;
+  std::vector<blas::PolarGemm> mixes;
+  std::vector<std::vector<double>> zs;  // z of every path from the forward pass, read by backward
   UvuOp(const Params& p, bool d)
       : dot(d), ir1(Irreps::from(p.ints("irreps_in1"))), ir2(Irreps::from(p.ints("irreps_in2"))),
         iro(Irreps::from(p.ints("irreps_out"))) {
     const auto& pp = p.ints("paths");
     for (size_t k = 0; k < pp.size() / 3; ++k) {
       paths.push_back({int(pp[3 * k]), int(pp[3 * k + 1]), int(pp[3 * k + 2])});
-      W.push_back(cvt<real>(p.reals("w" + std::to_string(k))));
+      W.push_back(p.reals("w" + std::to_string(k)));
+      mixes.emplace_back();
     }
   }
   std::string name() const override { return dot ? "dot_uvu" : "scale_uvu"; }
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
   size_t workspace_bytes() const override {
-    size_t b = z.capacity() * sizeof(real);
-    for (const auto& v : zs) b += v.capacity() * sizeof(real);
+    size_t b = (z.capacity() + mix_input.capacity() + output.capacity() + gz.capacity() +
+                dx1.capacity() + dx2.capacity()) * sizeof(double);
+    for (const auto& v : zs) b += v.capacity() * sizeof(double);
+    for (const auto& mix : mixes) b += mix.workspace_bytes();
     return b;
   }
   void release_workspace() override {
-    std::vector<real>().swap(z);
-    std::vector<std::vector<real>>().swap(zs);
+    std::vector<double>().swap(z);
+    std::vector<double>().swap(mix_input);
+    std::vector<double>().swap(output);
+    std::vector<double>().swap(gz);
+    std::vector<double>().swap(dx1);
+    std::vector<double>().swap(dx2);
+    std::vector<std::vector<double>>().swap(zs);
+    for (auto& mix : mixes) mix.release_workspace();
   }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
@@ -410,15 +423,30 @@ struct UvuOp : Op {
     const auto& Bj = ir2.b[size_t(pq[1])];
     const int64_t rows = g.N * (dot ? 2 * Bi.l + 1 : 1);
     z.resize(size_t(rows * Bi.mul));
-    blas::gemm_rows(false, rows, Bi.mul, Bj.mul, 1.0, x2 + g.N * Bj.off, Bj.mul, W[k].data(), Bi.mul, 0.0, z.data(),
+#ifdef TM_CPU_F32
+    mix_input.assign(x2 + g.N * Bj.off, x2 + g.N * Bj.off + rows * Bj.mul);
+    const double* x = mix_input.data();
+#else
+    const double* x = x2 + g.N * Bj.off;
+#endif
+#ifdef TM_CPU_F32
+    mixes[k].run(false, rows, Bi.mul, Bj.mul, x, Bj.mul, W[k].data(), Bi.mul, 0.0, z.data(), Bi.mul);
+#else
+    blas::gemm_rows(false, rows, Bi.mul, Bj.mul, 1.0, x, Bj.mul, W[k].data(), Bi.mul, 0.0, z.data(),
                     Bi.mul);
+#endif
   }
   void forward(Engine& eng, const Graph& g) override {
     const int64_t N = g.N;
     const real* x1 = eng.val(in[0]).data.data();
     const real* x2 = eng.val(in[1]).data.data();
-    real* o = eng.val(out).data.data();
-    std::fill(o, o + N * iro.dim, real(0));
+#ifdef TM_CPU_F32
+    output.resize(size_t(N * iro.dim));
+    double* o = output.data();
+#else
+    double* o = eng.val(out).data.data();
+#endif
+    std::fill(o, o + N * iro.dim, 0.0);
     zs.resize(paths.size());
     for (size_t k = 0; k < paths.size(); ++k) {
       const auto& pq = paths[k];
@@ -427,9 +455,9 @@ struct UvuOp : Op {
       const int d = 2 * Bi.l + 1, C = Bi.mul;
       mix(g, x2, pq, k);
       zs[k].swap(z);  // kept for backward
-      const std::vector<real>& z = zs[k];
+      const std::vector<double>& z = zs[k];
       const real* a = x1 + N * Bi.off;
-      real* y = o + N * Bo.off;
+      double* y = o + N * Bo.off;
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n)
         for (int m = 0; m < d; ++m)
@@ -441,6 +469,9 @@ struct UvuOp : Op {
               y[i] += a[i] * z[size_t(n * C + u)];
           }
     }
+#ifdef TM_CPU_F32
+    std::copy(output.begin(), output.end(), eng.val(out).data.begin());
+#endif
   }
   void backward(Engine& eng, const Graph& g) override {
     const int64_t N = g.N;
@@ -449,7 +480,15 @@ struct UvuOp : Op {
     const real* x1 = X1.data.data();
     const real* x2 = X2.data.data();
     const real* go = eng.val(out).grad.data();
-    std::vector<real> gz;
+#ifdef TM_CPU_F32
+    if (X1.needs_grad) dx1.assign(X1.grad.begin(), X1.grad.end());
+    if (X2.needs_grad && in[0] != in[1]) dx2.assign(X2.grad.begin(), X2.grad.end());
+    double* gx1 = dx1.data();
+    double* gx2 = in[0] == in[1] ? gx1 : dx2.data();
+#else
+    double* gx1 = X1.grad.data();
+    double* gx2 = X2.grad.data();
+#endif
     for (size_t k = 0; k < paths.size(); ++k) {
       const auto& pq = paths[k];
       const auto& Bi = ir1.b[size_t(pq[0])];
@@ -461,45 +500,57 @@ struct UvuOp : Op {
         if (zs.size() <= k) zs.resize(k + 1);
         zs[k].swap(z);
       }
-      const std::vector<real>& z = zs[k];
+      const std::vector<double>& z = zs[k];
       const real* a = x1 + N * Bi.off;
       const real* gy = go + N * Bo.off;
-      real* ga = X1.needs_grad ? X1.grad.data() + N * Bi.off : nullptr;
+      double* ga = X1.needs_grad ? gx1 + N * Bi.off : nullptr;
       const int64_t zr = dot ? N * d : N;
-      gz.assign(size_t(zr * C), real(0));
+      gz.assign(size_t(zr * C), 0.0);
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n)
         for (int m = 0; m < d; ++m)
           for (int u = 0; u < C; ++u) {
             const int64_t i = (n * d + m) * C + u;
             if (dot) {
-              const real gg = gy[n * C + u];
+              const double gg = gy[n * C + u];
               if (ga) ga[i] += gg * z[size_t(i)];
               gz[size_t(i)] = gg * a[i];
             } else {
               if (ga) ga[i] += gy[i] * z[size_t(n * C + u)];
-              gz[size_t(n * C + u)] += gy[i] * a[i];
+              gz[size_t(n * C + u)] += double(gy[i]) * double(a[i]);
             }
           }
-      if (X2.needs_grad)
-        blas::gemm_rows(true, zr, Bj.mul, C, 1.0, gz.data(), C, W[k].data(), C, 1.0, X2.grad.data() + N * Bj.off,
-                        Bj.mul);
+      if (X2.needs_grad) {
+#ifdef TM_CPU_F32
+        mixes[k].run(true, zr, Bj.mul, C, gz.data(), C, W[k].data(), C, 1.0, gx2 + N * Bj.off, Bj.mul);
+#else
+        blas::gemm_rows(true, zr, Bj.mul, C, 1.0, gz.data(), C, W[k].data(), C, 1.0, gx2 + N * Bj.off, Bj.mul);
+#endif
+      }
     }
+#ifdef TM_CPU_F32
+    if (X1.needs_grad) std::copy(dx1.begin(), dx1.end(), X1.grad.begin());
+    if (X2.needs_grad && in[0] != in[1]) std::copy(dx2.begin(), dx2.end(), X2.grad.begin());
+#endif
   }
 };
 
 // --------------------------------------------------------------------------------------------- node MLP
+// Charge equilibration amplifies field-update rounding. Keep the weights, hidden layers and
+// adjoints in double; the surrounding feature and gradient buffers retain the engine precision.
 struct NodeMlpOp : Op {
   std::vector<int64_t> widths;
   struct Layer {
-    std::vector<real> w, b, lng, lnb;
+    std::vector<double> w, b, lng, lnb;
+    blas::PolarGemm mix;
     int64_t in = 0, out = 0;
     int act = -1;
-    real cst = 1;
+    double cst = 1;
     double eps = -1;  // < 0: no LayerNorm
   };
   std::vector<Layer> L;
-  std::vector<std::vector<real>> H, Z, Yv, rstd;  // per layer: input, pre-LN, pre-activation, 1/std
+  std::vector<std::vector<double>> H, Z, Yv, rstd;  // per layer: input, pre-LN, pre-activation, 1/std
+  std::vector<double> dh, dz, dprev;
   explicit NodeMlpOp(const Params& p) : widths(p.ints("widths")) {
     const auto& acts = p.ints("acts");
     const auto& csts = p.reals("csts");
@@ -508,31 +559,34 @@ struct NodeMlpOp : Op {
     for (size_t j = 0; j < acts.size(); ++j) {
       Layer y;
       const std::string js = std::to_string(j);
-      y.w = cvt<real>(p.reals("w" + js));
+      y.w = p.reals("w" + js);
       const auto& sh = p.shape.at("w" + js);
       y.in = sh.at(0);
       y.out = sh.at(1);
-      if (flags[2 * j]) y.b = cvt<real>(p.reals("b" + js));
+      if (flags[2 * j]) y.b = p.reals("b" + js);
       if (flags[2 * j + 1]) {
-        y.lng = cvt<real>(p.reals("lng" + js));
-        y.lnb = cvt<real>(p.reals("lnb" + js));
+        y.lng = p.reals("lng" + js);
+        y.lnb = p.reals("lnb" + js);
         y.eps = eps[j];
       }
       y.act = int(acts[j]);
-      y.cst = real(csts[j]);
+      y.cst = csts[j];
       L.push_back(std::move(y));
     }
   }
   std::string name() const override { return "node_mlp"; }
   void bwd_reads(std::vector<int>&) const override {}  // activations kept in the workspace
   size_t workspace_bytes() const override {
-    size_t b = 0;
+    size_t b = (dh.capacity() + dz.capacity() + dprev.capacity()) * sizeof(double);
+    for (const auto& layer : L) b += layer.mix.workspace_bytes();
     for (auto* v : {&H, &Z, &Yv, &rstd})
-      for (auto& x : *v) b += x.capacity() * sizeof(real);
+      for (auto& x : *v) b += x.capacity() * sizeof(double);
     return b;
   }
   void release_workspace() override {
-    for (auto* v : {&H, &Z, &Yv, &rstd}) std::vector<std::vector<real>>().swap(*v);
+    for (auto* v : {&H, &Z, &Yv, &rstd}) std::vector<std::vector<double>>().swap(*v);
+    for (auto* v : {&dh, &dz, &dprev}) std::vector<double>().swap(*v);
+    for (auto& layer : L) layer.mix.release_workspace();
   }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);
@@ -558,36 +612,40 @@ struct NodeMlpOp : Op {
       c0 += w;
     }
     for (int64_t j = 0; j < nl; ++j) {
-      const Layer& y = L[size_t(j)];
+      Layer& y = L[size_t(j)];
       Z[size_t(j)].resize(size_t(N * y.out));
-      real* z = Z[size_t(j)].data();
+      double* z = Z[size_t(j)].data();
+#ifdef TM_CPU_F32
+      y.mix.run(false, N, y.out, y.in, H[size_t(j)].data(), y.in, y.w.data(), y.out, 0.0, z, y.out);
+#else
       blas::gemm_rows(false, N, y.out, y.in, 1.0, H[size_t(j)].data(), y.in, y.w.data(), y.out, 0.0, z, y.out);
+#endif
       if (!y.b.empty()) {
         TM_PARALLEL_FOR
         for (int64_t n = 0; n < N; ++n)
           for (int64_t c = 0; c < y.out; ++c) z[n * y.out + c] += y.b[size_t(c)];
       }
-      std::vector<real>& Y = Yv[size_t(j)];
+      std::vector<double>& Y = Yv[size_t(j)];
       Y.resize(size_t(N * y.out));
       if (y.eps >= 0) {
         rstd[size_t(j)].resize(size_t(N));
         TM_PARALLEL_FOR
         for (int64_t n = 0; n < N; ++n) {
-          const real* zr = z + n * y.out;
+          const double* zr = z + n * y.out;
           double mu = 0, var = 0;
-          for (int64_t c = 0; c < y.out; ++c) mu += double(zr[c]);
+          for (int64_t c = 0; c < y.out; ++c) mu += zr[c];
           mu /= double(y.out);
-          for (int64_t c = 0; c < y.out; ++c) var += (double(zr[c]) - mu) * (double(zr[c]) - mu);
+          for (int64_t c = 0; c < y.out; ++c) var += (zr[c] - mu) * (zr[c] - mu);
           const double rs = 1.0 / std::sqrt(var / double(y.out) + y.eps);
-          rstd[size_t(j)][size_t(n)] = real(rs);
+          rstd[size_t(j)][size_t(n)] = rs;
           for (int64_t c = 0; c < y.out; ++c)
-            Y[size_t(n * y.out + c)] = real((double(zr[c]) - mu) * rs) * y.lng[size_t(c)] + y.lnb[size_t(c)];
+            Y[size_t(n * y.out + c)] = (zr[c] - mu) * rs * y.lng[size_t(c)] + y.lnb[size_t(c)];
         }
       } else {
         std::copy(z, z + N * y.out, Y.begin());
       }
       H[size_t(j + 1)].resize(size_t(N * y.out));
-      real* h = H[size_t(j + 1)].data();
+      double* h = H[size_t(j + 1)].data();
       TM_PARALLEL_FOR
       for (int64_t i = 0; i < N * y.out; ++i) h[i] = y.act >= 0 ? y.cst * act_f(y.act, Y[size_t(i)]) : Y[size_t(i)];
     }
@@ -596,40 +654,44 @@ struct NodeMlpOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const int64_t N = g.N, nl = int64_t(L.size());
     const real* go = eng.val(out).grad.data();
-    std::vector<real> dh(go, go + N * L.back().out), dz, dprev;
+    dh.assign(go, go + N * L.back().out);
     for (int64_t j = nl - 1; j >= 0; --j) {
-      const Layer& y = L[size_t(j)];
-      const std::vector<real>& Y = Yv[size_t(j)];
+      Layer& y = L[size_t(j)];
+      const std::vector<double>& Y = Yv[size_t(j)];
       dz.resize(size_t(N * y.out));
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
-        real* d = dz.data() + n * y.out;
+        double* d = dz.data() + n * y.out;
         for (int64_t c = 0; c < y.out; ++c) {
-          const real v = Y[size_t(n * y.out + c)];
+          const double v = Y[size_t(n * y.out + c)];
           d[c] = y.act >= 0 ? dh[size_t(n * y.out + c)] * y.cst * act_df(y.act, v) : dh[size_t(n * y.out + c)];
         }
         if (y.eps >= 0) {  // LayerNorm: dz = rstd (dxh - mean(dxh) - xh mean(dxh xh)), dxh = dy g
-          const real* zr = Z[size_t(j)].data() + n * y.out;
-          const double rs = double(rstd[size_t(j)][size_t(n)]);
+          const double* zr = Z[size_t(j)].data() + n * y.out;
+          const double rs = rstd[size_t(j)][size_t(n)];
           double mu = 0;
-          for (int64_t c = 0; c < y.out; ++c) mu += double(zr[c]);
+          for (int64_t c = 0; c < y.out; ++c) mu += zr[c];
           mu /= double(y.out);
           double m1 = 0, m2 = 0;
           for (int64_t c = 0; c < y.out; ++c) {
-            const double xh = (double(zr[c]) - mu) * rs, dx = double(d[c]) * double(y.lng[size_t(c)]);
+            const double xh = (zr[c] - mu) * rs, dx = d[c] * y.lng[size_t(c)];
             m1 += dx;
             m2 += dx * xh;
           }
           m1 /= double(y.out);
           m2 /= double(y.out);
           for (int64_t c = 0; c < y.out; ++c) {
-            const double xh = (double(zr[c]) - mu) * rs, dx = double(d[c]) * double(y.lng[size_t(c)]);
-            d[c] = real(rs * (dx - m1 - xh * m2));
+            const double xh = (zr[c] - mu) * rs, dx = d[c] * y.lng[size_t(c)];
+            d[c] = rs * (dx - m1 - xh * m2);
           }
         }
       }
-      dprev.assign(size_t(N * y.in), real(0));
+      dprev.resize(size_t(N * y.in));
+#ifdef TM_CPU_F32
+      y.mix.run(true, N, y.in, y.out, dz.data(), y.out, y.w.data(), y.out, 0.0, dprev.data(), y.in);
+#else
       blas::gemm_rows(true, N, y.in, y.out, 1.0, dz.data(), y.out, y.w.data(), y.out, 0.0, dprev.data(), y.in);
+#endif
       dh.swap(dprev);
     }
     int64_t din = 0;

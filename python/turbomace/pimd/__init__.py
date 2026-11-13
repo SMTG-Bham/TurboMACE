@@ -1,0 +1,39 @@
+"""Path-integral molecular dynamics: nuclear quantum effects with batched MACE forces (#47).
+
+Each atom is a ring polymer of ``P`` beads coupled by harmonic springs; every bead of every walker is one system of
+the engine's batched force call. :func:`pimd` samples the quantum canonical ensemble with the PILE-L thermostat and
+reports the centroid-virial estimators; :class:`PlumedBias` and :class:`DistanceRestraint` bias the centroids;
+:func:`umbrella` and :func:`umbrella_pmf` run batched umbrella windows and reconstruct the centroid PMF;
+:func:`isotope_free_energy` integrates isotope substitution free energies over the masses
+(:func:`isotope_fep` perturbs from one run); :func:`rpmd`
+runs RPMD and TRPMD and returns centroid correlation functions (:func:`spectrum` transforms them);
+:func:`rpmd_rate` gives RPMD rate constants along a Cartesian coordinate or a :class:`DistanceCV` of the
+centroid. See ``docs/guide/pimd.md``.
+
+This namespace holds the user API (#101). The building blocks stay in their submodules:
+:mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
+(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.thermostats`
+(``thermostat_from_dict``), :mod:`~turbomace.pimd.config` (``PIMDConfig``), :mod:`~turbomace.pimd.checkpoint`,
+:mod:`~turbomace.pimd.analysis` (``mbar``, ``wham``, ``overlap_matrix``, ``harmonic_bias``),
+:mod:`~turbomace.pimd.umbrella` (``PROTON_TRANSFER_TEMPLATE``), :mod:`~turbomace.pimd.estimators`,
+:mod:`~turbomace.pimd.isotopes` (``mass_path``), :mod:`~turbomace.pimd.rpmd` (``autocorrelation``) and
+:mod:`~turbomace.pimd.cv` (``CentroidCV``, the base of the collective variables).
+"""
+
+from .analysis import PMF, free_energy_profile, read_colvar
+from .bias import CentroidBias, DistanceRestraint
+from .cv import CartesianCV, DistanceCV
+from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
+from .isotopes import IsotopeFEP, IsotopeTI, isotope_fep, isotope_free_energy
+from .plumed import PlumedBias
+from .rates import RPMDRate, rpmd_rate
+from .rpmd import RPMDCorrelation, rpmd, spectrum
+from .statistics import mean_and_error, replica_mean, statistical_inefficiency, subsample
+from .thermostats import PILE
+from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
+
+__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP", "IsotopeTI", "LOG_DTYPE",
+           "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate",
+           "UmbrellaWindows", "free_energy_profile", "isotope_fep", "isotope_free_energy", "mean_and_error", "pimd",
+           "read_colvar", "read_log", "read_trajectory", "replica_mean", "rpmd", "rpmd_rate", "spectrum",
+           "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]

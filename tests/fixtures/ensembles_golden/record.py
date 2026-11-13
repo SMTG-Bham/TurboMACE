@@ -5,7 +5,8 @@ Run once with the code before the ensemble classes (commit 3b5e492) from the rep
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record.py
 
 It writes ``md.npz`` and ``relax.npz`` next to this file. ``tests/md/test_ensembles_golden.py`` replays every case
-with the classes that replaced the strings and requires bit-identical results. The case names are shared; the
+with the classes that replaced the strings (portable FP64 agreement with the recordings, exact repeated runs;
+see README.md). The case names are shared; the
 old arguments of each case are kept here as the record of what was run.
 """
 
@@ -67,22 +68,22 @@ OLD_RELAX = {
 
 
 def main(out_dir=HERE):
-    from turbomace.md import md
-    from turbomace.relax import relax
+    from turbomace.md import MD
+    from turbomace.relax import Relaxation
 
     from support.golden_cases import md_record, relax_record
 
     assert set(OLD_MD) == set(MD_CASES) and set(OLD_RELAX) == set(RELAX_CASES)
     out = {}
     for name, common in MD_CASES.items():
-        res = md(md_structures(), LJModel(), **common, **OLD_MD[name])
+        res = MD._run_with_options(md_structures(), LJModel(), **common, **OLD_MD[name])
         out.update(md_record(name, res))
         print("md", name, [r.steps for r in res])
     np.savez_compressed(os.path.join(out_dir, "md.npz"), **out)
     out = {}
     for name, common in RELAX_CASES.items():
         kw = dict(OLD_RELAX[name])
-        res = relax(relax_structures(kw.get("relax_cell", True)), LJModel(), **common, **kw)
+        res = Relaxation._run_with_options(relax_structures(kw.get("relax_cell", True)), LJModel(), **common, **kw)
         out.update(relax_record(name, res))
         print("relax", name, [r.steps for r in res], [r.converged for r in res])
     np.savez_compressed(os.path.join(out_dir, "relax.npz"), **out)

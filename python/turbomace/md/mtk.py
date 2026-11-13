@@ -1,4 +1,4 @@
-"""Martyna-Tobias-Klein (MTK) barostats for :func:`turbomace.md.md` (components of :class:`turbomace.md.NPT`).
+"""Martyna-Tobias-Klein (MTK) barostats for :class:`turbomace.md.MD` (components of :class:`turbomace.md.NPT`).
 
 Written from the papers:
 
@@ -43,6 +43,7 @@ from ase import units
 from . import _chain
 from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
+from .schedule import check_positive
 
 __all__ = ["IsotropicMTK", "MTK", "MaskedMTK"]
 
@@ -102,13 +103,11 @@ class _MTKBase(Barostat):
             wb = (st.dof + 3.0) * st.kt * tau * tau / self._divisor
             nb = torch.full_like(st.kt, float(self._n_baro()))
             return wb, nb, _chain.masses(nb, st.kt, tc, self.chain_length)
-        return st.cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length), make)
+        return st.kt_cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length), make)
 
     def init_state(self, st):
         dev = st.kt.device
-        if not bool((st.kt > 0).all()):
-            raise ValueError(f"{type(self).__name__} needs a positive temperature (its barostat mass is "
-                             "(N_f + 3) kT tau^2)")
+        check_positive(st, type(self).__name__, " (its barostat mass is (N_f + 3) kT tau^2)")
         if not bool((st.dof > 0).all()):
             raise ValueError(f"{type(self).__name__} needs structures with degrees of freedom")
         self._check(st)

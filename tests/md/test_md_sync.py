@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 import torch
 
-from support.golden_cases import MD_CASES, md_record, md_structures
+from support.golden_cases import MD_CASES, assert_record_matches, md_record, md_structures
 from support.relax_helpers import LJModel, thermal_argon as argon
-from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, NoseHooverChain, md
+from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, NoseHooverChain, MD
 
 torch.set_default_dtype(torch.float64)
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "ensembles_golden")
@@ -21,7 +21,7 @@ HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures"
 
 def _run(monkeypatch, n, *args, **kw):
     monkeypatch.setenv("TM_MD_SYNC", str(n))
-    return md(*args, return_stats=True, **kw)
+    return MD._run_with_options(*args, return_stats=True, **kw)
 
 
 def _same(a, b):
@@ -47,12 +47,15 @@ def test_golden_trajectories_with_speculative_chunks(monkeypatch):
     spec = importlib.util.spec_from_file_location("_golden", path)
     golden = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(golden)
-    _compare, _md_new = golden._compare, golden._md_new
+    _md_new = golden._md_new
 
     ref = np.load(os.path.join(HERE, "md.npz"))
     for name in sorted(MD_CASES):
+        single, _ = _run(monkeypatch, 1, md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
         res, st = _run(monkeypatch, 8, md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
-        _compare(md_record(name, res), ref, name)
+        assert_record_matches(md_record(name, res), ref, name)
+        assert_record_matches(md_record(name, res), md_record(name, single), name, exact=True)
+        _same(res, single)
         assert st.host_syncs < st.steps
 
 
@@ -105,4 +108,4 @@ def test_callbacks_only_at_verified_steps(monkeypatch):
 def test_sync_interval_must_be_positive(monkeypatch):
     monkeypatch.setenv("TM_MD_SYNC", "0")
     with pytest.raises(ValueError, match="TM_MD_SYNC"):
-        md([argon()], LJModel(), steps=2)
+        MD(LJModel()).run([argon()], steps=2)

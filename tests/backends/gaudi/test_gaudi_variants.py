@@ -191,12 +191,12 @@ def test_mace_mh1_md_follows_cpu_engine():
     """turbomace.md (NVE, 40 steps) with MACE-MH-1 on the card follows the fp64 CPU engine's trajectory."""
     import turbomace as tm
     from turbomace.gaudi.model import GaudiModel
-    from turbomace.md import NVE, md
+    from turbomace.md import MD, NVE
     from turbomace.program import Program
 
     prog = Program.load(MH1)
     at = _frames(1)[0]
-    runs = [md([at.copy()], m, ensemble=NVE(), temperature=300, timestep=1.0, steps=40, seed=3, log_interval=10)[0]
+    runs = [MD(m, ensemble=NVE(), timestep=1.0, seed=3, log_interval=10).run([at.copy()], temperature=300, steps=40)[0]
             for m in (GaudiModel(prog), tm.load(prog, device="cpu"))]
     assert not runs[0].failed and runs[0].steps == 40
     assert np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5

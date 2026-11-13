@@ -1,5 +1,9 @@
 # Several GPUs: batches of structures
 
+HIP cold spline preparation shares a lock around batched host MLP evaluations when `cblas_dgemm` resolves to a dynamic LibSci library. This covers both table-build OpenMP workers and independent engines; cached-table GPU execution remains parallel. Other BLAS providers and backends retain their existing preparation path. Static or unrecognized BLAS providers cannot be identified by this runtime check.
+
+HIP inference (#246, qualified on MI210) accepts explicit `devices=["hip:0", "hip:1"]`. Each model owns its native device; host-array dispatch needs no Torch device context. Keep all models on the same backend and potential. The CUDA MD/relaxation examples below do not apply to HIP; those operations still reject HIP models.
+
 {class}`turbomace.MultiGPU` spreads a batch of independent structures over the GPUs of one node. It holds one
 model per CUDA device, sends each structure to one device, runs the devices in parallel and returns the
 results in input order. Use it for high-throughput screening: many relaxations, many MD replicas, or large
@@ -27,15 +31,17 @@ runs = multi.md(structures, ensemble=NVT(Langevin(friction=0.01)), temperature=3
 print(res["energy"][:3], relaxed[0].energy, runs[0].log["temperature"][-1])
 ```
 
-This runs as one process on a node with several GPUs; no `torch.distributed` set-up is needed.
+This runs as one process on a node with several GPUs; no `torch.distributed` set-up is needed. Reusable configurations
+accept `multi` directly: `MD(multi, ensemble=NVE()).run(structures, steps=1000)` or
+`Relaxation(multi, optimizer=FIRE()).run(structures, fmax=0.02)`.
 
 | Call | Accepts | Returns |
 | --- | --- | --- |
 | `MultiGPU.load(path, devices=None, **load_kwargs)` | a `.tmace` path or `Program`; `devices` such as `["cuda:0", "cuda:1"]` (default: every visible CUDA device); `precision`, `radial`, `spline_tol`, `dispersion`, ... as in {func}`turbomace.load` | a `MultiGPU` |
 | `MultiGPU(models)` | models you loaded yourself, one per device, all of the same potential | a `MultiGPU` |
 | `multi.compute(structures, forces=True, stress=True, node_energy=False, max_atoms=None)` | `ase.Atoms` or a list | the dictionary of {meth}`turbomace.TurboMACE.compute` |
-| `multi.relax(structures, **kwargs)` | the arguments of {func}`turbomace.relax.relax` except `model` | a list of `RelaxResult` |
-| `multi.md(structures, **kwargs)` | the arguments of {func}`turbomace.md.md` except `model` | a list of `MDResult` |
+| `multi.relax(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.relax.Relaxation` except `model` | a list of `RelaxResult` |
+| `multi.md(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.md.MD` except `model` | a list of `MDResult` |
 
 Per-structure arguments are split with the structures: a `temperature` list in `md`, and a list of
 constraint lists (one per structure) in both drivers. With `return_stats=True`, the statistics come back as a

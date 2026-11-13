@@ -21,7 +21,7 @@ from ase.optimize import BFGS as ASE_BFGS
 from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
                                   strained_argon as argon)
 from turbomace.relax import (RFO, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
-                             TrustRegionQuasiNewton, relax)
+                             TrustRegionQuasiNewton, Relaxation)
 from turbomace.relax.linesearch import BRACKET, IDLE
 from turbomace.relax.optimizers import Layout
 
@@ -59,6 +59,7 @@ def ase_minimum(atoms, opt_cls, cell, fmax, pressure=0.0, steps=5000):
     (RFO, dict(maxstep=0.3, alpha=20.0)),
     (TrustRegionQuasiNewton, dict(maxstep=0.3, alpha=50.0, radius=0.1, max_radius=1.0, eta=0.1)),
     (GPMin, dict(scale=0.3, weight=2.0, noise=0.004, memory=20, maxstep=0.3, inner_steps=30)),
+    (GPMin, dict(update_hyperparams=True, update_every=3, scale_min=0.1, scale_max=2.0)),
 ])
 def test_repr_and_dict_round_trip(cls, kw):
     opt = cls(**kw)
@@ -77,6 +78,8 @@ def test_repr_and_dict_round_trip(cls, kw):
     (TrustRegionQuasiNewton, dict(eta=0.25)), (TrustRegionQuasiNewton, dict(eta=-0.1)),
     (GPMin, dict(scale=0)), (GPMin, dict(noise=-1)), (GPMin, dict(memory=0)), (GPMin, dict(memory=2.5)),
     (GPMin, dict(inner_steps=0)),
+    (GPMin, dict(update_hyperparams=1)), (GPMin, dict(update_every=0)), (GPMin, dict(scale_min=1.0, scale_max=0.5)),
+    (GPMin, dict(scale_min=5.0)), (GPMin, dict(scale_max=-1.0)),
 ])
 def test_invalid_arguments_raise(cls, kw):
     with pytest.raises(ValueError):
@@ -230,6 +233,136 @@ def test_gpmin_surrogate_interpolates_the_data():
     assert torch.allclose(val, E, atol=1e-3) and torch.allclose(grad, G, atol=1e-2)
 
 
+def _gp_data(M=4, D=6, seed=3):
+    g = torch.Generator().manual_seed(seed)
+    X = torch.randn(1, M, D, generator=g) * 0.4
+    E = torch.randn(1, M, generator=g)
+    G = torch.randn(1, M, D, generator=g)
+    return X, G, E, torch.ones(1, M, dtype=torch.bool)
+
+
+def test_gpmin_likelihood_is_the_profiled_marginal_likelihood():
+    """eq. 15 from scratch: the covariance of energies and gradients is built by differentiating the kernel with
+    autograd (not the hand-written blocks), the Gaussian log density is maximised over sigma_f^2 by a fine scan, and
+    the method's profiled value equals that maximum plus the dropped constant N (1 + log 2 pi) / 2."""
+    opt = GPMin(weight=1.3, noise=0.02)
+    X, G, E, valid = _gp_data()
+    M, D = X.shape[1:]
+    l = 0.55
+    kern = lambda a, b: torch.exp(-((a - b) ** 2).sum() / (2 * l * l))  # noqa: E731  sigma_f = 1
+    jac = torch.autograd.functional.jacobian
+    n = D + 1
+    C = torch.zeros(M * n, M * n)
+    for i in range(M):
+        for j in range(M):
+            a, b = X[0, i], X[0, j]
+            C[i * n, j * n] = kern(a, b)
+            C[i * n, j * n + 1:j * n + n] = jac(lambda bb: kern(a, bb), b)
+            C[i * n + 1:i * n + n, j * n] = jac(lambda aa: kern(aa, b), a)
+            C[i * n + 1:i * n + n, j * n + 1:j * n + n] = jac(lambda aa: jac(lambda bb: kern(aa, bb), b,
+                                                                              create_graph=True), a).T
+    r = opt.noise / opt.weight
+    C += torch.diag(torch.tensor(([(r * l) ** 2] + [r ** 2] * D) * M))
+    prior = E.max()
+    y = torch.cat([(E[0] - prior)[:, None], G[0]], 1).reshape(-1)
+    N = M * n
+    sign, logdet = torch.linalg.slogdet(C)
+    assert sign > 0
+    quad = y @ torch.linalg.solve(C, y)
+    s = (quad / N) * torch.logspace(-1, 1, 20001, base=10.0)
+    dens = -0.5 * quad / s - 0.5 * (N * torch.log(s) + logdet) - 0.5 * N * math.log(2 * math.pi)
+    got = opt._log_likelihood(X, G, E, valid, torch.tensor([l]), torch.tensor([float(D)]))
+    assert abs(float(got) - (float(dens.max()) + 0.5 * N * (1 + math.log(2 * math.pi)))) < 1e-6
+
+
+def test_gpmin_likelihood_ignores_padding_rows():
+    """A system's likelihood and chosen length scale are the same alone and padded to a larger batch."""
+    opt = GPMin(update_hyperparams=True)
+    X, G, E, valid = _gp_data(M=5, D=6)
+    pad = lambda t: torch.cat([t, torch.zeros(*t.shape[:-1], 9)], -1)  # noqa: E731  three zero rows
+    l = torch.tensor([0.31])
+    alone = opt._log_likelihood(X, G, E, valid, l, torch.tensor([6.0]))
+    padded = opt._log_likelihood(pad(X), pad(G), E, valid, l, torch.tensor([6.0]))
+    assert abs(float(alone - padded)) < 1e-8 * abs(float(alone))
+    assert torch.equal(opt._best_scale(X, G, E, valid, torch.tensor([6.0])),
+                       opt._best_scale(pad(X), pad(G), E, valid, torch.tensor([6.0])))
+
+
+def test_gpmin_best_scale_is_the_likelihood_maximum():
+    """The two-level grid lands within its resolution of the maximum of a fine scan over the same range."""
+    opt = GPMin(update_hyperparams=True, scale=0.4)
+    for seed in range(4):
+        X, G, E, valid = _gp_data(M=6, D=9, seed=seed)
+        dims = torch.tensor([9.0])
+        best = float(opt._best_scale(X, G, E, valid, dims))
+        scan = 0.04 * 100 ** torch.linspace(0, 1, 801)
+        ll = torch.stack([opt._log_likelihood(X, G, E, valid, s[None], dims) for s in scan])[:, 0]
+        top = float(scan[ll.argmax()])
+        assert abs(math.log(best / top)) <= math.log(100) / 32 + 1e-12, (seed, best, top)
+
+
+def test_gpmin_updates_the_scale_on_schedule():
+    """With ``update_every=3`` a system's length scale can move only at its 3rd, 6th, ... observation."""
+    opt = GPMin(update_hyperparams=True, update_every=3, maxstep=0.2).fresh()
+    lay, x = _two_systems()
+    st = opt.new_state(x.shape[0], lay.n_sys, lay.max_rows, x)
+    live = torch.ones(lay.n_sys, dtype=torch.bool)
+    seen = [st["scale"].clone()]
+    for _ in range(7):
+        e_row, g = rosenbrock_rows(x)
+        x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
+        seen.append(st["scale"].clone())
+    changed = [bool((a != b).any()) for a, b in zip(seen, seen[1:])]
+    assert not any(changed[i] for i in (0, 1, 3, 4, 6)), changed
+    assert changed[2], changed
+
+
+def test_gpmin_failed_factorisation_is_never_chosen(monkeypatch):
+    """A length scale whose kernel does not factorise scores -inf (torch's argmax would pick a NaN); when none
+    factorises the search returns NaN and the step keeps the current length scale."""
+    opt = GPMin(update_hyperparams=True, scale=0.4)
+    X, G, E, valid = _gp_data(M=5, D=6)
+    dims = torch.tensor([6.0])
+    kernel = opt._kernel
+
+    def bad(X, valid, l, sf2, sn):  # negative definite: cholesky_ex reports a failure
+        return -torch.eye(X.shape[1] * (X.shape[2] + 1)).expand(X.shape[0], -1, -1)
+
+    def wide_fails(X, valid, l, sf2, sn):
+        return bad(X, valid, l, sf2, sn) if float(l.max()) > 0.5 else kernel(X, valid, l, sf2, sn)
+
+    monkeypatch.setattr(opt, "_kernel", wide_fails)
+    assert float(opt._log_likelihood(X, G, E, valid, torch.tensor([1.0]), dims)) == -math.inf
+    assert math.isfinite(float(opt._log_likelihood(X, G, E, valid, torch.tensor([0.3]), dims)))
+    assert float(opt._best_scale(X, G, E, valid, dims)) <= 0.5
+    monkeypatch.setattr(opt, "_kernel", bad)
+    assert torch.isnan(opt._best_scale(X, G, E, valid, dims)).all()
+    opt = GPMin(update_hyperparams=True, update_every=3, maxstep=0.2).fresh()
+    monkeypatch.setattr(opt, "_log_likelihood", lambda X, G, E, valid, l, dims: torch.full_like(l, torch.nan))
+    lay, x = _two_systems()
+    st = opt.new_state(x.shape[0], lay.n_sys, lay.max_rows, x)
+    live = torch.ones(lay.n_sys, dtype=torch.bool)
+    for _ in range(4):
+        e_row, g = rosenbrock_rows(x)
+        x = x + opt.step(st, lay, x, -g, live, energy=lay.ssum(e_row))
+    assert torch.equal(st["scale"], torch.full_like(st["scale"], 0.4)) and torch.isfinite(x).all()
+
+
+def test_gpmin_with_updates_reaches_the_minimum_and_is_batch_invariant():
+    """With the length-scale update GPMin reaches ASE BFGS's minima at fixed cell, and each structure's run is the
+    same alone and in a batch (to the batched Cholesky's rounding, as without the update)."""
+    structures = argon(3, seed=21) + [cluster()]
+    kw = dict(optimizer=GPMin(update_hyperparams=True), cell=NoCell(), fmax=1e-4, steps=600)
+    alone = [Relaxation._run_with_options([a.copy()], LJModel(), **kw)[0] for a in structures]
+    batched = Relaxation._run_with_options([a.copy() for a in structures], LJModel(), max_atoms=10_000, **kw)
+    for a, r, b in zip(structures, alone, batched):
+        ref = ase_minimum(a, ASE_BFGS, cell=False, fmax=1e-5)
+        assert r.converged and not r.failed, r.steps
+        assert abs(r.energy - ref.get_potential_energy()) / len(a) < 1e-5
+        assert r.steps == b.steps and abs(r.energy - b.energy) < 1e-8
+        assert np.allclose(r.atoms.positions, b.atoms.positions, atol=1e-6)
+
+
 # ---------------------------------------------------------------- minima against ASE (black box)
 
 FIXED_REF = {ConjugateGradient: "SciPyFminCG", TrustRegionQuasiNewton: "GoodOldQuasiNewton", GPMin: "GPMin",
@@ -244,7 +377,7 @@ def test_fixed_cell_reaches_ase_minimum(cls):
         pytest.skip(f"ASE has no {FIXED_REF[cls]}")
     fmax = 1e-3 if cls is GradientDescent else 1e-4
     opt = GradientDescent(lr=0.05) if cls is GradientDescent else cls()
-    res = relax([a.copy() for a in structures], LJModel(), optimizer=opt, cell=NoCell(), fmax=fmax, steps=20000)
+    res = Relaxation(LJModel(), optimizer=opt, cell=NoCell()).run([a.copy() for a in structures], fmax=fmax, steps=20000)
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ref_cls, cell=False, fmax=fmax)
         assert r.converged and not r.failed, (cls.__name__, r.steps)
@@ -258,8 +391,7 @@ def test_variable_cell_reaches_ase_minimum(cls, pressure):
     """GPMin's surrogate carries a gradient noise of 0.005 eV/A, so it is run to 1e-4 eV/A, the others to 1e-5."""
     structures = argon(2, seed=5)
     fmax, tol, ctol = (1e-4, 1e-7, 2e-3) if cls is GPMin else (1e-5, 1e-8, 5e-4)
-    res = relax([a.copy() for a in structures], LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure),
-                fmax=fmax, steps=3000)
+    res = Relaxation(LJModel(), optimizer=cls(), cell=ExpCell(pressure=pressure)).run([a.copy() for a in structures], fmax=fmax, steps=3000)
     for a, r in zip(structures, res):
         ref = ase_minimum(a, ASE_BFGS, cell=True, fmax=1e-5, pressure=pressure)
         assert r.converged and not r.failed, (cls.__name__, r.steps)
@@ -271,8 +403,7 @@ def test_variable_cell_reaches_ase_minimum(cls, pressure):
 def test_gradient_descent_cell_rate():
     """``cell_lr`` acts on the cell rows only: with a tiny one the atoms relax but the cell hardly moves."""
     a = argon(1, seed=3)
-    slow = relax([a[0].copy()], LJModel(), optimizer=GradientDescent(lr=0.05, cell_lr=1e-9), cell=ExpCell(),
-                 fmax=1e-3, steps=50)[0]
+    slow = Relaxation(LJModel(), optimizer=GradientDescent(lr=0.05, cell_lr=1e-9), cell=ExpCell()).run([a[0].copy()], fmax=1e-3, steps=50)[0]
     assert np.allclose(slow.atoms.cell.array, a[0].cell.array, atol=1e-6)
     assert np.abs(slow.atoms.positions - a[0].positions).max() > 1e-3
 
@@ -286,11 +417,11 @@ def test_hessian_methods_converge_where_lbfgs_oscillates():
 
     c = [expanded_cluster(1.15)]
     plain_model = LJModel()
-    plain = relax([a.copy() for a in c], plain_model, optimizer=LBFGS(), cell=NoCell(), fmax=1e-3, steps=3000)
+    plain = Relaxation(plain_model, optimizer=LBFGS(), cell=NoCell()).run([a.copy() for a in c], fmax=1e-3, steps=3000)
     calls = {}
     for opt in (RFO(), TrustRegionQuasiNewton()):
         model = LJModel()
-        r = relax([a.copy() for a in c], model, optimizer=opt, cell=NoCell(), fmax=1e-3, steps=3000)[0]
+        r = Relaxation(model, optimizer=opt, cell=NoCell()).run([a.copy() for a in c], fmax=1e-3, steps=3000)[0]
         calls[type(opt).__name__] = model.calls
         assert r.converged and abs(r.energy - plain[0].energy) < 1e-4
     print(f"force calls: LBFGS {plain_model.calls}, {calls}")
@@ -302,8 +433,7 @@ def test_trust_region_step_limit_reports_an_accepted_point():
     energy never rises with the step limit."""
     best = None
     for k in range(1, 30):
-        r = relax([expanded_cluster(1.15)], LJModel(), optimizer=TrustRegionQuasiNewton(radius=1.0), cell=NoCell(),
-                  fmax=1e-6, steps=k)[0]
+        r = Relaxation(LJModel(), optimizer=TrustRegionQuasiNewton(radius=1.0), cell=NoCell()).run([expanded_cluster(1.15)], fmax=1e-6, steps=k)[0]
         assert not r.failed and r.steps <= k
         assert abs(r.atoms.get_potential_energy() - r.energy) < 1e-12
         if best is not None:
@@ -323,10 +453,9 @@ def test_batch_invariance(cls):
     for cell in (ExpCell(), NoCell()):
         group = structures[:4] if cell.variable_cell else structures
         kw = dict(optimizer=make(), cell=cell, fmax=1e-3, steps=400 if cls is GPMin else 3000)
-        alone = [relax([a.copy()], LJModel(), **kw)[0] for a in group]
-        batched = relax([a.copy() for a in group], LJModel(), max_atoms=10_000, **kw)
-        refilled, st = relax([a.copy() for a in group], LJModel(), max_atoms=13, refill="eager", return_stats=True,
-                             **kw)
+        alone = [Relaxation._run_with_options([a.copy()], LJModel(), **kw)[0] for a in group]
+        batched = Relaxation._run_with_options([a.copy() for a in group], LJModel(), max_atoms=10_000, **kw)
+        refilled, st = Relaxation._run_with_options([a.copy() for a in group], LJModel(), max_atoms=13, refill="eager", return_stats=True, **kw)
         assert st.refills >= 2
         for a, b, c in zip(alone, batched, refilled):
             assert a.steps == b.steps == c.steps, (cls.__name__, a.steps, b.steps, c.steps)
@@ -339,4 +468,4 @@ def test_batch_invariance(cls):
 @pytest.mark.parametrize("cls", ALL)
 def test_domains_are_refused(cls):
     with pytest.raises((ValueError, NotImplementedError), match="domains="):
-        relax(argon(1), LJModel(), optimizer=cls(), domains=object())
+        Relaxation(LJModel(), optimizer=cls(), domains=object()).run(argon(1))

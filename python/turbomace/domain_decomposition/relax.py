@@ -1,6 +1,6 @@
 """Relaxation of one structure over the ranks of a ``torch.distributed`` job (#44).
 
-``turbomace.relax(structure, model, ..., domains="auto")`` lands here. Every rank holds its domain's atoms
+``Relaxation(model, domains="auto").run(structure)`` lands here. Every rank holds its domain's atoms
 (:mod:`turbomace.domain_decomposition`). As in the single-GPU path, the optimiser's rows are the atoms' positions
 ``s`` in the starting frame (unwrapped) and, for a variable cell, three rows of the cell's log-strain ``L`` (deformation
 ``F = expm(L / n)``, cell ``C0 F^T``, positions ``s F^T``; :mod:`turbomace.relax.cell`).
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -73,212 +74,302 @@ def join_rows(tags, st, mine, keep):
             st[k] = torch.cat([mine[k].transpose(0, 1), keep[k]], 1).contiguous()
 
 
-def relax_domains(structures, model, optimizer, cell, fmax=0.01, steps=1500, skin=0.5, return_stats=False,
-                  domains="auto", gather="auto", halo_buffer_mb=256.0, balance=None):
-    """:func:`turbomace.relax.relax` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
-    from ase.calculators.singlepoint import SinglePointCalculator
+@dataclass(eq=False, repr=False)
+class _DomainRelaxRun:
+    """State of one execution; never retained by its configuration object."""
 
-    from .driver import _migrate
-    from .md import SkinRule, gather_rows, setup, unwrapped, want_gather
-    from ..relax.driver import BFGS_BUDGET, RelaxResult, RelaxStats
+    structures: object
+    model: object
+    optimizer: object
+    cell: object
+    fmax: float = 0.01
+    steps: int = 1500
+    skin: float = 0.5
+    return_stats: bool = False
+    domains: object = "auto"
+    gather: object = "auto"
+    halo_buffer_mb: float = 256.0
+    balance: object = None
+    constraints: object = None
 
-    if getattr(optimizer, "uses_context", False):
-        raise NotImplementedError(f"{type(optimizer).__name__} does not run with domains= yet: its preconditioner "
-                                  "graph, solve and line search are not distributed; use FIRE, FIRE2, LBFGS or BFGS")
-    if type(optimizer) not in DOMAIN_OPTIMIZERS:
-        raise ValueError(f"domains= runs {', '.join(c.__name__ for c in DOMAIN_OPTIMIZERS)}, not {optimizer!r}")
-    cellf = cell
-    if not cellf.supports_domains:
-        raise NotImplementedError(
-            f"domains= runs the cell filters NoCell, ExpCell and FrechetCell, not {cellf!r}: the linear cell "
-            "variables (UnitCell, StrainCell) are implemented for the single-device batched relax only")
-    relax_cell, pressure = cellf.variable_cell, cellf.pressure
-    if not math.isfinite(fmax) or fmax <= 0:
-        raise ValueError("fmax must be positive and finite")
-    if not math.isfinite(steps) or steps <= 0 or int(steps) != steps:
-        raise ValueError("steps must be a positive integer")
-    if not math.isfinite(skin) or skin <= 0:
-        raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
-    t_start = time.perf_counter()
-    tm, dev, comm, dom, at_in, n_total, single, _ = setup(structures, model, domains, float(skin), 0, False,
-                                                          lambda: 0.0, 0, halo_buffer_mb, False)
-    gathering = want_gather(gather, n_total)
-    at = dom.atoms
-    f64 = torch.float64
-    rank0 = comm.rank == 0
-    n_cell = 3 if relax_cell else 0
-    dense = any(tag == "dense" for tag in optimizer.tags.values())
-    if dense and 8 * (3 * (n_total + n_cell)) ** 2 > BFGS_BUDGET:
-        raise ValueError(f"BFGS over {n_total} atoms needs a {3 * (n_total + n_cell)}-row dense inverse Hessian "
-                         f"(over {BFGS_BUDGET >> 30} GiB): use L-BFGS or FIRE")
-    vol = None
-    opt = optimizer.fresh()
-    stats = RelaxStats(max_atoms=n_total, batch_atoms=[n_total])
-    live = torch.ones(1, dtype=torch.bool, device=dev)
-    # The filter owns the cell-row scaling, including FrechetCell's optional cell_factor.
-    cf = torch.tensor([float(n_total)], dtype=f64, device=dev)
-    cell_row_scale = cellf.row_scale(cf).view(-1, 1, 1)
+    def run(self):
+        """:class:`turbomace.relax.Relaxation` with ``domains``; see there (``optimizer`` and ``cell`` are objects)."""
+        from ase.calculators.singlepoint import SinglePointCalculator
 
-    dom.build()
-    if balance is not None:
-        dom.rebalance("edges")
-    stats.rebuilds += 1
-    ref_cell = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev)
-    x_cell = torch.zeros((3, 3), dtype=f64, device=dev)
-    s = unwrapped(at)  # positions in the starting frame
+        from .driver import _migrate
+        from .constraints import DomainConstraints, domain_constraints
+        from .execution import SkinRule, gather_rows, setup, unwrapped, want_gather
+        from .._evaluation import DistributedEvaluator
+        from ..relax.driver import BFGS_BUDGET, RelaxResult, RelaxStats
 
-    def rows_now():
-        return n_total + n_cell if dense else len(at) + (n_cell if rank0 else 0)
+        if getattr(self.optimizer, "uses_context", False):
+            raise NotImplementedError(
+                f"{type(self.optimizer).__name__} does not run with domains= yet: its preconditioner "
+                "graph, solve and line search are not distributed; use FIRE, FIRE2, LBFGS or BFGS"
+            )
+        if type(self.optimizer) not in DOMAIN_OPTIMIZERS:
+            raise ValueError(
+                f"domains= runs {', '.join(c.__name__ for c in DOMAIN_OPTIMIZERS)}, not {self.optimizer!r}"
+            )
+        self.cellf = self.cell
+        if not self.cellf.supports_domains:
+            raise NotImplementedError(
+                f"domains= runs the cell filters NoCell, ExpCell and FrechetCell, not {self.cellf!r}: the linear cell "
+                "variables (UnitCell, StrainCell) are implemented for the single-device batched relax only"
+            )
+        self.relax_cell, pressure = self.cellf.variable_cell, self.cellf.pressure
+        if not math.isfinite(self.fmax) or self.fmax <= 0:
+            raise ValueError("fmax must be positive and finite")
+        if not math.isfinite(self.steps) or self.steps <= 0 or int(self.steps) != self.steps:
+            raise ValueError("steps must be a positive integer")
+        if not math.isfinite(self.skin) or self.skin <= 0:
+            raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
+        t_start = time.perf_counter()
+        tm, self.dev, self.comm, self.dom, at_in, self.n_total, single, _ = setup(
+            self.structures,
+            self.model,
+            self.domains,
+            float(self.skin),
+            0,
+            False,
+            lambda: 0.0,
+            0,
+            self.halo_buffer_mb,
+            False,
+        )
+        gathering = want_gather(self.gather, self.n_total)
+        self.at = self.dom.atoms
+        self.f64 = torch.float64
+        self.rank0 = self.comm.rank == 0
+        bound, constrained = domain_constraints(self.constraints, at_in, "relax", variable_cell=self.relax_cell)
+        self.n_cell = 3 if self.relax_cell else 0
+        self.dense = any(tag == "dense" for tag in self.optimizer.tags.values())
+        if self.dense and 8 * (3 * (self.n_total + self.n_cell)) ** 2 > BFGS_BUDGET:
+            raise ValueError(
+                f"BFGS over {self.n_total} atoms needs a {3 * (self.n_total + self.n_cell)}-row dense inverse Hessian "
+                f"(over {BFGS_BUDGET >> 30} GiB): use L-BFGS or FIRE"
+            )
+        vol = None
+        self.opt = self.optimizer.fresh()
+        stats = RelaxStats(max_atoms=self.n_total, batch_atoms=[self.n_total])
+        self.live = torch.ones(1, dtype=torch.bool, device=self.dev)
+        # The filter owns the cell-row scaling, including FrechetCell's optional cell_factor.
+        self.cf = torch.tensor([float(self.n_total)], dtype=self.f64, device=self.dev)
+        cell_row_scale = self.cellf.row_scale(self.cf).view(-1, 1, 1)
 
-    st = opt.new_state(rows_now(), 1, rows_now(), s)
+        self.dom.build()
+        if self.balance is not None:
+            self.dom.rebalance("edges")
+        stats.rebuilds += 1
+        self.ref_cell = torch.as_tensor(self.dom.grid.cell, dtype=self.f64, device=self.dev)
+        self.x_cell = torch.zeros((3, 3), dtype=self.f64, device=self.dev)
+        self.s = unwrapped(self.at)  # positions in the starting frame
 
-    def deformation():
-        if not relax_cell:
-            return torch.eye(3, dtype=f64, device=dev)
-        return cellf.deformation(x_cell[None], cf)[0]
+        cons = None
+        if constrained:
+            from types import SimpleNamespace
 
-    def place(f_def):
-        """Cell and Cartesian positions from s and the deformation (images kept by the domains)."""
-        cell = ref_cell @ f_def.T
-        if relax_cell:
-            dom.set_cell(cell.cpu().numpy())
-        cnow = torch.as_tensor(dom.grid.cell, dtype=f64, device=dev)
-        at.positions = s @ f_def.T - at.image.to(f64) @ cnow
+            cons = DomainConstraints(bound, self.at, self.n_total, self.comm, unit_weights=True, wrapped=False)
+            cref = SimpleNamespace(cell=self.ref_cell[None])
 
-    rule = SkinRule(dom, tm.r_max + dom.skin)
-    n_steps, converged, failed, retreated = 0, False, False, False
-    stress = None
-    while True:
-        out = dom.compute(forces=True, stress=relax_cell)
-        forces = out["forces"]
-        fa = torch.linalg.vector_norm(forces, dim=-1).max().reshape(1) if len(at) else torch.zeros(1, dtype=f64,
-                                                                                                      device=dev)
-        comm.allreduce(fa, "max")
-        energy = out["energy"]
-        if relax_cell:
-            vol = abs(float(np.linalg.det(dom.grid.cell)))
-            w = out["stress"] * vol  # dE/dstrain over all ranks
-            stress = out["stress"]
-            cell_f, f_def = cellf._cell_forces(x_cell[None], cf, w[None],
-                                              torch.tensor([vol], dtype=f64, device=dev))
-            cell_f, f_def = cell_f[0], f_def[0]
-            fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
-            f_atoms = forces @ f_def
-        else:
-            cell_f, fc, f_atoms = None, 0.0, forces
-        failed = not (math.isfinite(energy) and math.isfinite(float(fa.item())) and math.isfinite(fc))
-        converged = not failed and float(fa.item()) < fmax and fc < fmax
-        if converged or failed or retreated:
-            break
-        f_atoms = torch.where(torch.isfinite(f_atoms), f_atoms, torch.zeros_like(f_atoms))
-        kw = {}
-        if opt.needs_energy:  # the same objective on every rank: E, or the enthalpy E + pV
-            kw["energy"] = torch.tensor([energy + (pressure * vol if relax_cell else 0.0)], dtype=f64, device=dev)
-        at_limit = n_steps >= steps
+        self.st = self.opt.new_state(self.rows_now(), 1, self.rows_now(), self.s)
 
-        def move(lay, x_rows, f_rows):
-            """The optimiser step, or at the step limit (Optimizer.retreat) the move back to a better evaluated
-            point, which is evaluated once more and not counted; ``(dx, go)``, ``go`` false to stop here."""
-            if not at_limit:
-                return opt.step(st, lay, x_rows, f_rows, live, **kw), True
-            back = opt.retreat(st, lay, x_rows, live, **kw)
-            if back is None:
-                return None, False
-            go = back[1].to(f64) if rank0 or not dense else torch.zeros(1, dtype=f64, device=dev)
-            if dense:  # rank 0's decision (its state is the one used); the others agree through the sums
-                comm.allreduce(go)
-            return back[0], bool(go.item())
-
-        if dense:  # every row on every rank, in atom-id order; rank 0's step is used
-            x_rows = gather_rows(at, n_total, comm, s)
-            f_rows = gather_rows(at, n_total, comm, f_atoms)
-            if relax_cell:
-                x_rows = torch.cat([x_rows, x_cell])
-                f_rows = torch.cat([f_rows, cell_f])
-            R = x_rows.shape[0]
-            cell_sys = cell_dense = cell_scale = None
-            if relax_cell:
-                cell_sys, cell_dense = Layout.cell_index([n_total], dev)
-                cell_scale = cellf.stiffness_scale(ref_cell[None], cf)
-            lay = Layout(torch.zeros(R, dtype=torch.int64, device=dev), 1, torch.arange(R, device=dev), R,
-                         cell_sys, cell_dense, cell_scale).plan_sorted()
-            dx_all, go = move(lay, x_rows, f_rows)
-            if not go:
+        rule = SkinRule(self.dom, tm.r_max + self.dom.skin)
+        n_steps, converged, failed, retreated = 0, False, False, False
+        stress = None
+        evaluator = DistributedEvaluator(self.dom)
+        while True:
+            out = evaluator.evaluate(virial=self.relax_cell)
+            forces = out["forces"]
+            if cons is not None:
+                e_c = cons.forces(cref, self.s @ self.deformation().T, forces, None)
+                out["energy"] = out["energy"] + float(e_c.item())
+            fa = (
+                torch.linalg.vector_norm(forces, dim=-1).max().reshape(1)
+                if len(self.at)
+                else torch.zeros(1, dtype=self.f64, device=self.dev)
+            )
+            self.comm.allreduce(fa, "max")
+            energy = out["energy"]
+            if self.relax_cell:
+                vol = out["volume"]
+                w = out["dE_dstrain"][0]  # dE/dstrain over all ranks
+                stress = out["stress"]
+                cell_f, f_def = self.cellf._cell_forces(
+                    self.x_cell[None], self.cf, w[None], torch.tensor([vol], dtype=self.f64, device=self.dev)
+                )
+                cell_f, f_def = cell_f[0], f_def[0]
+                if cons is not None and cons.has_cell:
+                    cell_f = self.cellf.project(cons.cell(cref, cell_f[None]))[0]
+                fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
+                f_atoms = forces @ f_def
+            else:
+                cell_f, fc, f_atoms = None, 0.0, forces
+            failed = not (math.isfinite(energy) and math.isfinite(float(fa.item())) and math.isfinite(fc))
+            converged = not failed and float(fa.item()) < self.fmax and fc < self.fmax
+            if converged or failed or retreated:
                 break
-            if not rank0:
-                dx_all = torch.zeros_like(dx_all)
-            comm.allreduce(dx_all)
-            dx_atoms, dx_cell = dx_all[at.ids], dx_all[n_total:]
-        else:  # the per-system decisions use sums over the ranks, so every rank takes the same one
-            x_rows, f_rows = s, f_atoms
-            if relax_cell and rank0:
-                x_rows = torch.cat([s, x_cell])
-                f_rows = torch.cat([f_atoms, cell_f])
-            dx, go = move(_layout(comm, x_rows.shape[0], dev), x_rows, f_rows)
-            if not go:
-                break
-            dx_atoms = dx[:len(at)]
-            dx_cell = torch.zeros((3, 3), dtype=f64, device=dev)
-            if relax_cell:
-                if rank0:
-                    dx_cell = dx[len(at):].clone()
-                comm.allreduce(dx_cell)  # the cell rows' step from rank 0
-        retreated = at_limit
-        if not at_limit:
-            n_steps += 1
-            stats.steps += 1
-        s = s + dx_atoms
-        if relax_cell:
-            x_new = cellf._project_step(x_cell[None], dx_cell[None], cell_row_scale)[0]
-            # Keep the distributed guard's host exp and inclusive boundaries, including NaN rejection.
-            ratio = math.exp(float(torch.diagonal(x_new / cell_row_scale[0]).sum()))
-            if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):
-                s = s - dx_atoms
+            f_atoms = torch.where(torch.isfinite(f_atoms), f_atoms, torch.zeros_like(f_atoms))
+            self.kw = {}
+            if self.opt.needs_energy:  # the same objective on every rank: E, or the enthalpy E + pV
+                self.kw["energy"] = torch.tensor(
+                    [energy + (pressure * vol if self.relax_cell else 0.0)], dtype=self.f64, device=self.dev
+                )
+            self.at_limit = n_steps >= self.steps
+
+            def move(lay, x_rows, f_rows):
+                """The optimiser step, or at the step limit (Optimizer.retreat) the move back to a better evaluated
+                point, which is evaluated once more and not counted; ``(dx, go)``, ``go`` false to stop here.
+                """
+                if not self.at_limit:
+                    return self.opt.step(self.st, lay, x_rows, f_rows, self.live, **self.kw), True
+                back = self.opt.retreat(self.st, lay, x_rows, self.live, **self.kw)
+                if back is None:
+                    return None, False
+                go = (
+                    back[1].to(self.f64)
+                    if self.rank0 or not self.dense
+                    else torch.zeros(1, dtype=self.f64, device=self.dev)
+                )
+                if (
+                    self.dense
+                ):  # rank 0's decision (its state is the one used); the others agree through the sums
+                    self.comm.allreduce(go)
+                return back[0], bool(go.item())
+
+            if self.dense:  # every row on every rank, in atom-id order; rank 0's step is used
+                x_rows = gather_rows(self.at, self.n_total, self.comm, self.s)
+                f_rows = gather_rows(self.at, self.n_total, self.comm, f_atoms)
+                if self.relax_cell:
+                    x_rows = torch.cat([x_rows, self.x_cell])
+                    f_rows = torch.cat([f_rows, cell_f])
+                R = x_rows.shape[0]
+                cell_sys = cell_dense = cell_scale = None
+                if self.relax_cell:
+                    cell_sys, cell_dense = Layout.cell_index([self.n_total], self.dev)
+                    cell_scale = self.cellf.stiffness_scale(self.ref_cell[None], self.cf)
+                lay = Layout(
+                    torch.zeros(R, dtype=torch.int64, device=self.dev),
+                    1,
+                    torch.arange(R, device=self.dev),
+                    R,
+                    cell_sys,
+                    cell_dense,
+                    cell_scale,
+                ).plan_sorted()
+                dx_all, go = move(lay, x_rows, f_rows)
+                if not go:
+                    break
+                if not self.rank0:
+                    dx_all = torch.zeros_like(dx_all)
+                self.comm.allreduce(dx_all)
+                dx_atoms, dx_cell = dx_all[self.at.ids], dx_all[self.n_total :]
+            else:  # the per-system decisions use sums over the ranks, so every rank takes the same one
+                x_rows, f_rows = self.s, f_atoms
+                if self.relax_cell and self.rank0:
+                    x_rows = torch.cat([self.s, self.x_cell])
+                    f_rows = torch.cat([f_atoms, cell_f])
+                dx, go = move(_layout(self.comm, x_rows.shape[0], self.dev), x_rows, f_rows)
+                if not go:
+                    break
+                dx_atoms = dx[: len(self.at)]
+                dx_cell = torch.zeros((3, 3), dtype=self.f64, device=self.dev)
+                if self.relax_cell:
+                    if self.rank0:
+                        dx_cell = dx[len(self.at) :].clone()
+                    self.comm.allreduce(dx_cell)  # the cell rows' step from rank 0
+            retreated = self.at_limit
+            if not self.at_limit:
+                n_steps += 1
+                stats.steps += 1
+            s_new = self.s + dx_atoms
+            if cons is not None:
+                cons.adjust_positions(cref, self.s, s_new)
+                dx_atoms = s_new - self.s
+                if self.relax_cell and cons.has_cell:
+                    dx_cell = cons.cell(cref, dx_cell[None])[0]
+            self.s = s_new
+            if self.relax_cell:
+                x_new = self.cellf._project_step(self.x_cell[None], dx_cell[None], cell_row_scale)[0]
+                # Keep the distributed guard's host exp and inclusive boundaries, including NaN rejection.
+                ratio = math.exp(float(torch.diagonal(x_new / cell_row_scale[0]).sum()))
+                if not (VOLUME_RANGE[0] <= ratio <= VOLUME_RANGE[1]):
+                    self.s = self.s - dx_atoms
+                    failed = True
+                    break
+                self.x_cell = x_new
+            try:
+                self.place(self.deformation())
+                due = rule.due()
+            except (ValueError, FloatingPointError):
                 failed = True
                 break
-            x_cell = x_new
-        try:
-            place(deformation())
-            due = rule.due()
-        except (ValueError, FloatingPointError):
-            failed = True
-            break
-        if due:  # rebuild; atoms leaving the domain take s and their optimiser state along
-            if dense:
-                moved = _migrate(dom, {"s": s})
+            if due:  # rebuild; atoms leaving the domain take s and their optimiser state along
+                if self.dense:
+                    moved = _migrate(self.dom, {"s": self.s})
+                else:
+                    mine, keep = split_rows(self.opt.tags, self.st, len(self.at))
+                    mine["__s"] = self.s
+                    moved = _migrate(self.dom, mine)
+                    self.s = moved.pop("__s")
+                    join_rows(self.opt.tags, self.st, moved, keep)
+                if self.dense:
+                    self.s = moved["s"]
+                self.dom.build()
+                rule.take()
+                stats.rebuilds += 1
             else:
-                mine, keep = split_rows(opt.tags, st, len(at))
-                mine["__s"] = s
-                moved = _migrate(dom, mine)
-                s = moved.pop("__s")
-                join_rows(opt.tags, st, moved, keep)
-            if dense:
-                s = moved["s"]
-            dom.build()
-            rule.take()
-            stats.rebuilds += 1
-        else:
-            dom.update_ghosts()
-    stats.wall = time.perf_counter() - t_start
-    atoms = None
-    energy_out = float("nan") if failed else float(out["energy"])
-    if gathering:
-        atoms = at_in.copy() if at_in is not None else None
-        if not failed:
-            f_def = deformation()
-            pos = gather_rows(at, n_total, comm, s @ f_def.T).cpu().numpy()
-            if atoms is None:
-                from ase import Atoms
+                self.dom.update_ghosts()
+        stats.wall = time.perf_counter() - t_start
+        atoms = None
+        energy_out = float("nan") if failed else float(out["energy"])
+        if gathering:
+            atoms = at_in.copy() if at_in is not None else None
+            if not failed:
+                f_def = self.deformation()
+                pos = gather_rows(self.at, self.n_total, self.comm, self.s @ f_def.T).cpu().numpy()
+                if atoms is None:
+                    from ase import Atoms
 
-                num = gather_rows(at, n_total, comm, at.numbers.to(f64)).cpu().numpy().astype(int)
-                atoms = Atoms(numbers=num, positions=pos, cell=dom.grid.cell, pbc=True)
-            atoms.set_cell(dom.grid.cell)
-            atoms.positions = pos
-            props = {"energy": energy_out, "forces": gather_rows(at, n_total, comm, forces).cpu().numpy()}
-            if relax_cell and stress is not None:
-                st3 = stress.cpu().numpy()
-                props["stress"] = np.array([st3[0, 0], st3[1, 1], st3[2, 2], st3[1, 2], st3[0, 2], st3[0, 1]])
-            atoms.calc = SinglePointCalculator(atoms, **props)
-    result = RelaxResult(atoms, energy_out, converged, failed, n_steps, dom)
-    res = result if single else [result]
-    return (res, stats) if return_stats else res
+                    num = (
+                        gather_rows(self.at, self.n_total, self.comm, self.at.numbers.to(self.f64))
+                        .cpu()
+                        .numpy()
+                        .astype(int)
+                    )
+                    atoms = Atoms(numbers=num, positions=pos, cell=self.dom.grid.cell, pbc=True)
+                atoms.set_cell(self.dom.grid.cell)
+                atoms.positions = pos
+                props = {
+                    "energy": energy_out,
+                    "forces": gather_rows(self.at, self.n_total, self.comm, forces).cpu().numpy(),
+                }
+                if self.relax_cell and stress is not None:
+                    st3 = stress.cpu().numpy()
+                    props["stress"] = np.array(
+                        [st3[0, 0], st3[1, 1], st3[2, 2], st3[1, 2], st3[0, 2], st3[0, 1]]
+                    )
+                atoms.calc = SinglePointCalculator(atoms, **props)
+        result = RelaxResult(atoms, energy_out, converged, failed, n_steps, self.dom)
+        if constrained and atoms is not None:
+            from ..constraints import annotate_symmetry
+
+            annotate_symmetry([result], [at_in], [bound])
+        res = result if single else [result]
+        return (res, stats) if self.return_stats else res
+
+    def rows_now(self):
+        return self.n_total + self.n_cell if self.dense else len(self.at) + (self.n_cell if self.rank0 else 0)
+
+    def deformation(self):
+        if not self.relax_cell:
+            return torch.eye(3, dtype=self.f64, device=self.dev)
+        return self.cellf.deformation(self.x_cell[None], self.cf)[0]
+
+    def place(self, f_def):
+        """Cell and Cartesian positions from s and the deformation (images kept by the domains)."""
+        cell = self.ref_cell @ f_def.T
+        if self.relax_cell:
+            self.dom.set_cell(cell.cpu().numpy())
+        cnow = torch.as_tensor(self.dom.grid.cell, dtype=self.f64, device=self.dev)
+        self.at.positions = self.s @ f_def.T - self.at.image.to(self.f64) @ cnow

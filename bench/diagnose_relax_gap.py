@@ -21,7 +21,7 @@ import torch_sim as ts
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
-from turbomace.relax import relax
+from turbomace.relax import Relaxation
 from turbomace.relax.optimizers import make_optimizer
 from turbomace.torchsim import TorchSimModel
 
@@ -56,7 +56,7 @@ for scale in (0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0):
 
 for opt, tsopt in (("lbfgs", ts.Optimizer.lbfgs), ("fire", ts.Optimizer.fire), ("bfgs", ts.Optimizer.bfgs)):
     print(f"\n== {opt}")
-    res = relax(st, tm, optimizer=make_optimizer(opt), fmax=1e-3, steps=2000)
+    res = Relaxation(tm, optimizer=make_optimizer(opt)).run(st, fmax=1e-3, steps=2000)
     for i, r in enumerate(res):
         describe(f"turbomace[{i}] conv={r.converged}", r.atoms, st[i], r.energy / len(r.atoms), r.steps)
     t = time.time()

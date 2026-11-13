@@ -630,3 +630,146 @@ def test_counts_graph_follows_the_last_call(monkeypatch):
     for a, b in zip(outs[""], outs["0"]):
         for k in a:
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_counts_graph_regenerates_after_offload_materialises(precision, monkeypatch):
+    """#123: with the host offload the tile chooser fills a counts-only graph's edges in to count each tile's senders
+    (``materialise_edges``). Automatic ``regen_edges`` must still regenerate and drop them: before, the graph then
+    counted as stored, and when the tile lists were kept (room enough, as at the start of a second MD run at 19.7M
+    atoms) the plan held the stored edges and the kept lists and ran out of memory. Small systems take the
+    large-system rule here (``_CUDA_RELEASE_CACHE_ATOMS``); same bits as a stored graph with the same plan."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    import turbomace.model as tmm
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setattr(tmm, "_CUDA_RELEASE_CACHE_ATOMS", 1)
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model())
+    outs, reps = {}, {}
+    for counts in ("0", "1"):
+        monkeypatch.setenv("TM_COUNTS_GRAPH", counts)
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.regen_edges, e.tile_rows, e.tile_geometry, e.keep_tiles, e.node_virial = -1, 128, 1, 0, 0
+        # automatic offload chosen because the device looks full (reserve_external): its count of each tile's senders
+        # (h_senders, in the dry plan) fills the edges in before the regeneration decision; kept lists as when the
+        # lazy-list chooser finds room
+        e.host_offload, e.lazy_tile_lists, e.reserve_external = -1, 0, 1 << 40
+        # the first call: the offload decision (cached afterwards) runs the sender count on this call's graph
+        outs[counts] = [tm.compute(atoms, forces=True, stress=True)]
+        reps[counts] = dict(e.memory_report())
+        outs[counts].append(tm.compute(atoms, forces=True, stress=True))
+        assert e.host_offload_active
+    assert reps["0"]["graph_counts_only"] == 0 and reps["0"]["regen_active"] == 0
+    assert reps["1"]["regen_active"] == 1 and reps["1"]["graph_shifts"] == 0, reps["1"]
+    for a, b in zip(outs["1"], outs["0"]):
+        for k in a:
+            assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_counts_graph_offload_switches_geometry_on_same_graph(precision):
+    """Edges materialised for offload and dropped again can be restored without rebuilding the prepared graph."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace._graph_version import next_graph_version
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import batched_neighbor_list
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model())
+    dev = torch.device("cuda")
+    pos = torch.as_tensor(np.concatenate([a.positions for a in atoms]), device=dev).contiguous()
+    cell = torch.as_tensor(np.stack([np.asarray(a.cell) for a in atoms]), device=dev).contiguous()
+    pbc = torch.as_tensor(np.stack([a.pbc for a in atoms]), device=dev)
+    system = torch.repeat_interleave(torch.arange(len(atoms), device=dev),
+                                    torch.tensor([len(a) for a in atoms], device=dev))
+    sys32 = system.to(torch.int32)
+    outs, reports = {}, {}
+    for counts in (False, True):
+        tm = load(model, device="cuda", precision=precision)
+        e = tm.engine
+        e.regen_edges, e.tile_rows, e.tile_geometry, e.keep_tiles, e.node_virial = -1, 128, 1, 0, 0
+        # The dry offload plan materialises counts-only edges before the first regeneration decision.
+        e.host_offload, e.lazy_tile_lists, e.reserve_external = -1, 0, 1 << 40
+        species = torch.as_tensor(tm.species_of(np.concatenate([a.numbers for a in atoms])), device=dev)
+        cells = {}
+        snd, rcv, _, shifts = batched_neighbor_list(pos, cell, pbc, tm.r_max, system, len(atoms),
+                                                    compact=True, cells=cells, counts_only=counts)
+        version = next_graph_version()
+        if counts:
+            tm.prepare_graph_counts(species, sys32, cells, len(atoms), version)
+        else:
+            tm.prepare_graph(species, sys32, snd, rcv, shifts, len(atoms), version)
+            tm.set_cell_list(cells)
+        outs[counts], reports[counts] = [], []
+        # Keep the graph version fixed: compute() would rebuild it and hide the missing-edge state.
+        # The host-memory guard may decline the actual offload; its dry plan still materialises the edges.
+        for mode in (1, 0, 1, 0):
+            e.tile_geometry = mode
+            out = tm.compute_torch(pos, species, sys32, None, None, None, len(atoms), version, cells=cell)
+            outs[counts].append({k: v.cpu().numpy() for k, v in out.items()})
+            reports[counts].append(dict(e.memory_report()))
+    for counts, reps in reports.items():
+        for mode, rep in zip((1, 0, 1, 0), reps):
+            assert rep["graph_counts_only"] == int(counts and mode), rep
+            assert rep["regen_active"] == int(counts and mode), rep
+            assert (rep["graph_shifts"] == 0) == bool(counts and mode), rep
+    for a, b in zip(outs[True], outs[False]):
+        for k in a:
+            assert np.array_equal(a[k], b[k]), k
+
+
+_HK_CHILD = """
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+tm = load(export_model(make_model()), device="cuda", precision={precision!r})
+g, _, _ = build_graph([sample_structures()[0] * (10, 10, 10)], tm.r_max, tm.species_of)
+e = tm.engine
+e.tile_geometry, e.keep_tiles, e.tile_rows = 1, 0, 512
+outs = [tm.compute_graph(g, node_energy=True) for _ in range(2)]
+rep = e.memory_report()
+assert rep["tile_host_keep_tiles"] > 0, rep
+np.savez({out!r}, pinned=rep["tile_host_keep_pinned"],
+         **{{f"{{i}}_{{k}}": np.asarray(v) for i, o in enumerate(outs) for k, v in o.items()}})
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path):
+    """#115: the host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
+    call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. Same bits
+    as preparing the whole buffer first (TM_HK_PROGRESSIVE=0), on the first and the second call."""
+    import os
+
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.process_helpers import python_env, run_python
+
+    tests = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    res = {}
+    for mode, env in (("chunked", {"TM_HK_CHUNK_MB": "1"}), ("whole", {"TM_HK_PROGRESSIVE": "0"})):
+        out = str(tmp_path / f"{mode}.npz")
+        r = run_python(_HK_CHILD.format(tests=tests, precision=precision, out=out),
+                       env=python_env({"TM_TILE_HOST": "1", "TM_TILE_HOST_FRAC": "1", "TM_DEBUG": "1", **env}),
+                       options=("-W", "ignore"))
+        assert ("prepared beside the call" in r.stderr) == (mode == "chunked"), r.stderr[-2000:]
+        res[mode] = dict(np.load(out))
+    assert res["chunked"]["pinned"] > 2 << 20  # more than two chunks: the progressive path
+    for k in res["whole"]:
+        assert np.array_equal(res["chunked"][k], res["whole"][k]), k

@@ -36,6 +36,8 @@ Points that apply on most clusters:
 - Login nodes usually have no GPU: build the CPU backend there if you like, but run CUDA work in a job.
 - Keep scripts and data on the shared filesystem, not node-local `/tmp`, so compute nodes can see them.
 - Set `OMP_NUM_THREADS` to the CPU cores of the job (`$SLURM_CPUS_PER_TASK`) for CPU runs.
+- HIP spline preparation also uses this host thread count, including GNU builds.
+  Reserve those CPU cores explicitly and keep the same count in baseline/candidate comparisons.
 - Set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` in jobs that load mace-torch checkpoints (export, comparisons).
 - Some clusters (BlueBEAR among them) do not copy the submitting shell's environment into a job: pass what
   you need with `sbatch --export=ALL,NAME=value`, or set it in the script.
@@ -64,11 +66,11 @@ with, for example:
 from ase.io import read, write
 
 import turbomace as tm
-from turbomace.relax import FIRE, ExpCell, relax
+from turbomace.relax import FIRE, ExpCell, Relaxation
 
 model = tm.load("model.tmace", device="cuda", precision="fp32")
 structures = read("candidates.extxyz", index=":")
-results = relax(structures, model, optimizer=FIRE(), cell=ExpCell(), fmax=0.02)
+results = Relaxation(model, optimizer=FIRE(), cell=ExpCell()).run(structures, fmax=0.02)
 write("relaxed.extxyz", [r.atoms for r in results])
 print(sum(r.converged for r in results), "of", len(results), "converged")
 ```
@@ -107,8 +109,13 @@ source scripts/cluster/env.sh
 source .venv-cluster/bin/activate
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun python run_md.py
+srun --export=ALL python run_md.py
 ```
+
+`--export=ALL` passes the job's environment (modules, venv) to the tasks. Some sites, BlueBEAR among them, submit
+jobs with `--export=NONE`, which also gives a plain `srun` step an empty environment: the tasks then cannot even
+find `python`. The same applies to `mpirun` across nodes, whose remote daemons start through `srun`; there, set
+`export SLURM_EXPORT_ENV=ALL` before `mpirun`.
 
 In the script, {func}`~turbomace.domain_decomposition.init_from_slurm` reads `SLURM_PROCID`,
 `SLURM_NTASKS` and `SLURM_LOCALID` (or `RANK`, `WORLD_SIZE` and `LOCAL_RANK` under `torchrun`), selects the

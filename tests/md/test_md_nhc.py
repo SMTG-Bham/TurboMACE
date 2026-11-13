@@ -18,7 +18,7 @@ from ase import Atoms, units
 from ase.calculators.calculator import Calculator, all_changes
 
 from support.relax_helpers import EPS, SIGMA, LJModel, thermal_argon
-from turbomace.md import NVE, NVT, NoseHooverChain, Stage, Thermostat, ensemble_from_dict, md
+from turbomace.md import NVE, NVT, NoseHooverChain, Stage, Thermostat, ensemble_from_dict, MD
 from turbomace.md import thermostats
 from turbomace.md.stepper import MDState, MDStepper
 
@@ -55,7 +55,7 @@ def test_invalid_arguments(kw):
 
 def test_zero_temperature_is_rejected():
     with pytest.raises(ValueError, match="positive temperature"):
-        md([argon()], LJModel(), ensemble=NVT(NoseHooverChain()), temperature=0.0, steps=1)
+        MD(LJModel(), ensemble=NVT(NoseHooverChain())).run([argon()], temperature=0.0, steps=1)
 
 
 @pytest.mark.parametrize("n", [1, 3, 5, 7])
@@ -72,7 +72,7 @@ def test_suzuki_yoshida_weights(n):
 # ---------------------------------------------------------------- conserved quantity and reversibility
 
 def test_nve_logs_the_total_energy_as_conserved():
-    r = md([argon()], LJModel(), ensemble=NVE(), steps=20, log_interval=5)[0]
+    r = MD(LJModel(), ensemble=NVE(), log_interval=5).run([argon()], steps=20)[0]
     np.testing.assert_allclose(r.log["conserved"], r.log["energy"] + r.log["kinetic"], rtol=0, atol=1e-14)
 
 
@@ -82,8 +82,7 @@ def test_conserved_quantity_is_bounded_and_second_order():
     starts = [argon(temperature=20.0, seed=s) for s in range(2)]
     drift = {}
     for dt in (4.0, 2.0):
-        res = md(starts, LJModel(), ensemble=NVT(NoseHooverChain(tau=100.0)), temperature=T, timestep=dt,
-                 steps=int(1200 / dt), log_interval=5)
+        res = MD(LJModel(), ensemble=NVT(NoseHooverChain(tau=100.0)), timestep=dt, log_interval=5).run(starts, temperature=T, steps=int(1200 / dt))
         c = np.stack([r.log["conserved"] for r in res])
         k = np.stack([r.log["kinetic"] for r in res])
         drift[dt] = np.abs(c - c[:, :1]).max()
@@ -205,9 +204,9 @@ def test_batching_does_not_change_the_trajectories():
     starts = [argon(temperature=t, seed=s) for s, t in enumerate((30.0, 60.0, 90.0))]
     temps = [50.0, 70.0, 40.0]
     ens = NVT(NoseHooverChain(tau=60.0, chain_length=2))
-    together = md(starts, LJModel(), ensemble=ens, temperature=temps, timestep=4.0, steps=60, log_interval=20)
+    together = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=20).run(starts, temperature=temps, steps=60)
     for at, t, r in zip(starts, temps, together):
-        alone = md([at], LJModel(), ensemble=ens, temperature=t, timestep=4.0, steps=60, log_interval=20)[0]
+        alone = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=20).run([at], temperature=t, steps=60)[0]
         np.testing.assert_allclose(r.atoms.positions, alone.atoms.positions, rtol=0, atol=1e-11)
         np.testing.assert_allclose(r.log["conserved"], alone.log["conserved"], rtol=0, atol=1e-11)
 
@@ -235,10 +234,10 @@ def test_chain_state_survives_a_requeued_batch():
     bad = argon(seed=5)
     bad.numbers[:] = 36
     ens = NVT(NoseHooverChain(tau=60.0))
-    res = md([good[0], bad, good[1]], _LateNaN(after=25), ensemble=ens, timestep=4.0, steps=40, log_interval=10)
+    res = MD(_LateNaN(after=25), ensemble=ens, timestep=4.0, log_interval=10).run([good[0], bad, good[1]], steps=40)
     assert res[1].failed and not res[0].failed and not res[2].failed
     for at, r in zip(good, (res[0], res[2])):
-        alone = md([at], LJModel(), ensemble=ens, timestep=4.0, steps=40, log_interval=10)[0]
+        alone = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=10).run([at], steps=40)[0]
         np.testing.assert_allclose(r.atoms.positions, alone.atoms.positions, rtol=0, atol=1e-11)
         np.testing.assert_allclose(r.log["conserved"], alone.log["conserved"], rtol=0, atol=1e-11)
 

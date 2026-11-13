@@ -134,7 +134,7 @@ def tm_ensemble(p):
 
 def md_tm(case, p):
     import torch
-    from turbomace.md import md
+    from turbomace.md import MD
 
     tm = load_tm(case)
     at = md_start(case)
@@ -148,7 +148,7 @@ def md_tm(case, p):
         def result():
             return float(b.get_potential_energy()), np.array(b.get_forces()), stress_voigt_to_3x3(b.get_stress())
         case["_fid"] = fidelity(case, result)
-    md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=3)  # warm-up: tables, graph, kernels
+    MD(tm, ensemble=ens, timestep=p["dt"]).run([at], temperature=T_KELVIN, steps=3)  # warm-up: tables, graph, kernels
     sync()
     stamps = []
 
@@ -158,8 +158,7 @@ def md_tm(case, p):
     steps = p["K"] * (CHUNKS + WARM)
     t0 = time.perf_counter()
     stamps.append(t0)
-    res, st = md([at], tm, ensemble=ens, temperature=T_KELVIN, timestep=p["dt"], steps=steps, log_interval=p["K"],
-                 callback=cb, return_stats=True)
+    res, st = MD(tm, ensemble=ens, timestep=p["dt"], log_interval=p["K"]).run([at], temperature=T_KELVIN, steps=steps, callback=cb, return_stats=True)
     sync()
     if res[0].failed:
         raise RuntimeError("md failed (non-finite or out of memory)")
@@ -441,7 +440,7 @@ def count_forward(model):
 
 
 def relax_tm(case, structs, v):
-    from turbomace.relax import ExpCell, NoCell, relax
+    from turbomace.relax import ExpCell, NoCell, Relaxation
     from turbomace.relax.optimizers import make_optimizer
     tm = load_tm(case)
     pol = v.get("policy", "default")
@@ -453,7 +452,7 @@ def relax_tm(case, structs, v):
         kw["refill"] = pol
     elif pol.startswith("refill"):
         kw["refill"] = float(pol[6:])
-    relax(structs, tm, **{**kw, "steps": 1})  # warm-up: tables of every element, kernels
+    Relaxation._run_with_options(structs, tm, **{**kw, "steps": 1})  # warm-up: tables of every element, kernels
     sync()
 
     def run():
@@ -461,11 +460,11 @@ def relax_tm(case, structs, v):
             size = int(pol[6:])
             res, evals, stat = [], 0, None
             for i in range(0, len(structs), size):
-                r, st = relax(structs[i:i + size], tm, return_stats=True, **kw)
+                r, st = Relaxation._run_with_options(structs[i:i + size], tm, return_stats=True, **kw)
                 res += r
             r_all = res
         else:
-            r_all, st = relax(structs, tm, return_stats=True, **kw)
+            r_all, st = Relaxation._run_with_options(structs, tm, return_stats=True, **kw)
         sync()
         return r_all
     return tm, run

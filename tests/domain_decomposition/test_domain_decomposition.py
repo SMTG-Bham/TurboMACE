@@ -30,14 +30,15 @@ def _worker(rank, size, port, model_path, out_dir):
     tm = load(model_path, device=dev, precision="fp64")
     at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
-    assert grid.dims == (2, 2, 2)
+    assert grid.dims == ((2, 2, 2) if size == 8 else (1, 1, 1))
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, Comm(), skin=SKIN)
     out = dom.compute()
     # the per-layer exchange in column chunks (tiny buffers) gives the same bits as whole rows
     small = DomainSystem(tm, da, Comm(), skin=SKIN, halo_buffer_mb=0.01)
     chunked = small.compute()
-    assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
+    if size > 1:
+        assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
     assert chunked["energy"] == out["energy"]
     assert torch.equal(chunked["forces"], out["forces"]) and torch.equal(chunked["stress"], out["stress"])
     N = len(at)
@@ -52,28 +53,50 @@ def _worker(rank, size, port, model_path, out_dir):
     comm = Comm()
     for t in (F, X, V):
         comm.allreduce(t)
+    extra = {}
+    if size == 1:  # the public entry points on one rank (#120): md(domains=), relax(domains=) at fixed and free cell
+        from turbomace.md import MD
+        from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
+
+        r = MD(tm, ensemble=NVT(Langevin(0.01)), domains="auto", **SINGLE_MD).run(domain_structure(), temperature=300.0,
+                                                                                  steps=20)
+        assert r.domain.grid.dims == (1, 1, 1) and not r.failed
+        extra.update(md_x=r.atoms.positions, md_v=r.atoms.get_velocities())
+        for name, cell in (("fixed", NoCell()), ("cell", ExpCell())):
+            rr = Relaxation._run_with_options(domain_structure(), tm, domains="auto", optimizer=FIRE(), cell=cell,
+                                              **SINGLE_RELAX)
+            assert not rr.failed
+            extra.update({f"relax_{name}_x": rr.atoms.positions, f"relax_{name}_cell": rr.atoms.cell.array,
+                          f"relax_{name}_e": rr.energy, f"relax_{name}_steps": rr.steps})
     if rank == 0:
         np.savez(os.path.join(out_dir, "dd.npz"), energy=out["energy"], forces=F.cpu().numpy(),
                  stress=out["stress"].cpu().numpy(), x=X.cpu().numpy(), v=V.cpu().numpy(),
-                 rebuilds=dom.stats["rebuilds"])
+                 rebuilds=dom.stats["rebuilds"], **extra)
     dist.destroy_process_group()
 
 
-def test_domain_grid_matches_one_gpu(tmp_path):
+SINGLE_MD = dict(timestep=2.0, skin=SKIN, log_interval=10, seed=3)
+SINGLE_RELAX = dict(fmax=0.05, skin=SKIN, steps=15)
+
+
+@pytest.mark.parametrize("ranks", [8, 1])
+def test_domain_grid_matches_one_gpu(tmp_path, ranks):
+    """Eight ranks (2x2x2) and a single rank (no neighbours, the 1-GPU baseline of strong scaling, #120) against
+    the plain engine and MD."""
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
-        pytest.skip("needs a CUDA build and two devices")
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= min(ranks, 2)):
+        pytest.skip("needs a CUDA build and enough devices")
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
 
     prog = export_model(make_model())
     path = str(tmp_path / "model.tmace")
     prog.save(path)
     port = 29900 + (os.getpid() % 90)
-    mp.start_processes(_worker, args=(8, port, path, str(tmp_path)), nprocs=8, start_method="spawn")
+    mp.start_processes(_worker, args=(ranks, port, path, str(tmp_path)), nprocs=ranks, start_method="spawn")
     got = np.load(tmp_path / "dd.npz")
     one = load(path, device="cuda:0", precision="fp64")
     at = domain_structure()
@@ -81,10 +104,24 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     assert abs(float(got["energy"]) - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
     for k in ("forces", "stress"):
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * (np.abs(ref[k]).max() + 1e-12), k
-    traj = md(at, one, ensemble=NVE(), steps=30, timestep=2.0, fix_com=False, skin=SKIN, log_interval=30)
-    assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
+    traj = MD(one, ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
+    if ranks > 1:
+        assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
+    if ranks == 1:  # md(domains=) and relax(domains=) on one rank against the plain paths
+        from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
+
+        ref = MD(one, ensemble=NVT(Langevin(0.01)), noise="hash", **SINGLE_MD).run(domain_structure(), temperature=300.0,
+                                                                                 steps=20)
+        assert np.abs(got["md_x"] - ref.atoms.positions).max() < 1e-8
+        assert np.abs(got["md_v"] - ref.atoms.get_velocities()).max() < 1e-8
+        for name, cell in (("fixed", NoCell()), ("cell", ExpCell())):
+            rr = Relaxation._run_with_options(domain_structure(), one, optimizer=FIRE(), cell=cell, **SINGLE_RELAX)
+            assert int(got[f"relax_{name}_steps"]) == rr.steps, name
+            assert abs(float(got[f"relax_{name}_e"]) - rr.energy) <= 1e-9 * abs(rr.energy), name
+            assert np.abs(got[f"relax_{name}_x"] - rr.atoms.positions).max() < 1e-7, name
+            assert np.abs(got[f"relax_{name}_cell"] - rr.atoms.cell.array).max() < 1e-8, name
 
 
 def _gather(da, N, comm, dev):
@@ -329,7 +366,7 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
-    from turbomace.md import md
+    from turbomace.md import MD
 
     path = str(tmp_path / "model.tmace")
     export_model(make_model()).save(path)
@@ -350,7 +387,6 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     assert np.array_equal(got["owned"], np.ones(len(at)))
     assert int(got["n_back"]) == len(at)
     assert int(got["rebuilds"]) >= 1 and int(got["rebalances"]) >= 1
-    traj = md(at, load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), steps=30, timestep=2.0,
-              fix_com=False, skin=SKIN, log_interval=30)
+    traj = MD(load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8

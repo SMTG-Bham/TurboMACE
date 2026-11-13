@@ -2,22 +2,22 @@
 
 import pytest
 
-from turbomace.md import md
-from turbomace.relax import relax
+from turbomace.md import MD
+from turbomace.relax import Relaxation
 
 
-@pytest.mark.parametrize("driver", [md, relax])
+@pytest.mark.parametrize("driver", [MD, Relaxation])
 @pytest.mark.parametrize("name", ["max_atoms", "max_systems"])
 @pytest.mark.parametrize("value", [0, -1, 1.5, float("nan"), float("inf")])
 def test_invalid_batch_limits(driver, name, value):
     with pytest.raises(ValueError, match=name):
-        driver([], None, **{name: value})
+        driver._run_with_options([], None, **{name: value})
 
 
 @pytest.mark.parametrize("value", [0, -1, 1.5, float("nan"), float("inf")])
 def test_invalid_serial_threshold(value):
     with pytest.raises(ValueError, match="serial_atoms"):
-        relax([], None, serial_atoms=value)
+        Relaxation(None, serial_atoms=value).run([])
 
 
 @pytest.mark.parametrize("name,value", [
@@ -26,7 +26,7 @@ def test_invalid_serial_threshold(value):
 ])
 def test_invalid_relaxation_controls(name, value):
     with pytest.raises(ValueError, match=name):
-        relax([], None, **{name: value})
+        Relaxation._run_with_options([], None, **{name: value})
 
 
 @pytest.mark.parametrize("value", [float("inf"), float("nan"), "high"])
@@ -41,4 +41,4 @@ def test_invalid_cell_pressure(value):
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
 def test_nonfinite_md_intervals(name, value):
     with pytest.raises(ValueError, match=name):
-        md([], None, **{name: value})
+        MD._run_with_options([], None, **{name: value})

@@ -1,4 +1,4 @@
-"""Batch handling shared by the batched workflow drivers (:func:`turbomace.md.md`, :func:`turbomace.relax.relax`).
+"""Batch handling shared by the batched workflow drivers (:class:`turbomace.md.MD`, :class:`turbomace.relax.Relaxation`).
 
 Both drivers take a list of structures, check their queue limits, split the run into element groups whose
 radial spline tables fit the engine's budget, fill batches up to an atom budget and, on a CUDA out-of-memory
@@ -34,7 +34,7 @@ def _validate_batch_limits(**limits):
 
 
 def _atom_budget(max_atoms, dev, kind, tm) -> int:
-    """Atoms per batch: ``max_atoms`` if given, else the device default (from free memory on CUDA)."""
+    """Atoms per batch: ``max_atoms`` if given, else the device default (native free memory on CUDA/HIP)."""
     return int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
 
 
@@ -44,6 +44,29 @@ def _is_cuda_oom(kind, exc: BaseException) -> bool:
     if getattr(exc, "device_oom", False):  # e.g. turbomace.gaudi.GaudiOutOfMemory (host-tensor models)
         return True
     return kind == "cuda" and _is_oom(exc)
+
+
+def _is_device_oom(kind, exc: BaseException) -> bool:
+    """Recognise allocation errors without mistaking other HIP runtime failures for OOM."""
+    if kind == "hip":
+        from ._hip_backend import load_backend
+
+        return isinstance(exc, getattr(load_backend(), "OutOfMemoryError", ()))
+    return _is_cuda_oom(kind, exc)
+
+
+def _release_device_workspace(kind, model):
+    """Release retryable workspace using the owning backend's allocator."""
+    engine = getattr(model, "engine", None)
+    release = getattr(engine, "release_workspace", None)
+    if callable(release):
+        release()
+    if kind == "hip" and hasattr(model, "_hx_cache"):
+        model._hx_cache = None
+    if kind == "cuda":
+        import torch
+
+        torch.cuda.empty_cache()
 
 
 def _halved_budget(n_atoms: int) -> int:

@@ -12,7 +12,7 @@ from ase import units
 
 from support.relax_helpers import LJCalculator, LJModel, thermal_argon
 from turbomace.md import (NPT, NVT, Barostat, Melchionna, MelchionnaThermostat, Stage, Thermostat,
-                          ensemble_from_dict, md)
+                          ensemble_from_dict, MD)
 from turbomace.md import stepper as stepper_mod
 
 torch.set_default_dtype(torch.float64)
@@ -72,7 +72,7 @@ def _conserved_run(at, ens, timestep, steps, **kw):
 
     stepper_mod.MDStepper.after_forces = spy
     try:
-        res = md(at, LJModel(), ensemble=ens, timestep=timestep, steps=steps, log_interval=steps, **kw)
+        res = MD._run_with_options(at, LJModel(), ensemble=ens, timestep=timestep, steps=steps, log_interval=steps, **kw)
     finally:
         stepper_mod.MDStepper.after_forces = orig
     return res, np.array(rec)
@@ -107,8 +107,8 @@ def test_triangular_cell_stays_triangular_and_batching_does_not_matter():
     b = argon(seed=3, cells=(2, 2, 3))
     ens = NPT(MelchionnaThermostat(tau=100.0), Melchionna(pressure=0.3, compressibility=0.3, tau=200.0))
     kw = dict(ensemble=ens, temperature=40.0, timestep=5.0, steps=300, log_interval=50)
-    alone = md([a], LJModel(), **kw)[0]
-    both = md([b, a], LJModel(), **kw)
+    alone = MD._run_with_options([a], LJModel(), **kw)[0]
+    both = MD._run_with_options([b, a], LJModel(), **kw)
     c = alone.atoms.cell.array
     assert np.abs(np.tril(c, -1)).max() == 0.0
     assert np.abs(c - a.cell.array).max() > 0.05  # the cell moved, shape included
@@ -127,7 +127,7 @@ def test_translated_start_runs_the_same_dynamics_with_the_same_rebuilds():
     for d in (np.zeros(3), shift):
         a = argon(seed=0)
         a.positions += d
-        res, stats = md([a], LJModel(), **kw)
+        res, stats = MD._run_with_options([a], LJModel(), **kw)
         runs.append((res[0], stats.rebuilds))
     (r0, n0), (r1, n1) = runs
     assert n1 == n0, (n0, n1)
@@ -156,7 +156,7 @@ def test_rotated_cell_keeps_its_orientation_and_follows_the_triangular_run():
     b.set_velocities(a.get_velocities() @ rot)
     ens = NPT(MelchionnaThermostat(tau=100.0), Melchionna(pressure=0.3, compressibility=0.3, tau=200.0))
     kw = dict(ensemble=ens, temperature=40.0, timestep=5.0, steps=200, log_interval=50)
-    ra, rb = md([a], LJModel(), **kw)[0], md([b], LJModel(), **kw)[0]
+    ra, rb = MD._run_with_options([a], LJModel(), **kw)[0], MD._run_with_options([b], LJModel(), **kw)[0]
     np.testing.assert_allclose(rb.atoms.cell.array, ra.atoms.cell.array @ rot, rtol=0, atol=1e-8)
     np.testing.assert_allclose(rb.atoms.positions, ra.atoms.positions @ rot, rtol=0, atol=1e-7)
     c0, c = b.cell.array, rb.atoms.cell.array
@@ -170,7 +170,7 @@ def test_mask_fixes_the_masked_strain():
     a = argon(seed=6)
     ens = NPT(MelchionnaThermostat(tau=100.0), Melchionna(pressure=0.5, compressibility=0.3, tau=200.0,
                                                           mask=(1, 1, 0)))
-    r = md([a], LJModel(), ensemble=ens, temperature=40.0, timestep=5.0, steps=300, log_interval=50)[0]
+    r = MD(LJModel(), ensemble=ens, timestep=5.0, log_interval=50).run([a], temperature=40.0, steps=300)[0]
     c, c0 = r.atoms.cell.array, a.cell.array
     assert abs(c[0, 0] - c0[0, 0]) > 0.02 and abs(c[1, 1] - c0[1, 1]) > 0.02
     np.testing.assert_allclose(c[:, 2], c0[:, 2], rtol=0, atol=1e-12)
@@ -198,8 +198,7 @@ def test_statistics_against_ase():
 
     seeds = (0, 1)
     ens = NPT(MelchionnaThermostat(tau=TAU_T), Melchionna(pressure=P, compressibility=BETA, tau=TAU_P))
-    res = md([_start(s) for s in seeds], LJModel(), ensemble=ens, temperature=T, timestep=DT, steps=N,
-             log_interval=5)
+    res = MD(LJModel(), ensemble=ens, timestep=DT, log_interval=5).run([_start(s) for s in seeds], temperature=T, steps=N)
     keep = res[0].log["step"] > EQ
     n_dof = 3 * len(_start(0)) - 3  # momentum fixed: what the logged temperature divides by
     p = np.concatenate([r.log["pressure"][keep] for r in res])

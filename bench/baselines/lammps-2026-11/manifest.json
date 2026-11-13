@@ -1,0 +1,14 @@
+{
+  "title": "LAMMPS pair style: parity with the bare engine, memory and two-node scaling (#121)",
+  "date": "2026-11-13",
+  "status": "single runs on a shared cluster (interleaved rounds for the 40,000-atom parity); not a gate baseline",
+  "hardware": {"gpu": "NVIDIA A100-SXM4-80GB", "partition": "icelake-gpua100_80-shared", "cpus_per_task": 16},
+  "model": "MACE-OMAT-0 medium (omat.tmace), fp32, SrTiO3 (5 n^3 atoms)",
+  "software": {"lammps": "Symmetrix-XL's KOKKOS CUDA sm80 LAMMPS build (sxl/install-cuda-sm80)", "mpi": "OpenMPI 5.0.3 (bear-apps 2024a)", "cuda": "12.6.0", "torch": "2.7.1 (bear-apps)"},
+  "jobs": {
+    "61626913": {"what": "40,000 atoms: bare engine against the plugin (ghbuf auto/no), three interleaved rounds", "commit": "92e36d4 (main 12abbe9 plus the two test-only commits of #328: same engine and plugin)", "nodes": ["bear-pg0102u05a"], "files": ["logs/parity_40k_job.txt", "logs/parity_ghbuf_auto_1.log", "logs/parity_ghbuf_auto_2.log", "logs/parity_ghbuf_auto_3.log", "logs/parity_ghbuf_no_1.log", "logs/parity_ghbuf_no_2.log", "logs/parity_ghbuf_no_3.log"]},
+    "61595396": {"what": "two-node allocation, 1-GPU runs w1 and s1 (the 2-rank runs failed to launch: SLURM_EXPORT_ENV=NONE)", "commit": "013132b (lmp-ghbuf-121, merged as #275)", "nodes": ["bear-pg0102u04a", "bear-pg0102u31a"], "files": ["logs/scaling_job1.txt", "logs/scaling_w1.log", "logs/scaling_s1.log"]},
+    "61618125": {"what": "two-node allocation, 2-rank runs w2 (host exchange) and w2d (device exchange)", "commit": "013132b (lmp-ghbuf-121, merged as #275)", "nodes": ["bear-pg0102u04a", "bear-pg0102u31a"], "files": ["logs/scaling_job2.txt", "logs/scaling_w2.log", "logs/scaling_w2d.log"]}
+  },
+  "inputs": {"in.40k": "40,000-atom LAMMPS input (data.sto.20 = mkdata.py 20)", "bare_40k.py": "bare-engine timing", "parity_40k.sbatch": "job of 61626913", "in.scaling.tmpl": "two-node input template", "mkdata.py": "SrTiO3 data files (46: 486,680 atoms, 58: 975,560)", "scaling.sbatch": "job of 61595396/61618125"}
+}

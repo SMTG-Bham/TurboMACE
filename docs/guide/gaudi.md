@@ -16,10 +16,10 @@ res = model.compute(atoms)                     # energy, forces, stress, as on t
 res = model.compute([a, b, c], node_energy=True)   # a batch, with atomic energies
 atoms.calc = TurboMACECalculator(model)        # ASE, with the calculator's Verlet-skin list
 
-from turbomace.md import NVE, md
-from turbomace.relax import NoCell, relax
-runs = md([atoms], model, ensemble=NVE(), temperature=300, steps=1000)   # TurboMACE's batched drivers
-relaxed = relax(structures, model, fmax=0.02, cell=NoCell())
+from turbomace.md import MD, NVE
+from turbomace.relax import NoCell, Relaxation
+runs = MD(model, ensemble=NVE()).run([atoms], temperature=300, steps=1000)   # TurboMACE's batched drivers
+relaxed = Relaxation(model, cell=NoCell()).run(structures, fmax=0.02)
 ```
 
 The batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:

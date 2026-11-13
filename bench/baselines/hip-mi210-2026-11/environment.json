@@ -1,0 +1,39 @@
+{
+  "started": "2026-11-11T17:16:00.437457+00:00",
+  "python": "3.11.7 (main, Jun 17 2024, 15:36:19) [GCC 12.3.0]",
+  "platform": "Linux-6.4.0-150600.23.130-default-x86_64-with-glibc2.38",
+  "build": {
+    "backend": "hip",
+    "has_inference": true,
+    "compiled_hip_version": 60342134,
+    "architectures": "gfx90a",
+    "fp64_feature_bytes": 8,
+    "fp32_feature_bytes": 4,
+    "memory_accounting": "process-wide DeviceBuffer allocated capacity per device",
+    "memory_exclusions": "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding"
+  },
+  "runtime_version": 60342134,
+  "devices": [
+    {
+      "index": 0,
+      "name": "AMD Instinct MI210",
+      "architecture": "gfx90a:sramecc+:xnack-",
+      "wave_size": 64,
+      "total_memory": 68702699520
+    }
+  ],
+  "git_head": "7c91f9331afb17127d6d5f2dff08a5e85982205b",
+  "git_status": " M CHANGELOG.md\n M CMakeLists.txt\n M README.md\n M TODO.md\n M bench/README.md\n M bench/suite.py\n M build_tools/README.md\n M build_tools/record_build.py\n M cpp/include/turbomace/math/hd.hpp\n M cpp/src/common/engine.cpp\n M docs/accuracy.md\n M docs/faq.md\n M docs/getting-started/installation.md\n M docs/guide/compute.md\n M docs/performance.md\n M docs/reference/configuration.md\n M pyproject.toml\n M python/turbomace/_simulation.py\n M python/turbomace/ase.py\n M python/turbomace/domain_decomposition/driver.py\n M python/turbomace/model.py\n M python/turbomace/multi_gpu.py\n M python/turbomace/torchsim.py\n M tests/bench/test_benchmark_suite.py\n?? AGENTS.md\n?? bench/hip.py\n?? build_tools/AMD_PLAN.md\n?? build_tools/hip_backend.cmake\n?? build_tools/hip_generic_ops.py\n?? build_tools/hip_transpile.py\n?? cpp/bindings/hip_binding.cpp\n?? cpp/bindings/hip_engine_binding.cpp\n?? cpp/include/turbomace/hip_runtime.hpp\n?? cpp/src/common/graph.cpp\n?? cpp/src/hip/\n?? python/turbomace/_hip_backend.py\n?? scripts/archer2/\n?? scripts/hip/\n?? tests/backends/hip/\n?? tests/bench/test_hip_provenance.py\n?? tests/native/hip_buffer_test.cpp\n?? tests/native/hip_host_engine_test.cpp\n?? tests/native/hip_memory_test.cpp\n?? tests/native/hip_resources_test.cpp\n?? tests/native/hip_runtime_test.cpp\n?? tests/native/hip_stub/\n?? tests/native/hip_subgroup_test.cpp\n?? tests/native/test_hip_build.py\n?? tests/native/test_hip_generic_ops.py\n?? tests/native/test_hip_native.py\n?? tests/native/test_hip_runtime.py\n?? tests/native/test_hip_transpile.py\n",
+  "command": [
+    "/mnt/lustre/a2fs-work2/work/e05/e05/ogs353/turbomace-hip-20261111/hip-env/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "-ra",
+    "tests/backends/hip",
+    "-m",
+    "hip"
+  ],
+  "exit_code": 0,
+  "finished": "2026-11-11T17:18:25.034083+00:00"
+}
