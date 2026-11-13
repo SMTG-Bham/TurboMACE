@@ -758,6 +758,17 @@ coefficients per edge.
   receiver groups 37-46%, fused sender 18-27%, spline evaluation 17-28%, dE/dY scatter 2-4%; forward spline
   25-40%, products the rest. The 40-atom call at 16 threads is bimodal per process (fp64 4.58 or 4.9 ms,
   fp32 2.72 or 2.90 ms, the same code in either mode, job 61598293): time small cases over several processes.
+- Per-call cost at 3-200 atoms (#286, `bench/baselines/cpu-small-systems-2026-11/small-systems.md`, jobs 61650152 and
+  61665029, 16 threads, MACE-OMAT-0 medium): conv 55-61% of a 5-40 atom call and it stops scaling past 4-8 threads at
+  5 atoms (1.18 ms at 16 threads, 1.09 at 8, 4.20 at 1); linear layers 20-31% (0.25 ms of a 0.56 ms call at 3 atoms);
+  45-54 OpenMP regions, an estimated 3.6-9.7% (empty-region cost 2.8 us); Python front end of the engine call
+  0.02-0.04 ms; `compute()` +0.15-0.7 ms, ASE +0.35-0.75 ms (`check_state` of ASE 0.15-0.2 ms). Next candidates, by
+  share: conv threads/grain by node count (up to 8% fp64, 21% fp32 at 5 atoms, already visible with 8 threads),
+  #302 linear kernel, #300 regions, #306 symcon, a cheaper ASE `check_state`. Tried and not kept (no code, settings):
+  `OMP_WAIT_POLICY=active` and `GOMP_SPINCOUNT` large: within +-1%; `passive` and `GOMP_SPINCOUNT=0`: +4.5% to
+  +60%. The bimodal 40-atom call above is the unaligned arena (`TM_ALIGN=0` brings it back: fp64 4.22 or 4.36 ms, fp32
+  2.52 or 2.62; both modes vanish on main, 8-12 processes per variant).
+
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
   receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);

@@ -19,6 +19,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: where the per-call time goes at 3-200 atoms (investigation, #286)
+
+- No engine change. `bench/baselines/cpu-small-systems-2026-11/small-systems.md` (Ice Lake, exclusive node, MACE-OMAT-0
+  medium, jobs 61650152 and 61665029): at 16 threads conv is 55-61% of a 5-40 atom call, the linear layers 20-31%, 45-54
+  OpenMP regions cost an estimated 3.6-9.7%, the Python front end of the engine call is 0.02-0.04 ms, `compute()` adds
+  0.15-0.7 ms and the ASE calculator 0.35-0.75 ms (10-23% at 5-40 atoms, 5-7% from 135 atoms). 16 threads is fastest from
+  10 atoms, 8 threads at 3-5 atoms (-8% fp64, -21% fp32 at 5 atoms). `OMP_WAIT_POLICY=passive` or `GOMP_SPINCOUNT=0`
+  cost 4.5-60%, `active` gives nothing.
+- The per-process bimodality of the 40-atom call was the unaligned arena: it returns with `TM_ALIGN=0` (fp64 4.22 or 4.36 ms,
+  fp32 2.52 or 2.62) and is gone on main (#297).
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,

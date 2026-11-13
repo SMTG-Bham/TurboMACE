@@ -173,6 +173,13 @@ plots below are generated from the archived results by `python -m bench.report`.
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`) | |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
+Small structures on the CPU (MACE-OMAT-0 medium, Ice Lake, 16 threads, 3-200 atoms; measurements in
+`bench/baselines/cpu-small-systems-2026-11/small-systems.md`): 16 threads is the fastest of 1-16 from 10 atoms; at 3-5
+atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). Keep OpenMP's default wait policy: `OMP_WAIT_POLICY=active`
+and a large `GOMP_SPINCOUNT` change nothing (within 1%), `OMP_WAIT_POLICY=passive` or `GOMP_SPINCOUNT=0` make a 5-40 atom
+call 14-60% slower. Of a 40-atom ASE step in fp64 (4.7 ms) the Python and neighbour-list side is about 0.5 ms (ASE's
+`check_state` 0.17 ms).
+
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
 structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
