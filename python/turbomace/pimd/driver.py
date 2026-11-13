@@ -180,7 +180,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
 
 
 def _temperatures(temperature, W):
-    """One temperature (K) per structure, as :func:`turbomace.md.md` checks them (positive here)."""
+    """One temperature (K) per structure, as :meth:`turbomace.md.MD.run` checks them (positive here)."""
     temps = np.asarray(temperature, dtype=np.float64)
     if temps.ndim == 0:
         temps = np.full(W, float(temps))
@@ -304,13 +304,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         stable at timesteps where the exact one resonates with the highest internal modes (#139;
         :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`).
     skin : float
-        Verlet skin (Angstrom). The default is twice :func:`turbomace.md.md`'s: bead momenta have variance ``m P kB T``,
+        Verlet skin (Angstrom). The default is twice :class:`turbomace.md.MD`'s: bead momenta have variance ``m P kB T``,
         so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
     log_interval : int
-        Log every this many steps (at least 1), and at the start and the end, as :func:`turbomace.md.md`.
+        Log every this many steps (at least 1), and at the start and the end, as :meth:`turbomace.md.MD.run`.
     trajectory_interval : int
         Keep centroids every this many steps (0: none).
     beads_in_trajectory : bool
@@ -322,7 +322,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     keep : int
         Checkpoints kept; a value other than 1 needs ``checkpoint_dir``.
     structure_ids : sequence of int, optional
-        Stable ids, one per structure (default ``0 .. W-1``), as in :func:`turbomace.md.md`: the noise of a walker
+        Stable ids, one per structure (default ``0 .. W-1``), as in :meth:`turbomace.md.MD.run`: the noise of a walker
         depends on its id, not on its position in the call, and checkpoint logs are filed under it.
     bias : CentroidBias, optional
         A bias on the centroids (:class:`~turbomace.pimd.plumed.PlumedBias`,
@@ -331,7 +331,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     return_stats : bool
         Also return :class:`PIMDStats`.
     callback : callable, optional
-        Called with a :class:`PIMDFrame` at every log step, in step order, as :func:`turbomace.md.md`'s
+        Called with a :class:`PIMDFrame` at every log step, in step order, as :meth:`turbomace.md.MD.run`'s
         ``callback``. It adds no host synchronisation: on CUDA the frames of a speculative chunk arrive when the
         chunk is verified.
     initial_beads : sequence of arrays, optional

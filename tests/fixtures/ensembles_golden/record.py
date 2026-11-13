@@ -5,7 +5,8 @@ Run once with the code before the ensemble classes (commit 3b5e492) from the rep
     PYTHONPATH=tests python tests/fixtures/ensembles_golden/record.py
 
 It writes ``md.npz`` and ``relax.npz`` next to this file. ``tests/md/test_ensembles_golden.py`` replays every case
-with the classes that replaced the strings and requires bit-identical results. The case names are shared; the
+with the classes that replaced the strings (portable FP64 agreement with the recordings, exact repeated runs;
+see README.md). The case names are shared; the
 old arguments of each case are kept here as the record of what was run.
 """
 

@@ -109,6 +109,42 @@ def test_owned_graph_packing_modes():
         _close(ref, owned_images, 1e-10)
 
 
+def test_owned_graph_packing_modes_device_build():
+    """#118: on the device build (>= 4096 edges) the graph check reads the image indices' width, so the packing needs
+    no flag of its own, and edge_perm's buffer is kept between rebuilds. Every width, in an order that grows and
+    shrinks them, against explicit shift vectors."""
+    import torch
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace._graph_version import next_graph_version
+    from turbomace.export.mace_export import export_model
+
+    _need_cuda()
+    dev = torch.device("cuda")
+    tm = load(export_model(make_model()), device="cuda")
+    rng = np.random.default_rng(2)
+    N, E = 80, 6000
+    pos = torch.as_tensor(rng.uniform(0, 3, size=(N, 3)), device=dev)
+    cell = torch.as_tensor(np.eye(3) * 0.01 + 0.001 * rng.normal(size=(3, 3)), device=dev)[None].contiguous()
+    species = torch.zeros(N, dtype=torch.int32, device=dev)
+    sys32 = torch.zeros(N, dtype=torch.int32, device=dev)
+    snd = torch.as_tensor(rng.integers(0, N, E), dtype=torch.int32, device=dev)
+    rcv = torch.as_tensor((snd.cpu().numpy() + rng.integers(1, N, E)) % N, dtype=torch.int32, device=dev)
+    for span in (1, 400, 1, 100, 400, 100, 1):  # packed bytes, int8, int32, and back
+        ish = torch.as_tensor(rng.integers(-span, span + 1, size=(E, 3)), dtype=torch.int32, device=dev)
+        shifts = (ish.to(torch.float64) @ cell[0]).contiguous()
+        ref = tm.compute_torch(pos, species, sys32, snd, rcv, shifts, 1, next_graph_version())
+        v = next_graph_version()
+        tm.prepare_graph(species, sys32, snd, rcv, ish, 1, v)
+        rep = tm.engine.memory_report()
+        assert rep["graph_shifts"] >= (1 if span == 1 else 3 if span == 100 else 12) * E
+        owned = tm.compute_torch(pos, species, sys32, None, None, None, 1, v, cells=cell)
+        _close(ref, owned, 1e-10)
+        again = tm.compute_torch(pos, species, sys32, None, None, None, 1, v, cells=cell)
+        for k in ("energy", "forces", "dE_dstrain"):
+            assert torch.equal(owned[k], again[k]), k
+
+
 def test_owned_graph_contract(variant_cases):
     """None edge arrays are accepted only for the prepared version, atom and system counts; bad inputs are errors;
     a call with edge arrays replaces the owned graph."""
@@ -268,9 +304,9 @@ def test_indexing_above_two_to_the_31_flat_feature_elements():
     import torch
 
     _need_cuda()
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     from ase import Atoms
     from turbomace import load
 
@@ -307,9 +343,9 @@ def test_rattled_replica_matches_the_small_cell(precision, reps, tol_f, tol_e):
     import torch
 
     _need_cuda()
-    model = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE/omat.tmace"
-    if not os.path.exists(model):
-        pytest.skip("needs MACE-OMAT-0 medium")
+    from support.helpers import omat_checkpoint
+
+    model = omat_checkpoint()
     free, _ = torch.cuda.mem_get_info()
     if free < 40 << 30:
         pytest.skip("needs a GPU with 40 GB free")

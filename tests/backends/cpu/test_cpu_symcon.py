@@ -43,7 +43,7 @@ VARIANTS = {
 
 
 def _run(kw, env_add, isa=None):
-    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_PROFILE"))
+    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_SYMCON_TABLE", "TM_PROFILE"))
     if isa:
         env["TM_ISA"] = isa
     r = run_python(SCRIPT, json.dumps(kw), env=env)
@@ -73,3 +73,25 @@ def test_cpu_symcon_task_split_is_bit_identical(variant):
         for p in ("fp64", "fp32"):
             for key in ("energy", "forces", "stress"):
                 assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (variant, tasks, p, key)
+
+
+@pytest.mark.parametrize(
+    "case,variant",
+    [
+        ("c96", "default"),  # 32-channel chunks, three per row
+        ("c96", "walk_w8"),  # TM_SYMCON_CHUNK=8: the table is built for the chosen width
+        ("c24", "default"),  # the default width falls back to 8 channels
+        ("corr4_l2", "default"),  # correlation 4: a deeper walk
+        ("c96", "tasks"),  # (node, chunk) tasks on several threads
+        ("c96", "rows"),  # row kernels: no chunk-major table is built
+    ],
+)
+def test_cpu_symcon_chunk_table_is_bit_identical(case, variant):
+    """The walk's chunk-major coefficient table (#305, default) holds the same values as the shared [slot][P][C]
+    table (TM_SYMCON_TABLE=0) in another order and is read in the same arithmetic order: the same bits."""
+    base = {"tasks": {"OMP_NUM_THREADS": "4", "TM_SYMCON_TASKS": "1000000"}}.get(variant, VARIANTS.get(variant, {}))
+    ref = _run(CASES[case], dict(base, TM_SYMCON_TABLE="0"))
+    out = _run(CASES[case], base)
+    for p in ("fp64", "fp32"):
+        for key in ("energy", "forces", "stress"):
+            assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, variant, p, key)

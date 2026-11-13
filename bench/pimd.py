@@ -72,7 +72,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
     run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
     import torch
 
-    from turbomace.md import NVT, Langevin, md
+    from turbomace.md import MD, NVT, Langevin
     from turbomace.pimd import PILE, PlumedBias, pimd
 
     box = water_box(n_mol)
@@ -106,13 +106,14 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         free, total = torch.cuda.mem_get_info()
         used = int(total - free - used0)
     _, stats = pimd(box, model, steps=steps, return_stats=True, bias=bias(), **kw)  # counters and stage times
-    md(box, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=warmup, log_interval=steps)
+    classical_md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, log_interval=steps)
+    classical_md.run(box, steps=warmup)
     reps = [box] * beads
     classical = []
     for _ in range(repeat):
         _sync(device)
         t0 = time.perf_counter()
-        md(reps, model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, steps=steps, log_interval=steps)
+        classical_md.run(reps, steps=steps)
         _sync(device)
         classical.append(time.perf_counter() - t0)
     if tmp is not None:

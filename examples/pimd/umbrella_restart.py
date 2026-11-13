@@ -14,7 +14,7 @@ from ase import Atoms
 
 from _common import load_model, parser
 from turbomace.pimd import PILE, UmbrellaWindows, umbrella, umbrella_pmf
-from turbomace.relax import NoCell, relax
+from turbomace.relax import NoCell, Relaxation
 
 p = parser(__doc__.splitlines()[0], steps=6000)
 p.add_argument("--run-dir", required=True, help="directory of the windows, their files and checkpoints")
@@ -27,7 +27,7 @@ mol = Atoms("OOHCCCHHH", positions=[
     [-1.27, 0.95, 0.0], [1.27, 0.95, 0.0], [0.33, 1.30, 0.0],
     [-1.22, -0.30, 0.0], [0.0, -1.00, 0.0], [1.22, -0.30, 0.0],
     [-2.15, -0.88, 0.0], [0.0, -2.08, 0.0], [2.15, -0.88, 0.0]])
-mol = relax(mol, model, cell=NoCell(), fmax=0.01, steps=500).atoms
+mol = Relaxation(model, cell=NoCell()).run(mol, fmax=0.01, steps=500).atoms
 T = 300.0
 windows = UmbrellaWindows.proton_transfer(0, 2, 1, np.linspace(-0.9, 0.9, 13), kappa=6.0, run_dir=args.run_dir,
                                           stride=10)

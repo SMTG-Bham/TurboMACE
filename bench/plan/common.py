@@ -438,9 +438,13 @@ def build_sx(case, profile):
             a.calc = calc
     base = [a.positions.copy() for a in ats]
     rng = np.random.default_rng(0)
+    # a new configuration every call without timing the random draw (#108: about 40 ns per atom, which the
+    # TurboMACE runners do not pay): one displacement per member, drawn here, its sign flipped each call
+    noise = [1e-3 * rng.normal(size=b.shape) for b in base]
+    sign = [1.0]
 
-    def once(a, b, jit):
-        a.positions = b + jit * rng.normal(size=b.shape)
+    def once(a, b, d):
+        a.positions = b + sign[0] * d
         a.get_potential_energy()
         if want_f:
             a.get_forces()
@@ -448,9 +452,10 @@ def build_sx(case, profile):
             a.get_stress()
 
     def call():
-        for a, b in zip(ats, base):
+        sign[0] = -sign[0]
+        for a, b, d in zip(ats, base, noise):
             a.calc = calc
-            once(a, b, 1e-3)
+            once(a, b, d)
 
     def result():
         a = ats[0]

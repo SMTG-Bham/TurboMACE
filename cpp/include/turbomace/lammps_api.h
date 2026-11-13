@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 4
+#define TM_LAMMPS_API_VERSION 5
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -78,6 +78,11 @@ typedef struct tm_lammps_api {
                  void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
   /* CUDA devices visible to this process (0 without CUDA or without a device) */
   int (*cuda_devices)(void);
+  /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets
+     the initial value), 0 off, 1 on: the conv sender pass from per-edge dE/dH rows (CUDA; 2 KiB per edge
+     in fp32 on MACE-OMAT-0 medium, 15% faster per call at 40,000 atoms); the CPU engines accept it and ignore it.
+     Returns 0, or nonzero with a message in err (unknown name or value). */
+  int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

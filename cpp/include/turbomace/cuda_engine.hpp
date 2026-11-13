@@ -50,6 +50,13 @@ class CudaEngine {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
+  // Conv sender pass from per-edge dE/dH rows (TM_CONV_GHBUF, the initial value): -1 when the rows fit in device
+  // memory (default), 0 never (the sender kernels; less memory, slower), 1 always. Set it before the first call: the
+  // receiver variant that writes the rows is compiled only while this is not 0. conv_ghbuf_active: what the last
+  // call did.
+  void set_conv_ghbuf(int mode);
+  int conv_ghbuf() const;
+  bool conv_ghbuf_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);
@@ -222,6 +229,13 @@ class CudaEngineF32 {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
+  // Conv sender pass from per-edge dE/dH rows (TM_CONV_GHBUF, the initial value): -1 when the rows fit in device
+  // memory (default), 0 never (the sender kernels; less memory, slower), 1 always. Set it before the first call: the
+  // receiver variant that writes the rows is compiled only while this is not 0. conv_ghbuf_active: what the last
+  // call did.
+  void set_conv_ghbuf(int mode);
+  int conv_ghbuf() const;
+  bool conv_ghbuf_active() const;
   // Run interaction layers over tiles of this many receivers (0: off, the default): only each layer's
   // inputs and outputs stay graph-sized. Deterministic; not bit-identical to the untiled path.
   void set_tile_rows(int64_t rows);

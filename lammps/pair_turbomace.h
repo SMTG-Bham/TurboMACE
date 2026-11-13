@@ -47,7 +47,7 @@ class PairTurboMACE : public Pair {
   void load_model();
   int64_t chunk_width() const;
 
-  std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no";
+  std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
   bool on_cpu = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
   int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)

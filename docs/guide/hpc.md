@@ -36,6 +36,8 @@ Points that apply on most clusters:
 - Login nodes usually have no GPU: build the CPU backend there if you like, but run CUDA work in a job.
 - Keep scripts and data on the shared filesystem, not node-local `/tmp`, so compute nodes can see them.
 - Set `OMP_NUM_THREADS` to the CPU cores of the job (`$SLURM_CPUS_PER_TASK`) for CPU runs.
+- HIP spline preparation also uses this host thread count, including GNU builds.
+  Reserve those CPU cores explicitly and keep the same count in baseline/candidate comparisons.
 - Set `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` in jobs that load mace-torch checkpoints (export, comparisons).
 - Some clusters (BlueBEAR among them) do not copy the submitting shell's environment into a job: pass what
   you need with `sbatch --export=ALL,NAME=value`, or set it in the script.

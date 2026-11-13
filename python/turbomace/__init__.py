@@ -43,5 +43,17 @@ def _drain_nvrtc():
 
 _atexit.register(_drain_nvrtc)
 
-__all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version"]
+__all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
+           "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
+
+
+def __getattr__(name):
+    # Preserve optional ASE/torch dependencies for ordinary native inference.
+    if name in ("Vibrations", "VibrationResult", "VibrationStats"):
+        from . import vibrations
+        return getattr(vibrations, name)
+    if name in ("Phonons", "PhononResult", "PhononStats"):
+        from . import phonons
+        return getattr(phonons, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

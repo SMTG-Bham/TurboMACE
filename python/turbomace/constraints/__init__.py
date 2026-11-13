@@ -44,11 +44,13 @@ from .ase import constraints_from_ase
 from .atoms import ExternalForce, FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane, Hookean
 from .base import Constraint
 from .batch import BatchConstraints, per_structure
-from .batch import anchors, bind_all, fixes_com, is_per_structure, removed_dof  # noqa: F401 - used by the drivers
+from .batch import anchors, bind_all, fixes_com, free_translations, is_per_structure, removed_dof  # noqa: F401 - used by the drivers
 from .bonds import FixBondLengths
+from .hydrogens import hydrogen_bonds
 from .internals import FixInternals, internal_coordinate
-from .symmetry import FixSymmetry, find_symmetry
+from .symmetry import FixSymmetry, find_symmetry, space_group, symmetrize
+from .symmetry import annotate as annotate_symmetry  # noqa: F401 - used by the drivers
 
 __all__ = ["BatchConstraints", "Constraint", "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom",
            "FixInternals", "FixSymmetry", "FixedLine", "FixedPlane", "Hookean", "constraints_from_ase", "find_symmetry",
-           "internal_coordinate", "per_structure"]
+           "hydrogen_bonds", "internal_coordinate", "per_structure", "space_group", "symmetrize"]

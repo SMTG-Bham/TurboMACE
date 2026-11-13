@@ -1,0 +1,558 @@
+"""FixSymmetry in MD and with a barostat, constraints with a barostat, the symmetry tools (supplied operations,
+``angle_tolerance``, ``symmetrize``, ``space_group``, ``symmetry_kept``) and ``md(..., log_stress=True)``.
+
+All on the CPU with the Lennard-Jones stand-in model (``support.relax_helpers.LJModel``); the domains versions are in
+``tests/domain_decomposition/test_constraints_domains.py`` (CUDA).
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+from ase.build import bulk
+from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+
+from support.relax_helpers import LJModel
+from turbomace.constraints import (
+    BatchConstraints,
+    Constraint,
+    FixAtoms,
+    FixBondLengths,
+    FixSymmetry,
+    find_symmetry,
+    space_group,
+    symmetrize,
+)
+from turbomace.constraints.symmetry import _frac_ops
+from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, CRescale, Langevin, MD
+from turbomace.relax import LBFGS, ExpCell, Relaxation
+
+torch.set_default_dtype(torch.float64)
+
+
+def orthorhombic(seed=0, temperature=40.0):
+    """8 Ar atoms in a centred orthorhombic cell (inversion included) with two free z parameters: (0,0,+-z1) and
+    (0,1/2,+-z2) with their centring images, every pair at least 3.6 A apart. Velocities drawn at ``temperature``
+    (not symmetric: the run projects them)."""
+    a, b, c = 5.6, 6.0, 15.0
+    z1, z2 = 0.13, 0.38  # not 1/2 - z1, which would merge the two orbits
+    frac = [
+        (0, 0, z1),
+        (0, 0, -z1),
+        (0.5, 0.5, z1),
+        (0.5, 0.5, -z1),
+        (0, 0.5, z2),
+        (0, 0.5, -z2),
+        (0.5, 0, z2),
+        (0.5, 0, -z2),
+    ]
+    at = Atoms("Ar8", scaled_positions=np.array(frac) % 1.0, cell=[a, b, c], pbc=True)
+    assert at.get_all_distances(mic=True)[np.triu_indices(8, 1)].min() > 3.5
+    if temperature:
+        MaxwellBoltzmannDistribution(
+            at, temperature_K=temperature, rng=np.random.default_rng(seed)
+        )
+    return at
+
+
+def tetragonal_argon(cells=(2, 2, 2), strain=1.04, temperature=40.0, seed=0):
+    at = bulk("Ar", "fcc", a=5.3, cubic=True) * cells
+    at.set_cell(at.cell.array @ np.diag([1.0, 1.0, strain]), scale_atoms=True)
+    if temperature:
+        MaxwellBoltzmannDistribution(
+            at, temperature_K=temperature, rng=np.random.default_rng(seed)
+        )
+    return at
+
+
+def projector_rank(at, c=FixSymmetry()):
+    """Trace of the group-average projector, built column by column through the packed constraint."""
+    data = c.bind(at)
+    n = len(at)
+    packed = FixSymmetry.pack([(c, data, 0, 0)], _ctx(n))
+    eye = torch.eye(3 * n).reshape(3 * n, n, 3)
+    tr = 0.0
+    for k in range(3 * n):
+        u = eye[k].clone()
+        packed.project(None, u, None)
+        tr += float(u.reshape(-1)[k])
+    return tr
+
+
+def _ctx(n):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(device=torch.device("cpu"), S=1)
+
+
+# ---------------------------------------------------------------- degrees of freedom
+
+
+@pytest.mark.parametrize(
+    "make", [orthorhombic, tetragonal_argon], ids=["orthorhombic", "tetragonal"]
+)
+def test_removed_dof_is_three_n_less_the_projector_rank(make):
+    at = make(temperature=0)
+    c = FixSymmetry()
+    data = c.bind(at)
+    rank = projector_rank(at, c)
+    assert abs(rank - round(rank)) < 1e-9
+    assert c.removed_dof(data) == 3 * len(at) - round(rank)
+    # uniform translations kept by every rotation: the dimension of the common fixed space of the Q_g
+    q = data["rot"]
+    fixed = np.linalg.matrix_rank(np.concatenate([qq - np.eye(3) for qq in q]))
+    assert c.free_translations(data) == 3 - fixed
+
+
+def test_md_rejects_unequal_masses_in_an_orbit_but_relax_runs():
+    at = orthorhombic(temperature=0)
+    m = at.get_masses()
+    m[0] *= 2
+    at.set_masses(m)
+    with pytest.raises(ValueError, match="equal masses"):
+        MD(LJModel(), constraints=[FixSymmetry()]).run(at, steps=1)
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[FixSymmetry()]).run(
+        at, steps=5
+    )
+    assert not r.failed
+
+
+# ---------------------------------------------------------------- symmetric MD
+
+
+@pytest.mark.parametrize(
+    "ensemble",
+    [NVT(Langevin(friction=0.02)), NVT(Bussi(tau=50.0))],
+    ids=["langevin", "bussi"],
+)
+def test_md_keeps_the_space_group(ensemble):
+    at = tetragonal_argon()
+    order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
+    r = MD(LJModel(), ensemble=ensemble, constraints=[FixSymmetry()], seed=1).run(
+        at, temperature=60.0, steps=60
+    )
+    assert not r.failed and r.symmetry_kept is True
+    end = r.atoms
+    assert (
+        len(find_symmetry(end.cell.array, end.positions, end.numbers, 1e-8)[0]) == order
+    )
+    free = MD(LJModel(), ensemble=ensemble, constraints=[], seed=1).run(
+        at, temperature=60.0, steps=60
+    )
+    assert free.symmetry_kept is None and free.space_group_start is None
+
+
+def test_md_symmetric_temperature_uses_the_free_degrees_of_freedom():
+    at = orthorhombic(temperature=80.0)
+    c = FixSymmetry()
+    dof = 3 * len(at) - c.removed_dof(c.bind(at)) - c.free_translations(c.bind(at))
+    assert 0 < dof < 3 * len(at) - 3
+    r = MD(
+        LJModel(),
+        ensemble=NVT(Langevin(friction=0.05)),
+        timestep=4.0,
+        constraints=[c],
+        log_interval=4,
+        seed=3,
+    ).run(at, temperature=80.0, steps=4000)
+    assert not r.failed and r.symmetry_kept
+    # 2K / (dof kB): with the right count the mean is the target (few degrees of freedom: a loose bound)
+    t = r.log["temperature"][len(r.log) // 4 :]
+    assert abs(t.mean() / 80.0 - 1) < 0.2, t.mean()
+
+
+def test_supplied_operations_match_found_ones_and_round_trip():
+    at = tetragonal_argon(temperature=0)
+    rot, trans, perm = find_symmetry(at.cell.array, at.positions, at.numbers, 0.01)
+    w_rot, w_trans = _frac_ops(at.cell.array, rot, trans)
+    c = FixSymmetry(rotations=w_rot, translations=w_trans)
+    d = c.bind(at)
+    assert np.array_equal(d["perm"], perm) and np.abs(d["rot"] - rot).max() < 1e-12
+    assert eval(repr(c), {"FixSymmetry": FixSymmetry}) == c
+    assert Constraint.from_dict(c.to_dict()) == c
+    assert (
+        "rotations" not in FixSymmetry().to_dict()
+        and repr(FixSymmetry())
+        == "FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True)"
+    )  # unchanged when not set
+    bad = at.copy()
+    bad.positions[0] += 0.2
+    with pytest.raises(ValueError, match="do not map"):
+        FixSymmetry(rotations=w_rot, translations=w_trans).bind(bad)
+    with pytest.raises(ValueError, match="together"):
+        FixSymmetry(rotations=w_rot)
+
+
+def test_symmetrize_is_exact_and_idempotent():
+    at = tetragonal_argon(temperature=0)
+    order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
+    noisy = at.copy()
+    noisy.rattle(2e-3, seed=4)
+    noisy.set_cell(
+        noisy.cell.array + np.random.default_rng(5).normal(0, 1e-3, (3, 3)),
+        scale_atoms=True,
+    )
+    assert (
+        len(find_symmetry(noisy.cell.array, noisy.positions, noisy.numbers, 1e-8)[0])
+        < order
+    )
+    s = symmetrize(noisy, symprec=0.02)
+    assert len(find_symmetry(s.cell.array, s.positions, s.numbers, 1e-8)[0]) == order
+    again = symmetrize(s, symprec=0.02)
+    assert np.abs(again.positions - s.positions).max() < 1e-10
+    assert np.abs(again.cell.array - s.cell.array).max() < 1e-10
+    assert (
+        np.abs(noisy.positions - s.positions).max() < 0.02
+    )  # a small move, orientation kept
+    rough = at.copy()
+    rough.rattle(0.02, seed=6)
+    s = symmetrize(
+        rough, symprec=0.1
+    )  # noisy translations: refined until the structure is exact
+    assert len(find_symmetry(s.cell.array, s.positions, s.numbers, 1e-8)[0]) == order
+
+
+def test_angle_tolerance_accepts_a_slightly_sheared_square_cell():
+    # a = b with gamma 90.3 degrees: the four-fold rotation maps a onto b (equal lengths) but the angle is off by
+    # 0.6 degrees, beyond symprec on the dot products and within a 1 degree angle tolerance
+    a, c, gamma = 4.0, 6.5, np.radians(90.3)
+    cell = [[a, 0, 0], [a * np.cos(gamma), a * np.sin(gamma), 0], [0, 0, c]]
+    pos, num = np.zeros((1, 3)), np.array([18])
+    strict = len(find_symmetry(cell, pos, num, 1e-3)[0])
+    loose = len(find_symmetry(cell, pos, num, 1e-3, angle_tolerance=1.0)[0])
+    assert strict < 16 and loose == 16, (strict, loose)  # 4/mmm
+    assert FixSymmetry(angle_tolerance=0.5).to_dict()["angle_tolerance"] == 0.5
+
+
+def test_space_group_needs_moyopy():
+    at = bulk("Ar", "fcc", a=5.3)
+    try:
+        import moyopy  # noqa: F401
+    except ImportError:
+        with pytest.raises(ImportError, match="moyopy"):
+            space_group(at)
+        return
+    assert space_group(at)[0] == 225
+    r = Relaxation(
+        LJModel(), cell=ExpCell(), constraints=[FixSymmetry()], optimizer=LBFGS()
+    ).run(tetragonal_argon(temperature=0), steps=20)
+    assert (
+        r.symmetry_kept is True
+        and r.space_group_start == r.space_group_end
+        and r.space_group_start[0] == 139
+    )
+
+
+def test_relax_reports_symmetry_kept_only_with_fixsymmetry():
+    at = tetragonal_argon(temperature=0)
+    at.rattle(0.02, seed=1)
+    s = symmetrize(at, symprec=0.1)
+    r = Relaxation(
+        LJModel(), cell=ExpCell(), constraints=[FixSymmetry(symprec=0.01)]
+    ).run(s, steps=30)
+    assert r.symmetry_kept is True
+    assert Relaxation(LJModel(), constraints=[]).run(s, steps=5).symmetry_kept is None
+
+
+# ---------------------------------------------------------------- constraints with a barostat
+
+
+@pytest.mark.parametrize(
+    "barostat",
+    [
+        CRescale(pressure=0.5, compressibility=0.05, tau=100.0, anisotropic=True),
+        BerendsenBarostat(
+            pressure=0.5, compressibility=0.05, tau=100.0, mode="anisotropic"
+        ),
+        CRescale(pressure=0.5, compressibility=0.05, tau=100.0),
+    ],
+    ids=["crescale_aniso", "berendsen_aniso", "crescale_iso"],
+)
+def test_npt_keeps_the_space_group_and_the_cell_shape(barostat):
+    at = tetragonal_argon()
+    order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
+    r = MD(
+        LJModel(),
+        ensemble=NPT(Bussi(tau=50.0), barostat),
+        constraints=[FixSymmetry()],
+        seed=2,
+        noise="hash",
+    ).run(at, temperature=60.0, steps=80)
+    assert not r.failed and r.symmetry_kept is True
+    assert abs(r.log["volume"][-1] / r.log["volume"][0] - 1) > 1e-4  # the cell moved
+    cell = r.atoms.cell
+    a, b, c, al, be, ga = cell.cellpar()
+    assert abs(a - b) < 1e-9 and max(abs(al - 90), abs(be - 90), abs(ga - 90)) < 1e-7
+    assert (
+        np.abs(cell.array - np.diag(np.diag(cell.array))).max() < 1e-7
+    )  # orientation kept (q ~ I)
+    end = r.atoms
+    assert (
+        len(find_symmetry(end.cell.array, end.positions, end.numbers, 1e-7)[0]) == order
+    )
+
+
+def test_npt_keeps_fixed_atoms_in_the_frame_of_the_cell():
+    at = tetragonal_argon()
+    fixed = [0, 5]
+    r = MD(
+        LJModel(),
+        ensemble=NPT(
+            Bussi(tau=50.0),
+            CRescale(pressure=1.0, compressibility=0.05, tau=100.0, anisotropic=True),
+        ),
+        constraints=[FixAtoms(fixed)],
+        seed=2,
+    ).run(at, temperature=60.0, steps=60)
+    assert not r.failed
+    assert abs(r.log["volume"][-1] / r.log["volume"][0] - 1) > 1e-4
+    s0 = at.positions[fixed] @ np.linalg.inv(at.cell.array)
+    s1 = r.atoms.positions[fixed] @ np.linalg.inv(r.atoms.cell.array)
+    assert np.abs(s1 - s0).max() < 1e-9
+    assert np.abs(r.atoms.get_velocities()[fixed]).max() == 0.0
+
+
+def dimers(n_side=3, spacing=7.0, bond=3.3, seed=0):
+    """Ar dimers on a grid, randomly oriented, wrapped into the box (some straddle the boundary)."""
+    rng = np.random.default_rng(seed)
+    pos, pairs = [], []
+    for ix in range(n_side):
+        for iy in range(n_side):
+            for iz in range(n_side):
+                d = rng.standard_normal(3)
+                d *= bond / 2 / np.linalg.norm(d)
+                c = np.array([ix, iy, iz]) * spacing + 2.0
+                pairs.append((len(pos), len(pos) + 1))
+                pos += [c - d, c + d]
+    at = Atoms(f"Ar{len(pos)}", positions=pos, cell=[spacing * n_side] * 3, pbc=True)
+    at.wrap()
+    return at, pairs
+
+
+def bond_errors(pos, pairs, cell, bond):
+    p = np.asarray(pairs)
+    r = pos[p[:, 0]] - pos[p[:, 1]]
+    f = r @ np.linalg.inv(cell)
+    r = (f - np.round(f)) @ cell
+    return np.abs(np.linalg.norm(r, axis=1) - bond) / bond
+
+
+def test_npt_with_rigid_dimers_keeps_the_bonds():
+    at, pairs = dimers(n_side=3)
+    MaxwellBoltzmannDistribution(at, temperature_K=60.0, rng=np.random.default_rng(1))
+    r = MD(
+        LJModel(),
+        ensemble=NPT(
+            Bussi(tau=50.0), CRescale(pressure=50.0, compressibility=0.5, tau=100.0)
+        ),
+        timestep=2.0,
+        constraints=[FixBondLengths(pairs)],
+        seed=1,
+        log_stress=True,
+    ).run(at, temperature=60.0, steps=80)
+    assert not r.failed
+    assert abs(r.log["volume"][-1] / r.log["volume"][0] - 1) > 1e-4
+    assert bond_errors(r.atoms.positions, pairs, r.atoms.cell.array, 3.3).max() < 1e-8
+
+
+def test_bond_virial_is_the_constraint_forces_virial():
+    """The virial a barostat sees with bonds is -sum x f_c over the molecules made whole (minimum image)."""
+    at, pairs = dimers(n_side=2)
+    from turbomace.constraints import bind_all
+    from turbomace.md.integrators import system_sum
+
+    bound = bind_all([[FixBondLengths(pairs)]], [at], "md")
+    n = len(at)
+    mass = torch.as_tensor(at.get_masses())
+    bc = BatchConstraints.build(bound, [0], 1, torch.device("cpu"), 1.0 / mass, mass)
+    assert bc.has_bonds
+    from types import SimpleNamespace
+
+    cell = torch.as_tensor(at.cell.array)[None]
+    batch = SimpleNamespace(
+        system=torch.zeros(n, dtype=torch.int64),
+        cell=cell,
+        sum=lambda v: system_sum(v, torch.zeros(n, dtype=torch.int64), 1),
+    )
+    pos = torch.as_tensor(at.positions)
+    f = torch.as_tensor(np.random.default_rng(0).normal(size=(n, 3)))
+    f0 = f.clone()
+    virial = torch.zeros((1, 3, 3))
+    bc.forces(batch, pos, f, torch.zeros(1), virial=virial)
+    fc = (f - f0).numpy()
+    p = np.asarray(pairs)
+    # pairwise: the constraint force on i is +g r_ij, on j -g r_ij, so -sum x f = -sum r_ij f_c,i over pairs
+    r = at.positions[p[:, 0]] - at.positions[p[:, 1]]
+    fr = r @ np.linalg.inv(at.cell.array)
+    r = (fr - np.round(fr)) @ at.cell.array
+    want = -np.einsum("pi,pj->ij", r, fc[p[:, 0]])
+    assert np.abs(virial[0].numpy() - want).max() < 1e-10
+
+
+# ---------------------------------------------------------------- log_stress
+
+
+def test_log_stress_is_opt_in_and_matches_the_pressure():
+    at = tetragonal_argon()
+    plain = MD(LJModel(), log_interval=5).run(at, steps=10)
+    assert "stress" not in plain.log.dtype.names
+    r = MD(LJModel(), log_interval=5, log_stress=True).run(at, steps=10)
+    assert r.log["stress"].shape == (len(r.log), 3, 3)
+    np.testing.assert_allclose(
+        -np.trace(r.log["stress"], axis1=1, axis2=2) / 3,
+        r.log["pressure"],
+        rtol=1e-10,
+        atol=1e-12,
+    )
+    for k in ("energy", "temperature", "pressure"):
+        np.testing.assert_array_equal(r.log[k], plain.log[k])  # nothing else changes
+
+
+# ---------------------------------------------------------------- review follow-ups
+
+
+def test_rigid_dimer_gas_pressure_counts_the_constraint_virial():
+    """An ideal gas of rigid dimers (no interactions: further apart than the cutoff) has P = N_mol kT / V. Without
+    the constraint virial (here all of it is the centripetal, SHAKE, part) the logged pressure would be 5/3 of
+    that: the barostat must see the constrained system's pressure."""
+    at, pairs = dimers(n_side=3, spacing=12.0)
+    MaxwellBoltzmannDistribution(at, temperature_K=300.0, rng=np.random.default_rng(2))
+    # a barostat so slow that the cell stays put: only the virial it reads matters here
+    ens = NPT(
+        Langevin(friction=0.02),
+        BerendsenBarostat(pressure=0.0, compressibility=1e-6, tau=1e9),
+    )
+    r = MD(
+        LJModel(),
+        ensemble=ens,
+        timestep=2.0,
+        log_interval=5,
+        constraints=[FixBondLengths(pairs)],
+        seed=4,
+    ).run(at, temperature=300.0, steps=6000)
+    assert not r.failed
+    from ase import units
+
+    want = len(pairs) * units.kB * 300.0 / at.get_volume() / units.GPa
+    p = r.log["pressure"][len(r.log) // 5 :]
+    assert abs(p.mean() / want - 1) < 0.12, (p.mean(), want)
+
+
+def test_symmetry_dof_with_other_constraints_is_counted_in_the_symmetric_subspace():
+    from turbomace.constraints import FixCom, bind_all, removed_dof
+
+    at = orthorhombic(temperature=0)
+    n = len(at)
+    assert abs(projector_rank(at) - 2) < 1e-9  # two free z parameters (one per orbit)
+    m = at.get_masses()
+    alone = removed_dof(bind_all([[FixSymmetry()]], [at], "md")[0], m)
+    assert alone == 3 * n - 2
+    with_atom = removed_dof(
+        bind_all([[FixSymmetry(), FixAtoms([0])]], [at], "md")[0], m
+    )
+    assert (
+        with_atom == 3 * n - 1
+    )  # fixing one atom of an orbit fixes its z parameter, not 3 more
+    with_com = removed_dof(bind_all([[FixSymmetry(), FixCom()]], [at], "md")[0], m)
+    assert (
+        with_com == 3 * n - 2
+    )  # symmetric displacements already keep the centre of mass (inversion)
+
+
+def test_barostat_refusals():
+    from turbomace.constraints import Hookean
+    from turbomace.md import LangevinPiston, MaskedMTK
+
+    at = tetragonal_argon()
+    with pytest.raises(NotImplementedError, match="Hookean"):
+        MD(
+            LJModel(),
+            ensemble=NPT(Bussi(), CRescale()),
+            constraints=[Hookean(0, 1, 1.0)],
+        ).run(at, steps=1)
+    with pytest.raises(NotImplementedError, match="FixSymmetry"):
+        MD(
+            LJModel(),
+            ensemble=NPT(Bussi(), LangevinPiston(anisotropic=True)),
+            constraints=[FixSymmetry()],
+        ).run(at, steps=1)
+    with pytest.raises(NotImplementedError, match="FixSymmetry"):
+        MD(
+            LJModel(),
+            ensemble=NPT(Bussi(), MaskedMTK(mask=(False, False, True))),
+            constraints=[FixSymmetry()],
+        ).run(at, steps=1)
+    # isotropic piston is fine
+    MD(
+        LJModel(),
+        ensemble=NPT(Bussi(), LangevinPiston(compressibility=0.05, tau=500.0)),
+        constraints=[FixSymmetry()],
+    ).run(at, steps=2)
+
+
+def test_reused_symmetric_configuration_keeps_run_state_independent():
+    at = orthorhombic()
+    before = at.positions.copy()
+    sim = MD(
+        LJModel(), constraints=[FixSymmetry()], log_stress=True, log_interval=1, seed=7
+    )
+    first = sim.run(at, steps=4, temperature=40.0)
+    first.log["stress"][:] = 999.0
+    second = sim.run(at, steps=4, temperature=40.0)
+    assert first.symmetry_kept and second.symmetry_kept
+    np.testing.assert_array_equal(first.atoms.positions, second.atoms.positions)
+    np.testing.assert_array_equal(
+        first.atoms.get_velocities(), second.atoms.get_velocities()
+    )
+    assert not np.any(second.log["stress"] == 999.0)
+    np.testing.assert_array_equal(at.positions, before)
+
+
+def test_monte_carlo_barostat_rejects_constraints_before_evaluation():
+    from turbomace.md import MonteCarloBarostat
+
+    with pytest.raises(NotImplementedError, match="MonteCarloBarostat"):
+        MD(
+            "unused.tmace",
+            ensemble=NPT(Bussi(), MonteCarloBarostat()),
+            constraints=[FixBondLengths([(0, 1)])],
+        ).run(tetragonal_argon(), steps=1)
+
+
+@pytest.mark.cuda
+def test_cuda_symmetric_md_repeats_and_logs_constrained_stress():
+    from turbomace import _core, load
+    from turbomace.export.mace_export import export_model
+    from support.helpers import make_model
+
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and a GPU")
+    at = orthorhombic(temperature=0)
+    at.set_atomic_numbers(np.full(len(at), 6))
+    model = load(export_model(make_model()), device="cuda:0", precision="fp64")
+    sim = MD(
+        model,
+        ensemble=NPT(Bussi(), CRescale(compressibility=0.01, tau=1000.0)),
+        constraints=[FixSymmetry()],
+        timestep=0.05,
+        log_interval=1,
+        log_stress=True,
+        noise="hash",
+        seed=5,
+    )
+    first = sim.run(at, steps=4, temperature=40.0)
+    second = sim.run(at, steps=4, temperature=40.0)
+    assert not first.failed and not second.failed
+    assert first.symmetry_kept and second.symmetry_kept
+    np.testing.assert_allclose(
+        first.atoms.positions, second.atoms.positions, rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        first.log["stress"], second.log["stress"], rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        -np.trace(first.log["stress"], axis1=1, axis2=2) / 3,
+        first.log["pressure"],
+        rtol=1e-10,
+        atol=1e-12,
+    )

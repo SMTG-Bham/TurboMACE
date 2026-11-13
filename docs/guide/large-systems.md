@@ -18,7 +18,8 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
   a small cell raises `ValueError` naming the domain thickness.
-- No constraints (`NotImplementedError`; pass `constraints=[]` if the structure carries ASE constraints).
+- Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
+  field on every rank, see {doc}`constraints`.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 

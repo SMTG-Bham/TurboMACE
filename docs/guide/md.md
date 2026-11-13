@@ -45,7 +45,7 @@ order (one for a single `ase.Atoms`):
 | `log` | Structured array, one row per log step (below) |
 | `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
 | `energy` | Final potential energy (eV) |
-| `failed` | A non-finite energy or force stopped the structure (or it alone did not fit on the GPU) |
+| `failed` | A non-finite energy or force stopped the structure, or its atoms ran away (positions non-finite or beyond 1e7 A, so the neighbour search failed; a warning quotes the error), or it alone did not fit on the GPU |
 | `steps` | Steps completed |
 
 ## Main options
@@ -53,7 +53,7 @@ order (one for a single `ase.Atoms`):
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `ensemble` | `NVT(Langevin(friction=0.01))` | `NVE()`, `NVT(thermostat)`, `NPT(thermostat, barostat)` or `Contour(...)` |
-| `temperature` | `300` | Target temperature (K): one value, or one per structure |
+| `temperature` | `300` | Target temperature (K): one value, a `Ramp`, or one of either per structure (see [Temperature ramps](#temperature-ramps)) |
 | `timestep` | `1.0` | Time step (fs) |
 | `steps` | `1000` | Number of steps |
 | `seed` | `0` | Seed of the initial velocities and the thermostat noise |
@@ -126,6 +126,42 @@ of an earlier run) keep their velocities. Others get Maxwell-Boltzmann velocitie
 `temperature`, drawn from `seed` and the structure's position in the list, so they do not depend on
 how the structures are batched.
 
+## Temperature ramps
+
+To heat or cool during a run (annealing, melt-quench, a gentle warm-up), give a `Ramp` instead of a
+number:
+
+```python
+from turbomace.md import MD, NVT, Bussi, Ramp
+
+r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=2.0, log_interval=50).run(
+    atoms, temperature=Ramp(300, 1500, steps=20000, hold=1000), steps=25000)
+print(r.log["target_temperature"], r.log["temperature"])
+```
+
+The target of step `n` (1 for the first step) is
+`start + (end - start) * clamp((n - hold) / steps, 0, 1)`: `start` for the first `hold` steps, then
+linear over `steps` steps, then `end` (exactly). `steps=None` (the default) spans the rest of the run.
+The components that read the target follow it with no per-thermostat settings: the thermostats
+(Langevin, Bussi, Berendsen, Nose-Hoover chains, GJF, VEC Langevin, Andersen, the Melchionna thermostat)
+and the barostats' temperature terms (MTK, stochastic cell rescaling, the Langevin piston's noise,
+Monte Carlo acceptance). Nose-Hoover chain and MTK masses follow the target too, as in LAMMPS, so
+those need a positive `start` and `end` (a ramp to 0 K raises; use Langevin, Bussi or Berendsen to
+quench to 0 K). `NVE()` has nothing to follow a ramp: only the logged target moves, and it warns.
+Initial velocities are drawn at `start`.
+
+- One `Ramp` is shared by all structures; a list gives one per structure, and may mix ramps and
+  constant temperatures. A batch gives each structure the trajectory of its single run, as for
+  constant temperatures.
+- The target depends only on the step number, so speculative chunks and CUDA step graphs follow the
+  same schedule. Each single-device `run` starts the ramp at its first step (there is no
+  continuation across calls yet). A `domains=` run resumed from a checkpoint continues the ramp from
+  the saved step when it is given the same `Ramp` and the same total `steps`: the checkpoint does not
+  store the schedule, and a different one is not detected.
+- `conserved` is not conserved while the target moves: the thermostat does work on the system.
+- `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
+  Langevin step on the general torch kernels instead of the fused one.
+
 ## Logs and trajectories
 
 `result.log` has one row per log step with the fields:
@@ -138,6 +174,7 @@ how the structures are batched.
 | `pressure` | GPa | Pressure including the kinetic term (NaN unless fully periodic) |
 | `volume` | Å³ | Cell volume (NaN unless fully periodic) |
 | `conserved` | eV | Total energy plus the thermostat's and barostat's own energy: constant up to integration error for NVE, Nose-Hoover chains and MTK, a check of the time step |
+| `target_temperature` | K | The thermostat's target at this step: the `temperature` given, or the [ramp](#temperature-ramps)'s value |
 
 To write a trajectory file, keep frames and turn them into `ase.Atoms`:
 
@@ -202,7 +239,11 @@ searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same tra
 
 Fixed atoms, rigid bonds (RATTLE), fixed lines and planes, springs and external forces work in NVE
 and NVT, either from `atoms.constraints` or as TurboMACE objects; the temperature then counts only
-the free degrees of freedom. They cannot be combined with a barostat. See {doc}`constraints`.
+the free degrees of freedom. Position and bond constraints also work with supported barostats and with `domains=`, and `FixSymmetry` keeps the
+space group in MD. See {doc}`constraints`.
+
+`MD(model, log_stress=True).run(...)` adds the stress tensor (GPa, kinetic plus virial, `-trace/3` is the logged
+pressure) to the log as `log["stress"]`; it is off by default.
 
 ```python
 from turbomace.md import FixAtoms

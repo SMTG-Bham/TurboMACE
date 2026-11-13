@@ -42,6 +42,8 @@ class DomainSystem:
     """
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
+        if getattr(model, "is_hip", False):
+            raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
         self.grid: Grid = atoms.grid
         self.skin = float(skin)
@@ -74,6 +76,16 @@ class DomainSystem:
         from ..neighbors import batched_neighbor_list
 
         at, tm, dev = self.atoms, self.tm, self.atoms.device
+        if self.version is None:
+            # First build. Every later one follows _migrate, which sends the atoms that left this rank's domain to
+            # their owners; atoms restored from a checkpoint on the same grid are on the rank that saved them, up
+            # to half a skin outside its domain (wrapped on load, possibly across the periodic face), so send
+            # them now: the ghosts and the local neighbour list assume owned atoms inside the domain. On fresh
+            # input nothing moves.
+            _migrate(self)
+            if getattr(at, "restored", False):
+                check_ids(at, self.comm)
+                at.restored = False
         at.wrap()
         n_own = len(at)
         masks = self.grid.send_mask(self.comm.rank, at.frac())  # the grid's halo is cutoff + skin
@@ -307,6 +319,23 @@ class DomainSystem:
             vol = abs(np.linalg.det(self.grid.cell))
             out["stress"] = vir / vol
         return out
+
+
+def check_ids(atoms, comm):
+    """Raise ``RuntimeError`` unless the ranks' atoms hold every id ``0 .. N-1`` exactly once (``N`` the total
+    count): the count, the sum and the sum of squares of the ids, summed over the ranks in int64 (wrapping, so
+    compared modulo 2^64). Run on atoms restored from a checkpoint, where a lost atom used to surface only as a
+    device assert in a later gather and a duplicated one would silently skew the temperature."""
+    import torch
+
+    ids = atoms.ids.to(torch.int64)
+    s = torch.stack([torch.tensor(len(ids), dtype=torch.int64, device=ids.device), ids.sum(), (ids * ids).sum()])
+    comm.allreduce(s)
+    n, got = int(s[0]), [int(x) for x in s[1:].tolist()]
+    want = [n * (n - 1) // 2, (n - 1) * n * (2 * n - 1) // 6]
+    if got != [(w + 2**63) % 2**64 - 2**63 for w in want]:
+        raise RuntimeError(f"the restored atoms are not ids 0..{n - 1} each exactly once over the ranks "
+                           "(an atom was lost or duplicated reading the checkpoint)")
 
 
 def _migrate(dom, extra=None):

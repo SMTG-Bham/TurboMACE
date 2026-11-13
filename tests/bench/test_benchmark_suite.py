@@ -248,6 +248,90 @@ def test_cuda_comparison_requires_gpu_provenance(successful_report):
     assert suite.compare_reports(successful_report, deepcopy(successful_report))["status"] == "incomparable"
 
 
+@pytest.fixture
+def hip_report(successful_report):
+    row = successful_report["results"][0]
+    row["case"]["device"] = "hip:0"
+    row["case_id"] = suite.case_id(row["case"])
+    successful_report["expected_case_ids"] = [row["case_id"]]
+    runtime = row["provenance"]["runtime"]
+    runtime.update(gpu={"backend": "hip", "architecture": "gfx90a", "wave_size": 64},
+                   hip_build_info={"compiled_hip_version": 60200000, "architectures": "gfx90a"},
+                   hip_runtime_version=60200000, hip_extension_sha256="hip-baseline",
+                   hip_build_provenance={"status": "recorded", "settings": {
+                       "cache": {"CMAKE_HIP_ARCHITECTURES": "gfx90a"},
+                       "compiler_versions": {"CMAKE_HIP_COMPILER": "hip-clang-version"},
+                       "blas_libraries": {}, "hip_libraries": {"libamdhip64": "runtime-hash"},
+                   }})
+    row["memory"] = {"hip_owned_device": {"current_bytes": 1024, "peak_bytes": 2048,
+                                          "scope": "process-wide DeviceBuffer allocated capacity per device"},
+                     "process_peak_rss_before_validation_bytes": 4096}
+    return successful_report
+
+
+def test_hip_comparison_allows_changed_extension_and_applies_gate(hip_report):
+    candidate = deepcopy(hip_report)
+    candidate["results"][0]["provenance"]["runtime"]["hip_extension_sha256"] = "hip-candidate"
+    assert suite.compare_reports(hip_report, candidate)["status"] == "pass"
+    candidate["results"][0]["timing"]["median_seconds"] = 1.031
+    assert suite.compare_reports(hip_report, candidate)["status"] == "fail"
+
+
+@pytest.mark.parametrize("field", ["hip_build_provenance", "hip_build_info", "hip_runtime_version",
+                                 "hip_extension_sha256", "gpu"])
+def test_hip_comparison_rejects_missing_native_provenance(hip_report, field):
+    del hip_report["results"][0]["provenance"]["runtime"][field]
+    assert suite.compare_reports(hip_report, deepcopy(hip_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field", ["hip_build_provenance", "hip_build_info", "gpu"])
+def test_hip_comparison_rejects_malformed_native_provenance(hip_report, field):
+    hip_report["results"][0]["provenance"]["runtime"][field] = "invalid"
+    assert suite.compare_reports(hip_report, deepcopy(hip_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field", ["cache", "compiler_versions", "hip_libraries"])
+def test_hip_comparison_requires_recorded_compiler_arch_and_libraries(hip_report, field):
+    del hip_report["results"][0]["provenance"]["runtime"]["hip_build_provenance"]["settings"][field]
+    assert suite.compare_reports(hip_report, deepcopy(hip_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("memory", [
+    {}, {"hip_owned_device": {"current_bytes": 1, "peak_bytes": 2, "scope": "owned"}},
+    {"hip_owned_device": {"current_bytes": 2, "peak_bytes": 1, "scope": "owned"},
+     "process_peak_rss_before_validation_bytes": 4096},
+    {"hip_owned_device": {"current_bytes": 1, "peak_bytes": None, "scope": "owned"},
+     "process_peak_rss_before_validation_bytes": 4096},
+])
+def test_hip_comparison_requires_valid_owned_peak_and_host_peak(hip_report, memory):
+    hip_report["results"][0]["memory"] = memory
+    assert suite.compare_reports(hip_report, deepcopy(hip_report))["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("field,value", [("hip_runtime_version", 70100000),
+                                         ("gpu", {"architecture": "gfx1100", "wave_size": 32})])
+def test_hip_runtime_or_device_change_is_incomparable(hip_report, field, value):
+    candidate = deepcopy(hip_report)
+    candidate["results"][0]["provenance"]["runtime"][field] = value
+    assert suite.compare_reports(hip_report, candidate)["status"] == "incomparable"
+
+
+@pytest.mark.parametrize("device", ["hip", "hip:0", "hip:2"])
+def test_hip_case_supports_both_precisions_and_radial_modes(tmp_path, benchmark_config, device):
+    benchmark_config["defaults"].update(device=device, precision="fp32", radial="exact")
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    assert (case["device"], case["precision"], case["radial"]) == (device, "fp32", "exact")
+
+
+def test_hip_matrix_lists_without_site_packages():
+    result = subprocess.run([sys.executable, "-S", "-m", "bench.hip", "--list"],
+                            cwd=suite.ROOT, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 8
+    assert "hip:0 graph exact fp64" in result.stdout
+    assert "hip:0 graph spline fp32" in result.stdout
+
+
 def test_changed_case_cannot_reuse_an_existing_identifier(successful_report):
     candidate = deepcopy(successful_report)
     candidate["results"][0]["case"]["batch"] = 2
@@ -393,6 +477,39 @@ def test_cpu_fp32_benchmark_runs_and_records_active_engine(tmp_path, benchmark_c
     assert runtime["cpu_isa"] == _isa.name
     assert runtime["cpu_extension_sha256"] == suite._file_hash(_isa.cpu.__file__)
     assert {"TM_ISA", "TM_PLAN"} <= runtime["environment"].keys()
+    # the profile pass after the timed samples (#284): per-op and per-stage means of 3 calls
+    profile = row["profile"]
+    assert profile["calls"] == 3 and profile["engine_calls"] == 3
+    assert {"graph", "geometry", "harmonics", "zero_grad", "dE_dvec", "forces", "virial"} <= profile["stages_ms"].keys()
+    assert profile["ops"] and all(op["forward_ms"] >= 0 and op["backward_ms"] >= 0 for op in profile["ops"])
+    assert 0 < profile["recorded_ms"] <= profile["engine_ms"] <= profile["wall_ms"]
+    assert profile["recorded_ms"] == pytest.approx(profile["engine_ms"], rel=0.02)
+
+
+def test_profile_pass_can_be_turned_off(tmp_path, monkeypatch, benchmark_config):
+    pytest.importorskip("torch")
+    pytest.importorskip("mace")
+    pytest.importorskip("ase")
+    benchmark_config["defaults"].update(warmup=1, samples=1, iterations=1)
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    output = tmp_path / "report.json"
+    assert suite.run_suite(config, output, timeout=60, profile_calls=0) == 0
+    assert json.loads(output.read_text())["results"][0]["profile"] is None
+
+
+def test_profile_table_reports_per_call_means_and_coverage():
+    record = {"calls": 2, "total_ms": 20.0, "stages": {"graph": 1.0, "geometry": 3.0},
+              "ops": [{"index": 0, "name": "conv", "forward_ms": 6.0, "backward_ms": 9.0}],
+              "parts": [{"op": 0, "part": "conv bwd: spline", "ms": 4.0}]}
+    table = suite.profile_table(record, [11_000_000, 13_000_000], 2)
+    assert table["wall_ms"] == pytest.approx(12.0)
+    assert table["engine_ms"] == pytest.approx(10.0)
+    assert table["stages_ms"] == {"graph": 0.5, "geometry": 1.5}
+    assert table["ops"][0]["forward_ms"] == 3.0 and table["ops"][0]["backward_ms"] == 4.5
+    assert table["recorded_ms"] == pytest.approx(9.5)
+    assert table["coverage"] == pytest.approx(9.5 / 12.0)
+    assert table["outside_engine_ms"] == pytest.approx(2.0)
+    assert table["parts"] == [{"op": 0, "part": "conv bwd: spline", "ms": 2.0}]
 
 
 @pytest.mark.parametrize("kind,count", [("bulk", 8), ("triclinic", 2), ("molecule", 4)])

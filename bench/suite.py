@@ -1,4 +1,4 @@
-"""Isolated, reproducible CPU/CUDA benchmark runner (see bench/README.md).
+"""Isolated, reproducible CPU/CUDA/Metal/HIP benchmark runner (see bench/README.md).
 
 The controller deliberately imports only the standard library. Each case gets a
 fresh interpreter with its thread environment set before NumPy, Torch or the
@@ -24,6 +24,9 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
+# The checkout whose engine is measured: git revision and build provenance are read there. It differs from ROOT only
+# when bench/cpu_gate.py runs this harness against another build (TM_BENCH_ENGINE_ROOT), so both reports share a runner.
+ENGINE_ROOT = Path(os.environ.get("TM_BENCH_ENGINE_ROOT") or ROOT)
 SCHEMA_VERSION = 1
 DEFAULTS = {
     "device": "cpu", "threads": 1, "warmup": 3, "samples": 7, "iterations": 3,
@@ -50,7 +53,9 @@ THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 TRACKED_ENV = THREAD_VARIABLES + ("OMP_PROC_BIND", "OMP_PLACES", "TM_JIT", "TM_GRAPH", "TM_ISA", "TM_PLAN",
                                  "TM_PROFILE", "TM_DEBUG", "CUDA_VISIBLE_DEVICES", "TM_FASTMATH",
                                  "TM_FUSE", "TM_GPU_FORCES", "TM_RECV_J",
-                                 "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP")
+                                 "TURBOMACE_CUDA", "TURBOMACE_NATIVE", "TURBOMACE_OPENMP",
+                                 "TURBOMACE_HIP", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+                                 "HSA_OVERRIDE_GFX_VERSION")
 
 
 def _digest(value):
@@ -102,9 +107,13 @@ def load_config(path, model_override=None):
         if not isinstance(name, str) or not name or name in names:
             raise ValueError("each case needs a unique nonempty name")
         names.add(name)
-        unknown = set(case) - (set(DEFAULTS) | {"name", "tolerances"})
+        unknown = set(case) - (set(DEFAULTS) | {"name", "tolerances", "validate"})
         if unknown:
             raise ValueError(f"{name}: unknown fields: {sorted(unknown)}")
+        # Optional, absent from most cases so that existing case IDs do not change: "repeat" skips the accuracy oracle
+        # (finite outputs and a bitwise repeat only), for sizes at which the oracle cannot run.
+        if case.get("validate", "oracle") not in {"oracle", "repeat"}:
+            raise ValueError(f"{name}: validate must be oracle or repeat")
         for key in ("threads", "samples", "iterations", "batch"):
             if type(case[key]) is not int or case[key] < 1:
                 raise ValueError(f"{name}: {key} must be a positive integer")
@@ -116,8 +125,8 @@ def load_config(path, model_override=None):
         for key, allowed in choices.items():
             if case[key] not in allowed:
                 raise ValueError(f"{name}: invalid {key}: {case[key]}")
-        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|cuda(?::[0-9]+)?", case["device"]):
-            raise ValueError(f"{name}: device must be cpu, metal or cuda[:index]")
+        if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|(?:cuda|hip)(?::[0-9]+)?", case["device"]):
+            raise ValueError(f"{name}: device must be cpu, metal, cuda[:index] or hip[:index]")
         if type(case["cache"]) is not bool:
             raise ValueError(f"{name}: cache must be boolean")
         if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
@@ -125,7 +134,7 @@ def load_config(path, model_override=None):
         structure = case["structure"]
         if not isinstance(structure, dict):
             raise ValueError(f"{name}: structure must be a JSON object")
-        if structure.get("kind") not in {"bulk", "triclinic", "molecule"}:
+        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite"}:
             raise ValueError(f"{name}: unknown structure kind")
         if set(structure) - {"kind", "repeat", "seed"}:
             raise ValueError(f"{name}: unknown structure fields")
@@ -185,7 +194,7 @@ def timing_stats(samples_seconds, atoms, systems):
 
 def _command(args):
     try:
-        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(args, cwd=ENGINE_ROOT, capture_output=True, text=True, timeout=10)
         return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -199,7 +208,20 @@ def _source_metadata():
             "config_environment": {k: os.environ.get(k) for k in TRACKED_ENV}}
 
 
-def _runtime_metadata(torch, core, device):
+def _build_provenance(extension_sha):
+    manifest_path = ENGINE_ROOT / "build" / "provenance" / f"{extension_sha}.json"
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        settings = manifest.get("settings", {})
+        if (manifest.get("schema_version") == 1 and manifest.get("extension_sha256") == extension_sha
+                and isinstance(settings, dict) and {"cache", "compiler_versions", "blas_libraries"} <= settings.keys()):
+            return {"status": "recorded", "settings": settings}
+    except (OSError, ValueError):
+        pass
+    return {"status": "unrecorded"}
+
+
+def _runtime_metadata(torch, core, device, hip_backend=None):
     packages = {}
     for name in ("numpy", "torch", "mace-torch", "e3nn", "ase", "vesin", "safetensors", "torch-sim-atomistic", "turbomace"):
         try:
@@ -237,18 +259,19 @@ def _runtime_metadata(torch, core, device):
         names = core.metal_devices()
         metadata["gpu"] = {"name": names[0] if names else None, "backend": "metal", "devices": names,
                            "unified_memory": True}
+    if device.startswith("hip"):
+        if hip_backend is None:
+            from turbomace._hip_backend import load_backend
+            hip_backend = load_backend()
+        index = int(device.split(":")[1]) if ":" in device else 0
+        metadata["gpu"] = {"backend": "hip", **hip_backend.device_info(index)}
+        metadata["hip_build_info"] = hip_backend.build_info()
+        metadata["hip_runtime_version"] = hip_backend.runtime_version()
+        metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
+        metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
     metadata["extension_sha256"] = extension_sha
-    manifest_path = ROOT / "build" / "provenance" / f"{extension_sha}.json"
-    metadata["build_provenance"] = {"status": "unrecorded"}
-    try:
-        manifest = json.loads(manifest_path.read_text())
-        settings = manifest.get("settings", {})
-        if (manifest.get("schema_version") == 1 and manifest.get("extension_sha256") == extension_sha
-                and isinstance(settings, dict) and {"cache", "compiler_versions", "blas_libraries"} <= settings.keys()):
-            metadata["build_provenance"] = {"status": "recorded", "settings": settings}
-    except (OSError, ValueError):
-        pass
+    metadata["build_provenance"] = _build_provenance(extension_sha)
     return metadata
 
 
@@ -299,6 +322,19 @@ def _structures(case, atomic_numbers):
         from turbomace._testing import bulk_structures
 
         return bulk_structures(8 * spec["repeat"] ** 3, case["batch"], atomic_numbers, seed=spec["seed"])
+    if spec["kind"] == "perovskite":
+        # The workload of the CPU roadmap's baseline table: cubic SrTiO3 (a = 3.905 A) repeat^3 cells, 5 repeat^3 atoms,
+        # rattled by 0.02 A. It needs a checkpoint that covers Sr, Ti and O (use --model); synthetic models do not.
+        if not {38, 22, 8} <= set(int(z) for z in atomic_numbers):
+            raise UnsupportedCase("the perovskite structure needs a model with Sr, Ti and O (pass --model)")
+        unit = Atoms("SrTiO3", scaled_positions=[(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
+                     cell=[3.905] * 3, pbc=True)
+        out = []
+        for system in range(case["batch"]):
+            at = unit.repeat((spec["repeat"],) * 3)
+            at.rattle(0.02, seed=spec["seed"] + system)
+            out.append(at)
+        return out
     atoms = []
     for system in range(case["batch"]):
         seed = spec["seed"] + system
@@ -375,6 +411,147 @@ def _peak_rss_bytes():
         return None
 
 
+FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node
+
+
+def _cpu_busy_seconds():
+    """Busy CPU time of the whole node since boot, from /proc/stat (None where it does not exist)."""
+    try:
+        for line in Path("/proc/stat").read_text().splitlines():
+            if line.startswith("cpu "):
+                fields = [float(v) for v in line.split()[1:]]
+                # user nice system idle iowait irq softirq steal: everything but idle and iowait is busy
+                if len(fields) >= 8:
+                    return (sum(fields[:3]) + sum(fields[5:8])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _environment_warnings(threads, affinity_cpus, node_cpus, environment, foreign_cores):
+    """Reasons a CPU timing is not controlled: pinning unset, oversubscription, other work on the node (#283)."""
+    warnings = []
+    if threads > 1:
+        if (environment.get("OMP_PROC_BIND") or "false").lower() == "false":
+            warnings.append("OMP_PROC_BIND is unset or false: threads may migrate between cores")
+        if not environment.get("OMP_PLACES"):
+            warnings.append("OMP_PLACES is unset")
+    if affinity_cpus is not None and threads > affinity_cpus:
+        warnings.append(f"{threads} threads on {affinity_cpus} allowed CPUs: oversubscribed")
+    if affinity_cpus is not None and node_cpus and affinity_cpus >= node_cpus and threads * 2 <= node_cpus:
+        warnings.append("not restricted to part of the node: pin one socket (numactl --cpunodebind=0 --membind=0)")
+    for when, cores in foreign_cores.items():
+        if cores is not None and cores > FOREIGN_CORES_LIMIT:
+            warnings.append(f"node busy {when}: other processes used {cores:.1f} cores")
+    return warnings
+
+
+def _allowed_cpus():
+    """CPUs this process may use: the union over its threads. The calling thread alone is wrong once OpenMP has bound
+    it to its first place (OMP_PROC_BIND, OMP_PLACES), when it reports a single core."""
+    if not hasattr(os, "sched_getaffinity"):
+        return None
+    allowed = set(os.sched_getaffinity(0))
+    try:
+        for tid in os.listdir("/proc/self/task"):
+            allowed |= set(os.sched_getaffinity(int(tid)))
+    except (OSError, ValueError):
+        pass
+    return len(allowed)
+
+
+class _EnvironmentWatch:
+    """CPU runs: does the pinning match the thread count, and was anyone else using the node?
+
+    The node's busy CPU time (/proc/stat) minus this process's own CPU time, over a 0.5 s window before the timed
+    calls and over the timed calls themselves, gives the cores used by other processes. The 1-minute load average is
+    recorded too but does not decide: it still holds the previous case's threads when a gate runs cases back to back.
+    """
+
+    def __init__(self, case):
+        self.case = case
+        self.active = case["device"] == "cpu" and sys.platform.startswith("linux")
+        if not self.active:
+            return
+        self.foreign = {"before the timed calls": self._window(0.5)}
+        self._start = self._snapshot()
+
+    @staticmethod
+    def _snapshot():
+        return time.perf_counter(), _cpu_busy_seconds(), time.process_time()
+
+    def _window(self, seconds):
+        start = self._snapshot()
+        time.sleep(seconds)
+        return self._foreign(start, self._snapshot())
+
+    @staticmethod
+    def _foreign(start, end):
+        wall = end[0] - start[0]
+        if start[1] is None or end[1] is None or wall <= 0:
+            return None
+        return max(0.0, ((end[1] - start[1]) - (end[2] - start[2])) / wall)
+
+    def finish(self):
+        if not self.active:
+            return None
+        self.foreign["during the timed calls"] = self._foreign(self._start, self._snapshot())
+        affinity = _allowed_cpus()
+        environment = {k: os.environ.get(k) for k in ("OMP_PROC_BIND", "OMP_PLACES")}
+        warnings = _environment_warnings(self.case["threads"], affinity, os.cpu_count(), environment, self.foreign)
+        try:
+            load = list(os.getloadavg())
+        except (OSError, AttributeError):
+            load = None
+        return {"checked": True, "controlled": not warnings, "warnings": warnings, "threads": self.case["threads"],
+                "affinity_cpus": affinity, "node_cpus": os.cpu_count(), "load_average": load,
+                "foreign_cores": {k: None if v is None else round(v, 3) for k, v in self.foreign.items()},
+                **environment, "slurm_job_id": os.environ.get("SLURM_JOB_ID")}
+
+
+def profile_table(record, wall_ns, calls):
+    """Per-call means of an engine time record (``Engine.profile()``) over ``calls`` profiled run() calls (#284).
+
+    ``coverage`` is the recorded stages and ops over the wall time of run() measured here; the rest of a call is
+    Python, binding and output allocation outside the engine (``outside_engine_ms``).
+    """
+    per = 1.0 / calls
+    stages = {name: ms * per for name, ms in record["stages"].items()}
+    ops = [{"index": op["index"], "name": op["name"], "forward_ms": op["forward_ms"] * per,
+            "backward_ms": op["backward_ms"] * per} for op in record["ops"]]
+    parts = [{"op": p["op"], "part": p["part"], "ms": p["ms"] * per} for p in record["parts"]]
+    fwd, bwd = sum(op["forward_ms"] for op in ops), sum(op["backward_ms"] for op in ops)
+    recorded = sum(stages.values()) + fwd + bwd
+    wall = sum(wall_ns) * 1e-6 * per
+    engine = record["total_ms"] * per
+    return {"calls": calls, "engine_calls": record["calls"], "wall_ms": wall, "engine_ms": engine,
+            "recorded_ms": recorded, "coverage": recorded / wall if wall > 0 else None,
+            "outside_engine_ms": wall - engine, "op_forward_ms": fwd, "op_backward_ms": bwd,
+            "stages_ms": stages, "ops": ops, "parts": parts}
+
+
+def _profile_pass(model, run, sync, calls):
+    """Extra calls with the CPU engine's time record on, after the timed samples (which stay unprofiled)."""
+    engine = getattr(model, "engine", None)
+    if calls <= 0 or not hasattr(engine, "set_profiling"):
+        return None
+    engine.reset_profile()
+    engine.set_profiling(True)
+    wall_ns = []
+    try:
+        for _ in range(calls):
+            sync()
+            start = time.perf_counter_ns()
+            run()
+            sync()
+            wall_ns.append(time.perf_counter_ns() - start)
+        record = engine.profile()
+    finally:
+        engine.set_profiling(False)
+        engine.reset_profile()
+    return profile_table(record, wall_ns, calls) if record["calls"] else None
+
+
 def _worker(case):
     import numpy as np
     import torch
@@ -388,6 +565,23 @@ def _worker(case):
     device = case["device"]
     cuda = device.startswith("cuda")
     metal = device == "metal"
+    hip = device.startswith("hip")
+    hip_backend = None
+    hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
+    if hip:
+        if case["scope"] not in {"graph", "e2e", "ase"}:
+            raise UnsupportedCase("HIP benchmarks support host graph, e2e and ASE scopes only")
+        from turbomace._hip_backend import load_backend
+        try:
+            hip_backend = load_backend()
+        except NotImplementedError as exc:
+            raise UnsupportedCase(str(exc)) from exc
+        except RuntimeError as exc:
+            if isinstance(exc.__cause__, ModuleNotFoundError) and exc.__cause__.name == "turbomace._hip":
+                raise UnsupportedCase(str(exc)) from exc
+            raise
+        if hip_backend.device_count() <= hip_index:
+            raise UnsupportedCase(f"HIP device {hip_index} is unavailable")
     if cuda and (not core.has_cuda or not torch.cuda.is_available()):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
@@ -427,7 +621,7 @@ def _worker(case):
         fixture_arrays.update({f"{i}.positions": at.positions, f"{i}.numbers": at.numbers,
                                f"{i}.cell": at.cell.array, f"{i}.pbc": at.pbc})
     provenance = {"fixture_sha256": _array_hash(fixture_arrays), "program_sha256": _program_hash(program),
-                  "model_source": model_source, "runtime": _runtime_metadata(torch, core, device)}
+                  "model_source": model_source, "runtime": _runtime_metadata(torch, core, device, hip_backend)}
     force, stress = case["outputs"] != "e", case["outputs"] == "efs"
     scope = case["scope"]
     scope_description = ""
@@ -451,6 +645,8 @@ def _worker(case):
         else:
             run = lambda: model.compute_graph(graph, forces=force, virial=stress)
             scope_description = "prebuilt NumPy graph; output allocation included; neighbor construction excluded"
+            if hip:
+                scope_description += "; HIP host/device transfers and device completion included"
         scope_description += "; graph metadata " + ("cached" if case["cache"] else "rebuilt per call")
     elif scope == "e2e":
         if case["neighbor_backend"] != "native":
@@ -513,6 +709,7 @@ def _worker(case):
         free, total = torch.cuda.mem_get_info(device)
         memory.update({"cuda_device_used_before_timing_bytes": total - free,
                        "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace."})
+    watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
     for _ in range(case["samples"]):
         sync()
@@ -523,12 +720,20 @@ def _worker(case):
         elapsed = time.perf_counter_ns() - start
         sample_ns.append(elapsed)
         samples.append(elapsed * 1e-9 / case["iterations"])
+    environment_check = watch.finish()
     if cuda:
         free, total = torch.cuda.mem_get_info(device)
         memory.update({"cuda_device_used_after_timing_bytes": total - free,
                        "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
                        "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(device)})
+    if hip:
+        memory["hip_engine_memory_report"] = model.engine.memory_report()
+        memory["hip_owned_device"] = hip_backend.memory_stats(hip_index)
+        memory["hip_memory_note"] = ("owned DeviceBuffer allocations in this isolated worker on the selected device; "
+                                     "peak includes setup, cold call and timing, before the accuracy oracle; "
+                                     "excludes hipBLAS workspace, runtime/driver, pinned host and external allocations")
     memory["process_peak_rss_before_validation_bytes"] = _peak_rss_bytes()
+    profile = _profile_pass(model, run, sync, int(os.environ.get("TM_BENCH_PROFILE_CALLS", "3")))
     # Validation happens after timings so the oracle cannot inflate warmed caches,
     # allocator state or the timed GPU memory snapshots.
     if scope == "neighbors":
@@ -538,6 +743,13 @@ def _worker(case):
             return sorted(zip(g.sender.tolist(), g.receiver.tolist(), map(tuple, np.round(g.shifts, 10))))
         accuracy = {"passed": edges(first) == edges(expected_graph), "oracle": other,
                     "edge_count": len(first.sender)}
+    elif case.get("validate") == "repeat" or os.environ.get("TM_BENCH_VALIDATE") == "repeat":
+        # No oracle (the gate's later rounds, and sizes at which the oracle cannot run): finite outputs, bitwise repeat
+        actual = _result_arrays(run(), cells, pbcs)
+        accuracy = {"passed": all(bool(np.isfinite(value).all()) for value in actual.values()),
+                    "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only"}
+        repeated = _result_arrays(run(), cells, pbcs)
+        accuracy["repeat_bitwise_equal"] = all(np.array_equal(actual[key], repeated[key]) for key in actual)
     else:
         actual = _result_arrays(run(), cells, pbcs)
         if mace_model is not None:
@@ -570,12 +782,13 @@ def _worker(case):
                    "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
                    "setup_seconds": setup_seconds, "scope_description": scope_description,
                    "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else
-                            "perf_counter_ns; each Metal call waits for its command buffer" if metal else "perf_counter_ns"})
+                            "perf_counter_ns; each Metal call waits for its command buffer" if metal else
+                            "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
             "error": None if accuracy["passed"] else "accuracy tolerance exceeded",
             "atoms": sum(map(len, atoms)), "systems": len(atoms), "edges_at_cutoff": len(graph.sender),
             "timing": timing, "accuracy": accuracy, "memory": memory, "provenance": provenance,
-            "spline_error": model.spline_error}
+            "spline_error": model.spline_error, "environment_check": environment_check, "profile": profile}
 
 
 def _comparable_provenance(row):
@@ -584,6 +797,7 @@ def _comparable_provenance(row):
     # Extension code is expected to change when measuring an optimization.
     runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
+    runtime.pop("hip_extension_sha256", None)
     # Which cores a job was given differs from job to job on a shared node; the count is what matters.
     if isinstance(runtime.get("cpu_affinity"), list):
         runtime["cpu_affinity"] = len(runtime["cpu_affinity"])
@@ -593,10 +807,11 @@ def _comparable_provenance(row):
         runtime["platform"] = platform_name.split("-", 1)[0] + "-with-" + platform_name.rsplit("-with-", 1)[1]
     # A different build of the same engine has its own CMakeLists hash when the build files changed; the compiler
     # flags (cache), compiler versions and BLAS libraries stay compared.
-    build = runtime.get("build_provenance")
-    if isinstance(build, dict) and isinstance(build.get("settings"), dict):
-        settings = {k: v for k, v in build["settings"].items() if k not in ("cmake_project_sha256", "build_packages")}
-        runtime["build_provenance"] = {**build, "settings": settings}
+    for field in ("build_provenance", "hip_build_provenance"):
+        build = runtime.get(field)
+        if isinstance(build, dict) and isinstance(build.get("settings"), dict):
+            settings = {k: v for k, v in build["settings"].items() if k not in ("cmake_project_sha256", "build_packages")}
+            runtime[field] = {**build, "settings": settings}
     provenance["runtime"] = runtime
     return provenance
 
@@ -623,8 +838,30 @@ def _provenance_problem(row):
     build = runtime["build_provenance"]
     if not isinstance(build, dict) or build.get("status") != "recorded" or not build.get("settings"):
         return "build provenance unrecorded; rebuild with build_tools/build.sh or record the exact build with build_tools/record_build.py"
-    if row.get("case", {}).get("device", "").startswith(("cuda", "metal")) and not runtime.get("gpu"):
+    device = row.get("case", {}).get("device", "")
+    if device.startswith(("cuda", "metal", "hip")) and not runtime.get("gpu"):
         return "benchmark GPU provenance missing"
+    if device.startswith("hip"):
+        build, info, gpu = (runtime.get(key) for key in ("hip_build_provenance", "hip_build_info", "gpu"))
+        settings = build.get("settings") if isinstance(build, dict) else None
+        if (not all(isinstance(value, dict) for value in (build, settings, info, gpu))
+                or not all(isinstance(settings.get(key), dict) for key in ("cache", "compiler_versions", "hip_libraries"))):
+            return "HIP build/compiler/runtime/device provenance incomplete; record the exact HIP build"
+        if (build.get("status") != "recorded" or not settings["compiler_versions"].get("CMAKE_HIP_COMPILER")
+                or not settings["cache"].get("CMAKE_HIP_ARCHITECTURES") or not settings["hip_libraries"]
+                or not info.get("compiled_hip_version") or not info.get("architectures")
+                or not runtime.get("hip_runtime_version") or not gpu.get("architecture")
+                or not isinstance(runtime.get("hip_extension_sha256"), str) or not runtime["hip_extension_sha256"]):
+            return "HIP build/compiler/runtime/device provenance incomplete; record the exact HIP build"
+        memory = row.get("memory")
+        owned = memory.get("hip_owned_device") if isinstance(memory, dict) else None
+        if not isinstance(owned, dict):
+            return "HIP owned-device allocation peak or host RSS peak missing/incomplete"
+        current, peak = owned.get("current_bytes"), owned.get("peak_bytes")
+        rss = memory.get("process_peak_rss_before_validation_bytes")
+        if (type(current) is not int or type(peak) is not int or not 0 <= current <= peak or peak <= 0
+                or not owned.get("scope") or type(rss) is not int or rss <= 0):
+            return "HIP owned-device allocation peak or host RSS peak missing/incomplete"
     return None
 
 
@@ -638,8 +875,36 @@ def _completion_problem(report, rows):
     return None
 
 
-def compare_reports(baseline, candidate, threshold=0.03):
-    """Fail closed on missing cases, failed accuracy or changed benchmark inputs."""
+def _round_medians(timing):
+    """The per-round medians of a report written by bench/cpu_gate.py (at least three), else None."""
+    values = timing.get("round_medians_seconds") if isinstance(timing, dict) else None
+    if (isinstance(values, list) and len(values) >= 3
+            and all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)):
+        return values
+    return None
+
+
+def _environment_warnings_of(*rows):
+    warnings = []
+    for row in rows:
+        check = row.get("environment_check") if isinstance(row, dict) else None
+        for text in (check or {}).get("warnings", []):
+            if text not in warnings:
+                warnings.append(text)
+    return warnings
+
+
+def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False):
+    """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
+
+    Noise rule (#283). Reports from bench/cpu_gate.py carry the median of every interleaved round
+    (`timing.round_medians_seconds`). For such cases a median slowdown above the threshold is a `regression` only when
+    every candidate round is slower than every baseline round (for 3 + 3 rounds that is a one-sided permutation test
+    at p = 1/20); with overlapping rounds the case is `inconclusive` and must be rerun with more rounds. A case whose
+    rounds spread by more than the threshold is flagged `noisy`: too noisy to gate on a 3% limit. `strict=True`, and
+    reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
+    whose run reported an uncontrolled environment (unset pinning, oversubscription, busy node) incomparable.
+    """
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
     if baseline.get("schema_version") != SCHEMA_VERSION or candidate.get("schema_version") != SCHEMA_VERSION:
@@ -648,7 +913,7 @@ def compare_reports(baseline, candidate, threshold=0.03):
     after = {row["case_id"]: row for row in candidate.get("results", [])}
     if len(before) != len(baseline.get("results", [])) or len(after) != len(candidate.get("results", [])):
         raise ValueError("duplicate case IDs in report")
-    comparisons, incomparable, regression = [], False, False
+    comparisons, incomparable, regression, inconclusive = [], False, False, False
     old_runner = baseline.get("metadata", {}).get("runner_sha256")
     new_runner = candidate.get("metadata", {}).get("runner_sha256")
     harness_problem = "benchmark runner provenance missing" if not old_runner or not new_runner else "benchmark runner changed" if old_runner != new_runner else None
@@ -673,6 +938,8 @@ def compare_reports(baseline, candidate, threshold=0.03):
             reason = _provenance_problem(left) or _provenance_problem(right)
         elif not left.get("provenance") or _comparable_provenance(left) != _comparable_provenance(right):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
+        elif require_controlled and _environment_warnings_of(left, right):
+            reason = "run environment not controlled: " + "; ".join(_environment_warnings_of(left, right))
         if reason:
             row.update(status="incomparable", reason=reason)
             incomparable = True
@@ -686,18 +953,39 @@ def compare_reports(baseline, candidate, threshold=0.03):
                 change = new / old - 1
                 limit = old * (1 + threshold)
                 failed = new > limit and not math.isclose(new, limit, rel_tol=1e-12, abs_tol=0)
+                verdict = "regression" if failed else "pass"
+                old_rounds, new_rounds = _round_medians(left["timing"]), _round_medians(right["timing"])
+                if old_rounds and new_rounds and not strict:
+                    spreads = [(max(r) - min(r)) / statistics.median(r) for r in (old_rounds, new_rounds)]
+                    separated = min(new_rounds) > max(old_rounds)
+                    row.update(baseline_rounds=len(old_rounds), candidate_rounds=len(new_rounds),
+                               baseline_spread_fraction=spreads[0], candidate_spread_fraction=spreads[1],
+                               noisy=max(spreads) > threshold)
+                    if failed and not separated:
+                        verdict, failed = "inconclusive", False
+                        inconclusive = True
                 regression |= failed
-                row.update(status="regression" if failed else "pass", baseline_seconds=old,
+                warnings = _environment_warnings_of(left, right)
+                if warnings:
+                    row["environment_warnings"] = warnings
+                row.update(status=verdict, baseline_seconds=old,
                            candidate_seconds=new, change_fraction=change,
                            baseline_mad_seconds=left["timing"].get("mad_seconds"),
                            candidate_mad_seconds=right["timing"].get("mad_seconds"))
         comparisons.append(row)
     if not comparisons:
         incomparable = True
-    return {"schema_version": SCHEMA_VERSION,
-            "status": "incomparable" if incomparable else "fail" if regression else "pass",
-            "threshold_fraction": threshold, "comparisons": comparisons,
-            "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases."}
+    noisy = [row["case_id"] for row in comparisons if row.get("noisy")]
+    result = {"schema_version": SCHEMA_VERSION,
+              "status": ("incomparable" if incomparable else "fail" if regression else
+                         "inconclusive" if inconclusive else "pass"),
+              "threshold_fraction": threshold, "comparisons": comparisons,
+              "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases."}
+    if noisy:
+        result["noisy_cases"] = noisy
+    if any(row.get("environment_warnings") for row in comparisons):
+        result["uncontrolled_environment"] = True
+    return result
 
 
 def _write_json(path, data):
@@ -708,7 +996,7 @@ def _write_json(path, data):
     temporary.replace(path)
 
 
-def run_suite(config, output, timeout=300, require_all=False):
+def run_suite(config, output, timeout=300, require_all=False, require_controlled=False, profile_calls=3):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
     report = {"schema_version": SCHEMA_VERSION, "name": config["name"],
@@ -726,6 +1014,7 @@ def run_suite(config, output, timeout=300, require_all=False):
             env.update({key: str(case["threads"]) for key in THREAD_VARIABLES})
             env["PYTHONHASHSEED"] = "0"
             env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+            env["TM_BENCH_PROFILE_CALLS"] = str(profile_calls)
             row = {"case_id": identity, "case": case}
             try:
                 proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_worker",
@@ -750,6 +1039,9 @@ def run_suite(config, output, timeout=300, require_all=False):
     failed = any(status in {"error", "timeout"} for status in statuses) or (require_all and "skipped" in statuses)
     # A run containing no measured cases cannot establish a baseline.
     failed |= "success" not in statuses
+    # CPU rows say whether the pinning and the node were controlled (#283); --require-controlled makes that a failure
+    report["controlled"] = not any((row.get("environment_check") or {}).get("warnings") for row in report["results"])
+    failed |= require_controlled and not report["controlled"]
     report["status"] = "fail" if failed else "pass"
     report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _write_json(output, report)
@@ -767,10 +1059,16 @@ def main(argv=None):
             sub.add_argument("--output", required=True)
             sub.add_argument("--timeout", type=float, default=300, help="seconds per isolated case")
             sub.add_argument("--require-all", action="store_true", help="fail on unsupported/skipped cases too")
+            sub.add_argument("--require-controlled", action="store_true",
+                             help="fail when a CPU case ran with unset pinning, oversubscribed threads or on a busy node")
+            sub.add_argument("--profile-calls", type=int, default=3,
+                             help="CPU engine calls with the per-op time record on, after the timed samples (0: none)")
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
     compare.add_argument("--threshold", type=float, default=0.03, help="maximum median slowdown fraction (default 0.03)")
+    compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
+    compare.add_argument("--require-controlled", action="store_true", help="cases from uncontrolled runs are incomparable")
     compare.add_argument("--output")
     worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
     worker.add_argument("input")
@@ -788,7 +1086,8 @@ def main(argv=None):
     try:
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
-                                     json.loads(Path(args.candidate).read_text()), args.threshold)
+                                     json.loads(Path(args.candidate).read_text()), args.threshold,
+                                     args.require_controlled, args.strict)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))
@@ -798,7 +1097,8 @@ def main(argv=None):
             for case in config["cases"]:
                 print(f"{case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']} {case['outputs']}")
             return 0
-        return run_suite(config, args.output, args.timeout, args.require_all)
+        return run_suite(config, args.output, args.timeout, args.require_all, args.require_controlled,
+                         args.profile_calls)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
 

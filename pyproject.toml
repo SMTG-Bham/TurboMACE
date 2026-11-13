@@ -15,6 +15,7 @@ dependencies = ["numpy>=1.24", "safetensors>=0.4"]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
+symmetry = ["moyopy>=0.4"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
@@ -33,6 +34,7 @@ build-dir = "build/{wheel_tag}"
 # must equal the option() / set(... CACHE) defaults in CMakeLists.txt; the other
 # TURBOMACE_* options are set with -Ccmake.define.<NAME>=<VALUE> only.
 TURBOMACE_CUDA = { env = "TURBOMACE_CUDA", default = "AUTO" }
+TURBOMACE_HIP = { env = "TURBOMACE_HIP", default = "OFF" }
 TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
 TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
 TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
@@ -43,7 +45,7 @@ testpaths = ["tests"]
 # `support.*`, "." the benchmark package (`bench`).
 addopts = "--import-mode=importlib"
 pythonpath = [".", "tests"]
-markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs a CUDA device", "metal: needs a Metal device"]
+markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs an NVIDIA CUDA device", "metal: needs a Metal device", "hip: needs the experimental HIP extension and an AMD device"]
 
 [tool.cibuildwheel]
 build = "cp310-* cp311-* cp312-* cp313-*"

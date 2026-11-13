@@ -348,8 +348,12 @@ struct ActOp : Op {
     Value& Y = eng.val(out);
     auto& y = Y.data;
     row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
+      const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
       TM_PARALLEL_FOR
-      for (int64_t i = s; i < s + n; ++i) y[i] = cst * act_f(fn, x[i]);
+      for (int64_t b = 0; b < nb; ++b) {
+        const int64_t i0 = s + b * ACT_BLOCK;
+        act_eval(fn, cst, x.data() + i0, y.data() + i0, (real*)nullptr, std::min(ACT_BLOCK, s + n - i0));
+      }
     });
   }
   void backward(Engine& eng, const Graph& g) override {
@@ -359,10 +363,17 @@ struct ActOp : Op {
     auto& gy = Y.grad;
     const bool set = ovw(0);
     row_segments(Y, g.N, g.NA, [&](int64_t s, int64_t n) {
+      const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
       TM_PARALLEL_FOR
-      for (int64_t i = s; i < s + n; ++i) {
-        const real d = gy[i] * cst * act_df(fn, X.data[i]);
-        X.grad[i] = set ? d : X.grad[i] + d;
+      for (int64_t b = 0; b < nb; ++b) {
+        const int64_t i0 = s + b * ACT_BLOCK, m = std::min(ACT_BLOCK, s + n - i0);
+        real da[ACT_BLOCK];
+        act_eval(fn, real(1), X.data.data() + i0, (real*)nullptr, da, m);
+        for (int64_t k = 0; k < m; ++k) {
+          const int64_t i = i0 + k;
+          const real d = gy[i] * cst * da[k];
+          X.grad[i] = set ? d : X.grad[i] + d;
+        }
       }
     });
   }
@@ -402,8 +413,8 @@ struct GateOp : Op {
       const real* s = x + n * S0;  // block 0 is scalar: [N, 1, ns+ng]
       thread_local std::vector<real> ga;
       ga.resize(size_t(S0 - ns));
-      for (int u = 0; u < ns; ++u) y[n * ns + u] = cs * act_f(fs, s[u]);
-      for (int64_t u = 0; u < S0 - ns; ++u) ga[size_t(u)] = cg * act_f(fg, s[ns + u]);  // each gate once
+      act_eval(fs, cs, s, y + n * ns, (real*)nullptr, ns);
+      act_eval(fg, cg, s + ns, ga.data(), (real*)nullptr, S0 - ns);  // each gate once
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -427,7 +438,13 @@ struct GateOp : Op {
     for (int64_t n = 0; n < g.NA; ++n) {
       const real* s = x + n * S0;
       real* gs = gx + n * S0;
-      for (int u = 0; u < ns; ++u) gs[u] += gy[n * ns + u] * cs * act_df(fs, s[u]);
+      thread_local std::vector<real> ds, ag, dg;  // act_s'(scalars); c_g act_g, c_g act_g' of every gate
+      ds.resize(size_t(ns));
+      ag.resize(size_t(S0 - ns));
+      dg.resize(size_t(S0 - ns));
+      act_eval(fs, real(1), s, (real*)nullptr, ds.data(), ns);
+      act_eval(fg, cg, s + ns, ag.data(), dg.data(), S0 - ns);
+      for (int u = 0; u < ns; ++u) gs[u] += gy[n * ns + u] * cs * ds[size_t(u)];
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -436,8 +453,7 @@ struct GateOp : Op {
         real* gxb = gx + N * Bi.off + n * d * mul;
         const real* gyb = gy + N * Bo.off + n * d * mul;
         for (int64_t u = 0; u < mul; ++u) {
-          const real z = s[ns + gk[2] + u];
-          const real a = cg * act_f(fg, z), da = cg * act_df(fg, z);
+          const real a = ag[size_t(gk[2] + u)], da = dg[size_t(gk[2] + u)];
           real acc = 0;
           for (int64_t m = 0; m < d; ++m) {
             gxb[m * mul + u] += gyb[m * mul + u] * a;
@@ -505,8 +521,8 @@ struct NlGateOp : GateOp {
       } else {
         for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = m0[u] * inv;
       }
-      for (int u = 0; u < ns; ++u) y[n * ns + u] = cs * act_f(fs, xs[size_t(u)]);
-      for (int64_t u = 0; u < ng; ++u) ga[size_t(u)] = cg * act_f(fg, xs[size_t(ns + u)]);
+      act_eval(fs, cs, xs.data(), y + n * ns, (real*)nullptr, ns);
+      act_eval(fg, cg, xs.data() + ns, ga.data(), (real*)nullptr, ng);
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -553,11 +569,9 @@ struct NlGateOp : GateOp {
       const int r0 = rmap[0];
       const real* q0 = r0 >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
-      for (int u = 0; u < ns; ++u) gxs[size_t(u)] = gy[n * ns + u] * cs * act_df(fs, xs[size_t(u)]);
-      for (int64_t u = 0; u < S0 - ns; ++u) {
-        ag[size_t(u)] = cg * act_f(fg, xs[size_t(ns + u)]);
-        dg[size_t(u)] = cg * act_df(fg, xs[size_t(ns + u)]);
-      }
+      act_eval(fs, real(1), xs.data(), (real*)nullptr, gxs.data(), ns);
+      for (int u = 0; u < ns; ++u) gxs[size_t(u)] = gy[n * ns + u] * cs * gxs[size_t(u)];
+      act_eval(fg, cg, xs.data() + ns, ag.data(), dg.data(), S0 - ns);
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -591,11 +605,14 @@ struct NlGateOp : GateOp {
       }
       real racc = 0;
       for (int64_t u = 0; u < maxmul; ++u) racc += rs[size_t(u)];
+      // Keep the density reduction independent of the overwrite stores below. Otherwise GCC may
+      // vectorise only one store path, rounding products separately there but contracting the scalar
+      // path into FMAs: TM_OVERWRITE would then change dE/drho (and the resulting forces).
+      for (int64_t u = 0; u < S0; ++u) racc += gxs[size_t(u)] * (m0[u] * inv);
       real* gm0 = gm ? M.grad.data() + n * S0 : nullptr;
       real* gr0 = q0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) {
         const real gx = gxs[size_t(u)];
-        racc += gx * (m0[u] * inv);
         if (gm0) put(gm0 + u, gx * inv, set_m);
         if (gr0) put(gr0 + u, gx, set_r);
       }

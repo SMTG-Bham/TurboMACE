@@ -77,7 +77,7 @@ walker's cell, periodicity and charge.
 
 ## Conventions
 
-`pimd` and its drivers follow `turbomace.md.md` where both have the same thing to say (#95):
+`pimd` and its drivers follow `turbomace.md.MD` where both have the same thing to say (#95):
 
 - **Ids:** `structure_ids`, as in `md` and `MultiGPU.md`.
 - **Method selection:** `pimd` takes `thermostat=PILE(...)` or `None` (constant `H_P`), and a restart refuses a

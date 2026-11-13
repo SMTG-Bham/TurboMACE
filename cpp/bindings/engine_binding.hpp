@@ -158,6 +158,27 @@ inline void bind_engine(nb::module_& m, const char* name) {
              }
              return std::make_pair(d, g);
            })
+      .def_static(
+          "debug_act",
+          [](int fn, F64 x, bool vector) {
+            // (f(x), f'(x)) of activation fn (ActFn) on x rounded to the feature type, with the vector
+            // functions of the activation ops (vector) or the C library's act_f / act_df (testing only).
+            // fn = -1: (exp(x), exp(x)) from simd::vexp, or std::exp.
+            std::vector<real> xs(x.data(), x.data() + x.size()), f(xs.size()), d(xs.size());
+            if (fn == -1) {
+              constexpr size_t W = size_t(simd::Vec<real>::W);
+              for (size_t i = 0; i < xs.size(); i += W) {
+                real t[W] = {}, y[W];
+                for (size_t k = 0; k < W && i + k < xs.size(); ++k) t[k] = xs[i + k];
+                simd::store(y, simd::vexp<real>(simd::load(t)));
+                for (size_t k = 0; k < W && i + k < xs.size(); ++k)
+                  f[i + k] = d[i + k] = vector ? y[k] : std::exp(t[k]);
+              }
+            } else if (vector) act_eval_simd(fn, real(1), xs.data(), f.data(), d.data(), int64_t(xs.size()));
+            else act_eval_scalar(fn, real(1), xs.data(), f.data(), d.data(), int64_t(xs.size()));
+            return std::make_pair(std::vector<double>(f.begin(), f.end()), std::vector<double>(d.begin(), d.end()));
+          },
+          nb::arg("fn"), nb::arg("x"), nb::arg("vector") = true)
       .def("debug_radial",
            [](Engine& e, int id, std::vector<double> rs, int s, int t, bool spline) {
              std::vector<double> o, d;
@@ -198,6 +219,41 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
+      // per-call time record (#284): set_profiling(True) starts accumulating, profile() returns the sums since
+      // the last reset_profile(); TM_PROFILE=1 turns it on as well
+      .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
+      .def_prop_ro("profiling", &Engine::profiling)
+      .def("reset_profile", &Engine::reset_profile)
+      .def("profile",
+           [](const Engine& e) {
+             const ProfileRecord& P = e.profile();
+             nb::dict d, stages;
+             d["calls"] = P.calls;
+             d["total_ms"] = P.total_ms;
+             for (int s = 0; s < ProfileRecord::NStages; ++s) stages[ProfileRecord::stage_name(s)] = P.stage_ms[s];
+             d["stages"] = stages;
+             const std::vector<std::string> names = e.op_names();
+             nb::list ops;
+             for (size_t i = 0; i < names.size(); ++i) {
+               nb::dict o;
+               o["index"] = int64_t(i);
+               o["name"] = names[i];
+               o["forward_ms"] = i < P.fwd_ms.size() ? P.fwd_ms[i] : 0.0;
+               o["backward_ms"] = i < P.bwd_ms.size() ? P.bwd_ms[i] : 0.0;
+               ops.append(o);
+             }
+             d["ops"] = ops;
+             nb::list parts;
+             for (const auto& [key, ms] : P.part_ms) {
+               nb::dict p;
+               p["op"] = key.first;
+               p["part"] = key.second;
+               p["ms"] = ms;
+               parts.append(p);
+             }
+             d["parts"] = parts;
+             return d;
+           })
       .def_prop_ro("owned_version", &Engine::owned_version)
       .def(
           "prepare_graph",

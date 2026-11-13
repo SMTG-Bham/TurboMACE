@@ -57,6 +57,19 @@ available at run time too.
 The first evaluation of a model on a GPU compiles kernels specialised for that model, which takes a
 second or two; later calls are fast. See {doc}`../faq`.
 
+## AMD GPUs (development only)
+
+`TURBOMACE_HIP=ON` builds an experimental, separate `turbomace._hip` extension on Linux with an AMD
+HIP-Clang toolchain, hipBLAS and hipCUB. Set explicit `CMAKE_HIP_ARCHITECTURES` values; the build does not choose
+a GPU target automatically. The default is `OFF`, and ordinary builds do not discover or link ROCm.
+
+The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
+evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)
+on 11 November 2026. Controlled MI210 host-workflow/table comparisons pass their scoped 3% gates; Radeon/wave32 remains unqualified. `device="hip"` or `"hip:N"`
+raises `RuntimeError` if the extension is absent or cannot load. Native Windows HIP builds are unsupported.
+See [the development recipe](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#amd-hip-development). A successful host test
+or build is not AMD numerical or performance validation.
+
 ## Apple GPUs (Metal)
 
 On macOS the default build includes the Metal backend. It needs only the Xcode Command Line Tools
@@ -71,13 +84,15 @@ model = tm.load("model.tmace", device="metal", precision="fp32")
 
 ## Build options
 
-Pass build options as `-Ccmake.define.<NAME>=<VALUE>`. The first four also accept an environment
+Pass build options as `-Ccmake.define.<NAME>=<VALUE>`. `TURBOMACE_CUDA`, `TURBOMACE_HIP`,
+`TURBOMACE_OPENMP`, `TURBOMACE_NATIVE` and `TURBOMACE_DISPERSION` also accept an environment
 variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 
 | Option | Values | Effect |
 | --- | --- | --- |
 | `TURBOMACE_CUDA` | `AUTO` (default), `ON`, `OFF` | Build the CUDA backend |
-| `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU |
+| `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic numerics and scoped host-workflow timing qualified; wave32 unqualified |
+| `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU and for HIP host spline preparation |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (not portable to other machines) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |

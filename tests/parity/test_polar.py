@@ -299,18 +299,18 @@ def test_compute_and_ase_calculator_read_inputs(cases):
 def test_batched_drivers_pass_inputs(cases):
     """relax and md read each structure's charge, spin and field: their first energies equal compute()'s."""
     from turbomace import load
-    from turbomace.md import NVE, md
-    from turbomace.relax import NoCell, relax
+    from turbomace.md import MD, NVE
+    from turbomace.relax import NoCell, Relaxation
 
     _, prog, singles, _, _ = cases["dipoles"]
     tm = load(prog, radial="exact")
     ats = [at for at, _ in singles[:3]]  # crystal, molecule, slab
     ref = [float(tm.compute(at)["energy"]) for at in ats]
-    res = md(ats, tm, ensemble=NVE(), temperature=50.0, steps=2, log_interval=1)
+    res = MD(tm, ensemble=NVE(), log_interval=1).run(ats, temperature=50.0, steps=2)
     for r, e in zip(res, ref):
         assert not r.failed
         assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
-    rel = relax(ats, tm, cell=NoCell(), steps=3)
+    rel = Relaxation(tm, cell=NoCell()).run(ats, steps=3)
     assert all(np.isfinite(r.energy) and not r.failed for r in rel)
 
 
