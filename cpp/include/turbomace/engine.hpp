@@ -358,6 +358,7 @@ class Engine {
   int n_elements;
   std::vector<int32_t> present;  // present elements (model indices); empty = all
   int Y_id = -1, R_id = -1, r_id = -1, E_id = -1;  // well-known values
+  std::shared_ptr<void> conv_rev;  // reverse-edge map the conv ops share (cpu/conv_host.hpp ConvRevMap, #289)
   // The final energy head retains model offsets in float64, including with fp32 features.
   std::vector<double> final_node_energy;
   double last_spline_error = 0.0;
