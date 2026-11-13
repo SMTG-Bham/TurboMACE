@@ -642,8 +642,15 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     } else if (k == "linear" || k == "elem_linear") {
       // CPU fp32 polar source maps need wider accumulation before charge normalization.
       // Backends with their own accumulation policy may ignore this lowering hint.
-      if (polar_linears.count(op.at("output").s())) B.i1("accumulate_f64", 1);
-      if (meta.has("polar")) B.i1("stable_rows", 1);
+      // Small polar backbones also need wider products: signed charge normalization
+      // can amplify BLAS-dependent float32 reduction differences across batch shapes.
+      // Keep the dependency-based policy for the wide, expensive backbone maps.
+      const bool small_polar = meta.has("polar") && std::all_of(
+          a.at("paths").arr.begin(), a.at("paths").arr.end(), [&](const J& path) {
+            return a.at("irreps_in").arr.at(size_t(path.arr.at(0).i())).arr.at(0).i() <= 64 &&
+                   a.at("irreps_out").arr.at(size_t(path.arr.at(1).i())).arr.at(0).i() <= 64;
+          });
+      if (small_polar || polar_linears.count(op.at("output").s())) B.i1("accumulate_f64", 1);
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);

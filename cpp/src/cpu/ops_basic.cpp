@@ -45,9 +45,7 @@ struct LinearOp : Op {
   std::vector<std::pair<int, std::vector<real>>> bias;
   bool per_elem;
   int n_el = 0;
-  bool stable_rows = false;
   LinearOp(const Params& p, bool elem) : per_elem(elem) {
-    stable_rows = p.has("stable_rows") && p.i("stable_rows") != 0;
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
     const auto& pp = p.ints("paths");
@@ -169,22 +167,6 @@ struct LinearOp : Op {
 #endif
     for (int64_t i = 0; i < n; ++i) f(i);
   }
-  void multiply(bool split_rows, bool trans, int64_t m, int64_t n, int64_t k, double alpha,
-                const real* a, int64_t lda, const real* b, int64_t ldb, double beta,
-                real* c, int64_t ldc) const {
-#ifdef TM_CPU_F32
-    // Tiny polar backbone maps must use the same BLAS reduction for a single system
-    // and a batch. Their float32 roundoff is amplified by signed charge normalization.
-    // Retain float32 weights/arithmetic; wide maps still use the batched BLAS path.
-    if (stable_rows && n <= 64 && k <= 64) {
-      for (int64_t i = 0; i < m; ++i)
-        blas::gemm(false, trans, 1, n, k, alpha, a + i * lda, lda, b, ldb, beta, c + i * ldc, ldc);
-      return;
-    }
-#endif
-    if (split_rows) blas::gemm_rows(trans, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-    else blas::gemm(false, trans, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-  }
   void run_tasks_fwd(const std::vector<LinTask>& tasks_, const real* x, real* y, int64_t N, int64_t NA) {
     for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
       const LinTask& t = tasks_[size_t(i)];
@@ -197,7 +179,7 @@ struct LinearOp : Op {
       for (int k : by_out[size_t(t.blk)]) {
         const auto& Bi = ir_in.b[size_t(paths[size_t(k)].first)];
         const real* Wk = W[size_t(k)].data() + (per_elem ? int64_t(t.e) * Bi.mul * Bo.mul : 0);
-        multiply(false, false, m, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, Wk, Bo.mul,
+        blas::gemm(false, false, m, Bo.mul, Bi.mul, 1.0, x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, Wk, Bo.mul,
                    1.0, Yb, Bo.mul);
       }
       const int bx = bias_of[size_t(t.blk)];
@@ -219,7 +201,7 @@ struct LinearOp : Op {
       for (int k : by_in[size_t(t.blk)]) {
         const auto& Bo = ir_out.b[size_t(paths[size_t(k)].second)];
         const real* Wk = W[size_t(k)].data() + (per_elem ? int64_t(t.e) * Bi.mul * Bo.mul : 0);
-        multiply(false, true, m, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, Wk, Bo.mul,
+        blas::gemm(false, true, m, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, Wk, Bo.mul,
                    overwrite && first ? 0.0 : 1.0, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul);
         first = false;
       }
@@ -261,14 +243,14 @@ struct LinearOp : Op {
       const real* X = x + N * Bi.off;
       real* Yb = y + N * Bo.off;
       if (!per_elem) {
-        multiply(true, false, NA * d, Bo.mul, Bi.mul, 1.0, X, Bi.mul, W[k].data(), Bo.mul,
+        blas::gemm_rows(false, NA * d, Bo.mul, Bi.mul, 1.0, X, Bi.mul, W[k].data(), Bo.mul,
                    1.0, Yb, Bo.mul);
       } else {
         for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_el
           const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], NA);
           if (b <= a) continue;
           const int64_t e = int64_t(r % size_t(g.n_el));
-          multiply(true, false, (b - a) * d, Bo.mul, Bi.mul, 1.0, X + a * d * Bi.mul, Bi.mul,
+          blas::gemm_rows(false, (b - a) * d, Bo.mul, Bi.mul, 1.0, X + a * d * Bi.mul, Bi.mul,
                      W[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
                      Yb + a * d * Bo.mul, Bo.mul);
         }
@@ -298,14 +280,14 @@ struct LinearOp : Op {
       const double beta = ovw(0) && !written[size_t(bi)] ? 0.0 : 1.0;
       written[size_t(bi)] = 1;
       if (!per_elem) {
-        multiply(true, true, NA * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul,
+        blas::gemm_rows(true, NA * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul,
                    W[k].data(), Bo.mul, beta, gx + N * Bi.off, Bi.mul);
       } else {
         for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r) {  // range r: element r % n_el
           const int64_t a = g.elem_ptr[r], b = std::min(g.elem_ptr[r + 1], NA);
           if (b <= a) continue;
           const int64_t e = int64_t(r % size_t(g.n_el));
-          multiply(true, true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
+          blas::gemm_rows(true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
                      gy + N * Bo.off + a * d * Bo.mul, Bo.mul,
                      W[k].data() + e * Bi.mul * Bo.mul, Bo.mul, beta,
                      gx + N * Bi.off + a * d * Bi.mul, Bi.mul);
