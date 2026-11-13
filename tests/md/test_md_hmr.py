@@ -89,7 +89,7 @@ def test_repartition_masses_keeps_velocities():
     assert np.allclose(box.get_velocities(), v, rtol=0, atol=1e-14)  # the input is not modified
     h = box.numbers == 1
     ke = 0.5 * (out.get_masses()[:, None] * v * v).sum(1)
-    assert np.allclose(ke[h], 3.024 / box.get_masses()[h] * box.get_kinetic_energies()[h])
+    assert np.allclose(ke[h], 0.5 * 3.024 * (v[h] * v[h]).sum(1))
     assert not repartition_masses(water_box(2)).has("momenta")  # no momenta in, none out
 
 
