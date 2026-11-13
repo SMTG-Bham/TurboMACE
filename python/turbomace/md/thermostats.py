@@ -31,6 +31,7 @@ from . import _chain
 from . import integrators as integ
 from .._validation import count
 from .component import Stage, Thermostat, positive
+from .schedule import check_positive
 
 __all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
 
@@ -205,8 +206,8 @@ class NoseHooverChain(Thermostat):
         self.n_yoshida = count("n_yoshida", n_yoshida, (1, 3, 5, 7))
 
     def init_state(self, st):
-        if not bool((st.kt > 0).all()):
-            raise ValueError("NoseHooverChain needs a positive temperature for every structure")
+        # its chain masses Q = N_f kT tau^2 follow the target: 0 K would divide by zero (#127)
+        check_positive(st, "NoseHooverChain", "")
         z = torch.zeros((st.S, self.chain_length), dtype=torch.float64, device=st.kt.device)
         return {"xi": z, "p_xi": z.clone()}
 

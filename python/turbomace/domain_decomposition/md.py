@@ -65,8 +65,9 @@ class _DomainState(MDState):
 
     S = 1
 
-    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref):
+    def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref, kt_schedule=None):
         f64 = torch.float64
+        self.kt_schedule = kt_schedule  # before the components' init_state, which may check the ramp's end (#127)
         self.dom, self.comm = dom, dom.comm
         dev = dom.atoms.device
         self.n_total, self.ndof = int(n_total), int(dof)
@@ -205,7 +206,7 @@ class _DomainMDRun:
             tag == "atom" for c in self.ensemble.components for tag in c.state_tags.values()
         ):
             raise ValueError("checkpoints do not store per-atom thermostat or barostat state yet")
-        from ..md.schedule import is_schedule, resolve
+        from ..md.schedule import is_schedule, resolve, warn_unfollowed
 
         temp = self.temperature
         if not is_schedule(temp) and np.ndim(temp) != 0:
@@ -215,6 +216,7 @@ class _DomainMDRun:
             temp = vals[0]
         # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
         (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
+        warn_unfollowed(t1 != t0, self.ensemble)
         self.temperature = float(t0)
         self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
@@ -276,6 +278,12 @@ class _DomainMDRun:
         if self.balance is not None:
             self.dom.rebalance("edges")
             self.dom.reset_timing()
+        kt_schedule = None
+        if self.kt_schedule_args is not None:  # a moving target temperature (#127)
+            from ..md.schedule import KtSchedule
+
+            kt1, hold, length = self.kt_schedule_args
+            kt_schedule = KtSchedule([self.kt], [kt1], [hold], [length], self.dev)
         self.st = _DomainState(
             self.dom,
             self.ensemble.components,
@@ -288,12 +296,8 @@ class _DomainMDRun:
             float(self.timestep) * self.units.fs,
             float(self.timestep),
             cell_ref,
+            kt_schedule=kt_schedule,
         )
-        if self.kt_schedule_args is not None:  # a moving target temperature (#127)
-            from ..md.schedule import KtSchedule
-
-            kt1, hold, length = self.kt_schedule_args
-            self.st.kt_schedule = KtSchedule([self.kt], [kt1], [hold], [length], self.dev)
         if constrained:
             self.st.constraints = DomainConstraints(bound, self.at, n_total, self.comm, unit_weights=False, wrapped=True)
             self.st.constraints.adjust_positions(self.st, self.st.pos.clone(), self.st.pos)

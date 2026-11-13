@@ -43,6 +43,7 @@ from ase import units
 from . import _chain
 from . import integrators as integ
 from .component import Barostat, Stage, finite, positive
+from .schedule import check_positive
 
 __all__ = ["IsotropicMTK", "MTK", "MaskedMTK"]
 
@@ -106,9 +107,7 @@ class _MTKBase(Barostat):
 
     def init_state(self, st):
         dev = st.kt.device
-        if not bool((st.kt > 0).all()):
-            raise ValueError(f"{type(self).__name__} needs a positive temperature (its barostat mass is "
-                             "(N_f + 3) kT tau^2)")
+        check_positive(st, type(self).__name__, " (its barostat mass is (N_f + 3) kT tau^2)")
         if not bool((st.dof > 0).all()):
             raise ValueError(f"{type(self).__name__} needs structures with degrees of freedom")
         self._check(st)

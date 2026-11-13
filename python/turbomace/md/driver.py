@@ -40,7 +40,7 @@ from ..neighbors import skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
-from .schedule import KtSchedule, resolve as resolve_schedule
+from .schedule import KtSchedule, resolve as resolve_schedule, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
 
@@ -462,6 +462,9 @@ class MD(_SimulationConfig):
             (``Ramp(start, end, steps=None, hold=0)``) moves every thermostat's and barostat's target linearly from
             ``start`` to ``end`` with the step number (velocities drawn at ``start``); the log's
             ``target_temperature`` records it. ``conserved`` is not conserved while the target moves.
+            ``NoseHooverChain`` and the MTK barostats need a positive ``start`` and ``end``; ``NVE`` has nothing
+            that follows a ramp (warns). Each call starts the ramp at its first step; ``domains=`` runs resumed
+            from a checkpoint continue it when given the same ``Ramp`` and ``steps``.
         steps : int, optional
             Number of steps (default 1000).
         structure_ids : sequence of int, optional
@@ -572,7 +575,8 @@ class MD(_SimulationConfig):
             )
         structures, single = _structure_list(structures)
         # a float, a Ramp (#127), or one of either per structure: (start, end, hold, length) per structure
-        sched, _ = resolve_schedule(temperature, len(structures), int(steps))
+        sched, ramps = resolve_schedule(temperature, len(structures), int(steps))
+        warn_unfollowed(ramps, ensemble)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
         if len(ids) != len(structures):

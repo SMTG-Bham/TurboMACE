@@ -3,7 +3,10 @@
 The target of step n is start + (end - start) clamp((n - hold) / steps, 0, 1), a function of the step number alone.
 Checks: the schedule arithmetic and its argument checks; a flat ramp reproduces a constant temperature bit for bit;
 the log's ``target_temperature`` follows the schedule; the measured temperature follows a ramp for the Langevin,
-Bussi, Berendsen and Nose-Hoover chain thermostats; structures with different ramps batched give their single runs(counter-based noise, to the stand-in's rounding); speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit.
+Bussi, Berendsen and Nose-Hoover chain thermostats; structures with different ramps batched give their single runs
+(counter-based noise, to the stand-in's rounding); speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
+a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and runs under Langevin; the plateau is
+exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
 
 The model is the Lennard-Jones stand-in of tests/support/relax_helpers.py (argon-like); all runs are seeded.
 """
@@ -111,6 +114,68 @@ def test_ramped_chunks_replay_bit_for_bit(monkeypatch, ens):
     chunked, st = run(8)
     _same(one, chunked)
     assert st.host_syncs < st.steps
+
+
+def test_ramp_to_zero_kelvin_is_rejected_where_masses_scale_with_kt():
+    """Nose-Hoover chain and MTK masses are N kT tau^2: a ramp to (or from) 0 K would divide by zero on its last step,
+    so the run refuses it up front; Langevin cools to 0 K."""
+    from turbomace.md import NPT, IsotropicMTK
+
+    with pytest.raises(ValueError, match="end of a Ramp"):
+        MD(LJModel(), ensemble=NVT(NoseHooverChain())).run([argon()], temperature=Ramp(60.0, 0.0), steps=2)
+    with pytest.raises(ValueError, match="end of a Ramp"):
+        MD(LJModel(), ensemble=NPT(Bussi(), IsotropicMTK())).run([argon()], temperature=Ramp(60.0, 0.0), steps=2)
+    r = MD(LJModel(), ensemble=NVT(Langevin(0.05)), timestep=4.0, log_interval=5, seed=1).run(
+        argon(), temperature=Ramp(60.0, 0.0, steps=10), steps=15)
+    assert not r.failed and np.all(r.log["target_temperature"][r.log["step"] >= 10] == 0.0)
+
+
+def test_schedule_plateau_is_exactly_end_and_host_steps_match_device_counters():
+    """The plateau is end bit for bit (kt0 + (kt1 - kt0) * 1 can miss it by a rounding step) and the start is start;
+    a host step number gives the same target as a device step counter (the eager path makes no device tensor)."""
+    from types import SimpleNamespace
+
+    from ase import units
+
+    from turbomace.md.schedule import KtSchedule
+
+    kt0, kt1 = [units.kB * 300.0, units.kB * 0.1], [units.kB * 900.0, units.kB * 1234.567]
+    sch = KtSchedule(kt0, kt1, [0, 3], [7, 11], "cpu")
+    for n in range(0, 20):
+        st = SimpleNamespace(kt=torch.zeros(2), nstep=n)
+        sch.apply(st)
+        dev = SimpleNamespace(kt=torch.zeros(2), nstep=torch.tensor(n))
+        sch.apply(dev)
+        assert torch.equal(st.kt, dev.kt)
+        if n >= 7:  # system 0: hold 0, 7 steps
+            assert float(st.kt[0]) == kt1[0]
+        if n >= 14:  # system 1: hold 3, 11 steps
+            assert float(st.kt[1]) == kt1[1]
+        if n == 0:
+            assert float(st.kt[0]) == kt0[0]
+        if n <= 3:
+            assert float(st.kt[1]) == kt0[1]
+    assert Ramp(300.0, 900.0, steps=7).at(7, 7) == 900.0
+    r = MD(LJModel(), ensemble=NVT(Langevin(0.05)), timestep=4.0, log_interval=1, seed=1).run(
+        argon(), temperature=Ramp(300.0, 900.0, steps=7), steps=9)
+    want = float(units.kB * 900.0) / units.kB  # the log's target is kt / kB
+    assert np.all(r.log["target_temperature"][r.log["step"] >= 7] == want)
+
+
+def test_ramp_takes_numpy_scalars_and_rejects_bools():
+    r = Ramp(np.float32(300.0), np.int64(600), steps=np.int64(10), hold=np.int32(2))
+    assert r.resolved(50) == (300.0, 600.0, 2, 10)
+    for bad in (dict(start=True, end=300.0), dict(start=300.0, end=np.bool_(False)),
+                dict(start=1.0, end=2.0, steps=True), dict(start=1.0, end=2.0, hold=False), dict(start="1", end=2.0)):
+        with pytest.raises(ValueError):
+            Ramp(**bad)
+
+
+def test_ramp_without_a_thermostat_warns():
+    from turbomace.md import NVE
+
+    with pytest.warns(UserWarning, match="no thermostat"):
+        MD(LJModel(), ensemble=NVE(), timestep=4.0).run(argon(), temperature=Ramp(40.0, 80.0), steps=2)
 
 
 @pytest.fixture(scope="module")

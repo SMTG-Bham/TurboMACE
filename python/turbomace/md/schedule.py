@@ -10,14 +10,32 @@ afterwards. It is a function of the step number alone, so speculative chunks tha
 (``TM_MD_SYNC``), CUDA step graphs (the step counter lives on the device), restarts from a checkpoint and the
 domain-decomposed driver all see the same target at the same step. Initial Maxwell-Boltzmann velocities are drawn at
 ``start``. A constant ``temperature`` keeps today's arithmetic (no schedule is installed).
+
+Components whose masses scale with the target (``NoseHooverChain``'s chain, the MTK barostats' cell and chain masses)
+need a positive ``start`` and ``end``; the other thermostats accept 0 K. A single-device run starts the ramp at its
+first step (a later call starts it again); a ``domains=`` run resumed from a checkpoint continues it when given the
+same ``Ramp`` and the same total ``steps`` (the checkpoint does not store the schedule).
 """
 
 from __future__ import annotations
 
 import math
+import numbers
+import warnings
 from typing import Optional
 
+import numpy as np
 import torch
+
+
+def _real(v) -> bool:
+    """A real scalar (Python or NumPy), not a bool."""
+    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_))
+
+
+def _integer(v) -> bool:
+    """An integral scalar (Python or NumPy int, or an integral float), not a bool."""
+    return _real(v) and math.isfinite(float(v)) and float(v).is_integer()
 
 
 class Ramp:
@@ -38,11 +56,11 @@ class Ramp:
 
     def __init__(self, start: float, end: float, steps: Optional[int] = None, hold: int = 0):
         for name, v in (("start", start), ("end", end)):
-            if not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) < 0:
+            if not _real(v) or not math.isfinite(float(v)) or float(v) < 0:
                 raise ValueError(f"Ramp {name} must be a finite, non-negative temperature in K")
-        if steps is not None and (int(steps) != steps or int(steps) < 1):
+        if steps is not None and (not _integer(steps) or int(steps) < 1):
             raise ValueError("Ramp steps must be a positive integer or None (the whole run)")
-        if int(hold) != hold or int(hold) < 0:
+        if not _integer(hold) or int(hold) < 0:
             raise ValueError("Ramp hold must be a non-negative integer")
         self.start, self.end = float(start), float(end)
         self.steps = None if steps is None else int(steps)
@@ -60,7 +78,7 @@ class Ramp:
         """Target temperature (K) of step ``n`` (1 for the first step) of a run of ``run_steps`` steps."""
         s, e, hold, length = self.resolved(run_steps)
         f = min(max((n - hold) / length, 0.0), 1.0)
-        return s + (e - s) * f
+        return e if f >= 1.0 else s + (e - s) * f
 
 
 def is_schedule(value) -> bool:
@@ -91,6 +109,27 @@ def resolve(temperature, n: int, run_steps: int):
     return out, ramps
 
 
+def warn_unfollowed(ramps: bool, ensemble):
+    """Warn when a target temperature moves but the ensemble has no thermostat to follow it (``NVE``, ``Contour``):
+    only the logged ``target_temperature`` would change."""
+    if ramps and getattr(ensemble, "thermostat", None) is None:
+        warnings.warn(f"a temperature Ramp with {ensemble!r}, which has no thermostat: only the logged "
+                      "target_temperature follows it", UserWarning, stacklevel=3)
+
+
+def check_positive(st, name: str, why: str):
+    """``ValueError`` unless every structure's target temperature is positive at the start and, under a
+    :class:`Ramp`, at its end (a linear ramp between them stays positive): for components whose masses scale with
+    ``kT``, which would reach 0 with the target."""
+    ok = st.kt > 0
+    sch = getattr(st, "kt_schedule", None)
+    if sch is not None:
+        ok = ok & (sch.kt0 > 0) & (sch.kt1 > 0)
+    if not bool(ok.all()):
+        tail = " (at the start and the end of a Ramp)" if sch is not None else ""
+        raise ValueError(f"{name} needs a positive temperature for every structure{tail}{why}")
+
+
 class KtSchedule:
     """The batch's per-system schedule on the device; :meth:`apply` writes the target ``kt`` of step ``st.nstep``
     into ``st.kt`` in place (so CUDA graphs that read ``st.kt`` see it; ``st.nstep`` may be a device counter)."""
@@ -103,10 +142,13 @@ class KtSchedule:
         self.length = torch.as_tensor(length, dtype=f64, device=device)
 
     def factor(self, nstep):
-        n = nstep.to(torch.float64) if torch.is_tensor(nstep) else torch.tensor(float(nstep), dtype=torch.float64,
-                                                                                device=self.kt0.device)
+        # a host step number enters as a Python scalar (no host-to-device copy, so no sync per eager step); a device
+        # counter (CUDA step graphs) as a tensor: the same float64 arithmetic either way
+        n = nstep.to(torch.float64) if torch.is_tensor(nstep) else float(nstep)
         return torch.clamp((n - self.hold) / self.length, 0.0, 1.0)
 
     def apply(self, st):
-        st.kt.copy_(self.kt0 + (self.kt1 - self.kt0) * self.factor(st.nstep))
+        f = self.factor(st.nstep)
+        # exactly end on the plateau (kt0 + (kt1 - kt0) * 1 can miss it by a rounding step), exactly start before
+        st.kt.copy_(torch.where(f >= 1.0, self.kt1, self.kt0 + (self.kt1 - self.kt0) * f))
 

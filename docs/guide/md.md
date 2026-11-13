@@ -141,17 +141,23 @@ print(r.log["target_temperature"], r.log["temperature"])
 
 The target of step `n` (1 for the first step) is
 `start + (end - start) * clamp((n - hold) / steps, 0, 1)`: `start` for the first `hold` steps, then
-linear over `steps` steps, then `end`. `steps=None` (the default) spans the rest of the run. Every
-thermostat and barostat follows the moving target (Langevin, Bussi, Berendsen, Nose-Hoover chains, GJF,
-Andersen, MTK, Melchionna, stochastic cell rescaling and the rest), with no per-thermostat settings.
-Nose-Hoover chain and MTK masses follow the target too, as in LAMMPS. Initial velocities are drawn at
-`start`.
+linear over `steps` steps, then `end` (exactly). `steps=None` (the default) spans the rest of the run.
+The components that read the target follow it with no per-thermostat settings: the thermostats
+(Langevin, Bussi, Berendsen, Nose-Hoover chains, GJF, VEC Langevin, Andersen, the Melchionna thermostat)
+and the barostats' temperature terms (MTK, stochastic cell rescaling, the Langevin piston's noise,
+Monte Carlo acceptance). Nose-Hoover chain and MTK masses follow the target too, as in LAMMPS, so
+those need a positive `start` and `end` (a ramp to 0 K raises; use Langevin, Bussi or Berendsen to
+quench to 0 K). `NVE()` has nothing to follow a ramp: only the logged target moves, and it warns.
+Initial velocities are drawn at `start`.
 
 - One `Ramp` is shared by all structures; a list gives one per structure, and may mix ramps and
   constant temperatures. A batch gives each structure the trajectory of its single run, as for
   constant temperatures.
-- The target depends only on the step number, so speculative chunks, CUDA step graphs, checkpoint
-  restarts and `domains=` all follow the same schedule.
+- The target depends only on the step number, so speculative chunks and CUDA step graphs follow the
+  same schedule. Each single-device `run` starts the ramp at its first step (there is no
+  continuation across calls yet). A `domains=` run resumed from a checkpoint continues the ramp from
+  the saved step when it is given the same `Ramp` and the same total `steps`: the checkpoint does not
+  store the schedule, and a different one is not detected.
 - `conserved` is not conserved while the target moves: the thermostat does work on the system.
 - `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
   Langevin step on the general torch kernels instead of the fused one.

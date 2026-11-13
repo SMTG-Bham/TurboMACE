@@ -20,6 +20,10 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   target keeps CUDA batches off the fused Langevin step kernel.
 - The log has a new field, `target_temperature` (K). `Ramp(T, T)` and constant temperatures run as before, bit for
   bit.
+- `NoseHooverChain` and the MTK barostats reject a ramp that starts or ends at 0 K (their masses scale with kT and
+  would reach 0); `NVE` with a ramp warns. The plateau is exactly `end`; `Ramp` takes NumPy scalars and rejects
+  bools. A single-device run starts the ramp again on every call; a `domains=` resume continues it when given the
+  same `Ramp` and `steps`.
 
 ### CUDA graph replay with tiled host work
 
