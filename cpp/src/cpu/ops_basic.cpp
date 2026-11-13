@@ -9,6 +9,7 @@
 
 #include "linear_kernel.hpp"
 #include "ops_common.hpp"
+#include "polar_gemm.hpp"
 
 namespace turbomace {
 
@@ -386,20 +387,27 @@ struct PolarLinearOp : LinearOp {
   std::vector<std::vector<double>> weights;
   std::vector<std::pair<int, std::vector<double>>> biases;
   std::vector<double> input, output;
+  std::vector<blas::PolarGemm> mixes;
   PolarLinearOp(const Params& p, bool elem) : LinearOp(p, elem) {
     for (size_t k = 0; k < paths.size(); ++k) weights.push_back(p.reals("w" + std::to_string(k)));
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks")) biases.push_back({int(bo), p.reals("b" + std::to_string(bo))});
+    mixes.resize(paths.size() * size_t(per_elem ? n_el : 1));
     decltype(W)().swap(W);
     decltype(bias)().swap(bias);
     // forward/backward below always run the double GEMMs: no packed-weight kernel (#302), drop its packed bias
     kern_ = false;
     decltype(bias_pk_)().swap(bias_pk_);
   }
-  size_t workspace_bytes() const override { return (input.capacity() + output.capacity()) * sizeof(double); }
+  size_t workspace_bytes() const override {
+    size_t b = (input.capacity() + output.capacity()) * sizeof(double);
+    for (const auto& mix : mixes) b += mix.workspace_bytes();
+    return b;
+  }
   void release_workspace() override {
     std::vector<double>().swap(input);
     std::vector<double>().swap(output);
+    for (auto& mix : mixes) mix.release_workspace();
   }
   void forward(Engine& eng, const Graph& g) override {
     const auto& x = eng.val(in[0]).data;
@@ -411,7 +419,7 @@ struct PolarLinearOp : LinearOp {
       const auto& Bo = ir_out.b[size_t(paths[k].second)];
       const int64_t d = 2 * Bi.l + 1;
       auto run = [&](int64_t a, int64_t b, int64_t e) {
-        blas::gemm_rows(false, (b - a) * d, Bo.mul, Bi.mul, 1.0,
+        mixes[k * size_t(per_elem ? n_el : 1) + size_t(e)].run(false, (b - a) * d, Bo.mul, Bi.mul,
                         input.data() + g.N * Bi.off + a * d * Bi.mul, Bi.mul,
                         weights[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
                         output.data() + g.N * Bo.off + a * d * Bo.mul, Bo.mul);
@@ -442,7 +450,7 @@ struct PolarLinearOp : LinearOp {
       const auto& Bo = ir_out.b[size_t(paths[k].second)];
       const int64_t d = 2 * Bi.l + 1;
       auto run = [&](int64_t a, int64_t b, int64_t e) {
-        blas::gemm_rows(true, (b - a) * d, Bi.mul, Bo.mul, 1.0,
+        mixes[k * size_t(per_elem ? n_el : 1) + size_t(e)].run(true, (b - a) * d, Bi.mul, Bo.mul,
                         input.data() + g.N * Bo.off + a * d * Bo.mul, Bo.mul,
                         weights[k].data() + e * Bi.mul * Bo.mul, Bo.mul, 1.0,
                         output.data() + g.N * Bi.off + a * d * Bi.mul, Bi.mul);

@@ -1,0 +1,21 @@
+013132b LAMMPS: ghbuf keyword for the per-edge dE/dH rows #121
+bear-pg0102u04a bear-pg0102u31a 
+NVIDIA A100-SXM4-80GB
+data.sto.46 486680
+data.sto.58 975560
+w1 ranks 1   486680 atoms | Loop time of 49.7759 on 1 procs for 50 steps with 486680 atoms
+   first:         10   199.26735     -3882001.5      0             -3869466        53563.404    
+   last:          60   140.36373     -3878303.7      0             -3869473.7      57870.894    
+grep: log.w2: No such file or directory
+grep: log.w2: No such file or directory
+w2 ranks 2  | 
+grep: log.w2: No such file or directory
+tail: cannot open 'log.w2' for reading: No such file or directory
+grep: log.w2d: No such file or directory
+grep: log.w2d: No such file or directory
+w2d ranks 2  | 
+grep: log.w2d: No such file or directory
+tail: cannot open 'log.w2d' for reading: No such file or directory
+s1 ranks 1   975560 atoms | Loop time of 99.5679 on 1 procs for 50 steps with 975560 atoms
+   first:         10   199.34943     -7781561.7      0             -7756423.6      53560.246    
+   last:          60   140.32426     -7774134        0             -7756439        57867.232    

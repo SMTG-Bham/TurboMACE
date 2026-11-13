@@ -1,5 +1,8 @@
 # CPU polar precision repair, 13 November 2026 (#193)
 
+Follow-up: [CPU polar optimization #333](OPTIMIZATION-333.md) records the subsequent packed-kernel
+speedups, full BLAS/ISA accuracy matrix, memory tradeoffs and current-load performance limits.
+
 The CPU fp32 polar accuracy and batch-consistency failures are fixed without changing their limits.
 The cost is **15–48% longer full calls** in the four measured MACE-POLAR-1-S exact-mode cases.
 This exceeds the usual 3% threshold and is justified by the correctness requirement in
