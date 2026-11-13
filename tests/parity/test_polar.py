@@ -128,6 +128,30 @@ def test_cpu_fp32_batches_with_native_neighbors(cases, name):
 
 
 @needs_oracle
+def test_cpu_fp32_tensor_product_shared_input(cases):
+    """Both derivative contributions survive when the dot product reads one feature value twice."""
+    from copy import deepcopy
+
+    from turbomace import load
+    from turbomace.reference.executor import compute as ref_compute
+
+    _, original, singles, _, _ = cases["charges_one_step"]
+    prog = deepcopy(original)
+    dot = next(op for op in prog.ops if op.op == "dot_uvu")
+    assert dot.attrs["irreps_in1"] == dot.attrs["irreps_in2"]
+    dot.inputs[1] = dot.inputs[0]
+    at, o = singles[0]
+    b = o["batch"]
+    ref = ref_compute(prog, b["positions"].detach().numpy(), b["node_attrs"].argmax(-1).numpy(),
+                      b["edge_index"].numpy(), b["unit_shifts"].numpy(), b["cell"].numpy().reshape(-1, 3, 3),
+                      b["batch"].numpy(), 1, pbc=np.array([at.pbc]), total_charge=[at.info["total_charge"]],
+                      total_spin=[at.info["total_spin"]], external_field=[at.info["external_field"]])
+    g, kw = graph_inputs(o, [at])
+    result = load(prog, radial="exact", precision="fp32").compute_graph(g, **kw)
+    _check(at, ref, result, 2e-5, 2e-4, 2e-5, rel=True)
+
+
+@needs_oracle
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", list(CONFIGS))
