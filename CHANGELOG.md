@@ -21,6 +21,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Neighbour-search bin table in one host call (#118)
+
+- `_cuda_nl_search` builds its per-system bin table (`NlSys`) with one native call, `_core.nl_table`, instead of about
+  40 small numpy operations (0.17-0.27 ms per call whatever the batch size). The C++ code repeats the numpy arithmetic
+  operation for operation (volatile stores keep it from contracting into FMAs; when the bins are capped by the atom
+  count, numpy's own cube root is passed in, since numpy may use another `cbrt` than libm), so tables and edges are
+  bit-identical. `TM_NL_TABLE=0` keeps the numpy code (`_nl_table_numpy`) for A/B. Test:
+  `test_host_bin_table_matches_numpy` (periodic, mixed, sparse with the cap, skewed cells; both error paths).
+- A100-80, MACE-OMAT-0 medium fp32, 256 mixed structures, interleaved `TM_NL_TABLE=0`/default, two repeats (job
+  61664983): search 0.62 -> 0.46 ms (FIRE + ExpCell) and 0.55 -> 0.40 ms (L-BFGS + NoCell) per rebuild; the rebuild
+  window (`build_graph` + `prepare_graph`) 1.33 -> 1.17 and 1.17 -> 1.02 ms; wall time -0.8% (FIRE; its second
+  repeat of the numpy path had a 1.2 s outlier in `compute_torch`) and -1.0 to -1.3% (L-BFGS). Energies, step counts,
+  convergence and rebuild counts identical. A search alone (`_cuda_nl_core`, same edges): 16 systems 0.48 -> 0.35 ms,
+  256 systems 0.87 -> 0.69 ms.
+
 ### Dependencies: NumPy 2
 
 - The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses
