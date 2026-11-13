@@ -171,6 +171,7 @@ plots below are generated from the archived results by `python -m bench.report`.
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`) | |
+| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` unset (libgomp's default: spin, then sleep); `active` was within 1.2% of the default (mostly 0.5%, no direction) for MACE-OMAT-0 medium at 5-1080 atoms on 1-16 Ice Lake cores (#300, job 61652640) | `active` keeps idle threads spinning, which slows other work sharing the cores |
 | CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the

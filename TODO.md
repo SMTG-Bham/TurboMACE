@@ -800,6 +800,37 @@ coefficients per edge.
   thread count, 40-320 atoms within 2% of 16-row chunks); 64-row chunks (40 atoms only -7%, once +62% in one job); building the task
   lists on every call (+5% on the 0.13-0.5 ms synthetic suite cases at one thread, hence the cache and the one-thread fallback).
   After A1 the conv backward at 40 atoms grew 1.99 -> 2.21 ms (its inputs now come from other cores' caches); not followed up.
+- Fewer OpenMP regions on small graphs (#300, tried and not kept; patch
+  `scratch/2026-11/cpu-wave1/cpu-300-omp-regions/omp-regions-300.patch`). Measured first: MACE-OMAT-0 medium on
+  SrTiO3 with an LD_PRELOAD shim over libgomp's `GOMP_parallel*`. One call opens 33 regions on one thread and 54 on
+  16 threads; the 21 extra are the linear task loops, which run without a team on one thread. The count is the same
+  at 40, 135 and 320 atoms (jobs 61650151, 61650729, shared Ice Lake node). Six of the regions (conv and symcon)
+  hold most of the call. At 40 atoms fp32, about 15 small regions took longer on 16 threads than on one: `embed`,
+  `add`, `act`, the `edge_sum` backward, gradient zeroing (one zeroing took 18 us against 6 us), the 1- and 16-column
+  readout layers (6-12 us against 1-4 us), and the virial. The virial runs one task per 4096-edge chunk, so only 1-5
+  threads work below 24576 edges, and they read dE/dvec from other cores' caches: 23 us at 40 atoms and 94 us at
+  135 atoms on 16 threads, against about 19 and 64-84 us on one thread. All of these together were about 1-2% of a
+  40-atom call.
+- Tried (`TM_PAR_MIN`): an OpenMP `if` clause on those row-local loops below a size threshold, a linear layer's
+  task list run in order on the calling thread below a number of multiply-adds, gradient zeroing on one thread below
+  a size, and the virial split into 3 or 9 component tasks per chunk when there are fewer chunks than threads. It
+  was bit-identical to main at every thread count: 162 hash comparisons of energy, forces and virial at 40, 135 and
+  320 atoms, fp32 and fp64, ISA default/`base`/`v3`, 1, 4 and 16 threads (jobs 61651142 and 61657117). Two exclusive
+  Ice Lake 8360Y timing jobs, socket 0 pinned, 7 interleaved rounds each:
+  - Job 61652640, thresholds 32768 elements and 1M multiply-adds: slower on 4-8 threads (fp64 40 atoms t8 +2.1%,
+    5 atoms t8 +4.4%, fp32 40 t8 +2.4%). The 135-atom fp64 t16 profile showed the backward linear layers +0.14 ms:
+    a 655k multiply-add layer run serially costs more than a team.
+  - Job 61657118, thresholds 8192 elements and 131k multiply-adds: fp32 40 atoms t16 2.510 -> 2.460 ms (-2.0%,
+    the round ranges do not overlap). Everything else is within -0.6% to +0.5%, with ranges that overlap at 320 and
+    1080 atoms. On 4 threads every case is +0.1 to +0.5%.
+  Not kept: within the noise outside 40 atoms on 16 threads.
+- `OMP_WAIT_POLICY=active` was within 1.2% of the default (mostly 0.5%, no direction) at 5-1080 atoms on 1-16
+  threads (job 61652640). Default kept, noted in `docs/performance.md`.
+- Not tried: one region per call with worksharing inside; keeping the row-to-thread mapping the same from op to op
+  (the conv node loops are dynamically scheduled and the linear layers are dynamic task lists, so a row's data
+  moves between cores; the conv backward's growth at 40 atoms after #131 is still open). The ZBL loops' fixed
+  16-node grain keeps 3 threads busy at 40 atoms (28-34 us per pass on 16 threads against 40-51 us on one); left
+  to #307.
 - Serial O(N + E) passes (#299, job 61592692, SrTiO3 1080-98415 atoms, 16 and 64 threads): the host graph build is
   parallel (`TM_PARALLEL_GRAPH`, CHANGELOG). Left serial because each is under 1% of a `compute()` call even at 64
   threads: the finite check of positions (<0.03%), the copy of `r` (<0.4%), the energy sum and per-atom energy
