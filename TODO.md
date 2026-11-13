@@ -824,6 +824,21 @@ coefficients per edge.
     the round ranges do not overlap). Everything else is within -0.6% to +0.5%, with ranges that overlap at 320 and
     1080 atoms. On 4 threads every case is +0.1 to +0.5%.
   Not kept: within the noise outside 40 atoms on 16 threads.
+  - Job 61661985 covered both sockets. Places were node-0 cores then node-1 cores, with `numactl --localalloc`;
+    36 threads ran as 18+18 (`spread`), 64 and 72 threads as `close`. 7 rounds (5 at 10985 atoms), and the variants
+    were run interleaved: main, candidate, candidate with `TM_PAR_MIN=0`, and candidate with `TM_PAR_SCALE=1`
+    (thresholds times threads / 16; patch `omp-regions-300-v2.patch`).
+    - 1080 and 10985 atoms, graph mode, 36-72 threads: candidate -1.0% to +0.3% against main, with overlapping
+      round ranges in every case. `TM_PAR_MIN=0` was -0.4% to +1.1%, the scaled thresholds -1.4% to +0.7%.
+    - 320 atoms: candidate -0.3% to -2.1% (fp32 36 threads 8.145 -> 8.029 ms, ranges apart).
+    - `compute()` at 1080 atoms (3 rounds): candidate -1.9% to +0.7%; `TM_PAR_MIN=0` alone gave -1.1% to +0.2%.
+    - At 72 threads one call opens 54 regions on main and 50-52 with the candidate. The candidate's virial was
+      40-102 us against 184-276 us on main (engine time record, 320 and 1080 atoms).
+    - Hashes of energy, forces and virial were the same in 288 runs: 4 variants, 40-1080 atoms, fp32 and fp64,
+      ISA default/`base`/`v3`, 36, 64 and 72 threads.
+    #285 estimated up to 10% from fewer regions at 64-72 threads (inferred there). This measurement does not show
+    it at 1080 or 10985 atoms. The one piece worth taking later is the virial's component split: it saves 0.1-0.2 ms
+    at 64-72 threads, under 1% of a 1080-atom call.
 - `OMP_WAIT_POLICY=active` was within 1.2% of the default (mostly 0.5%, no direction) at 5-1080 atoms on 1-16
   threads (job 61652640). Default kept, noted in `docs/performance.md`.
 - Not tried: one region per call with worksharing inside; keeping the row-to-thread mapping the same from op to op
