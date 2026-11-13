@@ -47,9 +47,10 @@ Launch it with one task per GPU, for example on two nodes with four GPUs each:
 ```bash
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
+srun --export=ALL --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
 ```
 
+(`--export=ALL` keeps the job's environment in the tasks where the site submits with `--export=NONE`; see {doc}`hpc`.)
 On one node, `torchrun --nproc-per-node=4 run_md.py` works too. {doc}`hpc` has complete job scripts.
 
 `md` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),

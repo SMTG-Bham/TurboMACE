@@ -146,6 +146,33 @@ Set `TURBOMACE_NATIVE=ON` only for machine-specific experiments and record it wi
 the results. Avoid comparing portable and native builds as if their flags match.
 See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons.
 
+## PLUMED and the path-integral reference environment
+
+`turbomace.pimd.PlumedBias` needs PLUMED's Python binding and a PLUMED kernel library. The tested release is
+PLUMED 2.10.2. Do not install conda-forge's `plumed` package into `.conda/dev`: it switches that environment's
+OpenBLAS and OpenMP runtime to LLVM's. Build the kernel with the system compiler (libgomp, the runtime
+TurboMACE links) and install the binding with `pip --no-deps` instead:
+
+```bash
+PYTHON=$PWD/.conda/dev/bin/python bash build_tools/install_plumed.sh   # kernel in .conda/plumed
+export PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so
+```
+
+The script downloads `plumed-src-2.10.2.tgz` from the PLUMED GitHub release and checks its SHA-256. It builds
+without MPI and installs the 2.10 Python binding (`plumed==2.10.0` on PyPI), which loads the kernel named by
+`PLUMED_KERNEL` at run time. Without a kernel the PLUMED tests skip.
+
+i-PI and pymbar are reference oracles only: they are used as black boxes in tests and are never imported by
+TurboMACE. Keep them in a venv layered on the development environment:
+
+```bash
+.conda/dev/bin/python -m venv --system-site-packages .conda/ref
+.conda/ref/bin/pip install ipi pymbar     # tested: ipi 3.3.1, pymbar 4.0.3
+.conda/ref/bin/pip install -r docs/requirements.txt pyflakes   # optional: docs build, lint
+TM_IPI=$PWD/.conda/ref/bin/i-pi TM_PIMD_MODEL=~/.cache/mace/MACE-OFF23_small.tmace \
+    .conda/dev/bin/python -m pytest -q -m slow tests/pimd/test_pimd_ipi.py
+```
+
 ## AMD HIP development
 
 The HIP backend implements experimental generic inference (#125). `TURBOMACE_HIP=ON`

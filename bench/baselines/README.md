@@ -24,7 +24,9 @@ turns a set into the tables and plots of `docs/performance.md` and the README su
 | Set | Content | Hardware | Status |
 |---|---|---|---|
 | `a100-relax-md-2026-10/` | `turbomace.relax` and `turbomace.md` against torch-sim (TurboMACE and mace-torch) and ASE: speed against size, strained sets, batched vs serial, mixed queue, refill policy, MD settings | A100-SXM4-80GB (BlueBEAR); Xeon 8480CL for the CPU relax runs | single runs on a shared cluster, 29-30 Oct 2026; re-record on an idle node with repeats before a release |
+| `pimd-water-2026-11/` | `turbomace.pimd` liquid-water qualification (#146): per-element kinetic energies, bead RDFs, D2O, convergence in P and timestep, throughput (`examples/pimd/liquid_water.py`; read by hand into `docs/accuracy.md`, not by `bench.report`) | A100-PCIE-40GB (ASU Phoenix) | single runs, 11 Nov 2026 |
 | `compete-2026-11/` | TurboMACE (main 6f4caaf) against mace-torch + cuEquivariance / OpenEquivariance, Symmetrix-XL 0.1.2, torch-sim, mace-million and ML-IAP on one node type: throughput against N, capacity, batching, MD/relaxation, first call, LAMMPS (rows T1 T2 B1 X1 C1 C2 D1 D4, `tables.md`, `manifest.json`) | A100-SXM4-80GB (BlueBEAR), 16 cores | single runs, 6-9 Nov 2026; competitor rows from 6-7 Nov re-checked within 7% (X1); ALCHEMI published only; no multi-GPU |
+| `lammps-2026-11/` | `pair_style turbomace/kk` against the bare engine at 40,000 atoms (throughput, GPU peak with `ghbuf auto` and `no`) and on two nodes (weak and strong scaling to 975,560 atoms, host and device exchange); `REPORT.md`, `manifest.json`, inputs and LAMMPS logs | A100-SXM4-80GB (BlueBEAR), one GPU per node | parity: three interleaved rounds on main 12abbe9 (+ #328 tests), 13 Nov 2026; two nodes: single runs on 013132b (#275), 13 Nov 2026 |
 
 ## Gate baselines
 

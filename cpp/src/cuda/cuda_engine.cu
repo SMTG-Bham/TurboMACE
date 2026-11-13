@@ -26,7 +26,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
                        const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
                        const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, fp* Y, int L, int nY, int* error) {
+                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
@@ -57,7 +57,12 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   if (!Y) return;  // harmonics computed per tile instead (#26)
   const double inv = 1.0 / len;
   const double uv[3] = {v[0] * inv, v[1] * inv, v[2] * inv};
-  sph_store(L, nY, uv, Y + e * nY);
+  if (yzx) {  // PolarMACE: harmonics of (y, z, x)
+    const double uyzx[3] = {uv[1], uv[2], uv[0]};
+    sph_store(L, nY, uyzx, Y + e * nY);
+  } else {
+    sph_store(L, nY, uv, Y + e * nY);
+  }
 }
 
 // Shared angular contraction; callers retain their radial term and add/set policy.
@@ -164,17 +169,27 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
-// gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part
+// gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part. yzx: harmonics of
+// (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
-                       int L, int nY) {
+                       int L, int nY, int yzx) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
   double out[3] = {0, 0, 0};
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
+    if (gY && yzx) {
+      const double up[3] = {u[1], u[2], u[0]};
+      double o[3] = {0, 0, 0};
+      add_angular_dvec(L, nY, up, 1.0 / r[e], gY + e * nY, o);
+      out[1] += o[0];
+      out[2] += o[1];
+      out[0] += o[2];
+    } else if (gY) {
+      add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
+    }
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
@@ -183,7 +198,7 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* 
 __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
                          const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
                          const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
-                         double* forces) {
+                         double* forces, const double* __restrict__ gpos) {
   // one thread per (node, component) (W3 small systems: few threads, each a long serial chain of loads): the same
   // additions in the same order as one thread per node, so the same bits, with the loads of 8 edges issued before
   // their adds
@@ -216,6 +231,7 @@ __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
     for (int b = 0; b < B; ++b) f += v[b];
   }
   for (; q < s1; ++q) f += gvec[3 * int64_t(send_edges[q]) + k];
+  if (gpos) f -= gpos[3 * j + k];  // long-range ops' dE/dpos (internal order)
   forces[3 * node_perm[j] + k] = f;
 }
 
@@ -261,6 +277,17 @@ __global__ void k_sys_energy(const int64_t* __restrict__ ptr, const int32_t* __r
   for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x) v[0] += node_e[nodes[q]];
   block_reduce<1>(v, sh);
   if (threadIdx.x == 0) energy[s] = v[0];
+}
+
+// per-system sums of user-order rows x [N, w]: block (system, column) over the system's nodes (system_sums)
+__global__ void k_sys_rows(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
+                           const int64_t* __restrict__ perm, int64_t w, const double* __restrict__ x, double* out) {
+  extern __shared__ double sh[];
+  const int64_t s = blockIdx.x, c = blockIdx.y;
+  double v[1] = {0};
+  for (int64_t q = ptr[s] + threadIdx.x; q < ptr[s + 1]; q += blockDim.x) v[0] += x[perm[nodes[q]] * w + c];
+  block_reduce<1>(v, sh);
+  if (threadIdx.x == 0) out[s * w + c] = v[0];
 }
 
 __global__ void k_sys_virial(const int64_t* __restrict__ ptr, const int32_t* __restrict__ edges,
@@ -370,7 +397,8 @@ __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restr
   if (lane < 3) forces[3 * node_perm[j] + lane] = (lane == 0 ? fs[0] - fr[0] : lane == 1 ? fs[1] - fr[1] : fs[2] - fr[2]);
 }
 
-__global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial) {
+__global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial,
+                                 const double* __restrict__ gstrain) {
   const int64_t s = blockIdx.x;
   if (threadIdx.x >= 9) return;
   const int a = threadIdx.x / 3, b = threadIdx.x % 3;
@@ -378,6 +406,10 @@ __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, do
   for (int c = 0; c < chunks; ++c) {
     wab += part[(s * chunks + c) * 9 + 3 * a + b];
     wba += part[(s * chunks + c) * 9 + 3 * b + a];
+  }
+  if (gstrain) {  // long-range ops' strain derivatives
+    wab += gstrain[9 * s + 3 * a + b];
+    wba += gstrain[9 * s + 3 * b + a];
   }
   virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
 }
@@ -404,6 +436,19 @@ __global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, cons
                                double* dst) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j < N) dst[perm[j]] = src[j];
+}
+// columns of a node value to user-order rows [N, nc] (node_output): output column c0 + c of internal node j is
+// src[base[c] + j * stride[c]], up to kNodeCols columns per launch
+constexpr int kNodeCols = 16;
+struct NodeCols {
+  int64_t base[kNodeCols], stride[kNodeCols];
+};
+__global__ void k_node_cols(int64_t N, int64_t nc, int64_t c0, int64_t n, NodeCols m, const int64_t* __restrict__ perm,
+                            const fp* __restrict__ src, double* __restrict__ dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * n) return;
+  const int64_t j = i / n, c = i - j * n;
+  dst[perm[j] * nc + c0 + c] = double(src[m.base[c] + j * m.stride[c]]);
 }
 // zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass)
 struct ZeroRegion {
@@ -433,6 +478,7 @@ std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (auto op = make_cuda_radial_op(kind, p)) return op;
   if (auto op = make_cuda_conv_op(kind, p)) return op;
   if (auto op = make_cuda_symcon_op(kind, p)) return op;
+  if (auto op = make_cuda_polar_op(kind, p)) return op;
   throw std::runtime_error("CUDA backend: unknown op '" + kind + "'");
 }
 
@@ -661,6 +707,69 @@ void TM_ENGINE::release_workspace() {
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
   impl->release_workspace();
 }
+void TM_ENGINE::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                                  const double* spin, const double* field) {
+  auto copy = [S](const double* x, int64_t w) { return x ? std::vector<double>(x, x + S * w) : std::vector<double>(); };
+  auto& in = impl->sysin;
+  in.cells = copy(cells, 9);
+  in.pbc = copy(pbc, 3);
+  in.charge = copy(charge, 1);
+  in.spin = copy(spin, 1);
+  in.field = copy(field, 3);
+}
+void TM_ENGINE::set_sh_frame(bool yzx) {
+  impl->sh_yzx = yzx;
+  impl->stale_graph();
+}
+bool TM_ENGINE::long_range() const { return impl->lr; }
+void TM_ENGINE::add_output(int value_id) {
+  impl->require_usable();
+  if (impl->values.at(size_t(value_id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
+  o.push_back(value_id);
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+int64_t TM_ENGINE::value_width(int value_id) const { return impl->values.at(size_t(value_id)).width(); }
+void TM_ENGINE::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const {
+  const auto& E = *impl;
+  if (!E.outputs_ready)
+    throw std::runtime_error("system_sums: no graph (no call since the last graph change or release_workspace)");
+  if (!E.g.S || w <= 0) return;
+  CK(cudaSetDevice(E.device));
+  k_sys_rows<<<dim3(unsigned(E.g.S), unsigned(w)), 256, 256 * sizeof(double), reinterpret_cast<cudaStream_t>(stream)>>>(
+      E.g.sys_node_ptr.p, E.g.sys_nodes.p, E.g.node_perm.p, w, reinterpret_cast<const double*>(x),
+      reinterpret_cast<double*>(out));
+  CK(cudaGetLastError());
+}
+void TM_ENGINE::node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols) const {
+  const auto& E = *impl;
+  const auto& o = E.out_values;
+  if (std::find(o.begin(), o.end(), value_id) == o.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(value_id) + " is not an output (add_output)");
+  if (!E.outputs_ready)
+    throw std::runtime_error("node_output: no values (no call since the last graph change or release_workspace)");
+  const DValue& v = E.values[size_t(value_id)];
+  const int64_t N = E.g.N;
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, v.width(), N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  if (!N || !nc) return;
+  CK(cudaSetDevice(E.device));
+  for (int64_t c0 = 0; c0 < nc; c0 += kNodeCols) {
+    const int64_t n = std::min<int64_t>(kNodeCols, nc - c0);
+    NodeCols m{};
+    for (int64_t c = 0; c < n; ++c) {
+      m.base[c] = base[size_t(c0 + c)];
+      m.stride[c] = stride[size_t(c0 + c)];
+    }
+    k_node_cols<<<nblocks(N * n, 256), 256, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+        N, nc, c0, n, m, E.g.node_perm.p, v.data.p, reinterpret_cast<double*>(out));
+  }
+  CK(cudaGetLastError());
+}
+
 void TM_ENGINE::set_auto_tile(bool on) {
   impl->auto_tile = on;
   impl->plan_key[0] = -1;
@@ -802,6 +911,7 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
                bytes(g.sys_nodes) + bytes(g.sys_edges);
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(E.g_vec);
   m["outputs"] = bytes(E.final_node_energy) + bytes(E.vir_part) + bytes(E.geometry_error);
+  m["long_range"] = bytes(E.lr_pos) + bytes(E.g_pos) + bytes(E.g_strain) + int64_t(lr_geom_bytes(E));
   m["graph_replay_staging"] = bytes(E.st_pos) + bytes(E.st_shift) + bytes(E.st_cells) + bytes(E.st_en) + bytes(E.st_fo) +
                               bytes(E.st_vi) + bytes(E.st_ne);
   for (const auto& kv : E.st_in) m["graph_replay_staging"] += bytes(kv.second);
@@ -871,6 +981,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   auto& E = *impl;
   E.require_usable();
   const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
+  E.outputs_ready = false;
+  struct Ready {  // add_output values can be read after a call that evaluated the model and returned normally
+    CudaEngineImpl& e;
+    int n_exc = std::uncaught_exceptions();
+    ~Ready() {
+      if (std::uncaught_exceptions() == n_exc && !e.graph_only) e.outputs_ready = true;
+    }
+  } ready{E};
   try {
   CK(cudaSetDevice(E.device));
   E.stream = user;
@@ -1135,18 +1253,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    const bool chooser_rows = rows == 0 && E.auto_tile;
+    const bool chooser_rows = rows == 0 && E.auto_tile && !E.lr;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
+    if (E.lr && (rows > 0 || E.checkpoint || E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("long-range (polar) models run untiled, without checkpointing, halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
-    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1)
+    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1;
+    // never polar models, which run without checkpointing)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
     const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts;
-    if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
+    if (!E.checkpoint && !E.active_tile_rows && !E.lr && (E.ckpt_mode == 1 || !chooser_ran) &&
         E.choose_checkpoint(N, Ne, grads))
       E.checkpoint = true;
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule
@@ -1331,8 +1452,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
         g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
-        E.geometry_error.p);
+        E.geometry_error.p, int(E.sh_yzx));
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
+  if (E.lr) lr_begin(E, (const double*)pos_p);  // positions of the long-range ops, internal order
   prof.end();
   {  // host keep (W2): copies only outside stream capture (a captured graph replays every tile instead)
     E.hk_run = false;
@@ -1458,6 +1580,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
     return;
   }
+  if (E.lr) lr_backward_begin(E);
   if (N && !E.energy_tiled) {
     if (E.halo.on)  // ghosts carry no energy (#38)
       k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
@@ -1669,14 +1792,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
-                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY);
+                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
   // small graphs: forces and virial partials in one launch (k_forces_virial_small, TM_TAIL_SMALL=0 off, 1 any size;
   // default: N <= 1280 atoms)
   static const int tail_mode = [] {
     const char* v = std::getenv("TM_TAIL_SMALL");
     return v && *v ? std::atoi(v) : -1;
   }();
-  const bool tail_small = need_forces && fo_p && N && Ne && (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
+  // not with long-range (polar) ops, whose dE/dpos and strain terms the unfused kernels add
+  const bool tail_small = need_forces && fo_p && N && Ne && !E.lr &&
+                          (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
   if (tail_small) {  // forces never depend on whether the virial is asked for (same kernel either way)
     const bool vir = need_virial && vi_p && S;
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
@@ -1685,18 +1810,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     k_forces_virial_small<<<unsigned(nfb + (vir ? S * chunks : 0)), 128, 9 * 128 * sizeof(double), E.stream>>>(
         N, nfb, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p);
-    if (vir) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+    if (vir) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p, nullptr);
   } else {
   if (need_forces && fo_p && N)
     k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
-                                                    g.node_perm.p, E.g_vec.p, (double*)fo_p);
+                                                    g.node_perm.p, E.g_vec.p, (double*)fo_p,
+                                                    E.lr ? E.g_pos.p : nullptr);
   if (need_virial && vi_p && S)
   {
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 2048)));
     E.vir_part.ensure(size_t(S) * chunks * 9);
     k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p);
-    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p);
+    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p,
+                                                       E.lr ? E.g_strain.p : nullptr);
   }
   }
   prof.end();
@@ -1715,7 +1842,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_GRAPH_MAX");
     return v && *v ? int64_t(std::atoll(v)) : int64_t(1280);
   }();
-  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));  // no host callbacks in a graph
+  // no host callbacks in a graph; the long-range ops build host-side geometry per call
+  const bool graphs_on = !E.halo.on && !E.lr && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = [] {

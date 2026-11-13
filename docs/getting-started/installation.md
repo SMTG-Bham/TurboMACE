@@ -13,7 +13,7 @@ pip install .
 ```
 
 This builds the CPU backend, the CUDA backend if `nvcc` is found, and the Metal backend on macOS.
-The base package needs only NumPy and safetensors. Optional extras add the parts that need other
+The base package needs only NumPy (2.0 or newer) and safetensors. Optional extras add the parts that need other
 packages:
 
 | Extra | Installs | Needed for |
