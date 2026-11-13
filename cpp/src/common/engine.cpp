@@ -65,6 +65,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   bool ng = false;
   for (int i : op->in) ng = ng || values.at(i).needs_grad;
   values.at(op->out).needs_grad = values.at(op->out).needs_grad || ng;
+  if (first_conv_ == size_t(-1) && op->name() == "conv") first_conv_ = ops.size();
   ops.push_back(std::move(op));
   prepared = false;
   plan_.N = -1;  // replan
@@ -698,9 +699,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     }
   };
   // rows per op: all up to the first interaction layer (its senders' inputs include ghosts), then the owned rows
-  size_t first_conv = ops.size();
-  for (size_t i = 0; i < ops.size() && first_conv == ops.size(); ++i)
-    if (ops[i]->name() == "conv") first_conv = i;
+  const size_t first_conv = first_conv_ == size_t(-1) ? ops.size() : first_conv_;
   const bool skip = owned_rows >= 0 && skip_ghosts();
   auto rows_for = [&](size_t i) { return skip && i >= first_conv ? owned_rows : N; };
   for (size_t i = 0; i < ops.size(); ++i) {
