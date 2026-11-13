@@ -59,14 +59,15 @@ class DomainSystem:
 
     # ---------------------------------------------------------------- halo
     def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
-        """Move per-direction rows of ``values`` (owned) to the neighbours; return the received segments."""
+        """Move per-direction rows of ``values`` (owned) to the neighbours; return the received rows in direction
+        order (no rows when a single domain has no neighbours)."""
         import torch
 
         sends = [values[idx] for idx in send_rows]
         recvs = [torch.empty((int(n),) + tuple(values.shape[1:]), dtype=dtype, device=values.device)
                  for n in recv_counts]
         self.comm.exchange(sends, self.send_rank, recvs, self.recv_rank)
-        return recvs
+        return torch.cat([values[:0].to(dtype)] + recvs)
 
     def build(self):
         """Ghosts, local neighbour list, prepared graph and engine halo for the current positions."""
@@ -76,6 +77,16 @@ class DomainSystem:
         from ..neighbors import batched_neighbor_list
 
         at, tm, dev = self.atoms, self.tm, self.atoms.device
+        if self.version is None:
+            # First build. Every later one follows _migrate, which sends the atoms that left this rank's domain to
+            # their owners; atoms restored from a checkpoint on the same grid are on the rank that saved them, up
+            # to half a skin outside its domain (wrapped on load, possibly across the periodic face), so send
+            # them now: the ghosts and the local neighbour list assume owned atoms inside the domain. On fresh
+            # input nothing moves.
+            _migrate(self)
+            if getattr(at, "restored", False):
+                check_ids(at, self.comm)
+                at.restored = False
         at.wrap()
         n_own = len(at)
         masks = self.grid.send_mask(self.comm.rank, at.frac())  # the grid's halo is cutoff + skin
@@ -95,12 +106,12 @@ class DomainSystem:
         ghost_pos = torch.cat(recv_pos) if rc else torch.empty((0, 3), dtype=torch.float64, device=dev)
         n_gh = int(ghost_pos.shape[0])
         self.send_rows, self.recv_counts = send_rows, rc
-        self.ghost_ids = torch.cat(recv_ids)
+        self.ghost_ids = recv_ids
         self.send_off = [0] + np.cumsum([len(x) for x in send_rows]).tolist()
         self.recv_off = [0] + np.cumsum(rc).tolist()
 
         pos = torch.cat([at.positions, ghost_pos]).contiguous()
-        numbers = torch.cat([at.numbers, torch.cat(recv_num)])
+        numbers = torch.cat([at.numbers, recv_num])
         N = n_own + n_gh
         large = N >= _RELEASE_ATOMS
         if large and self._release_needed(dev):
@@ -309,6 +320,23 @@ class DomainSystem:
             vol = abs(np.linalg.det(self.grid.cell))
             out["stress"] = vir / vol
         return out
+
+
+def check_ids(atoms, comm):
+    """Raise ``RuntimeError`` unless the ranks' atoms hold every id ``0 .. N-1`` exactly once (``N`` the total
+    count): the count, the sum and the sum of squares of the ids, summed over the ranks in int64 (wrapping, so
+    compared modulo 2^64). Run on atoms restored from a checkpoint, where a lost atom used to surface only as a
+    device assert in a later gather and a duplicated one would silently skew the temperature."""
+    import torch
+
+    ids = atoms.ids.to(torch.int64)
+    s = torch.stack([torch.tensor(len(ids), dtype=torch.int64, device=ids.device), ids.sum(), (ids * ids).sum()])
+    comm.allreduce(s)
+    n, got = int(s[0]), [int(x) for x in s[1:].tolist()]
+    want = [n * (n - 1) // 2, (n - 1) * n * (2 * n - 1) // 6]
+    if got != [(w + 2**63) % 2**64 - 2**63 for w in want]:
+        raise RuntimeError(f"the restored atoms are not ids 0..{n - 1} each exactly once over the ranks "
+                           "(an atom was lost or duplicated reading the checkpoint)")
 
 
 def _migrate(dom, extra=None):

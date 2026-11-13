@@ -16,8 +16,13 @@ from ._memory import _is_oom
 
 
 
-def _single_nl(atoms, cutoff: float, backend: str = "native"):
-    """Full neighbour list: (i, j, S) with vec = pos[j] - pos[i] + S @ cell."""
+def _single_nl(atoms, cutoff: float, backend: str = "native", images: bool = False):
+    """Full neighbour list: (i, j, S) with vec = pos[j] - pos[i] + S @ cell.
+
+    Returns int64 ``i``, ``j`` and float64 ``S``. With ``images=True`` (not for the ``"cuda"``
+    backend) the arrays are returned as the search made them, without a copy where it can be avoided:
+    int32 ``i``, ``j`` and int32 integer image indices ``S`` of shape ``(E, 3)``.
+    """
     if backend == "cuda":
         return _cuda_nl_numpy(atoms, cutoff)
     if backend == "native":
@@ -27,6 +32,9 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
         cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
         i, j, S = _core.neighbor_list(np.ascontiguousarray(atoms.positions, dtype=np.float64),
                                       cell, pbc, float(cutoff))
+        if images:
+            return (np.asarray(i, dtype=np.int32), np.asarray(j, dtype=np.int32),
+                    np.asarray(S, dtype=np.int32).reshape(-1, 3))
         return (np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64),
                 np.asarray(S, dtype=np.float64).reshape(-1, 3))
     from vesin import NeighborList
@@ -39,6 +47,10 @@ def _single_nl(atoms, cutoff: float, backend: str = "native"):
     nl = NeighborList(cutoff=cutoff, full_list=True)
     i, j, S = nl.compute(points=pos, box=cell, periodic=bool(pbc.all()) if pbc.all() or not pbc.any()
                          else pbc, quantities="ijS")
+    if images:
+        # vesin's integer shifts are exact; a float or wider shift array is rounded to int32
+        return (i.astype(np.int32, copy=False), j.astype(np.int32, copy=False),
+                np.rint(S).astype(np.int32) if S.dtype.kind == "f" else S.astype(np.int32, copy=False))
     return i.astype(np.int64), j.astype(np.int64), S.astype(np.float64)
 
 
@@ -663,6 +675,20 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     sysi = system_idx.detach().cpu().numpy()
     order = np.argsort(sysi, kind="stable")
     bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
+    if (os.environ.get("TM_NL_PAR", "1") != "0" and bounds[-1] > bounds[0] and len(pos) < 2**31
+            and pos.dtype == np.float64 and pos.ndim == 2 and pos.shape[1] == 3
+            and cells.dtype == np.float64 and cells.ndim == 3 and cells.shape[1:] == (3, 3)
+            and cells.shape[0] >= n_systems and pbcs.shape[0] >= n_systems and pbcs.dtype.kind in "bui"):
+        # One native call: systems under 256 atoms are searched in parallel, one per thread (#311). The same
+        # edges in the same order and the same error (the lowest failing system) as the loop below
+        # (TM_NL_PAR=0), which other inputs also take.
+        i, j, S, eoff = _core.neighbor_list_batch(
+            np.ascontiguousarray(pos[order]), np.ascontiguousarray(cells[:n_systems]),
+            np.ascontiguousarray(pbcs[:n_systems] != 0, dtype=np.uint8), float(cutoff),
+            np.ascontiguousarray(bounds, dtype=np.int64))
+        return (torch.from_numpy(order[i].astype(np.int32)), torch.from_numpy(order[j].astype(np.int32)),
+                torch.from_numpy(np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))),
+                torch.from_numpy(S.astype(np.float64)))
     snd, rcv, esys, sh = [], [], [], []
     for s in range(n_systems):
         idx = order[bounds[s]:bounds[s + 1]]
@@ -684,7 +710,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             torch.from_numpy(np.concatenate(sh)))
 
 
-def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native"):
+def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native",
+                images: bool = False):
     """Build one batched engine graph for a list of structures.
 
     Each structure gets a full neighbour list within ``cutoff``; atoms of later structures are
@@ -704,12 +731,17 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         ``"native"`` (default) for the C++ neighbour list, ``"cuda"`` for the GPU cell list
         (:func:`cuda_neighbor_list`; CUDA build and device required); any other value selects
         ``vesin``, which must then be installed.
+    images : bool, optional
+        Keep the neighbour list's int32 indices and integer image indices (``Graph.shifts`` is then an
+        int32 ``(E, 3)`` array, to be passed to the engine with the returned ``cells``), instead of forming
+        Cartesian float64 shifts here. For the CPU engine only (``TurboMACE.compute`` sets it there; the
+        engine forms the shifts as ``n . cell``); ignored for ``backend="cuda"``. Default ``False``.
 
     Returns
     -------
     graph : Graph
-        Batched graph with float64 positions and shifts (Angstrom), int32 indices and
-        ``version=-1`` (so the engine rebuilds its cached metadata on every call).
+        Batched graph with float64 positions and shifts (Angstrom; int32 image indices if ``images``),
+        int32 indices and ``version=-1`` (so the engine rebuilds its cached metadata on every call).
     cells : list of numpy.ndarray
         Float64 cell matrix of shape ``(3, 3)`` of each structure.
     pbcs : list of numpy.ndarray
@@ -717,6 +749,11 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
     """
     from .model import Graph
 
+    batch = _native_batch_nl(atoms_list, cutoff) if backend == "native" else None
+    if batch is not None:
+        return _build_graph_batch(atoms_list, species_of, images, batch, Graph)
+    if images and backend != "cuda":
+        return _build_graph_images(atoms_list, cutoff, species_of, backend, Graph)
     pos, sp, sysi, snd, rcv, shifts, cells, pbcs = [], [], [], [], [], [], [], []
     off = 0
     for s, at in enumerate(atoms_list):
@@ -738,6 +775,95 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
         positions=np.concatenate(pos), species=np.concatenate(sp), system=np.concatenate(sysi),
         sender=np.concatenate(snd).astype(np.int32), receiver=np.concatenate(rcv).astype(np.int32),
         shifts=np.concatenate(shifts), n_systems=len(atoms_list), version=-1)
+    return g, cells, pbcs
+
+
+def _native_batch_nl(atoms_list, cutoff):
+    """The native lists of a batch of two or more structures in one ``_core.neighbor_list_batch`` call (#311).
+
+    Returns ``(positions, cells, i, j, S, edge_offsets)`` (int32 ``i``, ``j`` indexing the concatenated
+    positions, int32 image indices ``S``), or ``None`` when the per-structure loop of :func:`build_graph` should
+    run instead: ``TM_NL_PAR=0``, fewer than two structures, an empty structure, or any error. The batch call
+    returns each structure's ``_core.neighbor_list`` in structure order, so the edges, their order and the image
+    indices are those of the loop; on an error the loop runs again and raises its own error in its own order
+    (the list of an earlier structure, or ``species_of``, may fail first).
+    """
+    if os.environ.get("TM_NL_PAR", "1") == "0" or len(atoms_list) < 2:
+        return None
+    try:
+        from . import _core
+
+        counts = np.fromiter((len(at) for at in atoms_list), dtype=np.int64, count=len(atoms_list))
+        if not counts.all():
+            return None
+        pos = np.concatenate([np.asarray(at.positions, dtype=np.float64) for at in atoms_list])
+        cells = np.stack([np.asarray(at.cell.array, dtype=np.float64) for at in atoms_list])
+        pbc = np.array([[bool(b) for b in at.pbc] for at in atoms_list], dtype=np.uint8).reshape(-1, 3)
+        off = np.zeros(len(atoms_list) + 1, dtype=np.int64)
+        np.cumsum(counts, out=off[1:])
+        i, j, S, eoff = _core.neighbor_list_batch(pos, cells, pbc, float(cutoff), off)
+    except Exception:  # noqa: BLE001 - the loop reproduces the error, in its own order
+        return None
+    return pos, cells, i, j, np.asarray(S).reshape(-1, 3), eoff
+
+
+def _build_graph_batch(atoms_list, species_of, images, batch, Graph):
+    """:func:`build_graph` from :func:`_native_batch_nl`'s lists: the same arrays as its per-structure loop.
+
+    With ``images`` the int32 indices and image indices go to the graph as they are (the arrays of
+    :func:`_build_graph_images`); otherwise the indices are the same int32 values and each structure's shifts are
+    ``S_s @ cell_s`` on that structure's float64 image indices, the product the loop forms.
+    """
+    pos, cells_arr, i, j, S, eoff = batch
+    sp = np.concatenate([species_of(at.numbers) for at in atoms_list])
+    sysi = np.repeat(np.arange(len(atoms_list), dtype=np.int32), [len(at) for at in atoms_list])
+    cells = [cells_arr[s].copy() for s in range(len(atoms_list))]
+    pbcs = [np.asarray(at.pbc, dtype=bool) for at in atoms_list]
+    if images:
+        shifts = S
+    else:
+        Sf = S.astype(np.float64)
+        shifts = np.concatenate([Sf[eoff[s]:eoff[s + 1]] @ cells[s] for s in range(len(atoms_list))])
+    g = Graph(positions=pos, species=sp, system=sysi, sender=i, receiver=j, shifts=shifts,
+              n_systems=len(atoms_list), version=-1)
+    return g, cells, pbcs
+
+
+def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
+    """:func:`build_graph` with ``images=True``: int32 indices and image indices from the list to the engine.
+
+    Each edge array is filled once into its final buffer (no concatenation for one structure); the
+    engine forms the Cartesian shifts from the image indices and the cells.
+    """
+    pos, sp, sysi, cells, pbcs, lists = [], [], [], [], [], []
+    offs = []
+    off = 0
+    for s, at in enumerate(atoms_list):
+        n = len(at)
+        lists.append(_single_nl(at, cutoff, backend, images=True))
+        pos.append(np.asarray(at.positions, dtype=np.float64))
+        sp.append(species_of(at.numbers))
+        sysi.append(np.full(n, s, dtype=np.int32))
+        cells.append(np.asarray(at.cell.array, dtype=np.float64))
+        pbcs.append(np.asarray(at.pbc, dtype=bool))
+        offs.append(off)
+        off += n
+    if len(lists) == 1:
+        snd, rcv, img = lists[0]
+    else:
+        total = sum(len(l[0]) for l in lists)
+        snd, rcv = np.empty(total, dtype=np.int32), np.empty(total, dtype=np.int32)
+        img = np.empty((total, 3), dtype=np.int32)
+        e0 = 0
+        for (i, j, S), o in zip(lists, offs):
+            e1 = e0 + len(i)
+            np.add(i, o, out=snd[e0:e1], casting="unsafe")
+            np.add(j, o, out=rcv[e0:e1], casting="unsafe")
+            img[e0:e1] = S
+            e0 = e1
+    g = Graph(
+        positions=np.concatenate(pos), species=np.concatenate(sp), system=np.concatenate(sysi),
+        sender=snd, receiver=rcv, shifts=img, n_systems=len(atoms_list), version=-1)
     return g, cells, pbcs
 
 

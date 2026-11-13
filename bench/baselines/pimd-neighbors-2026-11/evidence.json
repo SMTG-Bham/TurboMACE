@@ -1,0 +1,851 @@
+{
+  "date": "2026-11-13",
+  "source_commit": "6eea650",
+  "model": "MACE-OFF23_small.tmace",
+  "model_sha256": "4324e5ee1631e99d58033e92e2fe34493f50d5198d8d415ba647c6cd11ebe820",
+  "host": "Intel Core i7-14700KF",
+  "gpu": "RTX 4080 SUPER",
+  "cpu_blas": "Intel MKL",
+  "cpu_isa": "AVX2 v3",
+  "compiler": "GCC 15.3",
+  "cuda": "13.3",
+  "cpu_torch": "2.8.0+cpu",
+  "cuda_torch": "2.9.1+cu130",
+  "threads": 1,
+  "affinity": [
+    8
+  ],
+  "full_run_method": "bench.pimd: best of three complete runs; per-bead process before centroid process; separate return_stats pass",
+  "controlled_gate": false,
+  "limitations": [
+    "Shared workstation, no exclusive reservation; timing differences are diagnostic.",
+    "Different case lengths on CPU (80 steps) and CUDA (200 steps); compare strategies only within one device/case.",
+    "Process RSS is a process high-water mark including earlier cases, not a per-case allocation."
+  ],
+  "full_runs": {
+    "cpu": {
+      "bead": {
+        "meta": {
+          "model": "MACE-OFF23_small.tmace",
+          "device": "cpu",
+          "precision": "fp32",
+          "neighbor_list": "bead",
+          "gpu": null,
+          "turbomace": "0.1.0",
+          "torch": "2.8.0+cpu"
+        },
+        "rows": [
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 8,
+            "plumed": false,
+            "steps": 80,
+            "skin": 0.5,
+            "ms_per_step": 26.19074332500304,
+            "bead_atom_steps_per_s": 14661.668637461455,
+            "classical_replicas_ms_per_step": 25.63328393749771,
+            "overhead_vs_classical": 1.021747482252551,
+            "peak_torch_bytes": null,
+            "engine_device_bytes": null,
+            "device_used_since_start_bytes": null,
+            "process_peak_rss_bytes": 363761664,
+            "rebuilds": 12,
+            "force_batches": 1,
+            "host_syncs": 161,
+            "stage_ms_per_step": {
+              "forces": 25.742275237473677,
+              "neighbours": 0.11120126243895356,
+              "propagation": 0.38355065001951516,
+              "bias": 0.0,
+              "io": 0.0016615999697933148,
+              "total": 26.383449287504845
+            }
+          },
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 32,
+            "plumed": false,
+            "steps": 80,
+            "skin": 0.5,
+            "ms_per_step": 108.87536320000208,
+            "bead_atom_steps_per_s": 14107.874865853679,
+            "classical_replicas_ms_per_step": 103.50110781250805,
+            "overhead_vs_classical": 1.0519246170507612,
+            "peak_torch_bytes": null,
+            "engine_device_bytes": null,
+            "device_used_since_start_bytes": null,
+            "process_peak_rss_bytes": 413712384,
+            "rebuilds": 19,
+            "force_batches": 1,
+            "host_syncs": 161,
+            "stage_ms_per_step": {
+              "forces": 105.00212996259961,
+              "neighbours": 0.13038445000574939,
+              "propagation": 0.6331501999511602,
+              "bias": 0.0,
+              "io": 0.001722912440982327,
+              "total": 105.93922878750845
+            }
+          }
+        ]
+      },
+      "centroid": {
+        "meta": {
+          "model": "MACE-OFF23_small.tmace",
+          "device": "cpu",
+          "precision": "fp32",
+          "neighbor_list": "centroid",
+          "gpu": null,
+          "turbomace": "0.1.0",
+          "torch": "2.8.0+cpu"
+        },
+        "rows": [
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 8,
+            "plumed": false,
+            "steps": 80,
+            "skin": 0.5,
+            "ms_per_step": 28.014265437502672,
+            "bead_atom_steps_per_s": 13707.30211922457,
+            "classical_replicas_ms_per_step": 25.26966079999511,
+            "overhead_vs_classical": 1.1086126426164016,
+            "peak_torch_bytes": null,
+            "engine_device_bytes": null,
+            "device_used_since_start_bytes": null,
+            "process_peak_rss_bytes": 364142592,
+            "rebuilds": 12,
+            "force_batches": 1,
+            "host_syncs": 161,
+            "stage_ms_per_step": {
+              "forces": 27.773435450012585,
+              "neighbours": 0.11128029998417333,
+              "propagation": 0.38970771247477387,
+              "bias": 0.0,
+              "io": 0.001831437486998766,
+              "total": 28.431708224991326
+            }
+          },
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 32,
+            "plumed": false,
+            "steps": 80,
+            "skin": 0.5,
+            "ms_per_step": 108.6839202249962,
+            "bead_atom_steps_per_s": 14132.72540059459,
+            "classical_replicas_ms_per_step": 103.38706919999368,
+            "overhead_vs_classical": 1.051233206105845,
+            "peak_torch_bytes": null,
+            "engine_device_bytes": null,
+            "device_used_since_start_bytes": null,
+            "process_peak_rss_bytes": 423419904,
+            "rebuilds": 19,
+            "force_batches": 1,
+            "host_syncs": 161,
+            "stage_ms_per_step": {
+              "forces": 109.36689556248211,
+              "neighbours": 0.1146539749584008,
+              "propagation": 0.6208343499793045,
+              "bias": 0.0,
+              "io": 0.0016854249906828045,
+              "total": 110.27426246249661
+            }
+          }
+        ]
+      }
+    },
+    "cuda": {
+      "bead": {
+        "meta": {
+          "model": "MACE-OFF23_small.tmace",
+          "device": "cuda",
+          "precision": "fp32",
+          "neighbor_list": "bead",
+          "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+          "turbomace": "0.1.0",
+          "torch": "2.9.1+cu130"
+        },
+        "rows": [
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 8,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 0.9786332749990834,
+            "bead_atom_steps_per_s": 392383.96017176064,
+            "classical_replicas_ms_per_step": 0.5290106500024194,
+            "overhead_vs_classical": 1.8499311403175107,
+            "peak_torch_bytes": 43158528,
+            "engine_device_bytes": 15836436,
+            "device_used_since_start_bytes": 332660736,
+            "process_peak_rss_bytes": 1697492992,
+            "rebuilds": 31,
+            "force_batches": 1,
+            "host_syncs": 206,
+            "stage_ms_per_step": {
+              "forces": 0.6738885100321568,
+              "neighbours": 0.050013744971693086,
+              "propagation": 0.24547671504933533,
+              "bias": 0.0,
+              "io": 0.0025742400202943827,
+              "total": 1.189729354996416
+            }
+          },
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 32,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 2.1181079400003,
+            "bead_atom_steps_per_s": 725175.507344438,
+            "classical_replicas_ms_per_step": 1.435215859996788,
+            "overhead_vs_classical": 1.4758114086093226,
+            "peak_torch_bytes": 87353344,
+            "engine_device_bytes": 62388108,
+            "device_used_since_start_bytes": 535953408,
+            "process_peak_rss_bytes": 1698869248,
+            "rebuilds": 47,
+            "force_batches": 1,
+            "host_syncs": 265,
+            "stage_ms_per_step": {
+              "forces": 1.7099339350033915,
+              "neighbours": 0.07182823501807434,
+              "propagation": 0.2999401350189146,
+              "bias": 0.0,
+              "io": 0.0030018350253158133,
+              "total": 2.3354184099980557
+            }
+          },
+          {
+            "molecules": 64,
+            "atoms": 192,
+            "beads": 8,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 1.9882042049994197,
+            "bead_atom_steps_per_s": 772556.4588072322,
+            "classical_replicas_ms_per_step": 1.4502547200027038,
+            "overhead_vs_classical": 1.3709344831477004,
+            "peak_torch_bytes": 104476160,
+            "engine_device_bytes": 62684988,
+            "device_used_since_start_bytes": 586219520,
+            "process_peak_rss_bytes": 1699328000,
+            "rebuilds": 32,
+            "force_batches": 1,
+            "host_syncs": 223,
+            "stage_ms_per_step": {
+              "forces": 1.64673484001014,
+              "neighbours": 0.058560255024531216,
+              "propagation": 0.24462936995860218,
+              "bias": 0.0,
+              "io": 0.002622820002216031,
+              "total": 2.190224715000113
+            }
+          },
+          {
+            "molecules": 64,
+            "atoms": 192,
+            "beads": 32,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 6.07315139000093,
+            "bead_atom_steps_per_s": 1011665.8725345983,
+            "classical_replicas_ms_per_step": 4.832552494999618,
+            "overhead_vs_classical": 1.2567171068053573,
+            "peak_torch_bytes": 128112640,
+            "engine_device_bytes": 252047404,
+            "device_used_since_start_bytes": 990445568,
+            "process_peak_rss_bytes": 1734680576,
+            "rebuilds": 51,
+            "force_batches": 1,
+            "host_syncs": 260,
+            "stage_ms_per_step": {
+              "forces": 5.657766274989626,
+              "neighbours": 0.08969856501153117,
+              "propagation": 0.3549647799900413,
+              "bias": 0.0,
+              "io": 0.0031197099497148884,
+              "total": 6.440080899997156
+            }
+          }
+        ]
+      },
+      "centroid": {
+        "meta": {
+          "model": "MACE-OFF23_small.tmace",
+          "device": "cuda",
+          "precision": "fp32",
+          "neighbor_list": "centroid",
+          "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+          "turbomace": "0.1.0",
+          "torch": "2.9.1+cu130"
+        },
+        "rows": [
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 8,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 1.0106686800008902,
+            "bead_atom_steps_per_s": 379946.47266566305,
+            "classical_replicas_ms_per_step": 0.5191615149988138,
+            "overhead_vs_classical": 1.9467326656583923,
+            "peak_torch_bytes": 43641344,
+            "engine_device_bytes": 19858016,
+            "device_used_since_start_bytes": 403046400,
+            "process_peak_rss_bytes": 1713733632,
+            "rebuilds": 31,
+            "force_batches": 1,
+            "host_syncs": 206,
+            "stage_ms_per_step": {
+              "forces": 0.7011214999920412,
+              "neighbours": 0.04510410502462037,
+              "propagation": 0.2440567649955483,
+              "bias": 0.0,
+              "io": 0.002594520001366618,
+              "total": 1.20070538499931
+            }
+          },
+          {
+            "molecules": 16,
+            "atoms": 48,
+            "beads": 32,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 2.1392191499990076,
+            "bead_atom_steps_per_s": 718019.0024012793,
+            "classical_replicas_ms_per_step": 1.4282595750000837,
+            "overhead_vs_classical": 1.4977803667088192,
+            "peak_torch_bytes": 89133568,
+            "engine_device_bytes": 79405308,
+            "device_used_since_start_bytes": 557121536,
+            "process_peak_rss_bytes": 1714880512,
+            "rebuilds": 47,
+            "force_batches": 1,
+            "host_syncs": 265,
+            "stage_ms_per_step": {
+              "forces": 1.7555262549876716,
+              "neighbours": 0.06274805499742797,
+              "propagation": 0.2940204650212763,
+              "bias": 0.0,
+              "io": 0.003092574997936026,
+              "total": 2.3512085450011
+            }
+          },
+          {
+            "molecules": 64,
+            "atoms": 192,
+            "beads": 8,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 2.0123396550025063,
+            "bead_atom_steps_per_s": 763290.6284889004,
+            "classical_replicas_ms_per_step": 1.434264660001645,
+            "overhead_vs_classical": 1.4030462515894369,
+            "peak_torch_bytes": 106345472,
+            "engine_device_bytes": 79702188,
+            "device_used_since_start_bytes": 588251136,
+            "process_peak_rss_bytes": 1720680448,
+            "rebuilds": 32,
+            "force_batches": 1,
+            "host_syncs": 223,
+            "stage_ms_per_step": {
+              "forces": 1.6811127150322136,
+              "neighbours": 0.057851570018101484,
+              "propagation": 0.24760213510489848,
+              "bias": 0.0,
+              "io": 0.002615669991428149,
+              "total": 2.225546919999033
+            }
+          },
+          {
+            "molecules": 64,
+            "atoms": 192,
+            "beads": 32,
+            "plumed": false,
+            "steps": 200,
+            "skin": 0.5,
+            "ms_per_step": 6.068516054997417,
+            "bead_atom_steps_per_s": 1012438.616676382,
+            "classical_replicas_ms_per_step": 4.831907100001445,
+            "overhead_vs_classical": 1.255925647865954,
+            "peak_torch_bytes": 134154752,
+            "engine_device_bytes": 305723084,
+            "device_used_since_start_bytes": 1134297088,
+            "process_peak_rss_bytes": 1756020736,
+            "rebuilds": 51,
+            "force_batches": 1,
+            "host_syncs": 260,
+            "stage_ms_per_step": {
+              "forces": 5.644021160019292,
+              "neighbours": 0.08022380997317669,
+              "propagation": 0.35942490500929125,
+              "bias": 0.0,
+              "io": 0.003121420036222844,
+              "total": 6.3959619150000435
+            }
+          }
+        ]
+      }
+    }
+  },
+  "phases": {
+    "cpu": {
+      "model_sha256": "4324e5ee1631e99d58033e92e2fe34493f50d5198d8d415ba647c6cd11ebe820",
+      "rows": [
+        {
+          "device": "cpu",
+          "molecules": 16,
+          "beads": 8,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 0.8982579993244144,
+          "force_ms": 24.358020999898145,
+          "rebuild_samples_s": [
+            0.0009545990005790372,
+            0.0008982579993244144,
+            0.0008895940000002156,
+            0.0008656959998916136,
+            0.0008790339998085983,
+            0.0009526120002192329,
+            0.0009226729998772498
+          ],
+          "force_samples_s": [
+            0.023991382000531303,
+            0.024434441000266816,
+            0.024110069000016665,
+            0.024635525999656238,
+            0.024326471999302157,
+            0.0244152680006664,
+            0.024358020999898145
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 492392,
+            "graph_shifts": 19872,
+            "node_values": 26059776,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cpu",
+          "molecules": 16,
+          "beads": 8,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.33694000012474135,
+          "force_ms": 25.062017999516684,
+          "rebuild_samples_s": [
+            0.000364034999620344,
+            0.00034544000027381117,
+            0.0003525849997458863,
+            0.0003332109999973909,
+            0.00033694000012474135,
+            0.0003256899999541929,
+            0.00033426400023017777
+          ],
+          "force_samples_s": [
+            0.025855080999463098,
+            0.025345765999190917,
+            0.025011849999827973,
+            0.02527264600030321,
+            0.025062017999516684,
+            0.024981229999866628,
+            0.024810480000269308
+          ],
+          "errors": {
+            "energy_eV_per_atom": 0.0,
+            "forces_eV_per_A": 0.0,
+            "stress_eV_per_A3": 3.711220124503299e-17
+          },
+          "memory_components_bytes": {
+            "graph": 969320,
+            "graph_shifts": 26976,
+            "node_values": 26059776,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cpu",
+          "molecules": 16,
+          "beads": 32,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 2.7035690000047907,
+          "force_ms": 101.87618800046039,
+          "rebuild_samples_s": [
+            0.0027545200000531622,
+            0.0027163900003870367,
+            0.0027099520002593636,
+            0.0027035690000047907,
+            0.002684367000256316,
+            0.002690234000510827,
+            0.0026957449999827077
+          ],
+          "force_samples_s": [
+            0.10187618800046039,
+            0.10197545799928776,
+            0.10203791599997203,
+            0.10188716399989062,
+            0.10180586600017705,
+            0.10087462699993921,
+            0.10126310199939326
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 1965704,
+            "graph_shifts": 79340,
+            "node_values": 104239104,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cpu",
+          "molecules": 16,
+          "beads": 32,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.4751489996124292,
+          "force_ms": 104.34535300009884,
+          "rebuild_samples_s": [
+            0.0005510709997906815,
+            0.0004833509992749896,
+            0.0004884370000581839,
+            0.00046896499952708837,
+            0.0004672009999922011,
+            0.0004688480003096629,
+            0.0004751489996124292
+          ],
+          "force_samples_s": [
+            0.1059382369994637,
+            0.10434535300009884,
+            0.10407374599981267,
+            0.10439580699949147,
+            0.10515598399979353,
+            0.10328381599993008,
+            0.10316430799957743
+          ],
+          "errors": {
+            "energy_eV_per_atom": 0.0,
+            "forces_eV_per_A": 0.0,
+            "stress_eV_per_A3": 1.3360392448211876e-16
+          },
+          "memory_components_bytes": {
+            "graph": 3869864,
+            "graph_shifts": 111424,
+            "node_values": 104239104,
+            "op_workspaces": 0
+          }
+        }
+      ]
+    },
+    "cuda": {
+      "model_sha256": "4324e5ee1631e99d58033e92e2fe34493f50d5198d8d415ba647c6cd11ebe820",
+      "rows": [
+        {
+          "device": "cuda",
+          "molecules": 16,
+          "beads": 8,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 0.6504049997602124,
+          "force_ms": 0.48234699988825014,
+          "rebuild_samples_s": [
+            0.0007953780004754663,
+            0.0006504049997602124,
+            0.0006278759992710548,
+            0.0006403719999070745,
+            0.0006352700002025813,
+            0.0008209389998228289,
+            0.0009443110002393951
+          ],
+          "force_samples_s": [
+            0.0005092420005894382,
+            0.0004974519997631432,
+            0.00048234699988825014,
+            0.00048078300005727215,
+            0.0004740980002679862,
+            0.0004972800006726175,
+            0.0004740759995911503
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 514272,
+            "graph_shifts": 24840,
+            "node_values": 10027008,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 16,
+          "beads": 8,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.6906139997227001,
+          "force_ms": 0.5099419995531207,
+          "rebuild_samples_s": [
+            0.0010278029994879034,
+            0.0006906139997227001,
+            0.0007594699991386733,
+            0.0007145400004446856,
+            0.0006815219994678046,
+            0.0006890580007166136,
+            0.0006644180002695066
+          ],
+          "force_samples_s": [
+            0.0006558100003530853,
+            0.0005227289993854356,
+            0.0005148050004208926,
+            0.000506422000398743,
+            0.0005099419995531207,
+            0.0004965819998687948,
+            0.0004955869999321294
+          ],
+          "errors": {
+            "energy_eV_per_atom": 4.808650070723767e-08,
+            "forces_eV_per_A": 8.229585052532684e-06,
+            "stress_eV_per_A3": 1.2877167687743945e-08
+          },
+          "memory_components_bytes": {
+            "graph": 691872,
+            "graph_shifts": 33720,
+            "node_values": 10027008,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 16,
+          "beads": 32,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 0.8196460003091488,
+          "force_ms": 1.3728080002692877,
+          "rebuild_samples_s": [
+            0.0008196460003091488,
+            0.0008077109996520448,
+            0.001143629000580404,
+            0.0009878060000119149,
+            0.0008163800002876087,
+            0.0008174119993782369,
+            0.000900895000086166
+          ],
+          "force_samples_s": [
+            0.0013862610003343434,
+            0.0013744099996984005,
+            0.0013781920006294968,
+            0.0013702369997190544,
+            0.0013644239998029661,
+            0.0013728080002692877,
+            0.0013645740000356454
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 2053292,
+            "graph_shifts": 99175,
+            "node_values": 40108032,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 16,
+          "beads": 32,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.6546109998453176,
+          "force_ms": 1.551080000353977,
+          "rebuild_samples_s": [
+            0.0007928980003271136,
+            0.0006601020004382008,
+            0.0006546109998453176,
+            0.0006630050002058852,
+            0.0006427529997381498,
+            0.000652896000246983,
+            0.0006521979994431604
+          ],
+          "force_samples_s": [
+            0.001480156000070565,
+            0.001631181000448123,
+            0.001551080000353977,
+            0.001552202999846486,
+            0.0015847759996177047,
+            0.0014519260002998635,
+            0.0014480740001090453
+          ],
+          "errors": {
+            "energy_eV_per_atom": 6.010820167527224e-08,
+            "forces_eV_per_A": 6.747849617738666e-06,
+            "stress_eV_per_A3": 1.5657567592908827e-08
+          },
+          "memory_components_bytes": {
+            "graph": 2855392,
+            "graph_shifts": 139280,
+            "node_values": 40108032,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 64,
+          "beads": 8,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 0.8127410001179669,
+          "force_ms": 1.3934059998064185,
+          "rebuild_samples_s": [
+            0.0008172790003300179,
+            0.0008083129996521166,
+            0.0008127410001179669,
+            0.0008003370003279997,
+            0.0008087999995041173,
+            0.0008399660000577569,
+            0.0008702940003786352
+          ],
+          "force_samples_s": [
+            0.0013977959997646394,
+            0.00139320400012366,
+            0.0013869800004613353,
+            0.0014087509998716996,
+            0.0013976350001030369,
+            0.0013934059998064185,
+            0.0013829819999955362
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 2715380,
+            "graph_shifts": 139280,
+            "node_values": 40108032,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 64,
+          "beads": 8,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.6198720002430491,
+          "force_ms": 1.4597409999623778,
+          "rebuild_samples_s": [
+            0.0007167320000007749,
+            0.0006103539999458008,
+            0.0006198720002430491,
+            0.0006018779995429213,
+            0.0006103690002419171,
+            0.0008806690002529649,
+            0.0008331019998877309
+          ],
+          "force_samples_s": [
+            0.0014984730005380698,
+            0.0014597409999623778,
+            0.0014523950003422215,
+            0.0014646079998783534,
+            0.0014593300002161413,
+            0.0014635550005550613,
+            0.0014516619994537905
+          ],
+          "errors": {
+            "energy_eV_per_atom": 3.0054252420086414e-08,
+            "forces_eV_per_A": 0.00016145754375429533,
+            "stress_eV_per_A3": 4.562857334124176e-08
+          },
+          "memory_components_bytes": {
+            "graph": 2872032,
+            "graph_shifts": 139280,
+            "node_values": 40108032,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 64,
+          "beads": 32,
+          "strategy": "bead",
+          "shared": false,
+          "rebuild_ms": 1.529266000034113,
+          "force_ms": 4.536015999292431,
+          "rebuild_samples_s": [
+            0.0016597630001342623,
+            0.001529266000034113,
+            0.0018449720000717207,
+            0.0016110040005514747,
+            0.0015108469997358043,
+            0.0015137000000322587,
+            0.00150228300026356
+          ],
+          "force_samples_s": [
+            0.004851292000239482,
+            0.005047996000030253,
+            0.0048472569997102255,
+            0.004536015999292431,
+            0.00451434899969172,
+            0.0045127919993319665,
+            0.004509401000177604
+          ],
+          "errors": null,
+          "memory_components_bytes": {
+            "graph": 8621392,
+            "graph_shifts": 417212,
+            "node_values": 160432128,
+            "op_workspaces": 0
+          }
+        },
+        {
+          "device": "cuda",
+          "molecules": 64,
+          "beads": 32,
+          "strategy": "centroid",
+          "shared": true,
+          "rebuild_ms": 0.6168569998408202,
+          "force_ms": 4.78325699987181,
+          "rebuild_samples_s": [
+            0.000710547999915434,
+            0.0007712920005360502,
+            0.0006375450002451544,
+            0.0006168569998408202,
+            0.0006086379999032943,
+            0.0006085639997763792,
+            0.000616063000052236
+          ],
+          "force_samples_s": [
+            0.004799332999937178,
+            0.004775592999976652,
+            0.004751230000692885,
+            0.005305121999299445,
+            0.005116602999805764,
+            0.004756046000693459,
+            0.00478325699987181
+          ],
+          "errors": {
+            "energy_eV_per_atom": 0.0,
+            "forces_eV_per_A": 0.0,
+            "stress_eV_per_A3": 1.4844880498013206e-17
+          },
+          "memory_components_bytes": {
+            "graph": 11950752,
+            "graph_shifts": 583680,
+            "node_values": 160432128,
+            "op_workspaces": 0
+          }
+        }
+      ]
+    }
+  }
+}

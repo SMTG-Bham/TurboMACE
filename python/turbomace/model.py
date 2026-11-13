@@ -35,6 +35,9 @@ from .program import Program
 # from about 56 atoms (1.33 against 1.39 ms at Si 64 fp32) and the bench's small synthetic model is even (+0.5%, engine 0.28 ms);
 # the threshold stays at 128 until non-periodic structures (an extra host read) are measured there (W4 e2e-small, was ~0.9 ms of search)
 _CUDA_NL_MIN_ATOMS = 128
+# a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
+# PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
+_CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
 # The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
@@ -169,7 +172,9 @@ class Graph:
         Receiver atom of each edge, shape ``(E,)``, int32. The edge vector is
         ``positions[receiver] - positions[sender] + shifts``.
     shifts : numpy.ndarray
-        Cartesian periodic-image shift vector of each edge, shape ``(E, 3)``, in Angstrom.
+        Cartesian periodic-image shift vector of each edge, shape ``(E, 3)``, in Angstrom. On the CPU
+        engine ``compute_graph(..., cells=...)`` also accepts an integer array of image indices
+        (``build_graph(..., images=True)``); the engine then forms ``n . cell`` itself.
     n_systems : int
         Number of systems in the batch.
     version : int, optional
@@ -267,6 +272,7 @@ class TurboMACE:
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    is_polar = False  # long-range electrostatics (PolarMACE); set per instance
     is_hip = False
     dispersion = None
 
@@ -349,10 +355,21 @@ class TurboMACE:
                 spline_mem_budget < 0:
             raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
         self.spline_mem_budget = int(spline_mem_budget)
+        from .polar import is_polar
+
+        self.is_polar = is_polar(program)
+        if self.is_polar and self.is_metal:
+            raise ValueError("polar (long-range electrostatic) models run on the CPU and CUDA backends, not Metal")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
+        self._rho_id = None
+        if self.is_polar:
+            self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
+            self.engine.add_output(self._rho_id)
+            self._rho_dipoles = self.engine.value_width(self._rho_id) >= 4
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
@@ -661,7 +678,8 @@ class TurboMACE:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
-                      cells=None, pbc=None, atomic_numbers=None, total_charges=None, out=None):
+                      cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
+                      external_fields=None, out=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -720,7 +738,12 @@ class TurboMACE:
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
         total_charges : array_like, optional
-            D4 total charge per system; defaults to the configured charge or zero.
+            Total charge per system: of the D4 correction (defaults to the configured charge or zero) and of a
+            polar model (default zero).
+        total_spins, external_fields : array_like, optional
+            Polar models: spin multiplicity ``2S + 1`` per system (default 1) and uniform external field
+            ``(S, 3)`` in V/Angstrom (default zero). Polar models also need ``cells`` and ``pbc``
+            (see :mod:`turbomace.polar`).
         out : tuple of torch.Tensor, keyword-only, optional
             CUDA/ROCm: ``(energy, forces, virial)`` float64 tensors to write the results into instead of fresh ones
             (``forces`` and ``virial`` are ``None`` for outputs not asked for), returned in the result dict. The
@@ -745,6 +768,10 @@ class TurboMACE:
                 Shape ``(N,)``, eV, in input atom order, summing to ``"energy"`` per system
                 (only if ``node_energy``). Resident MPS node values round separately, so their
                 sum can differ from the compensated system total.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total
+                dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
+                positions as given (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``).
 
         Raises
         ------
@@ -851,6 +878,10 @@ class TurboMACE:
                                  f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
+        if self.is_polar:
+            from .polar import set_inputs
+
+            set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
         if out is not None:
             energy, F, W = out
             if not (self.is_cuda and energy.shape == (S,) and (F is None) == (not forces) and (W is None) == (not virial)
@@ -922,12 +953,46 @@ class TurboMACE:
             out["dE_dstrain"] = W
         if node_energy:
             out["node_energy"] = NE
+        if self.is_polar:
+            out.update(self._polar_outputs_torch(positions, system, N, S))
         return out
+
+    def _polar_outputs_torch(self, positions, system, N, S):
+        """Charges, atomic dipoles and per-system total dipoles of the last call as torch tensors."""
+        import torch
+
+        if not self.is_cuda:
+            q, p = self._polar_multipoles(N)
+            q, p = torch.from_numpy(q), torch.from_numpy(p)
+            return {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
+                _system_sums(torch.addcmul(p, q[:, None], positions).numpy(), system.numpy(), S))}
+        f64 = dict(dtype=torch.float64, device=positions.device)
+        stream = torch.cuda.current_stream(positions.device).cuda_stream
+        q, D = torch.empty(N, **f64), torch.empty((S, 3), **f64)
+        self.engine.node_output_ptr(self._rho_id, q.data_ptr(), stream, _CHARGE_COLS)
+        if self._rho_dipoles:
+            p = torch.empty((N, 3), **f64)
+            self.engine.node_output_ptr(self._rho_id, p.data_ptr(), stream, _DIPOLE_COLS)
+        else:
+            p = torch.zeros((N, 3), **f64)
+        moments = torch.addcmul(p, q[:, None], positions)
+        self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
+        return {"charges": q, "dipoles": p, "dipole": D}
+
+    def _polar_multipoles(self, N):
+        """CPU engines: charges ``(N,)`` and Cartesian atomic dipoles ``(N, 3)`` of the last call (NumPy)."""
+        q = np.empty(N)
+        self.engine.node_output(self._rho_id, q.reshape(N, 1), _CHARGE_COLS)
+        p = np.zeros((N, 3))
+        if self._rho_dipoles:
+            self.engine.node_output(self._rho_id, p, _DIPOLE_COLS)
+        return q, p
 
     @_hip_serialized
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None, *, cells=None, pbc=None,
-                      atomic_numbers=None, total_charges=None) -> Dict[str, np.ndarray]:
+                      atomic_numbers=None, total_charges=None, total_spins=None,
+                      external_fields=None) -> Dict[str, np.ndarray]:
         """Evaluate the model on a prebuilt neighbour graph.
 
         Parameters
@@ -944,7 +1009,9 @@ class TurboMACE:
             Input features for models with a joint embedding, as in :meth:`compute_torch`.
         cells, pbc, atomic_numbers, total_charges : optional
             Dispersion geometry and charge metadata, as in :meth:`compute_torch`.
-            ``cells`` and ``pbc`` are required when dispersion is configured.
+            ``cells`` and ``pbc`` are required when dispersion is configured and for polar models.
+        total_spins, external_fields : array_like, optional
+            Polar models' spin multiplicities and external fields, as in :meth:`compute_torch`.
 
         Returns
         -------
@@ -961,6 +1028,8 @@ class TurboMACE:
                 edge ``e``.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models: atomic charges, atomic dipoles and total dipoles, as in :meth:`compute_torch`.
 
         Raises
         ------
@@ -975,7 +1044,7 @@ class TurboMACE:
             import torch
 
             dev = torch.device(self.device)
-            if _cuda_io.enabled() and self.dispersion is None and not node_energy:
+            if _cuda_io.enabled() and self.dispersion is None and not node_energy and not self.is_polar:
                 # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
                 io = self._io()
                 pos, sp, sy, sn, rc, sh = io.stage([
@@ -993,7 +1062,8 @@ class TurboMACE:
                 t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
                 t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
                 forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
-                atomic_numbers=atomic_numbers, total_charges=total_charges)
+                atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
+                external_fields=external_fields)
             out = {k: v.cpu().numpy() for k, v in res.items()}
             self.engine.check_geometry()
             return out
@@ -1001,16 +1071,34 @@ class TurboMACE:
             self._prepared = None  # host topology replaces any resident-owned graph
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
+        if self.is_polar:
+            from .polar import set_inputs
+
+            set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
         out = {"energy": np.empty(S)}
         F = np.empty((N, 3)) if forces else None
         W = np.empty((S, 3, 3)) if virial else None
         NE = np.empty(N) if node_energy else None
-        self.engine.compute(
-            _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
-            np.ascontiguousarray(g.system, dtype=np.int32),
-            np.ascontiguousarray(g.sender, dtype=np.int32),
-            np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
-            S, g.version, forces, virial, out["energy"], F, W, NE)
+        sh = np.asarray(g.shifts)
+        if sh.dtype.kind in "iu":
+            # integer image indices (``build_graph(..., images=True)``): the engine forms ``n . cell``
+            if cells is None:
+                raise ValueError("a graph with integer image shifts needs cells=")
+            self.engine.compute(
+                _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
+                np.ascontiguousarray(g.system, dtype=np.int32),
+                np.ascontiguousarray(g.sender, dtype=np.int32),
+                np.ascontiguousarray(g.receiver, dtype=np.int32),
+                np.ascontiguousarray(sh, dtype=np.int32).reshape(-1, 3),
+                S, g.version, forces, virial, out["energy"], F, W, NE,
+                cells=np.ascontiguousarray(np.asarray(cells, dtype=np.float64).reshape(-1, 3, 3)))
+        else:
+            self.engine.compute(
+                _f64(g.positions), np.ascontiguousarray(g.species, dtype=np.int32),
+                np.ascontiguousarray(g.system, dtype=np.int32),
+                np.ascontiguousarray(g.sender, dtype=np.int32),
+                np.ascontiguousarray(g.receiver, dtype=np.int32), _f64(g.shifts).reshape(-1, 3),
+                S, g.version, forces, virial, out["energy"], F, W, NE)
         if self.dispersion is not None:
             self._add_host_dispersion(_f64(g.positions), g.species, g.system, S, int(g.version), cells, pbc,
                                       atomic_numbers, total_charges, out["energy"], F, W, NE)
@@ -1021,6 +1109,10 @@ class TurboMACE:
             out["dE_dstrain"] = W  # sym(sum_e vec_e (x) dE/dvec_e) per system
         if node_energy:
             out["node_energy"] = NE
+        if self.is_polar:
+            q, p = self._polar_multipoles(N)
+            out.update(charges=q, dipoles=p,
+                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S))
         return out
 
     def _io(self):
@@ -1043,7 +1135,7 @@ class TurboMACE:
         import torch
 
         N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
-        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
+        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy or self.is_polar
                 or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
@@ -1132,6 +1224,13 @@ class TurboMACE:
                 or whose cell volume is below ``1e-10`` Angstrom^3.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
+                ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
+                e Angstrom, from the positions as given.
+
+        Polar models read ``total_charge`` (or ``charge``), ``total_spin`` (or ``spin``, the multiplicity) and
+        ``external_field`` from ``atoms.info`` (see :mod:`turbomace.polar`).
 
         Raises
         ------
@@ -1151,7 +1250,9 @@ class TurboMACE:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
-        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+        # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
+        images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
+        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
@@ -1362,7 +1463,15 @@ class TurboMACE:
             if packed:
                 pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
-        if packed and not node_energy and self.dispersion is None:
+        if self.is_polar:
+            from .polar import inputs_from_atoms
+
+            if packed:
+                pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
+            x = inputs_from_atoms(atoms_list)
+            extra.update(pbc=pbc, total_charges=x["total_charge"], total_spins=x["total_spin"],
+                         external_fields=x["external_field"])
+        if packed and not node_energy and self.dispersion is None and not self.is_polar:
             views = io.outputs(len(pos_np), S, forces, stress)
             self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                features=features_from_atoms(self.program, atoms_list),
@@ -1390,10 +1499,19 @@ class TurboMACE:
         total_charges = None
         if self.dispersion is not None:
             total_charges = self.dispersion.charges_from_atoms(atoms_list)
+        polar = {}
+        if self.is_polar:
+            from .polar import inputs_from_atoms
+
+            x = inputs_from_atoms(atoms_list)
+            if self.dispersion is not None and not np.array_equal(x["total_charge"], total_charges):
+                raise ValueError("the D4 total charge and the polar model's total charge differ")
+            total_charges = x["total_charge"]
+            polar = dict(total_spins=x["total_spin"], external_fields=x["external_field"])
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
                                  node_energy=node_energy, cells=cells, pbc=pbcs,
-                                 total_charges=total_charges)
+                                 total_charges=total_charges, **polar)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
     def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):
@@ -1410,9 +1528,18 @@ class TurboMACE:
                 if np.all(pbc) and vol > 1e-10:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
+        for k in ("charges", "dipoles", "dipole"):  # polar models
+            if k in res:
+                out[k] = res[k]
         if single:
-            out = {k: (v[0] if k in ("energy", "stress") else v) for k, v in out.items()}
+            out = {k: (v[0] if k in ("energy", "stress", "dipole") else v) for k, v in out.items()}
         return out
+
+
+def _system_sums(x, system, S):
+    """Per-system sums ``(S, k)`` of the rows of ``x`` ``(N, k)``, in atom order (deterministic)."""
+    system = np.asarray(system, dtype=np.int64)
+    return np.stack([np.bincount(system, weights=x[:, k], minlength=S) for k in range(x.shape[1])], axis=1)
 
 
 def _atoms_sequence(atoms_list):

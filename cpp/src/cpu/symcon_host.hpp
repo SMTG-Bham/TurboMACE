@@ -70,6 +70,13 @@ inline int symcon_chunk_env() {
   if (!e || !*e) return -1;  // default
   return std::atoi(e);
 }
+// Coefficient table of the CPU walk (TM_SYMCON_TABLE, #305): chunk-major [slot][C / W][P_total][W], so that a (node,
+// chunk) task reads its coefficients front to back; 0 = the shared [slot][P_total][C] table (W values per row, a
+// strided read). Same arithmetic in the same order: the same bits either way.
+inline bool symcon_table_env() {
+  const char* e = std::getenv("TM_SYMCON_TABLE");
+  return !(e && std::string(e) == "0");
+}
 
 struct SymconOp : Op {
   Irreps ir_in, ir_out;
@@ -83,7 +90,8 @@ struct SymconOp : Op {
   // Depth-first walk (#23, TM_SYMCON_DFS): the union of every block's monomials as one forest (a monomial's parent
   // is its prefix, children ordered by their last component), flattened in preorder. Node i's subtree is
   // [i, end); its pairs [pb, pe) are (output slot = slot_base[block] + M, block, coefficient row q of the block,
-  // row qg of the concatenated table coef_all). Used by the CPU kernels and the CUDA ones.
+  // row qg of the concatenated table coef_all, or of the CPU's chunk-major coef_cw). Used by the CPU kernels and the
+  // CUDA ones.
   struct WalkNode {
     int32_t last, depth, pb, pe, end;
   };
@@ -95,7 +103,12 @@ struct SymconOp : Op {
   std::vector<int32_t> slot_base;  // first output slot of each block
   int n_out = 0, max_depth = 0;
   int64_t P_total = 0;
-  std::vector<real> coef_all;  // [n_slots][P_total][C] (CPU walk only)
+  // [n_slots][P_total][C]: the CUDA generic walk uploads it, and the CPU walk reads it under TM_SYMCON_TABLE=0
+  std::vector<real> coef_all;
+  // CPU walk only (#305): coef_all chunk-major, [n_slots][C / cw][P_total][cw], built by the CPU prepare() when the
+  // walk runs at chunk width cw (0 = not built: the walk reads coef_all)
+  std::vector<real> coef_cw;
+  int cw = 0;
 
   SymconOp(const Params& p) {
     ir_in = Irreps::from(p.ints("irreps_in"));
@@ -233,7 +246,31 @@ struct SymconOp : Op {
     eng.val(out).ir = ir_out;
   }
 
-  void prepare(Engine& eng, const Graph&) override { prepare_coefs(eng.n_elements, eng.present); }
+  // CPU only (the CUDA, HIP and Metal ops call prepare_coefs themselves and never see coef_cw)
+  void prepare(Engine& eng, const Graph&) override {
+    prepare_coefs(eng.n_elements, eng.present);
+    build_chunk_table();
+  }
+
+  // the walk's chunk-major table (#305): built for the chunk width the walk will run at, else left empty (row and
+  // chunked-row fallbacks read B.coef, TM_SYMCON_TABLE=0 reads coef_all)
+  void build_chunk_table() {
+    static const bool on = symcon_table_env();
+    static const bool dfs = symcon_dfs_env();
+    const int w = chunk_w();
+    cw = 0;
+    coef_cw.clear();
+    if (!on || !dfs || !w || max_depth > kWalkMaxDepth) return;
+    const int64_t nch = C / w;
+    coef_cw.resize(size_t(int64_t(n_slots) * nch * P_total * w));
+    for (int64_t sl = 0; sl < n_slots; ++sl)
+      for (int64_t ch = 0; ch < nch; ++ch)
+        for (int64_t q = 0; q < P_total; ++q)
+          std::copy_n(coef_all.data() + (sl * P_total + q) * C + ch * w, w,
+                      coef_cw.data() + ((sl * nch + ch) * P_total + q) * w);
+    cw = w;
+    std::vector<real>().swap(coef_all);  // not read on the CPU while coef_cw is in use
+  }
 
   // per-element coefficient tables for the present elements (host)
   // the unique (M, mono) pairs of a block, ordered by mono then M (`pid` maps each to its index), and the index
@@ -487,8 +524,8 @@ struct SymconOp : Op {
     const WalkNode* walk;
     const WalkPair* pairs;
     const real* X;    // [n_comp][W]
-    const real* cf;   // coef_all + slot * P_total * C + u0
-    int64_t C;
+    const real* cf;   // row 0 of this (slot, chunk): see walk_cf
+    int64_t ld;       // row stride of cf: W (coef_cw) or C (coef_all)
     real* acc;        // forward: [n_out][W]; backward: dE/dX [n_comp][W]
     const real* const* go;  // backward: dE/dout row of each output slot (+ u0)
   };
@@ -501,7 +538,7 @@ struct SymconOp : Op {
     typename SV::v wv[NV];
     for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? simd::load(x + k * VW) : wp[k] * simd::load(x + k * VW);
     for (int32_t p = nd.pb; p < nd.pe; ++p) {
-      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
+      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.ld;
       real* a = c.acc + int64_t(c.pairs[p].slot) * W;
       for (int k = 0; k < NV; ++k) simd::store(a + k * VW, simd::load(a + k * VW) + simd::load(cf + k * VW) * wv[k]);
     }
@@ -522,7 +559,7 @@ struct SymconOp : Op {
       g[k] = simd::zero<real>();
     }
     for (int32_t p = nd.pb; p < nd.pe; ++p) {
-      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.C;
+      const real* cf = c.cf + int64_t(c.pairs[p].qg) * c.ld;
       const real* gm = c.go[c.pairs[p].slot];
       for (int k = 0; k < NV; ++k) g[k] += simd::load(cf + k * VW) * simd::load(gm + k * VW);
     }
@@ -554,6 +591,14 @@ struct SymconOp : Op {
     }
     return {g.NA, nch, nch, symcon_node_grain(g.NA)};
   }
+  // coefficient row 0 of (slot, chunk at channel u0) for the walk at width W, and its row stride
+  template <int W>
+  int64_t walk_ld() const { return cw == W ? W : C; }
+  template <int W>
+  const real* walk_cf(int slot, int64_t u0) const {
+    if (cw == W) return coef_cw.data() + (int64_t(slot) * (C / W) + u0 / W) * P_total * W;
+    return coef_all.data() + int64_t(slot) * P_total * C + u0;
+  }
 
   template <int W>
   void forward_walk(const Graph& g, const real* in_, real* O) const {
@@ -567,11 +612,11 @@ struct SymconOp : Op {
       As.resize(size_t(n_out * W));
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
-      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, As.data(), nullptr};
+      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, walk_ld<W>(), As.data(), nullptr};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_, N, n, u0, Xs.data());
         std::fill(As.begin(), As.end(), real(0));
-        c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
+        c.cf = walk_cf<W>(slot, u0);
         for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd<W, 0>(c, i, nullptr);
         for (size_t b = 0; b < blocks.size(); ++b) {
           const int64_t d = 2 * blocks[b].L + 1;
@@ -597,7 +642,7 @@ struct SymconOp : Op {
       gop.resize(size_t(n_out));
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
-      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, C, GXs.data(), gop.data()};
+      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, walk_ld<W>(), GXs.data(), gop.data()};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_, N, n, u0, Xs.data());
         std::fill(GXs.begin(), GXs.end(), real(0));
@@ -605,7 +650,7 @@ struct SymconOp : Op {
           const int64_t d = 2 * blocks[b].L + 1;
           for (int64_t m = 0; m < d; ++m) gop[size_t(slot_base[b] + m)] = GO + N * ir_out.b[b].off + (n * d + m) * C + u0;
         }
-        c.cf = coef_all.data() + int64_t(slot) * P_total * C + u0;
+        c.cf = walk_cf<W>(slot, u0);
         for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_bwd<W, 0>(c, i, nullptr, nullptr);
         for (int64_t i = 0; i < n_comp; ++i) {
           const auto& Bi = ir_in.b[comp_block[i]];

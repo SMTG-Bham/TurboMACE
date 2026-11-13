@@ -1,0 +1,53 @@
+{
+  "base_commit": "43d2fdf112e97e1c926ffc57f3e2def41187ce08",
+  "cand_commit": "43d2fdf112e97e1c926ffc57f3e2def41187ce08",
+  "controlled": false,
+  "incomparable": [],
+  "inconclusive": [
+    "sweep-1000-t32-fp64"
+  ],
+  "regressions": [],
+  "rounds": 3,
+  "same_build": true,
+  "spread_flagged_cases": [
+    "ase-64",
+    "density-64",
+    "e2e-64",
+    "graph-1000-spline",
+    "graph-1000-spline-fp32",
+    "graph-1000-t16-fp64",
+    "graph-216-spline",
+    "graph-216-spline-fp32",
+    "graph-512-spline",
+    "graph-512-spline-fp32",
+    "graph-512-t16-fp64",
+    "graph-64-batch4",
+    "graph-64-energy",
+    "graph-64-spline",
+    "graph-64-spline-fp32",
+    "graph-64-t16-fp32",
+    "graph-64-t16-fp64",
+    "graph-8-exact",
+    "graph-molecule",
+    "graph-triclinic",
+    "native-neighbors-512",
+    "sweep-1000-t1-fp64",
+    "sweep-1000-t2-fp64",
+    "sweep-1000-t32-fp32",
+    "sweep-1000-t32-fp64",
+    "sweep-1000-t4-fp64",
+    "sweep-1000-t64-fp32",
+    "sweep-1000-t64-fp64",
+    "vesin-neighbors-512",
+    "wide-64",
+    "zbl-64"
+  ],
+  "status": "inconclusive",
+  "threshold_fraction": 0.03,
+  "too_noisy_cases": [
+    "sweep-1000-t1-fp64",
+    "sweep-1000-t32-fp32",
+    "sweep-1000-t32-fp64",
+    "sweep-1000-t64-fp32"
+  ]
+}

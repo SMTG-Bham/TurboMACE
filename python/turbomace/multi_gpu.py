@@ -123,7 +123,7 @@ class MultiGPU:
             sub_starts = np.concatenate([[0], np.cumsum(sub_counts)])
             for key, val in res.items():
                 val = np.asarray(val)
-                if key in ("forces", "node_energy"):  # per atom: scatter back structure by structure
+                if key in ("forces", "node_energy", "charges", "dipoles"):  # per atom: back structure by structure
                     if key not in out:
                         out[key] = np.empty((int(starts[-1]),) + val.shape[1:], dtype=val.dtype)
                     for j, i in enumerate(groups[d]):
@@ -145,7 +145,7 @@ class MultiGPU:
         split_kw = {}
         for name in per_structure_kwargs:  # e.g. one temperature per structure
             val = kwargs.get(name)
-            if val is not None and not np.isscalar(val):
+            if val is not None and not np.isscalar(val) and not getattr(val, "_md_schedule", False):  # (a Ramp is one value)
                 vals = list(val)
                 if len(vals) != n:
                     raise ValueError(f"{name} needs one value per structure ({n}), got {len(vals)}")

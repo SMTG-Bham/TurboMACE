@@ -17,6 +17,32 @@
 namespace turbomace {
 
 
+#ifndef TM_CPU_F32
+void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
+                  std::vector<int64_t>& base, std::vector<int64_t>& stride) {
+  base.clear();
+  stride.clear();
+  const size_t nc = cols.empty() ? size_t(width) : cols.size();
+  for (size_t c = 0; c < nc; ++c) {
+    const int64_t k = cols.empty() ? int64_t(c) : cols[c];
+    if (k < 0 || k >= width) throw std::invalid_argument("node_output: column " + std::to_string(k) + " out of range");
+    if (!ir) {  // [N, width] rows
+      base.push_back(k);
+      stride.push_back(width);
+      continue;
+    }
+    for (const auto& B : ir->b) {  // block-major: block B is [N, mul (2l+1)] at N * B.off
+      const int64_t bw = int64_t(2 * B.l + 1) * B.mul;
+      if (k >= B.off && k < B.off + bw) {
+        base.push_back(N * B.off + (k - B.off));
+        stride.push_back(bw);
+        break;
+      }
+    }
+  }
+}
+
+#endif  // !TM_CPU_F32
 
 TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
@@ -42,6 +68,40 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   ops.push_back(std::move(op));
   prepared = false;
   plan_.N = -1;  // replan
+}
+
+void Engine::add_output(int id) {
+  if (values.at(size_t(id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  if (std::find(out_values.begin(), out_values.end(), id) != out_values.end()) return;
+  out_values.push_back(id);
+  plan_.N = -1;  // replan
+}
+
+void Engine::node_output(int id, double* out, const std::vector<int>& cols) const {
+  if (std::find(out_values.begin(), out_values.end(), id) == out_values.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(id) + " is not an output (add_output)");
+  const Value& v = values.at(size_t(id));
+  const int64_t N = int64_t(node_perm.size()), w = v.width();
+  if (!outputs_ready || int64_t(v.data.size()) != N * w)
+    throw std::runtime_error("node_output: no values (no call since the last graph change or release_workspace)");
+  std::vector<int64_t> base, stride;  // output column c is d[base[c] + j * stride[c]] for internal node j
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  const real* d = v.data.data();
+  TM_PARALLEL_FOR
+  for (int64_t j = 0; j < N; ++j)
+    for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+}
+
+bool Engine::profile_env() {
+  static const bool on = env_flag("TM_PROFILE");
+  return on;
+}
+
+std::vector<std::string> Engine::op_names() const {
+  std::vector<std::string> v;
+  for (const auto& op : ops) v.push_back(op->name());
+  return v;
 }
 
 void Engine::set_present_elements(const std::vector<int32_t>& els) {
@@ -197,6 +257,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
   graph_version = nl_version;
   halo.mapped_version = -2;
@@ -321,6 +382,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
       }
     }
   de[size_t(r_id)] = T_END;  // E elements: kept
+  for (int v : out_values) de[size_t(v)] = T_END;  // read back after the call (node_output)
   struct B {
     int64_t size, lo, hi, off = -1;
     int v;
@@ -336,7 +398,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
-    std::vector<real>().swap(arena);
+    decltype(arena)().swap(arena);
     arena.resize(size_t(used));
   }
   for (auto& v : values) {
@@ -360,20 +422,27 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (const B& b : bufs) total += b.size;
     fprintf(stderr, "[turbomace] plan: %zu buffers, %.1f MB unplanned -> arena %.1f MB\n", bufs.size(),
             double(total) * sizeof(real) / 1e6, double(used) * sizeof(real) / 1e6);
+    fprintf(stderr, "[turbomace] arena base %p (mod 64 = %d)\n", (void*)arena.data(),
+            int(reinterpret_cast<uintptr_t>(arena.data()) % 64));
   }
 }
 
 void Engine::release_workspace() {
+  outputs_ready = false;
   for (auto& v : values) {
     v.data.release();
     v.grad.release();
   }
-  std::vector<real>().swap(arena);
+  decltype(arena)().swap(arena);
   plan_ = Plan{};
   for (auto& op : ops) op->release_workspace();
   std::vector<double>().swap(g_vec);
   std::vector<real>().swap(halo.sendbuf);
   std::vector<real>().swap(halo.recvbuf);
+  lr.reset();
+  std::vector<double>().swap(pos);
+  std::vector<double>().swap(g_pos);
+  std::vector<double>().swap(g_strain);
 }
 
 std::map<std::string, int64_t> Engine::memory_report() const {
@@ -407,6 +476,7 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   m["graph_shifts"] = bytes(ishp) + bytes(ish8) + bytes(ish32);
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(g_vec);
   m["outputs"] = bytes(final_node_energy);
+  m["long_range"] = bytes(pos) + bytes(g_pos) + bytes(g_strain) + lr_geom_bytes(lr.get());
   int64_t ws = 0;
   for (const auto& op : ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
@@ -439,6 +509,35 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
+  outputs_ready = false;
+  // Time record (#284): a lap clock charges each interval since the last mark to a stage or an op; nothing is
+  // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
+  struct Lap {
+    using clk = std::chrono::steady_clock;
+    ProfileRecord* P = nullptr;  // null: profiling off
+    clk::time_point t0, last;
+    double mark() {
+      const auto t = clk::now();
+      const double ms = std::chrono::duration<double, std::milli>(t - last).count();
+      last = t;
+      return ms;
+    }
+    void stage(int s) {
+      if (P) P->stage_ms[s] += mark();
+    }
+    ~Lap() {
+      if (!P) return;
+      P->total_ms += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+      ++P->calls;
+    }
+  } lap;
+  const bool prof_print = profile_env();  // TM_PROFILE=1: also the per-op lines on stderr
+  if (profiling()) {
+    lap.P = &profile_;
+    lap.t0 = lap.last = Lap::clk::now();
+    profile_.fwd_ms.resize(ops.size());
+    profile_.bwd_ms.resize(ops.size());
+  }
   const bool rebuild = nl_version < 0 || nl_version != graph_version || N != g.N || E != g.E ||
                        S != g.S;
   const bool want_split = skip_ghosts();
@@ -466,12 +565,17 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
+  if (need_positions && halo.on)
+    throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
+  lap.stage(ProfileRecord::Graph);
   if (!prepared) {
     last_spline_error = 0.0;
     for (auto& op : ops) op->prepare(*this, g);
     prepared = true;
   }
+  lap.stage(ProfileRecord::Prepare);
 
   // ------------------------------------------------------------ geometry
   {
@@ -561,20 +665,38 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       throw std::runtime_error("geometry: nonfinite squared distance for edge " + std::to_string(ue));
     }
   }
+  if (need_positions) {  // atom positions in internal order for the long-range ops
+    pos.resize(size_t(3 * N));
+    TM_PARALLEL_FOR
+    for (int64_t j = 0; j < N; ++j)
+      for (int k = 0; k < 3; ++k) pos[size_t(3 * j + k)] = positions[3 * node_perm[size_t(j)] + k];
+  }
+  lap.stage(ProfileRecord::Geometry);
   plan(N, E, need_forces || need_virial);
+  lap.stage(ProfileRecord::Plan);
   {
     Value& Y = values[Y_id];
     const int64_t nY = Y.cols;
+    // the harmonics' Cartesian input: (x, y, z), or (y, z, x) in the PolarMACE frame
+    const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e)
-      sph::eval<real>(sh_lmax, real(g.unit[3 * e]), real(g.unit[3 * e + 1]),
-                      real(g.unit[3 * e + 2]), Y.data.data() + e * nY);
+      sph::eval<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
+                      real(g.unit[3 * e + c2]), Y.data.data() + e * nY);
     std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
+  lap.stage(ProfileRecord::Harmonics);
 
   // ------------------------------------------------------------ forward
-  static const bool prof = env_flag("TM_PROFILE");
-  auto now = [] { return std::chrono::steady_clock::now(); };
+  // one op's time (profiling on): recorded, and printed with TM_PROFILE=1 (the printing is its own stage)
+  auto op_time = [&](const char* dir, size_t i, std::vector<double>& rec) {
+    const double ms = lap.mark();
+    rec[i] += ms;
+    if (prof_print) {
+      fprintf(stderr, "%s %-12s %8.3f ms\n", dir, ops[i]->name().c_str(), ms);
+      lap.stage(ProfileRecord::Output);
+    }
+  };
   // rows per op: all up to the first interaction layer (its senders' inputs include ghosts), then the owned rows
   size_t first_conv = ops.size();
   for (size_t i = 0; i < ops.size() && first_conv == ops.size(); ++i)
@@ -585,11 +707,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     auto& op = ops[i];
     g.NA = rows_for(i);
     for (int hv : halo_values(i)) halo_exchange(hv, false);  // this layer's inputs at ghosts from their owners
-    auto t0 = now();
+    lap.stage(ProfileRecord::Halo);
+    profile_op_ = int(i);
     op->forward(*this, g);
-    if (prof)
-      fprintf(stderr, "fwd %-12s %8.3f ms\n", op->name().c_str(),
-              std::chrono::duration<double, std::milli>(now() - t0).count());
+    if (lap.P) op_time("fwd", i, profile_.fwd_ms);
   }
 
   g.NA = N;
@@ -597,6 +718,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
+  outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
+  lap.stage(ProfileRecord::Energy);
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
@@ -619,6 +742,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
+  if (need_positions) {
+    g_pos.assign(size_t(3 * N), 0.0);
+    g_strain.assign(size_t(9 * S), 0.0);
+  }
   if (halo.on)  // ghosts carry no energy
     for (int64_t j = 0; j < N; ++j)
       if (halo.ghost[size_t(j)]) values[E_id].grad[size_t(j)] = real(0);
@@ -628,20 +755,21 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     g.NA = rows_for(i);
     if (plan_.on)  // gradients whose lifetime starts here (their first writer is this op's backward)
       for (int v : plan_.zero_at[size_t(K2 - 1 - int64_t(i))]) zero_grad(values[size_t(v)]);
+    lap.stage(ProfileRecord::ZeroGrad);
     bool any = false;
     for (int k : op->in) any = any || values[k].needs_grad;
     if (any) {
-      auto t0 = now();
+      profile_op_ = int(i);
       op->backward(*this, g);
-      if (prof)
-        fprintf(stderr, "bwd %-12s %8.3f ms\n", op->name().c_str(),
-                std::chrono::duration<double, std::milli>(now() - t0).count());
+      if (lap.P) op_time("bwd", i, profile_.bwd_ms);
     }
     for (int hv : halo_values(i)) halo_exchange(hv, true);  // ghost rows' gradients to their owners
+    lap.stage(ProfileRecord::Halo);
   }
   g.NA = N;
   if (plan_.on)  // gradients no op writes (read only at the end)
     for (int v : plan_.zero_at[size_t(K2)]) zero_grad(values[size_t(v)]);
+  lap.stage(ProfileRecord::ZeroGrad);
 
   // dE/dvec per edge from dE/dY and dE/dr
   g_vec.resize(3 * E);
@@ -650,6 +778,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     const int64_t nY = Y.cols;
     const real* gY = Y.grad.data();
     const real* gr = values[r_id].grad.data();
+    const int c0 = sh_yzx ? 1 : 0, c1 = sh_yzx ? 2 : 1, c2 = sh_yzx ? 0 : 2;  // as in the forward
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       real Yb[(sph::kMaxL + 1) * (sph::kMaxL + 1)];
@@ -657,19 +786,24 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       const double r = g.r[e];
       double out[3] = {0, 0, 0};  // accumulate dE/dvec in float64
       if (r > 0) {
-        sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e]), real(g.unit[3 * e + 1]),
-                             real(g.unit[3 * e + 2]), real(1.0 / r), Yb, G);
+        sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
+                             real(g.unit[3 * e + c2]), real(1.0 / r), Yb, G);
+        double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
         for (int64_t k = 0; k < nY; ++k) {
           const double w = gY[e * nY + k];
-          out[0] += w * G[3 * k];
-          out[1] += w * G[3 * k + 1];
-          out[2] += w * G[3 * k + 2];
+          o0 += w * G[3 * k];
+          o1 += w * G[3 * k + 1];
+          o2 += w * G[3 * k + 2];
         }
+        out[c0] += o0;
+        out[c1] += o1;
+        out[c2] += o2;
         for (int k = 0; k < 3; ++k) out[k] += double(gr[e]) * g.unit[3 * e + k];
       }
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }
   }
+  lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
     TM_PARALLEL_FOR
     for (int64_t j = 0; j < N; ++j) {
@@ -680,10 +814,13 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         const int64_t e = g.send_edges[q];
         for (int k = 0; k < 3; ++k) f[k] += g_vec[3 * e + k];
       }
+      if (need_positions)
+        for (int k = 0; k < 3; ++k) f[k] -= g_pos[size_t(3 * j + k)];
       const int64_t u = node_perm[j];
       for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
     }
   }
+  lap.stage(ProfileRecord::Forces);
   if (need_virial && virial) {
     // deterministic: fixed static chunks, partials summed in chunk order
     const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, E / 4096));
@@ -706,7 +843,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
             const double* W = part.data() + (c * S + s) * 9;
             virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
           }
+    if (need_positions)  // the long-range ops' strain derivatives
+      for (int64_t s = 0; s < S; ++s)
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b)
+            virial[9 * s + 3 * a + b] +=
+                0.5 * (g_strain[size_t(9 * s + 3 * a + b)] + g_strain[size_t(9 * s + 3 * b + a)]);
   }
+  lap.stage(ProfileRecord::Virial);
 }
 TM_PREC_END
 

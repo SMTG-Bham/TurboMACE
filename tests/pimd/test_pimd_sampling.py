@@ -1,0 +1,532 @@
+"""Stage 1 of the path-integral code (#59): PILE-L sampling, estimators, isotopes, restarts.
+
+The harmonic trap has exact finite-P answers. With ``omega^2 = k/m`` and ``omega_k = 2 omega_P sin(pi k/P)``, each
+Cartesian component of a bead has ``<q^2> = sum_k 1/(beta m (omega^2 + omega_k^2))``; the potential and the
+centroid-virial (and primitive) kinetic energies are both ``m omega^2 <q^2>/2`` per component; the centroid has the
+classical variance ``1/(beta m omega^2)`` at any P; and the squared radius of gyration is the internal-mode part
+``sum_{k>0}`` of ``<q^2>`` per component. As P grows ``<q^2>`` tends to ``hbar/(2 m omega) coth(beta hbar omega/2)``.
+"""
+
+import math
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, RunawayLater, crash_after
+from support.relax_helpers import LJCalculator, LJModel, argon_cluster
+from turbomace import units
+from turbomace.pimd import PILE, pimd, read_log
+
+torch.set_default_dtype(torch.float64)
+
+K_TRAP = 1.0  # eV/A^2: beta hbar omega = 2.5 for H at 300 K
+
+
+def exact_q2(P, m, k, T):
+    """Exact <q^2> per Cartesian component of a bead, its centroid part and its internal part (A^2)."""
+    beta = 1.0 / (units.kB * T)
+    w2 = k / m
+    wP = P / (beta * units.hbar)
+    wk = 2 * wP * np.sin(np.pi * np.arange(P) / P)
+    terms = 1.0 / (beta * m * (w2 + wk ** 2))
+    return terms.sum(), terms[0], terms[1:].sum()
+
+
+def quantum_q2(m, k, T):
+    w = math.sqrt(k / m)
+    beta = 1.0 / (units.kB * T)
+    return units.hbar / (2 * m * w) / math.tanh(beta * units.hbar * w / 2)
+
+
+def hydrogens(n_walkers, n_atoms, spacing=0.3):
+    return [Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)) + spacing * np.arange(n_atoms)[:, None])
+            for _ in range(n_walkers)]
+
+
+def test_exact_finite_p_values_converge_to_quantum():
+    m, T = 1.008, 300.0
+    q2 = [exact_q2(P, m, K_TRAP, T)[0] for P in (1, 8, 32, 128, 512)]
+    assert q2[0] == pytest.approx(units.kB * T / K_TRAP, rel=1e-12)  # classical
+    assert all(a < b for a, b in zip(q2, q2[1:]))  # quantum spread grows with P
+    assert q2[-1] == pytest.approx(quantum_q2(m, K_TRAP, T), rel=2e-5)
+
+
+@pytest.mark.parametrize("P", [1, 4, 16])
+def test_harmonic_trap_matches_exact_finite_p(P):
+    """Bead variance, potential, both kinetic estimators, total energy, centroid variance and radius of gyration of
+    128 independent hydrogens in a harmonic trap match their exact finite-P values."""
+    T, m = 300.0, 1.008
+    W, n = 16, 8
+    steps, discard = 12000, 1000
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=steps,
+               thermostat=PILE(tau=20.0), seed=11, init="free", log_interval=5, trajectory_interval=20)
+    q2, c2, i2 = exact_q2(P, m, K_TRAP, T)
+    per_atom_v = 3 * 0.5 * K_TRAP * q2
+    d = discard // 5
+    pot = np.mean([r.log["potential"][d:] for r in res]) / n
+    kcv = np.mean([r.log["kinetic_cv"][d:] for r in res]) / n
+    kpr = np.mean([r.log["kinetic_prim"][d:] for r in res]) / n
+    tot = np.mean([r.log["energy"][d:] for r in res]) / n
+    tmp = np.mean([r.log["temperature"][d:] for r in res])
+    assert pot == pytest.approx(per_atom_v, rel=0.025)
+    assert kcv == pytest.approx(per_atom_v, rel=0.025)
+    assert kpr == pytest.approx(per_atom_v, rel=0.04 if P > 4 else 0.025)
+    assert tot == pytest.approx(2 * per_atom_v, rel=0.025)
+    assert tmp == pytest.approx(T, rel=0.02)
+    f = discard // 20
+    cent = np.concatenate([r.trajectory[f:] for r in res])
+    assert np.mean(cent ** 2) == pytest.approx(c2, rel=0.03)
+    if P > 1:
+        rg2 = np.concatenate([r.rgyr[f:] ** 2 for r in res])
+        assert np.mean(rg2) == pytest.approx(3 * i2, rel=0.025)
+    else:
+        assert np.all(np.concatenate([r.rgyr for r in res]) == 0)
+
+
+def test_isotope_masses():
+    """Deuterium set by element (atomic numbers unchanged) has the exact finite-P energies of mass 2.014."""
+    T, P, W, n = 300.0, 8, 16, 8
+    md = 2.01410178
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=10000,
+               thermostat=PILE(tau=20.0), seed=3, init="free", masses={"H": md}, log_interval=5)
+    kcv = np.mean([r.log["kinetic_cv"][200:] for r in res]) / n
+    assert kcv == pytest.approx(1.5 * K_TRAP * exact_q2(P, md, K_TRAP, T)[0], rel=0.025)
+    assert kcv < 1.5 * K_TRAP * exact_q2(P, 1.008, K_TRAP, T)[0] * 0.9  # lighter isotope: larger kinetic energy
+    assert np.allclose(res[0].atoms.get_masses(), md) and (res[0].atoms.numbers == 1).all()
+    by_array = pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=20, seed=3, masses=[np.full(n, md)])
+    by_dict = pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=20, seed=3, masses={1: md})
+    np.testing.assert_array_equal(by_array.beads, by_dict.beads)
+
+
+def test_per_atom_kinetic_energy_of_mixed_isotopes():
+    """The per-atom centroid-virial kinetic energy at the trajectory frames separates H from D in the same walker
+    (each at its exact finite-P value), and every frame's atoms sum to the logged ``kinetic_cv`` of that step (#64)."""
+    T, P, W, n = 300.0, 8, 16, 8
+    md = 2.01410178
+    masses = np.where(np.arange(n) % 2 == 0, 1.008, md)  # H, D, H, D, ...
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=10000,
+               thermostat=PILE(tau=20.0), seed=5, init="free", masses=[masses] * W, log_interval=10,
+               trajectory_interval=10)
+    for r in res:
+        assert r.kinetic_cv_atoms.shape == (len(r.trajectory_steps), n)
+        log = r.log[np.isin(r.log["step"], r.trajectory_steps)]
+        np.testing.assert_allclose(r.kinetic_cv_atoms.sum(1), log["kinetic_cv"], rtol=1e-12, atol=1e-12)
+    k = np.concatenate([r.kinetic_cv_atoms[100:] for r in res])
+    for m, cols in ((1.008, k[:, 0::2]), (md, k[:, 1::2])):
+        assert cols.mean() == pytest.approx(1.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0], rel=0.025)
+    assert k[:, 0::2].mean() > 1.1 * k[:, 1::2].mean()  # the lighter isotope has the larger kinetic energy
+
+
+def test_initial_beads_and_centroid_momenta():
+    """``initial_beads`` starts every walker on the given paths (frame 0 is their centroid, bead for bead with
+    ``beads_in_trajectory``) with fresh momenta: the centroid momenta at step 0 have the classical variance ``m kB T``
+    per component (#63). Wrong shapes are rejected."""
+    T, P, W, n = 300.0, 8, 32, 8
+    prep = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=200,
+                thermostat=PILE(tau=20.0), seed=1, init="free")
+    starts = [r.beads for r in prep]
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4, seed=2,
+               thermostat=None, initial_beads=starts, trajectory_interval=1, beads_in_trajectory=True)
+    for r, q0 in zip(res, starts):
+        np.testing.assert_array_equal(r.trajectory[0], q0)
+        assert r.centroid_momenta.shape == (5, n, 3)
+        np.testing.assert_allclose(r.centroid_momenta[-1], r.bead_momenta.mean(0), rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(r.atoms.get_momenta(), r.centroid_momenta[-1], rtol=1e-13, atol=1e-13)
+    p0 = np.concatenate([r.centroid_momenta[0] for r in res])
+    assert np.mean(p0 ** 2) == pytest.approx(1.008 * units.kB * T, rel=0.1)
+    with pytest.raises(ValueError, match="initial_beads"):
+        pimd(hydrogens(2, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=starts[:1])
+    with pytest.raises(ValueError, match="shape"):
+        pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, initial_beads=[starts[0][:4]])
+
+
+def test_frozen_centroid_coordinates(tmp_path):
+    """``freeze_centroid`` keeps the frozen centroid coordinates fixed while the internal modes and the other
+    coordinates are sampled; in a harmonic trap the bead-averaged force along a frozen coordinate is exactly
+    ``-k x0`` at every frame (the centroid free-energy gradient), and the free components keep the classical centroid
+    variance (#66)."""
+    T, P, W, n, x0 = 300.0, 8, 16, 4, 0.3
+    starts = []
+    for w in range(W):
+        q = np.repeat(hydrogens(1, n)[0].positions[None], P, 0)  # distinct atoms (no coincident pairs)
+        q[:, :, 0] = x0
+        starts.append(q)
+    mask = np.zeros((n, 3), dtype=bool)
+    mask[:, 0] = True
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=4000,
+               thermostat=PILE(tau=20.0), seed=6, initial_beads=starts, freeze_centroid=[mask] * W,
+               trajectory_interval=10)
+    for r in res:
+        np.testing.assert_allclose(r.trajectory[:, :, 0], x0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(r.centroid_momenta[:, :, 0], 0.0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(r.centroid_forces[:, :, 0], -K_TRAP * x0, rtol=0, atol=1e-10)
+        assert r.beads[:, :, 0].std() > 0.01  # the internal modes along x still move
+    yz = np.concatenate([r.trajectory[50:, :, 1:] for r in res])
+    assert np.mean(yz ** 2) == pytest.approx(units.kB * T / K_TRAP, rel=0.06)
+    pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=2, freeze_centroid=[mask], checkpoint_dir=tmp_path)
+    other = mask.copy()
+    other[0, 1] = True
+    with pytest.raises(ValueError, match="freeze_centroid"):  # the masks are part of the configuration (#144)
+        pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=4, freeze_centroid=[other],
+             checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="shape"):
+        pimd(hydrogens(1, n), HarmonicTrap(K_TRAP), beads=P, steps=1, freeze_centroid=[mask[:2]])
+
+
+def test_classical_limit_is_velocity_verlet():
+    """P = 1 without a thermostat is velocity Verlet: it follows ASE's VelocityVerlet to 1e-10."""
+    from ase.md.verlet import VelocityVerlet
+
+    at = argon_cluster()
+    start = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=0)
+    res = pimd(at, LJModel(), beads=1, thermostat=None, temperature=40.0, steps=200, timestep=4.0)
+    ref = at.copy()
+    ref.set_momenta(start.bead_momenta[0])
+    ref.calc = LJCalculator()
+    VelocityVerlet(ref, timestep=4.0 * units.fs).run(200)
+    np.testing.assert_allclose(res.beads[0], ref.positions, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(res.bead_momenta[0], ref.get_momenta(), rtol=0, atol=1e-10)
+
+
+def test_pile_without_centroid_thermostat():
+    """``PILE(tau=None)`` thermostats the internal modes only: free particles keep their centroid momenta (to
+    rounding) while each internal mode reaches its kinetic energy ``3 P kB T / 2`` per atom."""
+    from turbomace.pimd.normal_modes import transform
+
+    T, P, W, n = 300.0, 8, 16, 8
+    kw = dict(beads=P, temperature=T, timestep=0.5, seed=7, init="free", thermostat=PILE(tau=None))
+    start = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=0, **kw)
+    end = pimd(hydrogens(W, n), HarmonicTrap(0.0), steps=3000, **kw)
+    C = transform(P)
+    p0 = np.stack([r.bead_momenta for r in start])  # [W, P, n, 3]
+    p1 = np.stack([r.bead_momenta for r in end])
+    np.testing.assert_allclose(p1.sum(1), p0.sum(1), rtol=0, atol=1e-11)  # centroid momenta untouched
+    modes = np.einsum("sk,wsni->wkni", C, p1)[:, 1:]  # internal-mode momenta
+    kinetic = 0.5 * (modes ** 2).sum(-1) / 1.008  # per (walker, mode, atom)
+    assert kinetic.mean() == pytest.approx(1.5 * P * units.kB * T, rel=0.03)
+
+
+def test_classical_langevin_kinetic_energy():
+    """P = 1 with PILE is classical Langevin dynamics: the kinetic energy averages 3N kT/2."""
+    T, W, n = 300.0, 16, 8
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=1, temperature=T, timestep=1.0, steps=6000,
+               thermostat=PILE(tau=20.0), seed=5, log_interval=5)
+    k = np.concatenate([r.log["kinetic_md"][100:] for r in res])
+    assert np.mean(k) == pytest.approx(1.5 * n * units.kB * T, rel=0.02)
+
+
+def test_constant_hp_error_scales_with_timestep_squared():
+    """Without a thermostat the fluctuation of H_P shrinks four-fold when the timestep halves."""
+    def spread(dt):
+        res = pimd(hydrogens(2, 4), HarmonicTrap(K_TRAP), beads=8, temperature=300.0, timestep=dt,
+                   steps=int(400 / dt), thermostat=None, init="free", seed=2, log_interval=1)
+        return np.mean([np.std(r.log["conserved"]) for r in res])
+
+    ratio = spread(0.5) / spread(0.25)
+    assert 3.0 < ratio < 5.0
+
+
+def test_walkers_and_microbatches_do_not_change_a_trajectory():
+    """A walker's trajectory depends on its id only: not on the walkers beside it (the noise is the same; the
+    normal-mode products over a different number of columns may round differently) or on the force batching."""
+    walkers = hydrogens(3, 4, spacing=0.3)
+    kw = dict(beads=4, temperature=200.0, timestep=0.5, steps=60, seed=9, log_interval=10)
+    all3 = pimd(walkers, HarmonicTrap(K_TRAP), **kw)
+    alone = pimd(walkers[1], HarmonicTrap(K_TRAP), structure_ids=[1], **kw)
+    split = pimd(walkers, HarmonicTrap(K_TRAP), max_atoms=4, **kw)
+    np.testing.assert_allclose(all3[1].beads, alone.beads, rtol=0, atol=1e-13)
+    for name in ("potential", "kinetic_cv", "conserved"):
+        np.testing.assert_allclose(all3[1].log[name], alone.log[name], rtol=1e-12)
+    for a, b in zip(all3, split):
+        np.testing.assert_array_equal(a.beads, b.beads)
+
+
+def test_restart_continues_bit_for_bit(tmp_path):
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=4, temperature=250.0, timestep=0.5, seed=4, log_interval=5, init="free")
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, **kw)
+    d = tmp_path / "run"
+    first = pimd(walkers, HarmonicTrap(K_TRAP), steps=25, checkpoint_dir=d, checkpoint_interval=10, **kw)
+    assert first[0].steps == 25 and (d / "latest").read_text().strip() == "step0000000025"
+    # a crash after the checkpoint leaves extra log rows; the restart cuts them
+    with open(d / "walker_0" / "log.csv", "a") as f:
+        f.write("999 1 2 3 4 5 6 7 8 9 10 11 12\n")
+    again, stats = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, checkpoint_dir=d, return_stats=True, **kw)
+    assert stats.restarted_from == 25
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+        np.testing.assert_array_equal(a.log, b.log)
+    np.testing.assert_array_equal(read_log(d, 1), ref[1].log)
+    with pytest.raises(ValueError, match="different temperature"):
+        pimd(walkers, HarmonicTrap(K_TRAP), steps=50, checkpoint_dir=d, **dict(kw, temperature=300.0))
+    with pytest.raises(ValueError, match="different thermostat"):
+        pimd(walkers, HarmonicTrap(K_TRAP), steps=50, checkpoint_dir=d, thermostat=PILE(tau=50), **kw)
+
+
+def test_periodic_restart_agrees(tmp_path):
+    """A periodic LJ crystal with neighbour-list rebuilds restarts to the uninterrupted run within rounding."""
+    from support.relax_helpers import thermal_argon
+
+    crystal = thermal_argon((2, 2, 2), 60.0, seed=2)
+    kw = dict(beads=4, temperature=60.0, timestep=4.0, seed=1, log_interval=5, skin=0.3)
+    ref = pimd(crystal, LJModel(), steps=60, **kw)
+    pimd(crystal, LJModel(), steps=30, checkpoint_dir=tmp_path, **kw)
+    again = pimd(crystal, LJModel(), steps=60, checkpoint_dir=tmp_path, **kw)
+    np.testing.assert_allclose(again.beads, ref.beads, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(again.log["conserved"], ref.log["conserved"], rtol=1e-11)
+
+
+def test_non_finite_walker_stops_alone():
+    walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
+               Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
+    res = pimd(walkers, NaNLater(after=10), beads=3, steps=30, seed=1, log_interval=5)
+    assert [r.failed for r in res] == [False, True, False]
+    assert res[1].steps == 9 and res[0].steps == res[2].steps == 30
+    assert np.isfinite(res[1].beads).all()
+    # MDResult conventions (#95): input geometry and NaN energy for the failed walker, the potential for the others
+    np.testing.assert_array_equal(res[1].atoms.positions, walkers[1].positions)
+    assert np.isnan(res[1].energy) and res[1].atoms.calc is None
+    for r in (res[0], res[2]):
+        assert r.energy == pytest.approx(r.log["potential"][-1], rel=1e-14) and r.log["step"][-1] == 30
+        assert r.trajectory is None and r.trajectory_steps is None and r.centroid_forces is None
+    ok = pimd([walkers[0], walkers[2]], HarmonicTrap(K_TRAP), beads=3, steps=30, seed=1, log_interval=5,
+              structure_ids=[0, 2])
+    np.testing.assert_array_equal(res[2].beads, ok[1].beads)
+
+
+def _failing_walkers():
+    return [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
+            Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
+
+
+def test_restart_after_a_failed_walker(tmp_path):
+    """A walker that failed before a checkpoint stays failed with its failure paths after a restart, and a
+    per-walker bias keeps its values on the surviving walkers: the run then follows the uninterrupted one (#96)."""
+    from turbomace.pimd import DistanceRestraint
+
+    walkers = _failing_walkers()
+    kw = dict(beads=3, seed=1, log_interval=5)
+
+    def bias():
+        return DistanceRestraint(0, 1, at=[0.5, 0.6, 0.7], kappa=1.0)
+
+    ref = pimd(walkers, NaNLater(after=10), steps=40, bias=bias(), **kw)
+    first = pimd(walkers, NaNLater(after=10), steps=30, bias=bias(), checkpoint_dir=tmp_path, checkpoint_interval=10,
+                 **kw)
+    assert [r.failed for r in first] == [False, True, False]
+    again = pimd(walkers, NaNLater(after=10 ** 9), steps=40, bias=bias(), checkpoint_dir=tmp_path, **kw)
+    assert [r.failed for r in again] == [False, True, False] and again[1].steps == 9
+    np.testing.assert_array_equal(again[1].beads, ref[1].beads)  # the failure paths, not the input positions
+    np.testing.assert_array_equal(again[1].bead_momenta, ref[1].bead_momenta)
+    np.testing.assert_array_equal(again[1].atoms.get_masses(), walkers[1].get_masses())
+    for w in (0, 2):
+        np.testing.assert_array_equal(again[w].beads, ref[w].beads)
+
+
+def test_runaway_walker_is_marked_failed():
+    """A walker whose forces run away while staying finite (here 1e6 eV/A after 10 calls) stops as failed, like a
+    non-finite one, and the others continue unchanged; at the first evaluation it is a clear error instead."""
+    walkers = _failing_walkers()
+    kw = dict(beads=3, seed=1, log_interval=5, steps=40)
+    res = pimd(walkers, RunawayLater(after=10), **kw)
+    assert [r.failed for r in res] == [False, True, False] and res[1].steps < 40
+    ok = pimd([walkers[0], walkers[2]], HarmonicTrap(1.0), structure_ids=[0, 2], **kw)
+    np.testing.assert_array_equal(res[2].beads, ok[1].beads)
+    with pytest.raises(ValueError, match="bead force above"):
+        pimd(walkers, RunawayLater(after=0), **kw)
+
+
+def test_argument_checks():
+    at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]], cell=np.eye(3) * 5, pbc=[True, True, False])
+    with pytest.raises(ValueError, match="some directions"):
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1)
+    at.pbc = False
+    with pytest.raises(ValueError, match="beads"):
+        pimd(at, HarmonicTrap(1.0), beads=0, steps=1)
+    with pytest.raises(TypeError, match="PILE"):
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, thermostat="pile")
+    with pytest.raises(ValueError, match="init"):
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, init="ring")
+    with pytest.raises(ValueError, match="distinct"):
+        pimd([at, at], HarmonicTrap(1.0), beads=2, steps=1, structure_ids=[3, 3])
+    with pytest.raises(ValueError, match="log_interval"):  # as turbomace.md.md (#95)
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, log_interval=0)
+    with pytest.raises(TypeError):
+        pimd(at, HarmonicTrap(1.0), beads=2, steps=1, walker_ids=[0])
+
+
+def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
+    """Masses, temperatures, batch limits, checkpoint options and flags are checked before a run (#98)."""
+    from turbomace.pimd import DistanceRestraint
+
+    at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    model = HarmonicTrap(1.0)
+    one = pimd(at, model, beads=2, steps=2, masses=np.array([2.0, 2.0]))  # one array for one structure
+    np.testing.assert_array_equal(one.atoms.get_masses(), [2.0, 2.0])
+    bad = [(dict(masses=[np.array([2.0, 2.0])]), "one array"), (dict(masses={"D": 2.014}), "element symbols"),
+           (dict(masses={"O": 17.0}), "no structure contains"), (dict(temperature=[300, 310, 320]), "one per"),
+           (dict(max_atoms=-5), "max_atoms"), (dict(max_atoms=2.7), "max_atoms"), (dict(max_atoms=0), "max_atoms"),
+           (dict(checkpoint_interval=10), "checkpoint_dir"), (dict(keep=3), "checkpoint_dir")]
+    for kw, match in bad:
+        with pytest.raises(ValueError, match=match):
+            pimd([at, at], model, beads=2, steps=1, **kw)
+    for kw in (dict(beads_in_trajectory=1), dict(return_stats="yes")):
+        with pytest.raises(TypeError):
+            pimd(at, model, beads=2, steps=1, **kw)
+    pimd([at, at], model, beads=2, steps=20, checkpoint_dir=tmp_path, checkpoint_interval=10)
+    with pytest.raises(ValueError, match="beyond steps"):
+        pimd([at, at], model, beads=2, steps=5, checkpoint_dir=tmp_path)
+    for args in ((1.5, 0, 1.0, 1.0), (0, 1, -1.0, 1.0), (0, 1, [1.0, np.nan], 1.0), (True, 1, 1.0, 1.0)):
+        with pytest.raises(ValueError):
+            DistanceRestraint(*args)
+
+
+def test_constraints_raise_and_input_momenta_warn():
+    """Path-integral runs refuse ASE constraints, naming the structure and the constraint, and warn that input
+    momenta are not used (#97)."""
+    from ase.constraints import FixAtoms
+
+    from turbomace import TurboMACEWarning
+
+    at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    fixed = at.copy()
+    fixed.set_constraint(FixAtoms([0]))
+    with pytest.raises(NotImplementedError, match="structure 1 has ASE constraints \\(FixAtoms\\).*set_constraint"):
+        pimd([at, fixed], HarmonicTrap(1.0), beads=2, steps=1)
+    moving = at.copy()
+    moving.set_momenta([[0.1, 0, 0], [0, 0, 0]])
+    with pytest.warns(TurboMACEWarning, match="ignores the input momenta"):
+        res = pimd(moving, HarmonicTrap(1.0), beads=2, steps=0, seed=4)
+    ref = pimd(at, HarmonicTrap(1.0), beads=2, steps=0, seed=4)
+    np.testing.assert_array_equal(res.bead_momenta, ref.bead_momenta)  # drawn from the seed either way
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        zero = at.copy()
+        zero.set_momenta(np.zeros((2, 3)))
+        pimd(zero, HarmonicTrap(1.0), beads=2, steps=0)  # zero momenta are no information: no warning
+    assert repr(PILE(tau=50)) == "PILE(tau=50.0, pile_lambda=1.0)"
+
+
+def test_mean_discards_by_time_and_stage_seeds_differ():
+    """``PIMDResult.mean(field, discard)`` drops the rows before ``discard`` fs (#95); the stage seeds of the
+    multi-stage drivers are hashed, so neighbouring seeds share no stream."""
+    from turbomace.pimd.noise import stage_seed
+    from turbomace.pimd.statistics import mean_and_error
+
+    res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=2, steps=40, timestep=0.5, log_interval=5, seed=3)
+    keep = res.log["time"] >= 10.0
+    assert keep.sum() == 5  # steps 20, 25, .. 40
+    assert res.mean("potential", 10.0) == mean_and_error(res.log["potential"], skip=4)
+    seeds = {stage_seed(s, k) for s in range(4) for k in range(3)}
+    assert len(seeds) == 12 and stage_seed(5, 0) == 5 and all(0 <= x < 2 ** 63 for x in seeds)
+
+
+def test_trajectories_survive_restarts_on_disk(tmp_path):
+    """With a checkpoint directory the frames go to per-walker files, cut back to the checkpoint on restart, so the
+    result holds the whole run's frames as the uninterrupted run does (#102)."""
+    from turbomace.pimd import read_trajectory
+
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=4, temperature=250.0, timestep=0.5, seed=4, log_interval=5, init="free", trajectory_interval=5)
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, **kw)
+    first = pimd(walkers, HarmonicTrap(K_TRAP), steps=25, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    assert first[0].trajectory_steps.tolist() == [0, 5, 10, 15, 20, 25]
+    again = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, checkpoint_dir=tmp_path, **kw)  # resumes at 25
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(b.trajectory_steps, np.arange(0, 41, 5))
+        for name in ("trajectory", "rgyr", "kinetic_cv_atoms", "centroid_momenta", "centroid_forces"):
+            np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
+    disk = read_trajectory(tmp_path, 1)
+    np.testing.assert_array_equal(disk["positions"], ref[1].trajectory)
+    mapped = read_trajectory(tmp_path, 1, mmap=True)
+    assert isinstance(mapped["positions"], np.memmap)
+    np.testing.assert_array_equal(mapped["centroid_forces"], ref[1].centroid_forces)
+    assert read_trajectory(tmp_path, 7) is None
+    with pytest.raises(ValueError, match="beads_in_trajectory"):
+        pimd(walkers, HarmonicTrap(K_TRAP), steps=50, checkpoint_dir=tmp_path, beads_in_trajectory=True, **kw)
+
+
+def test_callback_at_log_steps_and_replica_mean():
+    """The callback gets every log step in order with the walkers' log rows and centroids (#102); ``replica_mean``
+    averages walkers with their errors in quadrature."""
+    from turbomace.pimd import replica_mean
+
+    frames = []
+    res = pimd(hydrogens(3, 2), HarmonicTrap(K_TRAP), beads=2, steps=23, log_interval=5, seed=2, callback=frames.append)
+    assert [f.step for f in frames] == [0, 5, 10, 15, 20, 23]
+    assert frames[0].indices == [0, 1, 2] and frames[0].structure_ids == [0, 1, 2]
+    for w, r in enumerate(res):
+        np.testing.assert_array_equal(np.array([f.log[w] for f in frames]), r.log)
+    np.testing.assert_allclose(frames[-1].centroids[1], res[1].atoms.positions, rtol=0, atol=1e-13)
+    mean, err = replica_mean(res, "potential", 2.5)
+    stats = [r.mean("potential", 2.5) for r in res]
+    assert mean == pytest.approx(np.mean([s[0] for s in stats]), rel=1e-14)
+    assert err == pytest.approx(np.sqrt(sum(s[1] ** 2 for s in stats)) / 3, rel=1e-14)
+
+
+def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
+    """Logs and frames left by a run that died before its first checkpoint are not appended to (#144)."""
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=3, temperature=250.0, steps=20, seed=4, log_interval=2, trajectory_interval=2,
+              checkpoint_interval=15)
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), checkpoint_dir=tmp_path / "ref", **kw)
+    with pytest.raises(Crash):
+        pimd(walkers, crash_after(HarmonicTrap(K_TRAP), 9), checkpoint_dir=tmp_path / "run", **kw)
+    again = pimd(walkers, HarmonicTrap(K_TRAP), checkpoint_dir=tmp_path / "run", **kw)
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(b.log, a.log)
+        np.testing.assert_array_equal(b.trajectory, a.trajectory)
+
+
+def test_bcocb_splitting(tmp_path):
+    """``splitting="bcocb"`` (#139): with the Cayley step it samples the exact finite-P energies of the harmonic trap
+    at 2 fs; without a thermostat it is the same velocity Verlet as OBABO, to rounding; centroid constraints hold
+    through its two half drifts; a restart refuses the other splitting."""
+    from turbomace.pimd import DistanceCV
+
+    T, m, P, W, n = 300.0, 1.008, 32, 8, 8
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=2.0, steps=2000, seed=3,
+               init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley", splitting="bcocb")
+    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0]
+    d = 100
+    assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert res[0].config["splitting"] == "bcocb"
+    kw = dict(beads=4, temperature=T, timestep=0.5, steps=40, seed=1, thermostat=None, init="free")
+    a = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="obabo", **kw)
+    b = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="bcocb", **kw)
+    np.testing.assert_allclose(a[1].beads, b[1].beads, atol=1e-12)  # two half drifts round differently
+    cv = DistanceCV([(0, 1)])
+    h = hydrogens(1, 2)[0]
+    c = pimd(h, HarmonicTrap(K_TRAP), beads=4, temperature=T, timestep=0.5, steps=100, seed=2, trajectory_interval=1,
+             splitting="bcocb", constrain_centroid=(cv, 0.4))
+    np.testing.assert_allclose(cv.value(c.trajectory), 0.4, atol=1e-9)
+    pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="splitting"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, splitting="bcocb")
+    with pytest.raises(ValueError, match="splitting"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, splitting="baoab")
+
+
+def test_cayley_step_samples_the_harmonic_trap(tmp_path):
+    """With the Cayley free ring step, PILE samples the exact finite-P energies of the harmonic trap at a 1 fs
+    timestep, and a restart refuses the other step (#139)."""
+    T, m, P, W, n = 300.0, 1.008, 32, 8, 8
+    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=1.0, steps=3000, seed=3,
+               init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley")
+    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0]
+    d = 120
+    assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
+    assert res[0].config["free_ring"] == "cayley"
+    pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match="free_ring"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, free_ring="cayley")
+    with pytest.raises(ValueError, match="free_ring"):
+        pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=1, free_ring="trotter")
+
