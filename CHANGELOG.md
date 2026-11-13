@@ -76,6 +76,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   The conv backward itself is 2.4-5.4% faster (per-op profiles, one run each); `TM_CONV_REVT=0` timed as main.
   Under the usual 3% bar, kept because it is exact. Tests: `test_cpu_conv_reverse_t_parity_bit_identical` and
   `test_cpu_sph_parity_native` in `tests/backends/test_kernel_conv_fuse.py`.
+
 ### Neighbour-search bin table in one host call (#118)
 
 - `_cuda_nl_search` builds its per-system bin table (`NlSys`) with one native call, `_core.nl_table`, instead of about
