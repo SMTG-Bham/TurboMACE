@@ -18,9 +18,16 @@ random numbers, no bias, no state change), so it does not change the trajectory.
 Model inputs are wrapped per ring polymer: at each rebuild every atom gets the lattice translation that brings its
 centroid into the cell, and all of its beads are shifted by it (``state.image``). The paths in ``q`` stay
 continuous, so springs and centroids never need a minimum image.
+
+``TM_PIMD_CENTROID=1`` builds candidate pairs once per walker at the centroid, with the radius enlarged by twice
+the largest bead spread, then replicates them over the beads. The ordinary per-bead displacement bound remains
+valid: every pair inside the Verlet radius at rebuild is present. Extra candidates can increase inference work,
+so this is opt-in; large bead spreads and large/regenerated graphs keep the per-bead search.
 """
 
 from __future__ import annotations
+
+import os
 
 import numpy as np
 
@@ -67,6 +74,8 @@ class BeadForces:
             raise ValueError(f"skin must be non-negative and finite, got {skin!r}")
         self.skin = float(skin)
         self.r_list = float(tm.r_max) + self.skin
+        self.centroid_lists = os.environ.get("TM_PIMD_CENTROID", "") == "1"
+        self._centroid = None
         P, A, W = state.P, state.A, state.W
         self.P, self.A, self.W, self.S = P, A, W, P * W
         dev = self.device
@@ -159,12 +168,72 @@ class BeadForces:
         x = self.inputs(state)
         for p in self.parts:
             p["graph"] = None
+        self._centroid = None
+        self._centroid = self._centroid_list(state, x)
         for p in self.parts:
             self._build(p, x)
         self.rebuilds += 1
 
+    def _centroid_list(self, state, x):
+        """One candidate search per walker. Large spreads and counts-only-sized calls use per-bead searches.
+
+        The triangle inequality adds twice the largest bead displacement to the search radius. Every pair within
+        the ordinary Verlet radius is therefore included, so the existing per-bead displacement bound covers both
+        centroid motion and growing bead spread without changing the rebuild rule.
+        """
+        import torch
+
+        from .._driver_graph import _regen_cells
+        from ..neighbors import batched_neighbor_list
+
+        if (not self.centroid_lists or self.P < 2 or not self.A or self.P * self.A >= 1 << 20
+                or _regen_cells(self.tm, self.P * self.A)):
+            return None
+        q = x.view(self.P, self.A, 3)
+        centre = q.mean(0)
+        spread = float(torch.linalg.vector_norm(q - centre[None], dim=-1).amax())
+        if not np.isfinite(spread) or 2 * spread > self.r_list / 2:
+            return None
+        # Round the bound outwards, including the norm/centroid arithmetic at the radius boundary.
+        cutoff = np.nextafter(self.r_list + 2 * spread + 1e-12 * max(1.0, self.r_list), np.inf)
+        try:
+            return batched_neighbor_list(centre, state.cells, self.pbc[:self.W], cutoff, state.walker, self.W,
+                                         compact=True, trusted_system=True)
+        except RuntimeError as exc:
+            # Two centroids may coincide even though no actual bead pair does. Let the ordinary search decide.
+            if "coincident atoms" not in str(exc):
+                raise
+            return None
+
+    def _shared_graph(self, p, x):
+        """Replicate centroid candidates into a microbatch; the model masks pairs beyond its cutoff."""
+        import torch
+
+        from .._graph_version import next_graph_version
+
+        (s0, s1), (r0, r1) = p["s"], p["r"]
+        sender, receiver, system, images = self._centroid
+        first, last = s0 // self.W, (s1 - 1) // self.W
+        beads = torch.arange(first, last + 1, dtype=torch.int32, device=self.device)[:, None]
+        snd = (sender[None] + beads * self.A - r0).reshape(-1)
+        rcv = (receiver[None] + beads * self.A - r0).reshape(-1)
+        esys = (system[None] + beads * self.W - s0).reshape(-1)
+        images = images.to(torch.int32).repeat(last - first + 1, 1)
+        if s0 % self.W or s1 % self.W:
+            keep = (esys >= 0) & (esys < s1 - s0)
+            snd, rcv, esys, images = snd[keep], rcv[keep], esys[keep], images[keep]
+        pos = x[r0:r1]
+        return {"version": next_graph_version(), "sender": snd, "receiver": rcv,
+                "esys": esys, "shifts_idx": images, "fixed_cell": True,
+                # Cells are fixed; direct Cartesian displacements also cover periodic bead paths because
+                # all beads of an atom keep the same image translation until the next rebuild.
+                "ref": {"mode": "free", "pos": pos.clone()}}
+
     def _build(self, p, x):
         (s0, s1), (r0, r1) = p["s"], p["r"]
+        if self._centroid is not None:
+            p["graph"] = self._shared_graph(p, x)
+            return
         p["graph"] = build_graph(self.tm, x[r0:r1].contiguous(), p["cells"], p["pbc"], p["system"], s1 - s0,
                                  self.r_list, fixed_cell=True)
 

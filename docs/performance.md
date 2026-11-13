@@ -212,6 +212,11 @@ fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, be
   The stage times sync the device at every stage, so use them to profile, not to time a run.
 - **A/B switches:** `TM_PIMD_GRAPH=0` and `TM_PIMD_SYNC=1` turn the graphs and chunks off; the trajectories are
   the same bit for bit.
+- **Shared neighbour searches:** `TM_PIMD_CENTROID=1` searches once per walker and replicates centroid
+  candidates across beads. This is opt-in: it shortens many rebuilds, but extra candidates can increase force
+  time and memory. Compare full runs using `bench.pimd --neighbor-list bead|centroid`; the
+  [13 November measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/pimd-neighbors-2026-11/REPORT.md)
+  record both costs, rebuild frequency and the tested CPU/CUDA scope.
 
 ## Choosing settings for speed
 

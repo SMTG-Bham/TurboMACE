@@ -19,6 +19,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### PIMD neighbour-list follow-up (#138)
+
+- Fix CUDA force microbatches: compact neighbour searches omit per-edge system ids, so recover them from
+  the sender atoms before forming Cartesian image shifts. Tiled and untiled microbatches match CPU forces.
+- Add opt-in shared centroid neighbour searches (`TM_PIMD_CENTROID=1`), with a bead-spread bound, per-bead
+  fallback, microbatch support and CUDA retry coverage. The ordinary per-bead skin test remains conservative.
+  Keep per-bead searches as the default: fewer searches can be offset by extra candidate-pair work.
+- `bench.pimd --neighbor-list bead|centroid` records the selected strategy and reports process peak RSS
+  separately from CUDA engine and Torch allocation scopes.
+- 129 CPU and 15 CUDA PIMD checks pass. Rebuild probes improve by up to 82%, but full water runs show no
+  reliable net speedup; keep the option disabled by default. The
+  [report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records 8/32-bead time, throughput and memory.
+
 ### Path-integral and polar merge integration (#193)
 
 - Integrate main's CPU profiling, HIP host support and fixed-input gradient checks with polar models.

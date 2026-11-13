@@ -233,7 +233,10 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
     if "sender" not in graph:
         return (None, None, None), {"cells": cell.contiguous()}
     if "shifts" not in graph:
-        shifts = image_shifts(graph["shifts_idx"], cell, graph["esys"])
+        esys = graph["esys"]
+        if esys is None:  # compact CUDA searches omit this; explicit microbatches still need Cartesian shifts
+            esys = system[graph["sender"].long()]
+        shifts = image_shifts(graph["shifts_idx"], cell, esys)
         if graph["fixed_cell"]:
             graph["shifts"] = shifts
             del graph["shifts_idx"], graph["esys"]

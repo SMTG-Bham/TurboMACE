@@ -223,6 +223,13 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 
 ## Path-integral MD
 
+The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
+coverage by adding twice the maximum bead spread to the centroid search radius. Tests compare CPU/CUDA fp64
+and fp32 energies, forces and strain derivatives with per-bead searches on mixed periodic/isolated walkers,
+including microbatches and workspace release. Independent edge-set checks cover centroid motion and growing
+bead spread while reusing lists; CUDA allocation retries and coincident-centroid fallback are also checked.
+The physical force pairs agree; floating-point summation order can differ between strategies.
+
 `turbomace.pimd` ({doc}`guide/pimd`) reuses the force evaluation above, one engine system per bead, so its forces
 are as accurate as any other call. The tests check that batched, microbatched and per-bead evaluation agree to
 1e-10, and that CUDA with and without receiver tiles agrees with the CPU engine. Its sampling is checked against

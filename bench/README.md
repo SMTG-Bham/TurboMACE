@@ -1,5 +1,22 @@
 # Reproducible benchmarks
 
+## PIMD neighbour strategy (#138)
+
+```bash
+python -m bench.pimd --model MODEL.tmace --device cuda --precision fp32 \
+  --molecules 16 64 --beads 8 32 --steps 200 --repeat 3 \
+  --neighbor-list bead --output bench/results/pimd-bead.json
+```
+
+Repeat with `--neighbor-list centroid` and a separate output file for shared centroid candidates
+(`TM_PIMD_CENTROID=1`). Use the same model, skin, hardware and thread counts. The benchmark records the strategy,
+full step time, throughput, rebuild count and separate stage profiles. Process peak RSS is a process-wide
+high-water mark, including earlier cases; CUDA engine and Torch memory have separate scopes. Extra pairs can
+offset rebuild savings, so compare full-step time before enabling the option. See the
+[measured scope and limitations](baselines/pimd-neighbors-2026-11/REPORT.md).
+
+## Backend qualification notes
+
 For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 
 For resident ROCm autograd (#251), measure energy/force forward and forward-plus-backward separately,

@@ -113,6 +113,10 @@ atoms or high temperatures. Converge the observable you need in both `beads` and
 ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
 ({doc}`guide/pimd`).
 
+For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
+It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
+`bench.pimd --neighbor-list bead` and `--neighbor-list centroid`.
+
 ### Is path-integral MD time physical time?
 
 No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
