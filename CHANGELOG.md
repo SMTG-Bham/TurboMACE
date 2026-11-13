@@ -19,6 +19,30 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU symmetric contraction: chunk width per precision and register accumulators (`cpu-306-symcon-width`, #306)
+
+- **Register accumulators** (`TM_SYMCON_REGACC=0` for the previous path): the forward walk added every (monomial,
+  output) pair to an accumulator row in memory, a load and a store per pair with a store-to-load chain between pairs
+  to the same output. An op with at most 4 output components (`128x0e+128x1o`, a scalar last layer) now keeps each
+  output's chunk sum in registers, from a per-node table of the coefficient row of each output (`wrow`, CPU only),
+  and stores it straight to the output row. The walk keeps one call site per instantiation.
+- **Chunk width per precision**: the walk's default is 32 channels in fp32 and 16 in fp64 (was 32 in both;
+  `TM_SYMCON_CHUNK=32` restores it). Measured at 8, 16, 32 and 64 channels with and without register accumulators,
+  1 and 16 threads, `v4` build: fp32 is fastest at 32 either way; fp64 at 16 only with register accumulators (without
+  them 16 was 2-3% slower per call than 32 on the correlation-4 model); 8 and 64 are slower in both precisions.
+- Same bits: every channel's arithmetic is lane-wise and in the same order at every width, and each output adds its
+  pairs in walk order either way (`test_cpu_symcon_chunk_width_is_bit_identical` at 8/16/32/64 channels with and
+  without register accumulators, `test_cpu_symcon_register_accumulators_are_bit_identical`; both precisions, default,
+  `base` and `v3` builds).
+- Ice Lake Xeon 8360Y, exclusive node, one socket pinned, SrTiO3, graph-only energy + forces + virial, base 007aaee,
+  three interleaved rounds (job 61650008, median of the round medians). Per call at the new defaults: correlation-4
+  synthetic model (128x0e+128x1o, max_ell 3) fp32 -3.0% (320 atoms, 1 thread) / -2.9% (1080 atoms, 16 threads), fp64
+  -4.5% / -3.7%; MACE-OMAT-0 medium fp32 -0.9% / -0.4%, fp64 -1.6% / -0.7% (under 3%). Forward symcon -24 to -37% in
+  fp32 and -8 to -16% in fp64; backward unchanged in fp32 (within 1%) and -3 to -12% in fp64 (16 channels).
+  Confirmation of the defaults without switches (job 61656326, same setup): correlation-4 fp32 -0.9% / -2.7%, fp64
+  -3.1% / -3.3% (`v3` build: fp32 -2.9% / -0.1%, fp64 -5.1% / -6.4%); MACE-OMAT-0 medium -0.3 to +0.2% (within the
+  noise); `TM_SYMCON_REGACC=0 TM_SYMCON_CHUNK=32` times as the baseline (0 to +1.9%).
+
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
 - `scripts/cluster/cpu_gate.slurm` builds a base and a candidate (worktrees or git refs) in one exclusive-node job,
