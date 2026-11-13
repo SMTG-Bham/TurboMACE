@@ -30,14 +30,15 @@ def _worker(rank, size, port, model_path, out_dir):
     tm = load(model_path, device=dev, precision="fp64")
     at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
-    assert grid.dims == (2, 2, 2)
+    assert grid.dims == ((2, 2, 2) if size == 8 else (1, 1, 1))
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, Comm(), skin=SKIN)
     out = dom.compute()
     # the per-layer exchange in column chunks (tiny buffers) gives the same bits as whole rows
     small = DomainSystem(tm, da, Comm(), skin=SKIN, halo_buffer_mb=0.01)
     chunked = small.compute()
-    assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
+    if size > 1:
+        assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
     assert chunked["energy"] == out["energy"]
     assert torch.equal(chunked["forces"], out["forces"]) and torch.equal(chunked["stress"], out["stress"])
     N = len(at)
@@ -59,11 +60,14 @@ def _worker(rank, size, port, model_path, out_dir):
     dist.destroy_process_group()
 
 
-def test_domain_grid_matches_one_gpu(tmp_path):
+@pytest.mark.parametrize("ranks", [8, 1])
+def test_domain_grid_matches_one_gpu(tmp_path, ranks):
+    """Eight ranks (2x2x2) and a single rank (no neighbours, the 1-GPU baseline of strong scaling, #120) against
+    the plain engine and MD."""
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
-        pytest.skip("needs a CUDA build and two devices")
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= min(ranks, 2)):
+        pytest.skip("needs a CUDA build and enough devices")
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -73,7 +77,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     path = str(tmp_path / "model.tmace")
     prog.save(path)
     port = 29900 + (os.getpid() % 90)
-    mp.start_processes(_worker, args=(8, port, path, str(tmp_path)), nprocs=8, start_method="spawn")
+    mp.start_processes(_worker, args=(ranks, port, path, str(tmp_path)), nprocs=ranks, start_method="spawn")
     got = np.load(tmp_path / "dd.npz")
     one = load(path, device="cuda:0", precision="fp64")
     at = domain_structure()
@@ -82,7 +86,8 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     for k in ("forces", "stress"):
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * (np.abs(ref[k]).max() + 1e-12), k
     traj = MD(one, ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
-    assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
+    if ranks > 1:
+        assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
 
