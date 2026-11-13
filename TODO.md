@@ -794,6 +794,14 @@ coefficients per edge.
   of a horizontal sum per pair (about 550 instructions per edge of MACE-OMAT-0 medium), blocks of more than 10
   pairs in the `v4` build (32 registers), and 16-byte vectors in the baseline x86-64 build, where every 32-byte
   accumulator is two SSE registers and the loops spill (it would change that build's results at rounding level).
+- Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
+  channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
+  loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job
+  61649725). Exclusive Ice Lake node, MACE-OMAT-0 medium SrTiO3, three interleaved rounds (job 61649726): per call
+  -2.9 to -4.8% against main at 320-1080 atoms (fp32 16 threads -2.9 / -3.2%, the rest -3.6 to -4.8%), 3.6-4.9%
+  faster than `TM_CONV_FWD=0` in the same build; conv forward 11-17% less, backward unchanged. Open: the spline
+  evaluation is now a larger share of the forward (not split in this job; a `TURBOMACE_PROFILE_CONV` build would
+  tell), and blocks of more than 10 pairs or 512-bit vectors in the `v4` build were not tried.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
