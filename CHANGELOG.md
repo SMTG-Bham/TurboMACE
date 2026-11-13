@@ -28,6 +28,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   Keep per-bead searches as the default: fewer searches can be offset by extra candidate-pair work.
 - `bench.pimd --neighbor-list bead|centroid` records the selected strategy and reports process peak RSS
   separately from CUDA engine and Torch allocation scopes.
+- 129 CPU and 15 CUDA PIMD checks pass. Rebuild probes improve by up to 82%, but full water runs show no
+  reliable net speedup; keep the option disabled by default. The
+  [report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records 8/32-bead time, throughput and memory.
 
 ### Path-integral and polar merge integration (#193)
 

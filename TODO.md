@@ -967,7 +967,7 @@ coefficients per edge.
     polar oracle (mace-torch 0.3.17 and graph_longrange 0.4.4) after the ordinary suite on the 0.3.16 pin.
     GitHub Actions is still blocked by account billing. CPU fp32 polar exact-mode calls are 15–48% slower
     in the four measured MACE-POLAR-1-S cases; retaining accuracy justifies this cost. TODO(perf): reduce
-    the cost of polar readout/field linears and tensor products while preserving the new batch checks.
+    the cost of polar readout/field linears and tensor products while preserving the new batch checks (#333).
     The [local measurement report](bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput,
     memory and the limits of the classical CPU comparison. It is not a fresh controlled 3% gate;
     the earlier CPU/CUDA gates apply to the 11 November branch.
@@ -980,9 +980,12 @@ coefficients per edge.
         skin; `skin_reference` and the neighbour-list size cost a few syncs each, and graphs under 2^18 edges are
         prepared on the host); PLUMED contexts run one after another on the host (threads, or overlap with the next
         step's propagation); distribute whole walkers over GPUs (`MultiGPU`, work = P x atoms); a whole-step CUDA
-        graph for small systems (a 192-atom force call is 2.1 ms on an A100). Related: one centroid-based
-        neighbour list shared by all beads (#138), ring-polymer contraction for dispersion and long-range terms
-        (#137). Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
+        graph for small systems (a 192-atom force call is 2.1 ms on an A100). Shared centroid neighbour searches
+        (#138) are implemented as an opt-in (`TM_PIMD_CENTROID=1`): faster rebuilds can be offset by the extra
+        candidate-pair work. CPU/CUDA force, skin, microbatch and restart checks pass; the
+        [measurement report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records full-run time and rebuild
+        frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137.
+        Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
         with their effective sample size measured against system size (#136).
