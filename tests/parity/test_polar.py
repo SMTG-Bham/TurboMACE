@@ -102,6 +102,32 @@ def test_cpu_engine_against_mace(cases, name, precision):
 
 
 @needs_oracle
+@pytest.mark.parametrize("name", ["dipoles_scalar_field", "si_flags"])
+def test_cpu_fp32_batches_with_native_neighbors(cases, name):
+    """Changing batch size/order must not amplify fp32 rounding through charge normalization."""
+    from turbomace import load
+
+    _, prog, _, _, ats = cases[name]
+    tm = load(prog, radial="exact", precision="fp32")
+    singles = [tm.compute(at) for at in ats]
+    # Native neighbour ordering differs from the oracle's; cross the row-block boundary too.
+    for ids in (list(range(5)), list(reversed(range(5))), list(range(5)) * 2, list(range(5)) * 4):
+        batch = [ats[i] for i in ids]
+        got = tm.compute(batch)
+        offset = 0
+        for s, i in enumerate(ids):
+            want, n = singles[i], len(ats[i])
+            assert abs(got["energy"][s] - want["energy"]) <= 1e-5 * max(n, abs(want["energy"]))
+            f = got["forces"][offset:offset + n]
+            assert np.abs(f - want["forces"]).max() <= 2e-4 * max(1.0, np.abs(want["forces"]).max())
+            offset += n
+        tm.engine.release_workspace()
+        again = tm.compute(batch)
+        for key in ("energy", "forces", "stress", "charges", "dipoles", "dipole"):
+            np.testing.assert_array_equal(again[key], got[key], err_msg=key)
+
+
+@needs_oracle
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", list(CONFIGS))
