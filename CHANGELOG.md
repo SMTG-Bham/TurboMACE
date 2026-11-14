@@ -111,6 +111,20 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `TM_BLAS_SCOPE=0` (jobs 61730756, 61736969): in these runs the uncontrolled libraries did not oversubscribe either,
   so the check does not show a case the scope fixes. BLIS 1.0: `test_cpu_linear_tasks.py` fails or times out, with
   `TM_BLAS_SCOPE=0` as well (jobs 61720395, 61730756); not investigated further.
+### CPU: measured on Sapphire Rapids and Emerald Rapids as well as Ice Lake (#315)
+
+- Measurement only, no engine or selection change: `bench/baselines/cpu-types-2026-11/` (one set per CPU type,
+  write-up in its `README.md`); `docs/performance.md` now lists which CPUs are measured and which are not.
+- Setup: Xeon 8360Y (Ice Lake, job 61720039), 8480CL (Sapphire Rapids, 61730658) and 8570 (Emerald Rapids,
+  61720038), exclusive nodes, one socket pinned, main c6f5b6b built on each type with its own BEAR tree;
+  MACE-OMAT-0 medium on SrTiO3, 40-10985 atoms, fp64 and fp32, 1 and 16 threads, three interleaved rounds.
+- The automatic `v4` is the fastest module on Sapphire and Emerald Rapids in every case (`v3` 3-10% slower, `base`
+  1.6-1.8x); the packed linear kernel and the symcon chunk widths are confirmed on all three types.
+- 512-bit vectors in `v4`: fp64 4-8% faster on Emerald Rapids and 0-4% on Sapphire Rapids, fp32 12-35% slower, both
+  slower on Ice Lake; not shipped, the options are in `TODO.md`.
+- Targeted CPU tests (`test_isa`, `test_cpu_linear_tasks`, `test_cpu_activations` under v4/v3/base,
+  `test_cpu_symcon`, `test_cpu_fp32`) pass on all three types (jobs 61720432-61720434).
+- Not measured: AMD (the account cannot use BlueBEAR's Genoa partitions), AVX2-only x86, aarch64 and Apple Silicon.
 
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
