@@ -200,6 +200,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       (28.9 s against 25.6 s, job 61476011): model preparation 0.9 s (spline tables 0.55 s), the arena cudaMalloc 0.62 s, the
       first GPU neighbour list +0.5 s, Python setup +0.3 s; ideas: build the spline tables and compile at load when the
       elements are given, allocate the arena in chunks beside the forward pass.
+      #115 (14 November): 25.74M atoms fp32 now runs three calls in a row (128, 123, 123 s; the second call ran out of memory
+      on a 0.57 GiB block torch kept reserved from the first call's outputs; `compute()` empties the cache before staging).
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
       0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half
