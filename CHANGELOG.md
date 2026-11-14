@@ -88,6 +88,329 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   rounds, against main): one thread +1.9% (fp32) and +2.9% (fp64) at 40 atoms, +0.4 to +1.0% at 320 and 1080
   atoms; 16 threads -1.0% (fp32) and +0.8% (fp64) at 40 atoms, +0.1 to +1.0% at 320 and 1080 atoms.
 
+### CPU exact radial: the last layer per block of edges, no per-edge fallback (#296)
+
+- `radial="exact"` on the CPU (`RadialOp` in `radial_host.hpp`): the forward pass runs each radial network up to
+  the input of its last layer and keeps that per edge with its r derivative (`rex_h`, 2 KB per edge in fp64 on
+  MACE-OMAT-0 medium instead of the 30 KB of weights and dW/dr). The last layer is evaluated for a block of one
+  atom's edges below the cutoff (the receiver's row; in the conv's separate sender pass the sender's list,
+  `RadialFn::sender_order`) into a buffer of the calling thread, just before the consumer reads it; the conv reads
+  the rows there in place (`RadialFn::block_row`, `WeightSource` in `conv_host.hpp`), other consumers copy them.
+  The last layer runs on the packed-weight kernel of #302 in the `v3` and `v4` modules (`TM_REX_KERNEL`), the
+  BLAS in the baseline module; at most `TM_REX_ROWS` rows per product (default 48 on the kernel, 128 on the BLAS).
+  The hidden layers use the vector activations of #304 (`RexKernel::act_layer`, registered by `radial.cpp` so
+  that the GPU hosts, which include the header, compile the same inline code).
+- No memory budget and no per-edge fallback: `TM_REX_MB` now only applies with `TM_REX_BLOCK=0`, which restores the
+  materialised path bit for bit (same result hashes as main), and above it that path also takes the blocked one.
+  `TM_REX=0` (per-edge float64 evaluation) remains as the tests' reference.
+- Rounding level against the materialised path (vector activations, kernel sums). A block follows from the graph
+  alone, so results are the same bits at 1, 4 and 16 threads and, on the kernel, for any block size. Tests in
+  `test_cpu_exact_radial.py`: per-edge reference (fp64 1e-11 / 1e-10), the materialised path to rounding, bit
+  identity across block sizes and threads (fp32 and fp64, default, `base` and `v3` modules, fused and separate
+  sender pass, skin edges), the over-budget case bit-identical to the default, in-place reads; the exact parity
+  tests against mace-torch pass at 1e-10 eV/atom and 1e-9 eV/A in fp64 in every module (job 61737195).
+- Exclusive Ice Lake 8360Y node, MACE-OMAT-0 medium on SrTiO3, four interleaved rounds, a fresh process each
+  (job 61737196), exact against spline per call (main -> this change) and peak RSS:
+
+  | prec | atoms | 1 thread | 16 threads | peak RSS (16 threads) |
+  | --- | --- | --- | --- | --- |
+  | fp32 | 320 | 2.45 -> 1.87 | 2.52 -> 1.67 | 508 -> 219 MB |
+  | fp32 | 1080 | 2.79 -> 1.88 | 2.55 -> 1.78 | 1337 -> 331 MB |
+  | fp32 | 10985 | 2.43 -> 1.83 | 2.38 -> 1.78 | 12136 -> 1929 MB |
+  | fp64 | 320 | 2.70 -> 2.00 | 2.60 -> 1.84 | 952 -> 309 MB |
+  | fp64 | 1080 | 2.65 -> 1.97 | 2.61 -> 1.88 | 2548 -> 525 MB |
+  | fp64 | 10985 | 2.56 -> 1.93 | 2.57 -> 1.85 | 23855 -> 3474 MB |
+
+  The call is 23-34% faster. Over the old budget (`TM_REX_BLOCK=0 TM_REX_MB=1`) the times and hashes equal the
+  default's. The spline control is within 0.8% of main. The two timing modes of main's fp32 exact path from process
+  to process (fp32 320 atoms, 1 thread: 389-483 ms) are gone: the blocked path's round range is under 1.9% in every
+  case.
+
+### CPU conv: materialised weights read in place (#291)
+
+- The convolution's weight source (`WeightSource::row`, `row_d` in `conv_host.hpp`) hands the kernels a pointer
+  into the stored `[E, n]` weights instead of copying each edge's row into scratch: the attention block's edge-MLP
+  output, and the exact radial weights of `radial="exact"` (`RadialFn::materialised_rows`, `RadialOp` in
+  `radial_host.hpp`, with their d/dr rows for dE/dr). The unused zero-filled d/dr row of an edge value is gone.
+  The spline path still evaluates into scratch. `TM_CONV_INPLACE=0` keeps the copy.
+- Bit-identical to the copy path: tests in `test_cpu_exact_radial.py` (exact and spline, four variants) and
+  `test_kernel_attention.py` (`att`, `att_mixed`), fp32 and fp64, default, `base` and `v3` modules (job 61719597).
+- Exclusive Ice Lake 8360Y node, one socket, 320 and 1080 atoms, three interleaved rounds against main (job
+  61719842), change per call against `TM_CONV_INPLACE=0` in the same build:
+  - attention model (128 channels, spline radial): fp32 -3.0% at 1 thread, -1.6 to -1.7% at 16; fp64 -2.3 to
+    -2.4% and -1.2%. Round ranges do not overlap.
+  - MACE-OMAT-0 medium, `radial="exact"`: fp64 -4.2 / -4.3% at 1 thread, -0.5 / -0.6% at 16. fp32 is within the
+    noise of the exact radial op itself, which has two modes per process (its forward varied 233-303 ms at 320
+    atoms in the one-run profiles).
+  - MACE-OMAT-0 medium with splines (control): within 0.8% either way.
+  - conv forward 14-19% less and backward 6-12% less at one thread on the attention and exact cases (one-run
+    profiles), 2-10% at 16 threads. Under 3% of a call at 16 threads: kept as bit-identical (#289 rule).
+
+### CPU conv: the fused sender pass stays on domain halos and other asymmetric lists (#293)
+
+- Before: the convolution's backward formed dE/dH in its receiver pass (through each edge's reverse edge) only when
+  every edge of the graph had a reverse edge. One edge without one sent the whole graph to the separate sender
+  pass, which evaluates the radial weights of every edge a second time. A domain with a halo (a LAMMPS rank, or
+  `Engine.set_halo`) always has such edges: those sent by ghost atoms, which receive none.
+- Now (`TM_CONV_FUSE_PART`, default on): the reverse-edge map is partial. Two edges are a pair when each is the
+  other's only edge with the ends swapped and the exactly negated vector. Paired edges stay in the fused pass; a
+  residual sender pass runs over the unpaired edges only, per sender, and adds to the rows the fused pass wrote. The
+  map is kept between calls and checked once per call: every pair again, and every unpaired edge for still having
+  no partner (nothing to scan for a ghost sender), so a kept map is the map a new scan gives.
+  `TM_CONV_FUSE_PART=0` restores the old rule.
+- Results: on a list where every edge has its reverse edge the code path is the old fused pass, bit for bit. On a
+  halo or another asymmetric list the order of the dE/dH sums differs from the two passes, so results change at
+  rounding level against `TM_CONV_FUSE_PART=0`; each row's order is fixed (paired edges, then unpaired ones), so
+  results do not depend on the thread count or on the calls the engine has seen.
+- Halo rules checked in `engine.cpp` (unchanged): the residual pass writes the ghost rows of dE/dH inside the
+  convolution's backward, before `halo_exchange` returns them to their owners; first-writer overwrite is off with a
+  halo, and without one the fused pass still writes every row before the residual pass adds.
+- Tests (`tests/backends/test_kernel_conv_fuse.py::test_cpu_conv_partial_fusion`; fp64 and fp32; default, `base`
+  and `v3` modules; 1, 4 and 16 threads; one engine over a halo graph, the same with moved atoms, the periodic
+  graph, a thinned list with a duplicated edge, and a new engine): to rounding against `TM_CONV_FUSE=0`;
+  byte-identical to `TM_CONV_FUSE=0` with `TM_CONV_FUSE_PART=0` on the asymmetric lists and to the default on the
+  symmetric ones; attention and NonLinear models (never fused) byte-identical to the two passes. Also passing
+  (job 61732273): `test_cpu_halo.py` and the q1 parity tests against mace-torch under the three modules; and
+  `tests/interfaces/test_lammps.py` on the CPU with the cluster's LAMMPS, by default and with
+  `TM_CONV_FUSE_PART=0` (job 61732256).
+- Timing, exclusive Ice Lake 8360Y nodes, one socket, MACE-OMAT-0 medium, SrTiO3, three interleaved rounds per job
+  (jobs 61719933 and 61730832 with trial switches compiled in, 61732283 the committed code).
+  - Bare engine against main, one domain with every periodic image as a ghost atom (13-37% of the edges sent by
+    ghosts), per call: fp32 -3.3 to -6.7% at 320-1080 atoms and -7.9% at 10985 (16 threads); fp64 -4.0 to -7.1%
+    and -7.8%; 1 and 16 threads; round ranges never overlap. The convolution's backward is 7-13% less (one-run
+    profiles); `TM_CONV_FUSE_PART=0` timed as main (within 0.8%).
+  - LAMMPS (`pair_style turbomace` on the CPU, the cluster's LAMMPS 22Jul2025, x86-64-v4 library of this
+    change, 1080 and 10985 atoms, default against `TM_CONV_FUSE_PART=0` in the same library, job 61732283), per
+    step: 2 ranks x 8 threads -4.9 to -6.8%, 1 x 16 -5.5 to -7.4%, 4 x 4 -3.0 to -5.6%; ranges never overlap.
+  - Periodic single-process graph: no systematic change. At 320-10985 atoms within 0.7% on 16 threads, and on one
+    thread between -1.3% and +1.2% with the sign differing between the three jobs for the same case; at 40 atoms
+    -0.9 to +1.1%.
+- Measured and not kept (details in `TODO.md`): the fused pass for radial weights that depend on the direction
+  (NonLinear blocks), and a short cut for rows without edges in the conv loops.
+
+### CPU conv: channel counts and sender groups of more than 8 pairs (#292)
+
+- The gap first (exclusive Ice Lake node, SrTiO3 40-1080 atoms, fp32 and fp64, 1 and 16 threads, three
+  interleaved rounds, jobs 61719957 and 61730763). Since #287 and #288 the receiver and forward block kernels take
+  the channel count at run time for every model, in whole vectors with a short scalar tail; only the sender kernels
+  and the row offsets had a compile-time count, for 32, 64 and 128 channels. Forcing the run-time count
+  (`TM_CONV_CC=0`) costs 3.4-6.2% of a call at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 (MACE-OMAT-0 medium)
+  and 0.5-1.5% at 192 at 320-1080 atoms; 1.0-2.6% with l = 2 hidden features at 128 channels.
+- The compile-time count now also covers 16, 96 and 192 channels. Other counts keep the run-time count and record
+  no notice: there is no slower fallback kernel, only the constant is missing.
+- An input component with more than 8 (output component, input component) pairs in the sender pass (models with
+  `max_ell=4`) forms its sum in a register in one pass over the channels (`send_group_n`) instead of a scratch
+  row with one pass per pair. `TM_CONV_SENDN=0` keeps the previous path.
+- A conv op whose blocks have different multiplicities (for example hidden irreps `128x0e+64x1o`) is rejected when
+  the engine is built, naming the instruction and the counts. Before, the CPU engine used the multiplicity of the
+  last instruction's input block for every block and computed wrong rows.
+- Bit-identical: outputs are the same bytes as `TM_CONV_CC=0` and `TM_CONV_SENDN=0` (energy, node energies, forces,
+  virial; default ISA, `base` and `v3`, fp32 and fp64, 1 and 4 threads, fused and separate sender pass;
+  `tests/backends/cpu/test_cpu_conv_channels.py`, job 61737190).
+- Against main (job 61737192), per call at 320-1080 atoms: 16 channels -2.9 to -5.5%, 96 channels -1.8 to +0.3%,
+  96 channels with l = 2 hidden features -0.5 to -1.9%, 192 channels -0.9 to +1.4% (mostly within noise); the
+  64-channel `max_ell=4` model -5.4 to -7.9% in fp32 (+3.5% at 40 atoms on 16 threads) and unchanged in fp64.
+  MACE-OMAT-0 medium (unchanged path): fp32 -0.7 to +0.5%, fp64 one thread +0.8 / +1.0% at 320 / 1080 atoms
+  (outside the round ranges; the first job measured +0.8% too), 16 threads +0.1 to +0.3%.
+- Tried and not kept: the sender kernels with a run-time count unrolled two vectors at a time for every model
+  (bit-identical; job 61730763): they recovered half of the 16-channel gap in fp32, none in fp64, and were about
+  1% slower than the compile-time count at 128 channels.
+
+### CPU radial: packed fp64 spline table, 24 bytes per column (#294)
+
+- `TM_SPLINE_PACK=0` restores the double table. CPU fp64 only; fp32 and the table the GPU backends upload are
+  unchanged.
+- Bound first (job 61719562, a hack reading B, C, D as float, accuracy ignored): fp64 calls 7.7-8.7% faster at 1080
+  and 10985 atoms, 1 and 16 threads. Patch: `scratch/2026-11/cpu-wave1/cpu-294-spline-bytes/bound-hack-294.patch`.
+- Built: a CPU-only copy with rows of [double A, double B, float C, float D], 64-byte aligned. `table` is built with C
+  and D rounded to float, the grid search and the stored-table error include that rounding, the packed copy is exact
+  and the double table is freed; it is unpacked losslessly before an incremental rebuild (`TM_TABLE_INCR`). If the
+  stored-table error with float C, D exceeds `spline_tol` the table is rebuilt in double with a notice.
+- `TM_SPLINE_PACK` is read at every table build. The CUDA tests that compare against a CPU fp64 reference more
+  tightly than the spline tolerance (`test_cuda_symcon.py`, `test_cuda_atomic_energy_output_modes`, q1's
+  `test_cuda_fp64_against_cpu_and_fp32_against_mace`) build that reference on the double table
+  (`support.helpers.gpu_spline_table`); with the packed table they differed by 2e-10 in forces (relative 1.1e-9
+  in stress), the expected spline-level change, not a CUDA defect.
+- Float B was tried and not kept: its rounding is 6e-8 of dR/dr at every knot. MACE-OMAT-0 medium's stored-table
+  error became 1.04e-7 > 1e-7, and the packed table was refused at the default tolerance. Making the search include
+  it pushed tables at `spline_tol=1e-8` over the memory budget (synthetic models 2.7-8 GB, MACE-OMAT-0 medium 60 GB).
+- Rounding-level change: another grid where the rounding moves a segment over the tolerance. MACE-OMAT-0 medium, 135
+  atoms, against the exact radial MLP: energy 6.88e-10 eV/atom, forces 7.81e-7 eV/A with either table; packed
+  against double 3.6e-13 eV/atom, 2.0e-9 eV/A. Synthetic models: within the double table's own spline error (job
+  61730928).
+- Exclusive Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds (job 61730929): fp64 -6.1 to -7.0% per
+  call at 40, 320, 1080 and 10985 atoms, 1 and 16 threads (ranges do not overlap). Conv forward -13% and backward
+  -7% at 1080 atoms, 16 threads. fp32 within -0.7 to +0.1%; `TM_SPLINE_PACK=0` times as main. The resident table is
+  25% smaller (464 to 348 MB). The first call pays the packing: +36 ms at 40 atoms, 16 threads. Peak RSS of the
+  first 1080-atom call rises from 1041 to 1294 MB (both tables briefly exist); RSS after it falls from 1041 to 946 MB
+  (job 61737001).
+
+### Docs: order of the atoms in the input (#301)
+
+- New section "Order of the atoms in the input" in `docs/performance.md`, linked from `docs/guide/compute.md`. It
+  explains what ordering atoms spatially means, which inputs are usually ordered already, and gives a tested
+  Morton-order recipe with ASE and NumPy, including how to map forces back to the original order.
+- Measured on the CPU (job 61719593; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, Ice Lake): atoms in
+  random order are 15-35% slower per call than atoms in spatial order, almost all of it in the conv backward.
+  A supercell in lattice order is within 3% of the best order, so the engine does not sort.
+
+### CPU: subnormal model weights set to zero at load, `TM_FLUSH_SUBNORMAL=0` keeps them (#281, follow-up of #303)
+
+- Found while counting paths for #303: MACE-MPA-0 medium holds 3217 fp64-subnormal weights. 1023 of them are one
+  whole output channel (56) of 8 of the 10 paths of `msg1`, the linear after the second interaction's convolution;
+  2194 are in a symmetric-contraction weight (`pc1`). In fp32 the float cast makes all but 513 zero (those 513 are in
+  the `pc0` symmetric-contraction weight). MACE-OMAT-0 medium, MACE-OFF23 small and MACE-OFF23 medium have none.
+- Cause: zeroing the values made `msg1`'s forward 10-13x faster, left its backward and the rest of the call
+  unchanged, and gave the same energy, forces and virial bit for bit (measured); the `pc1` values had no visible cost.
+  Why only the forward (inferred from where the values sit, not profiled): in the forward pass channel 56's
+  accumulator takes only subnormal products, so every multiply-add on its vector has a subnormal result, which x86
+  handles in microcode; the backward pass meets each of those weights once inside a sum of normal terms (subnormal
+  operand, normal result), which runs at full speed.
+- `Engine::add_op` (CPU engine only; CUDA, HIP and Metal unchanged) now sets every real-valued op parameter with
+  magnitude below the smallest normal number of the engine's precision to zero, silently. Default on (maintainer's
+  decision, 14 Nov: it changes what is computed, though in every measured case not a bit of the results).
+  `TM_FLUSH_SUBNORMAL=0`, set before the model is loaded, keeps the stored values (the previous behaviour) and records
+  one notice with their count that names the switch.
+- Exclusive Ice Lake 8360Y node, three interleaved rounds, flushed against kept (job 61738960), per call: MACE-MPA-0
+  fp64 -19.9% (320 atoms, 1 thread), -17.5% (320, 16), -19.2% (1080, 1), -18.3% (1080, 16), round ranges far apart;
+  `msg1` forward 79.7 -> 6.3 ms (320, 1 thread), 270.8 -> 22.5 ms (1080, 1), 5.36 -> 0.62 ms (320, 16), 18.1 -> 2.0 ms
+  (1080, 16). Controls within noise: MACE-MPA-0 fp32 -0.6 to +0.4%, MACE-OMAT-0 -1.3 to +0.6%. Kept values timed
+  as main (-0.5 to +1.6%). `base` module, shared node (job 61737717): -5 to -6%.
+- Accuracy (job 61737988): flushed against kept bit-identical in energy, forces and virial on MACE-MPA-0 and
+  MACE-OMAT-0, SrTiO3 135 and 1080 atoms, fp32 and fp64, default, `base` and `v3`, 1, 4 and 16 threads.
+  `tests/backends/test_fallback_warnings.py` (`test_subnormal_weights_notice_and_flush`: silent and flushed by
+  default, flushed equals zeroed bit for bit; with `TM_FLUSH_SUBNORMAL=0` one notice with the count in each
+  precision, silent where the values are normal or zero after the cast; a model without subnormals unchanged by the
+  switch) under the default, `base` and `v3` modules; `tests/parity/test_mace_mpa.py` CPU fp32 and fp64 pass both
+  ways in all three modules.
+
+### CPU engine with a halo: parallel exchange and gradient overwrite (#312)
+
+- `TM_HALO_PAR` (default on): the halo exchange's reverse pass (pack, zeroing, adding the ghosts' gradients
+  to their owners) runs in parallel, the additions per distinct owned row in the serial loop's peer order, and
+  the LAMMPS glue copies image rows over the threads. `TM_HALO_PAR=0` is the serial exchange.
+- `TM_HALO_OVW` (default on): first-writer overwrite of gradients (`TM_OVERWRITE`) also under a halo, wherever
+  no one reads the ghost rows a row-local first writer leaves unwritten (not exchanged and produced by an op
+  that reads owned rows only, or a first writer that writes every row). It was off for every gradient under a
+  halo. `TM_HALO_OVW=0` restores that. The rule assumes the halo contract's owned receivers: a graph in which a
+  ghost row receives edges is run with every gradient zeroed, as with `TM_HALO_OVW=0`, and records a notice (one
+  comparison per plan; `test_cpu_halo_ghost_receiver_falls_back` checks the bytes).
+- Both byte-identical to the previous path at 1, 4 and 16 threads, fp64 and fp32, default, `v3` and `base`
+  ISA builds, also with `TM_SKIP_GHOSTS=0`, each run from a stale arena (`test_cpu_halo_switches_byte_identical`).
+- LAMMPS step, 16 cores (job 61739218, MACE-OMAT-0 medium, SrTiO3): both together 9.8-22.1% faster at one rank
+  (1080 atoms fp32 67.8 -> 52.8 ms, 10985 atoms fp64 973 -> 878 ms) and 7.9-18.5% at 2x8 and 4x4;
+  `TM_HALO_PAR` alone 1.9-16.2%, `TM_HALO_OVW` alone 3.7-12.2%. One rank now reaches 78-85% of the bare engine
+  (was 61-77%); the rest of the gap is the conv on ghost senders (#293). A periodic graph without a halo is
+  unchanged. `bench/baselines/cpu-lammps-2026-11/README.md`, section 5.
+
+### LAMMPS CPU pair style against the bare engine (#312)
+
+- `bench/baselines/cpu-lammps-2026-11/` (job 61719924, exclusive Ice Lake 8360Y node, socket 0, MACE-OMAT-0
+  medium on SrTiO3): `pair_style turbomace ... device cpu` on one rank and 16 threads reaches 59-64% of the bare
+  engine's atom-steps/s at 1080 atoms and 74-76% at 10985 atoms (fp32 and fp64). At a fixed 16 cores, 2x8 ranks x
+  threads is level with 1x16 (within 4%), 4x4 costs 1-10% and 8x2 5-22%; on 36 cores at 10985 atoms 1x36 to 4x9
+  reach 70-75% of the bare engine.
+- The gap at one rank, from the engine's time record inside LAMMPS: halo exchange 26-47% (pack, copy and the
+  serial reverse pass, with no MPI data at one rank), unfused conv 17-31% (ghost senders turn the fused sender
+  pass off; #293), other conv work on ghost senders and skin pairs 18-21%, gradient zeroing 13-19% (no
+  first-writer overwrite with a halo), graph rebuilds under 0.1%, the glue outside the engine 0.02 ms per call.
+- The default (portable) `libturbomace_lammps.so` is 36-53% slower than one built with
+  `TURBOMACE_LAMMPS_MARCH=x86-64-v4`; the LAMMPS guide now says so.
+- `TM_LAMMPS_PROFILE=1`: each rank's CPU engine prints its time record (stages, conv, halo, rebuilds, glue time)
+  to stderr when the pair style is destroyed. Timers only, results bit-identical (tested at `%.17g` on 1 and 2
+  ranks, fp64 and fp32).
+- Not kept: removing the per-step zero shift array (engine-owned graph with zero image indices) and the per-step
+  per-atom energy copy. Bit-identical, but within noise (-1.7% to +0.9% per step) and it needed a C table
+  version bump; patch in the baseline folder, entry in `TODO.md`.
+
+### CPU: BLAS threads kept to one per engine call for any BLAS, and a per-model thread count (#314)
+
+- The engine identifies the BLAS library at run time (`blas.cpp`; `turbomace._core.blas_info()`: the file that provides
+  `cblas_dgemm`, found with `dladdr`, and its control functions, found with `dlsym`) and keeps it at one thread during
+  each engine call (`blas::ThreadScope` in `Engine::compute` and `prepare_graph`): MKL and BLIS/AOCL-BLAS with their
+  thread-local setters on the calling thread (restored after the call) and on each OpenMP worker that calls a GEMM;
+  OpenBLAS pthreads builds and FlexiBLAS (unless its backend is an OpenBLAS OpenMP build) with the process-wide setter
+  while at least one call runs, restored after the last; OpenBLAS OpenMP builds need nothing (one thread inside
+  parallel regions by themselves). Before, the engine
+  called `openblas_set_num_threads(1)` once for the whole process (`TM_BLAS_SCOPE=0` keeps that), which did nothing
+  for MKL or BLIS and also limited NumPy when it shared the library. An unrecognised library records a notice
+  (`TurboMACEWarning`).
+- `turbomace.load(..., num_threads=n)` and `TurboMACE.num_threads` (`Engine.num_threads`): the OpenMP thread count of
+  one model's engine calls, set on the calling thread for the call and restored after it. Default `None`/`0`:
+  `OMP_NUM_THREADS`, unchanged. A model set to n threads gives the same bits as `OMP_NUM_THREADS=n`
+  (`tests/backends/cpu/test_cpu_blas_threads.py`, fp64 and fp32, `TM_ISA` default, `base`, `v3`).
+- Results: bit-identical to the previous path with the same BLAS (the scope changes thread counts only; tested
+  against `OMP_NUM_THREADS`). Another BLAS changes results at rounding level (table below).
+- Found on BlueBEAR: NumPy puts FlexiBLAS's `cblas_*` into the process's global scope, so the engine's GEMMs run
+  through FlexiBLAS (backend OpenBLAS 0.3.27, an OpenMP build) whatever library `_core` was linked with.
+- Per-BLAS timing (exclusive Ice Lake 8360Y node, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph mode, median of
+  3 interleaved rounds, ms per call; each library preloaded so that it serves the engine; jobs 61730756 for OpenBLAS
+  and FlexiBLAS, 61736969 for MKL 2024.2 (GNU threading layer) against OpenBLAS again, 61720395 for BLIS 1.0 against
+  OpenBLAS). OpenBLAS is 0.3.27 (OpenMP build); FlexiBLAS 3.4.4 runs the same OpenBLAS.
+
+  | config, 1080 atoms | prec | thr | OpenBLAS | FlexiBLAS | MKL (its job's OpenBLAS) | BLIS (its job's OpenBLAS) |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | default (`v4`) | fp64 | 1 | 1054.9 | 1057.0 | 1053.1 (1055.9) | 1038.9 (1041.6) |
+  | default (`v4`) | fp64 | 16 | 72.39 | 72.84 | 72.88 (72.94) | 72.49 (72.48) |
+  | default (`v4`) | fp32 | 16 | 41.33 | 41.24 | 41.24 (41.19) | 41.43 (41.71) |
+  | `TM_LIN_KERNEL=0` | fp64 | 1 | 1068.5 | 1065.0 | 1075.1 (1068.5) | 1062.4 (1048.3) |
+  | `TM_LIN_KERNEL=0` | fp64 | 16 | 74.19 | 73.78 | 74.16 (74.59) | 76.76 (74.05) |
+  | `TM_LIN_KERNEL=0` | fp32 | 16 | 42.75 | 42.74 | 42.03 (42.67) | 44.29 (43.33) |
+  | `radial="exact"` | fp64 | 1 | 2803.7 | 2799.7 | 2581.3 (2821.2) | 2777.9 (2784.4) |
+  | `radial="exact"` | fp64 | 16 | 189.1 | 190.6 | 175.6 (190.0) | 190.6 (188.9) |
+  | `radial="exact"` | fp32 | 16 | 111.0 | 115.2 | 95.9 (111.3) | 110.4 (105.4) |
+
+  Default build: no BLAS in a call (the first call's spline table build only; 5.9 s at one thread, 0.45 s at 16 at
+  40 atoms, OpenBLAS; BLIS 10% slower there), so every library is within noise. `TM_LIN_KERNEL=0` (the `base` build
+  and other architectures): MKL 1.5% faster at 16 threads in fp32 (40 atoms: 2.9%), BLIS 3.7% slower at 1080 atoms and
+  23% at 40 atoms on 16 threads (fp64 4.76 against 3.87 ms). Exact radial: MKL 7-14% faster per call, BLIS within 5%.
+  Results against OpenBLAS (16 threads, 40-1080 atoms): fp64 forces 2e-13 eV/A in every config (the spline tables
+  round differently), fp32 default identical, fp32 exact forces 3e-6 eV/A; FlexiBLAS identical bits.
+- Scope cost (40 atoms, fp64, every call through the BLAS): MKL's thread-local set and restore 0.0% (1 thread) and
+  -0.2% (16) against `TM_BLAS_SCOPE=0`; default build with the BLAS variables unset, 40 atoms, against the base
+  worktree: -1.3% to +0.4% (job 61730756); 320 and 1080 atoms at 1 and 16 threads: -0.5% to +1.1%, round ranges overlapping (job 61720395).
+  Setting FlexiBLAS's count per call cost 0.8% at 40 atoms and one thread, so FlexiBLAS with an OpenMP OpenBLAS
+  backend is left alone. `TurboMACE.num_threads=16` in a process started with `OMP_NUM_THREADS=1`: -0.4% to +0.8%
+  against `OMP_NUM_THREADS=16` (job 61720395).
+- Threads during a call (`/proc/self/task`, 16 threads, exact radial and `TM_LIN_KERNEL=0`): no thread beyond the
+  engine's team with OpenBLAS, FlexiBLAS, MKL (GNU and Intel threading layers) and BLIS, with and without
+  `TM_BLAS_SCOPE=0` (jobs 61730756, 61736969): in these runs the uncontrolled libraries did not oversubscribe either,
+  so the check does not show a case the scope fixes. BLIS 1.0: `test_cpu_linear_tasks.py` fails or times out, with
+  `TM_BLAS_SCOPE=0` as well (jobs 61720395, 61730756); not investigated further.
+
+### CPU: measured on Sapphire Rapids and Emerald Rapids as well as Ice Lake (#315)
+
+- Measurement only, no engine or selection change: `bench/baselines/cpu-types-2026-11/` (one set per CPU type,
+  write-up in its `README.md`); `docs/performance.md` now lists which CPUs are measured and which are not.
+- Setup: Xeon 8360Y (Ice Lake, job 61720039), 8480CL (Sapphire Rapids, 61730658) and 8570 (Emerald Rapids,
+  61720038), exclusive nodes, one socket pinned, main c6f5b6b built on each type with its own BEAR tree;
+  MACE-OMAT-0 medium on SrTiO3, 40-10985 atoms, fp64 and fp32, 1 and 16 threads, three interleaved rounds.
+- The automatic `v4` is the fastest module on Sapphire and Emerald Rapids in every case (`v3` 3-10% slower, `base`
+  1.6-1.8x); the packed linear kernel and the symcon chunk widths are confirmed on all three types.
+- 512-bit vectors in `v4`: fp64 4-8% faster on Emerald Rapids and 0-4% on Sapphire Rapids, fp32 12-35% slower, both
+  slower on Ice Lake; not shipped, the options are in `TODO.md`.
+- Targeted CPU tests (`test_isa`, `test_cpu_linear_tasks`, `test_cpu_activations` under v4/v3/base,
+  `test_cpu_symcon`, `test_cpu_fp32`) pass on all three types (jobs 61720432-61720434).
+- Not measured: AMD (the account cannot use BlueBEAR's Genoa partitions), AVX2-only x86, aarch64 and Apple Silicon.
+
+### CPU: host D3/D4 dispersion, vector ATM kernel, C6 table and MINRES charges (#317)
+
+- Vector three-body (ATM) kernel (`TM_ATM_SIMD=0`: the scalar loop): screening, a block gather by 4 x 4
+  transposes and the triangle formulas in short passes over four lanes, with a vector cube root (cubic seed,
+  two Newton steps and a correction from exact products; at most 0.5 ulp against 80-bit `cbrtl` in the base,
+  v3 and v4 builds). Same triangles, rounding-level results (forces 2.5e-13 relative to the largest at 320
+  atoms).
+- Per-atom-pair C6 table for that kernel (`TM_C6_CACHE_MB`, default 256 MiB: `24 N^2` bytes with forces, up
+  to 3344 atoms): bit-identical to forming the products per triangle.
+- D4 charges by Jacobi-preconditioned MINRES on a packed symmetric matrix from 1024 atoms (`TM_EEQ_MINRES`):
+  half the memory of the dense LU (27 instead of 52 MB at 2560 atoms), backward error refined to 2^-48,
+  charges independent of the thread count, results within 1e-12 relative of the LU.
+- `HostDispersionContext.info` reports the path, triangle count, table bytes, solver iterations and matrix
+  bytes of the last call; `bench/dispersion_cpu.py` records it with the peak memory.
+- SrTiO3, one Ice Lake socket: D3 + ATM and D4 + ATM 4.2-4.7x faster at 40-320 atoms and 3.5-4.1x at 2560
+  atoms (320 atoms D4 + ATM on one core 23.2 -> 5.2 s; job 61737099); D4 without ATM at 2560 atoms 9-18%
+  faster; D3 and small D4 unchanged; MACE without dispersion unchanged. Tables in `docs/guide/dispersion.md`.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

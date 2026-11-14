@@ -166,7 +166,8 @@ not establish recovery at near-zero free memory or under arbitrary external allo
 ```python
 model = tm.load("model.tmace", device="cpu")
 ```
-The CPU backend uses OpenMP; set the number of threads with `OMP_NUM_THREADS`.
+The CPU backend uses OpenMP; set the number of threads with `OMP_NUM_THREADS`, or per model with
+`tm.load(..., num_threads=8)` / `model.num_threads = 8` (see {doc}`../reference/configuration`, "Threads").
 :::
 :::{tab-item} CUDA
 ```python
@@ -231,7 +232,9 @@ print(res["energy"], res["forces"].shape, res["stress"].shape)
 print(abs(res["node_energy"].sum() - res["energy"]))   # per-atom energies sum to the total
 ```
 
-`compute` takes `ase.Atoms` and honours their cell and periodic boundary conditions.
+`compute` takes `ase.Atoms` and honours their cell and periodic boundary conditions. On the CPU, large
+structures whose atoms are in random order run faster after sorting the atoms spatially: see "Order of the atoms
+in the input" in {doc}`../performance`.
 
 | Key | Present when | Shape | Unit |
 | --- | --- | --- | --- |

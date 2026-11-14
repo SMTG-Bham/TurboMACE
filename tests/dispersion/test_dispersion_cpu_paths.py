@@ -1,0 +1,319 @@
+"""Host dispersion paths of #317 against the paths they replace: the vector ATM kernel and its cube root
+(``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``) and MINRES on the packed charge-model
+matrix (``TM_EEQ_MINRES``). The switches are read when a context is created."""
+
+import numpy as np
+import pytest
+
+from turbomace import Dispersion, _core
+from turbomace.dispersion import _host_module
+
+pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False),
+                                reason="needs the host dispersion component (TURBOMACE_DISPERSION=ON)")
+
+KEYS = ("energy", "forces", "virial", "node_energy")
+SHORT = {"cn": 9, "disp2": 14, "disp3": 9}
+OLD = {"TM_ATM_SIMD": "0", "TM_EEQ_MINRES": "0"}
+
+
+def _crystal(seed, n=27, box=8.0, numbers=(1, 6, 7, 8)):
+    rng = np.random.default_rng(seed)
+    side = int(np.ceil(n ** (1 / 3)))
+    grid = np.stack(np.meshgrid(*[np.arange(side)] * 3, indexing="ij"), -1).reshape(-1, 3)[:n]
+    positions = (grid + 0.5) * (box / side) + rng.normal(scale=0.15, size=(n, 3))
+    cell = np.array([[box, 0.3, 0.0], [0.0, box * 1.05, 0.2], [0.1, 0.0, box * 0.95]])
+    return rng.choice(numbers, size=n).astype(np.int32), positions, cell
+
+
+def _evaluate(monkeypatch, env, config, numbers, positions, cell, pbc, derivatives=True, charge=None):
+    """One evaluation in a fresh context created under ``env``; returns the result and the context's info."""
+    for name in ("TM_ATM_SIMD", "TM_C6_CACHE_MB", "TM_EEQ_MINRES", "TM_EEQ_MAX_BYTES"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    context = config.create_context(numbers, device="cpu", charge=charge)
+    result = context.evaluate(positions, cell, pbc, derivatives, derivatives, True)
+    return result, dict(context.info)
+
+
+def _same_bits(a, b, keys):
+    for key in keys:
+        np.testing.assert_array_equal(np.asarray(a[key]), np.asarray(b[key]), err_msg=key)
+
+
+def _close(a, b, keys, rtol, atol):
+    for key in keys:
+        np.testing.assert_allclose(a[key], b[key], rtol=rtol, atol=atol, err_msg=key)
+
+
+# --------------------------------------------------------------------------- vector cube root
+
+
+def _ulp_error(values, x):
+    reference = np.cbrt(x.astype(np.longdouble))
+    return np.abs(values.astype(np.longdouble) - reference) / np.spacing(np.abs(values)).astype(np.longdouble)
+
+
+@pytest.mark.skipif(np.finfo(np.longdouble).nmant < 63, reason="needs an 80-bit long double reference")
+def test_vector_cbrt_is_correctly_rounded():
+    cbrt = _host_module()._host_dispersion_cbrt
+    rng = np.random.default_rng(7)
+    whole = np.arange(1.0, 2049.0)
+    x = np.concatenate([
+        10.0 ** rng.uniform(-300, 300, 400000),       # the whole normal range
+        rng.uniform(1.0, 8.0, 400000),                # one period of the exponent reduction
+        10.0 ** rng.uniform(-24, 8, 400000),          # (r0 / r)^4 of ATM triangles
+        2.0 ** rng.integers(-1020, 1020, 4000).astype(np.float64),
+        whole ** 3, 1.0 / whole,
+        np.nextafter(whole ** 3, 0), np.nextafter(whole ** 3, np.inf),
+        [np.finfo(np.float64).tiny, np.finfo(np.float64).max, 1.0, 2.0, 4.0, 8.0],
+    ])
+    x = np.ascontiguousarray(x[: len(x) // 4 * 4])  # whole vectors: every lane takes the vector path
+    values = cbrt(x)
+    error = _ulp_error(values, x)
+    worst = int(np.argmax(error))
+    assert error[worst] <= 0.501, f"{float(error[worst]):.4f} ulp at x={x[worst]!r}"
+    # exact cubes and powers of two have exact roots
+    np.testing.assert_array_equal(cbrt(np.ascontiguousarray(whole ** 3)), whole)
+    np.testing.assert_array_equal(cbrt(np.array([2.0 ** -300, 2.0 ** 3, 2.0 ** 999, 1.0])),
+                                  [2.0 ** -100, 2.0, 2.0 ** 333, 1.0])
+    # the sign is copied; a padded last vector (5 values) gives the same lanes
+    np.testing.assert_array_equal(cbrt(-x[:4000]), -values[:4000])
+    np.testing.assert_array_equal(cbrt(np.ascontiguousarray(x[:5])), values[:5])
+
+
+def test_vector_cbrt_non_finite_zero_and_subnormal_lanes():
+    cbrt = _host_module()._host_dispersion_cbrt
+    special = np.array([0.0, -0.0, np.inf, -np.inf, np.nan, 5e-324, -3e-310, 27.0])
+    values = cbrt(special)
+    reference = np.cbrt(special)
+    np.testing.assert_array_equal(np.isnan(values), np.isnan(reference))
+    number = ~np.isnan(reference)
+    np.testing.assert_array_equal(np.signbit(values[number]), np.signbit(reference[number]))
+    finite = np.isfinite(reference)
+    np.testing.assert_allclose(values[finite], reference[finite], rtol=4e-16, atol=0)
+    np.testing.assert_array_equal(values[~finite & ~np.isnan(reference)], reference[~finite & ~np.isnan(reference)])
+
+
+# --------------------------------------------------------------------------- ATM kernel and C6 table
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+@pytest.mark.parametrize("periodic", [False, True])
+def test_atm_vector_kernel_and_c6_table_against_scalar_loop(monkeypatch, model, periodic):
+    numbers, positions, cell = _crystal(41)
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff=SHORT, skin=0.0)
+    pbc = [periodic] * 3
+    n = len(numbers)
+    for derivatives in (True, False):
+        keys = KEYS if derivatives else ("energy", "node_energy")
+        run = lambda env: _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", **env}, config, numbers,  # noqa: E731
+                                    positions, cell, pbc, derivatives)
+        old, old_info = run({"TM_ATM_SIMD": "0"})
+        vector, vector_info = run({"TM_C6_CACHE_MB": "0"})
+        both, both_info = run({})
+        # the scalar loop is the path before #317 and takes no table
+        assert old_info["atm_simd"] == 0 and old_info["c6_cache_bytes"] == 0
+        assert vector_info["atm_simd"] == 1 and vector_info["c6_cache_bytes"] == 0
+        assert both_info["atm_simd"] == 1 and both_info["c6_cache_bytes"] == (24 if derivatives else 8) * n * n
+        # the table holds the products the kernel forms without it: the same bits
+        _same_bits(both, vector, keys)
+        # the vector kernel sums the scalar loop's terms in another order
+        _close(both, old, keys, rtol=1e-12, atol=1e-12)
+        # the same triangles
+        for name in ("atm_candidates", "atm_accepted", "atm_c6_skipped"):
+            assert old_info[name] == vector_info[name] == both_info[name], name
+        assert both_info["atm_accepted"] > 0
+
+
+def test_atm_vector_kernel_default_cutoffs_and_other_exponent(monkeypatch):
+    # The default 40 bohr ATM cutoff over a small cell: thousands of sites per anchor with many periodic
+    # images of the same atom in one group of lanes.
+    numbers, positions, cell = _crystal(43, n=8, box=5.0)
+    config = Dispersion(model="d3", method="pbe", atm=True, skin=0.0)
+    new, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell, [True] * 3)
+    old, old_info = _evaluate(monkeypatch, OLD, config, numbers, positions, cell, [True] * 3)
+    assert info["atm_accepted"] == old_info["atm_accepted"] > 1e6
+    _close(new, old, KEYS, rtol=1e-12, atol=1e-12)
+    # An ATM exponent other than 16 takes pow lane by lane instead of the cube root.
+    numbers, positions, cell = _crystal(47)
+    parameters = {"s6": 1.0, "s8": 0.7875, "a1": 0.4289, "a2": 4.4407, "s9": 1.0, "alp": 12.0}
+    config = Dispersion(model="d3", parameters=parameters, cutoff=SHORT, skin=0.0)
+    new, _ = _evaluate(monkeypatch, {}, config, numbers, positions, cell, [True] * 3)
+    old, _ = _evaluate(monkeypatch, OLD, config, numbers, positions, cell, [True] * 3)
+    _close(new, old, KEYS, rtol=1e-12, atol=1e-12)
+
+
+def test_c6_table_size_limit(monkeypatch):
+    numbers, positions, cell = _crystal(53, n=216, box=16.0)
+    config = Dispersion(model="d3", method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6}, skin=0.0)
+    n = len(numbers)
+    assert 8 * n * n < 2 ** 20 < 24 * n * n
+    # 1 MiB holds the energy-only table (8 n^2 bytes) but not the one with derivatives (24 n^2)
+    _, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
+    assert info["c6_cache_bytes"] == 0
+    _, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3,
+                        derivatives=False)
+    assert info["c6_cache_bytes"] == 8 * n * n
+    limited, _ = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "1"}, config, numbers, positions, cell, [True] * 3)
+    full, info = _evaluate(monkeypatch, {"TM_C6_CACHE_MB": "2"}, config, numbers, positions, cell, [True] * 3)
+    assert info["c6_cache_bytes"] == 24 * n * n
+    _same_bits(limited, full, KEYS)
+    monkeypatch.setenv("TM_C6_CACHE_MB", "many")
+    with pytest.raises(ValueError, match="TM_C6_CACHE_MB"):
+        config.create_context(numbers, device="cpu")
+
+
+_THREADS_SCRIPT = """
+import sys, numpy as np
+from turbomace import Dispersion
+data = np.load(sys.argv[1])
+config = Dispersion(model=sys.argv[2], method="pbe", atm=sys.argv[3] == "1",
+                    cutoff={"cn": 9, "disp2": 14, "disp3": 9}, skin=0.0)
+out = config.create_context(data["numbers"], device="cpu").evaluate(
+    data["positions"], data["cell"], [True] * 3, True, True, True)
+np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in out})
+"""
+
+
+def _in_process(tmp_path, tag, model, atm, geometry, env):
+    from support.process_helpers import python_env, run_python
+    out = tmp_path / f"{tag}.npz"
+    run_python(_THREADS_SCRIPT, geometry, model, int(atm), out, env=python_env(env), timeout=600)
+    return np.load(out)
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
+    """The vector kernel keeps the scalar loop's schedule and per-thread reductions: a thread count gives the
+    same bits on every run, and different counts agree to rounding (the tolerance of the scalar loop's test)."""
+    numbers, positions, cell = _crystal(59, n=40, box=9.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    runs = {}
+    for tag, threads in (("t1", 1), ("t1b", 1), ("t3", 3), ("t3b", 3), ("t16", 16)):
+        runs[tag] = _in_process(tmp_path, tag, model, True, geometry, {"OMP_NUM_THREADS": str(threads)})
+    _same_bits(runs["t1"], runs["t1b"], KEYS)
+    _same_bits(runs["t3"], runs["t3b"], KEYS)
+    for tag in ("t3", "t16"):
+        _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
+
+
+# --------------------------------------------------------------------------- MINRES on the packed matrix
+
+
+def _packed_bytes(n, block=64):
+    entries = parts = 0
+    for b in range((n + block - 1) // block):
+        entries += min(block, n - b * block) * min((b + 1) * block, n)
+        parts += b * block
+    return 8 * (entries + parts)
+
+
+@pytest.mark.parametrize("n,box", [(27, 8.0), (150, 14.0)])
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+def test_d4_minres_matches_dense_lu(monkeypatch, n, box, periodic, ewald):
+    if not periodic and ewald != "upstream":
+        pytest.skip("ewald applies to periodic systems")
+    numbers, positions, cell = _crystal(61, n=n, box=box)
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, ewald=ewald, skin=0.0)
+    pbc = [periodic] * 3
+    keys = KEYS + ("charges",)
+    for charge in (0.0, 1.0):
+        lu, lu_info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0"}, config, numbers, positions, cell, pbc,
+                                charge=charge)
+        it, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1"}, config, numbers, positions, cell, pbc,
+                             charge=charge)
+        assert lu_info["eeq_minres"] == 0 and lu_info["eeq_matrix_bytes"] == 8 * (n + 1) ** 2
+        assert info["eeq_minres"] == 1 and info["eeq_matrix_bytes"] == _packed_bytes(n)
+        assert 0 < info["eeq_iterations"] < 500 and 0 < info["eeq_adjoint_iterations"] < 500
+        assert info["eeq_backward_error"] <= 1e-13  # EeqOptions::tolerance; the solver aims at 2^-48
+        # the tolerances of the CUDA parity test (the CUDA contexts solve with the same MINRES)
+        _close(it, lu, keys, rtol=1e-10, atol=1e-11)
+        np.testing.assert_allclose(it["charges"].sum(), charge, atol=1e-11)
+    if n > 64:  # half of the dense matrix for large n; the padded diagonal blocks weigh on a small one
+        assert _packed_bytes(n) < 0.75 * 8 * (n + 1) ** 2
+    assert _packed_bytes(4096) < 0.52 * 8 * 4097 ** 2
+
+
+def test_d4_minres_threshold_and_memory_limit(monkeypatch):
+    numbers, positions, cell = _crystal(67, n=40, box=9.0)
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT, skin=0.0)
+    pbc = [True] * 3
+    _, info = _evaluate(monkeypatch, {}, config, numbers, positions, cell, pbc)
+    assert info["eeq_minres"] == 0  # small systems keep the dense LU by default
+    _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "41"}, config, numbers, positions, cell, pbc)
+    assert info["eeq_minres"] == 0
+    _, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "40"}, config, numbers, positions, cell, pbc)
+    assert info["eeq_minres"] == 1
+    packed = _packed_bytes(40)
+    with pytest.raises(RuntimeError, match="packed 40 x 40.*CUDA model"):
+        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1", "TM_EEQ_MAX_BYTES": str(packed - 1)}, config, numbers,
+                  positions, cell, pbc)
+    _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
+              positions, cell, pbc)
+    with pytest.raises(RuntimeError, match="dense 41 x 41"):
+        _evaluate(monkeypatch, {"TM_EEQ_MINRES": "0", "TM_EEQ_MAX_BYTES": str(packed)}, config, numbers,
+                  positions, cell, pbc)
+    monkeypatch.setenv("TM_EEQ_MINRES", "-3")
+    with pytest.raises(ValueError, match="TM_EEQ_MINRES"):
+        config.create_context(numbers, device="cpu")
+
+
+def test_d4_minres_charges_do_not_depend_on_the_thread_count(tmp_path):
+    """The packed matrix product has a fixed summation order and the MINRES recurrences are serial."""
+    numbers, positions, cell = _crystal(71, n=150, box=14.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    runs = {tag: _in_process(tmp_path, tag, "d4", False, geometry,
+                             {"OMP_NUM_THREADS": str(threads), "TM_EEQ_MINRES": "1"})
+            for tag, threads in (("t1", 1), ("t5", 5), ("t16", 16))}
+    for tag in ("t5", "t16"):
+        np.testing.assert_array_equal(runs[tag]["charges"], runs["t1"]["charges"])
+        _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
+
+
+def test_d4_minres_derivatives_by_finite_difference(monkeypatch):
+    numbers, positions, cell = _crystal(73, n=12, box=7.0)
+    config = Dispersion(model="d4", method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6}, skin=0.0)
+    monkeypatch.setenv("TM_EEQ_MINRES", "1")
+    context = config.create_context(numbers, device="cpu")
+    pbc = [True] * 3
+    ref = context.evaluate(positions, cell, pbc, True, True, True)
+    assert context.info["eeq_minres"] == 1 and context.info["atm_simd"] == 1
+    h = 1e-5
+    for atom, axis in ((0, 0), (5, 2), (9, 1)):
+        e = []
+        for sign in (-1, 1):
+            x = positions.copy()
+            x[atom, axis] += sign * h
+            e.append(context.evaluate(x, cell, pbc, False, False, False)["energy"])
+        np.testing.assert_allclose((e[1] - e[0]) / (2 * h), -ref["forces"][atom, axis], rtol=1e-6, atol=1e-8)
+    mode = np.array([[0.6, 0.5, 0], [0.5, 0, 0], [0, 0, -0.3]])
+    e = []
+    for sign in (-1, 1):
+        deformation = np.eye(3) + sign * h * mode
+        e.append(context.evaluate(positions @ deformation, cell @ deformation, pbc, False, False, False)["energy"])
+    np.testing.assert_allclose((e[1] - e[0]) / (2 * h), np.sum(ref["virial"] * mode), rtol=1e-6, atol=1e-8)
+
+
+# --------------------------------------------------------------------------- CPU against CUDA
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("ewald", ["upstream", "converged"])
+def test_host_minres_and_vector_atm_match_cuda_dispersion(monkeypatch, periodic, ewald):
+    """The CUDA parity case of test_dispersion_cpu.py with the host's MINRES forced on a small system (the
+    default paths of that test are the vector ATM kernel, the C6 table and, below 1024 atoms, the LU)."""
+    torch = pytest.importorskip("torch")
+    if not (getattr(_core, "has_dispersion", False) and torch.cuda.is_available()):
+        pytest.skip("needs the CUDA dispersion build and a device")
+    numbers, positions, cell = _crystal(41)
+    config = Dispersion(model="d4", method="pbe", atm=True, ewald=ewald, cutoff=SHORT)
+    pbc = [periodic] * 3
+    host, info = _evaluate(monkeypatch, {"TM_EEQ_MINRES": "1"}, config, numbers, positions, cell, pbc)
+    assert info["eeq_minres"] == 1 and info["atm_simd"] == 1
+    cuda = config.create_context(numbers, 0).evaluate(positions, cell, pbc, True, True, True)
+    _close(host, cuda, KEYS + ("charges",), rtol=1e-10, atol=1e-11)

@@ -228,3 +228,14 @@ def test_att_conv_weight_gradient_overwrite_cpu(tmp_path, precision):
     b = _run(tmp_path, "att_mixed", "cpu", precision, True, {"TM_ATT_OVW": "0"})
     for k in ("energy", "forces", "stress"):
         assert np.array_equal(a[k], b[k]), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name", ATT)
+def test_att_conv_weights_in_place_cpu(tmp_path, name, precision):
+    """CPU: the Att conv reads the edge MLP's weights in place (#291; TM_CONV_INPLACE=0 copies each edge's row and
+    zero-fills an unused d/dr row), bit-identical."""
+    a = _run(tmp_path, name, "cpu", precision, True, {"TM_CONV_INPLACE": "1"})
+    b = _run(tmp_path, name, "cpu", precision, True, {"TM_CONV_INPLACE": "0"})
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k

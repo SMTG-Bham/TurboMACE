@@ -58,13 +58,14 @@ def lammps_structure():
     return a
 
 
-def run_lammps(case, n, script, run_cmd):
+def run_lammps(case, n, script, run_cmd, stderr=False):
+    """Run LAMMPS on `script` in `case` with n ranks; its standard output (and standard error, if `stderr`)."""
     (case / "in.lmp").write_text(script)
     env = dict(os.environ, OMP_NUM_THREADS=os.environ.get("TM_LAMMPS_OMP_THREADS", "4"))
     run = subprocess.run(shlex.split(run_cmd.format(n=n)) + ["-in", "in.lmp"], cwd=case, capture_output=True,
                          text=True, timeout=900, env=env)
     assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
-    return run.stdout
+    return (run.stdout, run.stderr) if stderr else run.stdout
 
 
 def thermo_row(out, first):
