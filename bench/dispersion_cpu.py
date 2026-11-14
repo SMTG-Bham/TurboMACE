@@ -3,11 +3,19 @@
 python -m bench.dispersion_cpu --sizes 2 3 4 --model omat.tmace [--repeat 5] [--cuda]
 
 Each case reports the median wall time of ``repeat`` warm calls (energy, forces and virial) of a persistent
-context with the default 0.5 A skin (cached neighbour list) and of one call with a rebuild, in ms.
+context with the default 0.5 A skin (cached neighbour list) and of one call with a rebuild, in ms. Sizes are
+SrTiO3 supercells of ``5 n^3`` atoms (2, 4, 8: 40, 320, 2560 atoms). Each row also carries the host context's
+diagnostics of the last call (``<case>_info``: the ATM path and triangle count, the C6 table, the charge
+solver and its matrix) and the process's peak resident memory so far (``maxrss_mb``).
+
+A/B of the host paths (#317), one process per setting: ``TM_ATM_SIMD=0`` (scalar triangle loop),
+``TM_C6_CACHE_MB=0`` (no per-atom-pair C6 table), ``TM_EEQ_MINRES=0`` (dense LU for every size) or
+``TM_EEQ_MINRES=1`` (MINRES for every size). ``TM_PROFILE=1`` adds the stage times of every call.
 """
 
 import argparse
 import json
+import sys
 import time
 
 import numpy as np
@@ -34,6 +42,17 @@ def _median_ms(fn, repeat):
 
 
 CPU_TIME = False
+INFO_KEYS = ("atm_simd", "atm_accepted", "c6_cache_bytes", "eeq_minres", "eeq_iterations",
+             "eeq_adjoint_iterations", "eeq_restarts", "eeq_backward_error", "eeq_matrix_bytes")
+
+
+def _maxrss_mb():
+    try:
+        import resource
+    except ImportError:  # not on Windows
+        return float("nan")
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2**20 if sys.platform == "darwin" else peak / 1024
 
 
 def main():
@@ -71,6 +90,10 @@ def main():
                 tag = name if device == "cpu" else name + "_cuda"
                 row[tag + "_ms"] = round(warm, 2)
                 row[tag + "_rebuild_ms"] = round(cold, 2)
+                info = getattr(ctx, "info", None)
+                if info:
+                    row[tag + "_info"] = {k: info[k] for k in INFO_KEYS if k in info}
+        row["maxrss_mb"] = round(_maxrss_mb(), 1)
         print(json.dumps(row), flush=True)
         rows.append(row)
 

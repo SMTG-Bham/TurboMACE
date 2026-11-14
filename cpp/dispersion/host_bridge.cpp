@@ -23,6 +23,37 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
   else out[index] = value;
 }
 
+// A whole non-negative number from the environment; false when the variable is unset or empty.
+bool env_count(const char* name, unsigned long long& value) {
+  const char* text = std::getenv(name);
+  if (text == nullptr || text[0] == '\0') return false;
+  char* end = nullptr;
+  value = std::strtoull(text, &end, 10);
+  if (end == text || *end != '\0' || text[0] == '-') {
+    throw std::invalid_argument(std::string(name) + " must be a nonnegative integer");
+  }
+  return true;
+}
+
+// The A/B switches of the host paths (#317), read when a context is created.
+//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel
+//   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
+//   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
+vanderfast::HostOptions host_options() {
+  vanderfast::HostOptions options;
+  unsigned long long value = 0;
+  if (env_count("TM_ATM_SIMD", value)) options.atm_simd = value != 0;
+  if (env_count("TM_C6_CACHE_MB", value)) {
+    const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;
+    options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
+  }
+  if (env_count("TM_EEQ_MINRES", value)) {
+    options.minres_min_atoms =
+        static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
+  }
+  return options;
+}
+
 }  // namespace
 
 struct HostDispersionContext::Impl {
@@ -50,9 +81,11 @@ struct HostDispersionContext::Impl {
         }
         eeq.max_matrix_bytes = static_cast<std::size_t>(bytes);
       }
-      d4 = std::make_unique<vanderfast::D4HostContext>(number_data, n, d4_parameters, skin, charge, eeq);
+      d4 = std::make_unique<vanderfast::D4HostContext>(number_data, n, d4_parameters, skin, charge, eeq,
+                                                       vanderfast::D4ReferenceData::embedded(), host_options());
     } else {
-      d3 = std::make_unique<vanderfast::D3HostContext>(number_data, n, d3_parameters, skin);
+      d3 = std::make_unique<vanderfast::D3HostContext>(number_data, n, d3_parameters, skin,
+                                                       vanderfast::ReferenceData::embedded(), host_options());
     }
   }
 
@@ -68,12 +101,33 @@ struct HostDispersionContext::Impl {
 
   // Native evaluation of bohr positions; returns the native result.
   vanderfast::HostResult run(const vanderfast::Geometry& geometry, unsigned properties, std::vector<double>* charges) {
+    vanderfast::HostPathInfo path;
     if (is_d4) {
       auto result = d4->evaluate(geometry, properties);
       if (charges != nullptr) *charges = std::move(result.charges);
+      path = d4->path_info();
+      record(result.info, path);
+      last["eeq_minres"] = result.eeq.solver == "minres" ? 1.0 : 0.0;
+      last["eeq_iterations"] = result.eeq.forward_iterations;
+      last["eeq_adjoint_iterations"] = result.eeq.adjoint_iterations;
+      last["eeq_restarts"] = result.eeq.restarts;
+      last["eeq_backward_error"] = result.eeq.backward_error;
+      last["eeq_matrix_bytes"] = static_cast<double>(result.eeq.matrix_bytes);
       return result;
     }
-    return d3->evaluate(geometry, properties);
+    auto result = d3->evaluate(geometry, properties);
+    record(result.info, d3->path_info());
+    return result;
+  }
+
+  // Diagnostics of the last evaluation (HostDispersionContext::info).
+  void record(const vanderfast::EvalInfo& info, const vanderfast::HostPathInfo& path) {
+    last.clear();
+    last["atm_simd"] = path.atm_simd ? 1.0 : 0.0;
+    last["c6_cache_bytes"] = static_cast<double>(path.c6_cache_bytes);
+    last["atm_candidates"] = static_cast<double>(info.atm_candidates);
+    last["atm_accepted"] = static_cast<double>(info.atm_accepted);
+    last["atm_c6_skipped"] = static_cast<double>(info.atm_c6_skipped);
   }
 
   double to_bohr(double value) const { return dispersion_detail::to_bohr(is_d4, value); }
@@ -87,6 +141,7 @@ struct HostDispersionContext::Impl {
   std::unique_ptr<vanderfast::D3HostContext> d3;
   std::unique_ptr<vanderfast::D4HostContext> d4;
   std::vector<double> local;
+  std::map<std::string, double> last;
 };
 
 HostDispersionContext::HostDispersionContext(std::vector<std::int32_t> numbers, std::string model,
@@ -154,6 +209,22 @@ std::map<std::string, std::int64_t> HostDispersionContext::stats() const {
   return {{"evaluations", result.evaluations}, {"rebuilds", result.rebuilds},
           {"allocations", result.allocations}, {"device_bytes", 0},
           {"capacity_edges", result.capacity_edges}};
+}
+
+std::map<std::string, double> HostDispersionContext::info() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->last;
+}
+
+void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n) {
+  vanderfast::host_testing_cbrt(x, out, n);
+}
+
+std::map<std::string, double> host_dispersion_options() {
+  const vanderfast::HostOptions options = host_options();
+  return {{"atm_simd", options.atm_simd ? 1.0 : 0.0},
+          {"c6_cache_bytes", static_cast<double>(options.c6_cache_bytes)},
+          {"minres_atoms", static_cast<double>(options.minres_min_atoms)}};
 }
 
 void HostDispersionContext::set_charge(double charge) {

@@ -1,6 +1,7 @@
 #pragma once
 // Thin threading/BLAS layer for the CPU backend.
 #include <cstdint>
+#include <string>
 
 #ifdef TURBOMACE_OPENMP
 #include <omp.h>
@@ -41,4 +42,32 @@ void gemm_rows(bool transB, int64_t m, int64_t n, int64_t k, double alpha, const
                int64_t lda, const double* B, int64_t ldb, double beta, double* C, int64_t ldc);
 void gemm_rows(bool transB, int64_t m, int64_t n, int64_t k, double alpha, const float* A,
                int64_t lda, const float* B, int64_t ldb, double beta, float* C, int64_t ldc);
+
+// Threads of one engine call (#314, blas.cpp): keeps the linked BLAS single-threaded for the call (thread-local where
+// the library allows it, else process-wide while any call runs) and runs the call's OpenMP regions with
+// engine_threads threads (0: the calling thread's current count, OMP_NUM_THREADS). Both are restored on exit; only the
+// calling thread's OpenMP setting is touched.
+class ThreadScope {
+ public:
+  explicit ThreadScope(int engine_threads);
+  ~ThreadScope();
+  ThreadScope(const ThreadScope&) = delete;
+  ThreadScope& operator=(const ThreadScope&) = delete;
+
+ private:
+  int omp_saved_ = 1, blas_saved_ = 0;
+  bool restore_ = false, global_ = false;
+};
+// The notice for a BLAS library whose threads are not controlled (nullptr when it is recognised).
+const char* thread_notice();
+// The linked BLAS as detected at run time: name (openblas, mkl, blis, aocl, flexiblas, accelerate, reference,
+// unknown), the file that provides cblas_dgemm, its version or configuration string, the control used (thread-local,
+// global, none, legacy), the threading model of OpenBLAS or of FlexiBLAS's OpenBLAS backend (0 serial, 1 pthreads,
+// 2 OpenMP, else -1) and the library's
+// current thread count on the calling thread (-1 if it has no query).
+struct Info {
+  std::string name, path, version, control;
+  int openblas_threading = -1, threads = -1;
+};
+Info info();
 }  // namespace turbomace::blas

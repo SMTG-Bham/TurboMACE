@@ -102,6 +102,67 @@ struct RadialOp : Op, RadialFn {
   // one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B). AlignedAlloc (turbomace/aligned_alloc.hpp):
   // 64-byte aligned memory (#297); TM_ALIGN=0: plain.
   std::vector<real, AlignedAlloc<real, true>> table;  // [n_tables][n_int][4][n_out]
+  // Packed fp64 CPU table (#294, TM_SPLINE_PACK=0: the double table above, as main). The rows of `table` are
+  // [A, B, C, D] in the interval's own variable t = (r - r_i) / h, so B, C and D already carry the factors h, h^2
+  // and h^3. The fp64 CPU engine (prepare() only; the GPU backends call prepare_tables and keep `table`) builds
+  // `table` with C and D rounded to float (prepare_tables' hi_float: the grid search and the stored-table error
+  // both measure that rounding), copies each row to `packed` as [double A][double B][float C][float D] (24 bytes per
+  // column instead of 32) and frees `table`. The copy is lossless, so unpack_table() gives the same `table` back for
+  // the incremental rebuild of a larger element set. B stays double: its float rounding is a relative 6e-8 of dR/dr
+  // at every knot, which used up most of the default spline_tol (MACE-OMAT-0 medium: 1.04e-7 > 1e-7); C and D are
+  // O(h^2) and O(h^3), so their rounding is far below the tolerance. When the stored-table error with float C, D
+  // still exceeds spline_tol, the table is rebuilt in double and pack_notice says so.
+  std::vector<unsigned char, AlignedAlloc<unsigned char, true>> packed;
+  int64_t packed_stride = 0;  // bytes per packed row (0: no packed copy, spline_eval reads `table`)
+  int64_t packed_rows = 0;
+  bool hi_float_used = false;   // the last prepare_tables rounded C and D to float
+  std::string pack_notice;      // the packed table was refused: its rounding exceeds spline_tol
+  // read at every table build (not once per process), so a test can build a CPU reference with the double table of
+  // the GPU backends beside packed engines in the same process
+  static bool spline_pack_enabled() {
+    const char* v = std::getenv("TM_SPLINE_PACK");
+    return !(v && v[0] == '0');
+  }
+  static int64_t packed_row_bytes(int64_t n_out) { return (24 * n_out + 63) / 64 * 64; }  // rows 64-byte aligned
+  void build_packed() {
+    std::decay_t<decltype(packed)>().swap(packed);
+    packed_stride = packed_rows = 0;
+    if (!use_spline || table.empty() || n_out <= 0) return;
+    packed_rows = int64_t(table.size()) / (4 * n_out);
+    packed_stride = packed_row_bytes(n_out);
+    packed.resize(size_t(packed_rows * packed_stride));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int64_t q = 0; q < packed_rows; ++q) {
+      const real* src = table.data() + size_t(q) * 4 * size_t(n_out);
+      unsigned char* p = packed.data() + size_t(q) * size_t(packed_stride);
+      double* AB = reinterpret_cast<double*>(p);
+      float* F = reinterpret_cast<float*>(p + 16 * n_out);
+      for (int64_t c = 0; c < 2 * n_out; ++c) AB[c] = double(src[c]);
+      for (int64_t c = 0; c < 2 * n_out; ++c) F[c] = float(src[2 * n_out + c]);  // exact: rounded to float already
+      std::memset(p + 24 * n_out, 0, size_t(packed_stride - 24 * n_out));
+    }
+    std::decay_t<decltype(table)>().swap(table);
+  }
+  // the double table back from the packed copy (lossless), before a rebuild that may reuse its rows
+  void unpack_table() {
+    if (!packed_stride) return;
+    table.resize(size_t(packed_rows * 4 * n_out));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int64_t q = 0; q < packed_rows; ++q) {
+      real* dst = table.data() + size_t(q) * 4 * size_t(n_out);
+      const unsigned char* p = packed.data() + size_t(q) * size_t(packed_stride);
+      const double* AB = reinterpret_cast<const double*>(p);
+      const float* F = reinterpret_cast<const float*>(p + 16 * n_out);
+      for (int64_t c = 0; c < 2 * n_out; ++c) dst[c] = real(AB[c]);
+      for (int64_t c = 0; c < 2 * n_out; ++c) dst[2 * n_out + c] = real(F[c]);
+    }
+    std::decay_t<decltype(packed)>().swap(packed);
+    packed_stride = packed_rows = 0;
+  }
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
   // Per-pair grids (CPU/CUDA, TM_PAIR_GRID=0 disables; Metal keeps the shared grid): with several tables each
@@ -138,7 +199,7 @@ struct RadialOp : Op, RadialFn {
     int64_t row0 = 0, rows = 0;    // first row and row count in `table`
   };
   struct TableCache {
-    bool valid = false, store_float = false, fine_steps = false, dedup = false;
+    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false;
     double tol = 0, rmin = 0;
     int NS = 0;
     int64_t n_out = 0;
@@ -569,9 +630,15 @@ struct RadialOp : Op, RadialFn {
 
   // ------------------------------------------------------------ spline tables
   void prepare(Engine& eng, const Graph&) override {
+    // fp64: the packed table (#294); fp32 stores float coefficients and reads `table` as before
+    const bool pack = std::is_same_v<real, double> && spline_pack_enabled();
+    unpack_table();  // a rebuild for a larger element set reuses the rows of the double table
+    pack_notice.clear();
     prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
-                   pair_grid_enabled(), true);
+                   pair_grid_enabled(), true, pack);
+    if (pack && hi_float_used) build_packed();
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
+    if (!pack_notice.empty()) eng.notify(pack_notice);
     if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
     if (!storage_notice.empty()) eng.notify(storage_notice);
   }
@@ -597,7 +664,7 @@ struct RadialOp : Op, RadialFn {
 
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
-                      bool pair_grid = false, bool incremental = false);
+                      bool pair_grid = false, bool incremental = false, bool hi_float = false);
 
   template <class O>
   inline void spline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
@@ -629,6 +696,19 @@ struct RadialOp : Op, RadialFn {
     if (i >= nseg_i) i = nseg_i - 1;
     const O t = O(s - double(i));
     const O ih = O(inv_h);
+    if constexpr (std::is_same_v<real, double>) {
+      if (packed_stride) {  // packed fp64 rows (#294): double A, B, float C, D (same values as the rounded table)
+        const unsigned char* P = packed.data() + size_t(base + i) * size_t(packed_stride);
+        const double* A = reinterpret_cast<const double*>(P) + col0;
+        const double* B = A + n_out;
+        const float* C = reinterpret_cast<const float*>(P + 16 * n_out) + col0;
+        const float* D = C + n_out;
+        for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (O(C[c]) + t * O(D[c])));
+        if (dout)
+          for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * O(C[c]) + 3 * t * O(D[c]))) * ih;
+        return;
+      }
+    }
     const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
