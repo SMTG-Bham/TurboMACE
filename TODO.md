@@ -909,6 +909,17 @@ coefficients per edge.
   warns. MACE-MPA-0 medium fp64: -17.5 to -19.9% per call, bit-identical results (job 61738960, 61737988). Not done: a flush in the
   exporter (new `.tmace` files would carry no subnormals for any backend), and the CUDA, HIP and Metal engines (GPU
   arithmetic flushes or handles subnormals differently; not measured).
+- BLAS threads and a per-model thread count (#314, done: `blas.cpp` `ThreadScope`, `TM_BLAS_SCOPE`, `num_threads`,
+  CHANGELOG). Remaining BLAS calls on a default call (`v4`/`v3`, splines): none per call; the spline table build on
+  the first call (5.9 s at one thread, 0.45 s at 16, MACE-OMAT-0 medium, 40 atoms; the GEMM part of it not separated).
+  `TM_LIN_KERNEL=0` (what the `base` build and other architectures run): linear layers 9-10% of a call at one thread,
+  13-16% at 16 (320-1080 atoms). `radial="exact"`: the radial op (GEMMs and activations) 56-64%. Polar `polar_gemm.cpp`
+  and attention `edge_mlp` GEMMs: not profiled (no such model in the timing set). Open: OpenBLAS pthreads builds
+  (process-wide set and restore per call) and AOCL-BLAS (only `AOCL-BLAS/5.1-GCC-14.3.0` on BlueBEAR, another
+  toolchain) not run; Accelerate read from the code only; with BLIS 1.0, `test_cpu_linear_tasks.py` fails or times
+  out, also with `TM_BLAS_SCOPE=0` (jobs 61720395, 61730756; not investigated); the thread-count check found no extra
+  threads even without control (MKL Intel layer included), so it shows no failure the scope fixes; the neighbour
+  search and host dispersion do not follow a model's `num_threads`.
 - Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
   channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
   loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job
@@ -1073,6 +1084,28 @@ coefficients per edge.
   with `J` incomplete); their one-thread times are -7% to +4% against GCC 13 and the results are not bit-identical in
   any module; their 16-thread numbers are not valid (this build ran without OpenMP). Not measured: PGO with GCC 14,
   Clang with the LLVM OpenMP runtime, other CPUs.
+- Other CPU types (#315, measured, no code change; `bench/baselines/cpu-types-2026-11/README.md`): Ice Lake 8360Y
+  (job 61720039), Sapphire Rapids 8480CL (job 61730658) and Emerald Rapids 8570 (job 61720038), exclusive nodes, main
+  c6f5b6b built on each type with its own BEAR tree. The automatic `v4` is the fastest shipped module on Sapphire
+  and Emerald Rapids (`v3` 3-10% slower, `base` 1.6-1.8x); `TM_LIN_KERNEL` on and the per-precision symcon chunk
+  width are confirmed on all three. Open:
+  - **512-bit vectors for fp64 on Sapphire/Emerald Rapids**: a `v4` build with `-mprefer-vector-width=512
+    -DTM_SIMD_BYTES=64` is faster per call in fp64 on Emerald Rapids by 5.6-8.2% (ranges apart at every size and
+    thread count) and on Sapphire Rapids by 0-4% (mostly under 3%), but 12-35% slower in fp32 on both, and on
+    Ice Lake slower in both (fp64 up to +11%, fp32 up to
+    +46%); rounding-level results. Taking it needs a decision between a fourth module used for the fp64 engine only
+    on CPUs with `avx512_fp16` (the fp64 `Engine` would come from another module than `_isa.cpu`; build time and
+    wheel size grow by a third) and per-precision `TM_SIMD_BYTES` inside `_core_v4` (first key the inline helpers
+    of `simd.hpp`, `conv_host.hpp` and the other shared headers on the width, e.g. an inline namespace, or the
+    fp64 and fp32 translation units would share differently compiled inline code). Launcher that builds the
+    variant: `bench/baselines/cpu-types-2026-11/scripts/w512cc.sh`.
+  - **`v3` beats `v4` on Ice Lake at 16 threads on small cells** (40 atoms fp64 -6%, fp32 -11%; 320 atoms fp32 -3%),
+    while `v4` is 1-8% faster in every other case there and everywhere on the newer types. Not investigated (one
+    profile at 1080 atoms only); a per-size module choice is not possible, so the cause is the item (the 64-byte
+    linear kernel at a few rows per task is a candidate, inferred).
+  - **Not measured**: AMD (the account cannot submit to BlueBEAR's Genoa partitions), AVX2-only x86, aarch64
+    servers and Apple Silicon CPUs, so `_isa.py`'s choices on Zen 2-5, the `v3` default without AVX-512, a 16-byte
+    vector width and `-mcpu` builds for aarch64 are all still open.
 - 64-byte alignment and huge pages for the arena and spline tables (#297, done / not kept). Measured first (job
   61591997, Ice Lake node, 1080 atoms): arena and table bases were 16 mod 64 with glibc's operator new (and the table
   rows, 28704 / 57408 bytes in fp32 / fp64 at n_out 1794, are 32 bytes off a 64-byte multiple whatever the base:
@@ -1273,13 +1306,32 @@ coefficients per edge.
       sums need F + 4 instead of 2F products per channel; `lr_energy` could form its phase forces in the
       forward pass when forces are wanted. On the CPU the passes read the stored phase tables (float32 tables
       for `precision="fp32"`, fused passes).
-- [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
-      SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
-      for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense
-      LU,
-      capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
+- [ ] Host dispersion performance (#23 follow-up; #317 did the vector ATM kernel, the C6 table and MINRES on a
+      packed EEQ matrix, see `CHANGELOG.md`). What is left, by measured share (SrTiO3, Ice Lake, job 61731917):
+      ATM is still 79-98% of a D3/D4 + ATM call (~20 ns per triangle and thread; its passes: main 33%,
+      damping 22%, gather 16%, screening 10%, cube-root pass 10%, prefactor 10%). Large D4 without ATM is
+      bound by the `N^2` EEQ matrix build (37% of the call at 2560 atoms on one core) and the charge-gradient
+      pass `eeq_reverse` (54%), not by the solve; a matrix-free MINRES would trade the 4 N^2 bytes for
+      recomputing the `erf`/Ewald entries every iteration, so it only pays together with a cheaper (real-space
+      truncated) Coulomb kernel. The 10,000-atom warning and `TM_EEQ_MAX_BYTES` still apply to the packed matrix.
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
+- [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 78-85% of the bare
+      engine (MACE-OMAT-0 medium, 16 threads) since the parallel halo exchange (`TM_HALO_PAR`) and overwrite
+      under a halo (`TM_HALO_OVW`), both done in #312 (they were 26-47% and 13-19% of the gap). What is left
+      (measured with `TM_LAMMPS_PROFILE=1`):
+  - the unfused conv on ghost senders (40-57% of the remaining gap): #293;
+  - the ghost shell (34-46%): each image within cutoff + skin is a row (3,349 ghosts for 1080 atoms); the first
+    layer and the conv sender passes run over it;
+  - the halo exchange for image peers at one rank could copy rows directly without the buffers (now 4-8%).
+  - Default build: the portable `libturbomace_lammps.so` is 36-53% slower than `TURBOMACE_LAMMPS_MARCH=x86-64-v4`.
+    Consider ISA variants of the library chosen at load time, as the Python package does.
+- [x] LAMMPS CPU glue without the per-step zero shift array and per-atom energy copy (#312): tried and not kept.
+      Engine-owned graph (`prepare_graph` with zero image indices, a zero cell) and per-atom energies only on
+      energy steps (NULL from the pair style, C table v6). Bit-identical, but -1.7% to +0.9% per step at 16
+      cores (job 61719924), within the rounds' noise; reverted. Patch:
+      `bench/baselines/cpu-lammps-2026-11/inputs/glue-owned-graph-312.patch` (its `TM_LAMMPS_GLUE=0` is the old
+      path).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.domain_decomposition`. Done: rigid X-H bonds (`hydrogen_bonds` +
       `FixBondLengths`) and `repartition_masses`, on one device and over domains (gathered constraints),

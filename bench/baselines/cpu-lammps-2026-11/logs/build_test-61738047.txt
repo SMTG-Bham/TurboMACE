@@ -1,0 +1,55 @@
+host bear-pg0104u07a job 61738047 Sat 14 Nov 08:34:49 GMT 2026 W=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-312-lammps-cpu 485dfdb2
+ M cpp/bindings/lammps_cpu.cpp
+ M cpp/include/turbomace/engine.hpp
+ M cpp/src/common/engine.cpp
+ M tests/backends/cpu/test_cpu_halo.py
+?? tests/support/halo_digest.py
+##### build ok in 65 s; warnings: 0
+##### pytest [] tests/backends/cpu/test_cpu_halo.py   08:35:54
+...............................                                          [100%]
+31 passed in 157.49s (0:02:37)
+##### exit 0
+##### pytest [TM_HALO_PAR=0 TM_HALO_OVW=0] tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_matches_periodic   08:38:33
+......................                                                   [100%]
+22 passed in 34.61s
+##### exit 0
+##### pytest [OMP_NUM_THREADS=1] tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_matches_periodic   08:39:10
+......................                                                   [100%]
+22 passed in 34.44s
+##### exit 0
+##### pytest [TM_ISA=base] tests/backends/cpu/test_cpu_halo.py   08:39:46
+    
+        tol = 1e-10 if precision == "fp64" else 2e-5
+        for skip in ("1", "0"):
+            cases = _SWITCH_CASES if skip == "1" else {k: (v[0], (4,)) for k, v in _SWITCH_CASES.items()}
+            shas = {}
+            for case, (env, threads) in cases.items():
+                for t in threads:
+                    d = digest(dict(env, TM_SKIP_GHOSTS=skip), t)
+                    assert (d["owned_rows"] >= 0) == (skip == "1"), d
+                    scale = max(1.0, d["fmax"])
+                    assert d["dev"]["forces"] <= tol * scale and d["dev"]["virial"] <= tol * scale, (case, t, d)
+                    shas[(case, t)] = d["sha"]
+>           assert len(set(shas.values())) == 1, (skip, shas)
+E           AssertionError: ('1', {('new', 1): '96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', ('new', 4): 'adf12154e43b175ad1...5f69357eaecf37d72c2a78d3aa', ('ovw_only', 4): 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa', ...})
+E           assert 2 == 1
+E            +  where 2 = len({'96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa'})
+E            +    where {'96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa'} = set(dict_values(['96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', 'adf12154e43b175ad1e56f27083524efeb8c...d1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa', 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa']))
+E            +      where dict_values(['96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', 'adf12154e43b175ad1e56f27083524efeb8c...d1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa', 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa']) = <built-in method values of dict object at 0x1488f3e76300>()
+E            +        where <built-in method values of dict object at 0x1488f3e76300> = {('new', 1): '96ed21b7fbd1d8e2246765b13a565381a082fc9de5ea797b115370b0e25bc428', ('new', 4): 'adf12154e43b175ad1e56f27...65f69357eaecf37d72c2a78d3aa', ('ovw_only', 4): 'adf12154e43b175ad1e56f27083524efeb8c265f69357eaecf37d72c2a78d3aa', ...}.values
+
+tests/backends/cpu/test_cpu_halo.py:125: AssertionError
+=========================== short test summary info ============================
+FAILED tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_switches_byte_identical[att-fp64]
+FAILED tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_switches_byte_identical[att-fp32]
+2 failed, 29 passed in 129.94s (0:02:09)
+##### exit 1
+##### pytest [TM_ISA=v3] tests/backends/cpu/test_cpu_halo.py   08:41:57
+...............................                                          [100%]
+31 passed in 136.53s (0:02:16)
+##### exit 0
+##### pytest [] tests/backends/cpu/test_cpu_plan.py   08:44:15
+.............                                                            [100%]
+13 passed in 410.87s (0:06:50)
+##### exit 0
+DONE rc=1 Sat 14 Nov 08:51:07 GMT 2026

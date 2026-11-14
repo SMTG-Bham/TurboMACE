@@ -95,6 +95,133 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   switch) under the default, `base` and `v3` modules; `tests/parity/test_mace_mpa.py` CPU fp32 and fp64 pass both
   ways in all three modules.
 
+### CPU engine with a halo: parallel exchange and gradient overwrite (#312)
+
+- `TM_HALO_PAR` (default on): the halo exchange's reverse pass (pack, zeroing, adding the ghosts' gradients
+  to their owners) runs in parallel, the additions per distinct owned row in the serial loop's peer order, and
+  the LAMMPS glue copies image rows over the threads. `TM_HALO_PAR=0` is the serial exchange.
+- `TM_HALO_OVW` (default on): first-writer overwrite of gradients (`TM_OVERWRITE`) also under a halo, wherever
+  no one reads the ghost rows a row-local first writer leaves unwritten (not exchanged and produced by an op
+  that reads owned rows only, or a first writer that writes every row). It was off for every gradient under a
+  halo. `TM_HALO_OVW=0` restores that. The rule assumes the halo contract's owned receivers: a graph in which a
+  ghost row receives edges is run with every gradient zeroed, as with `TM_HALO_OVW=0`, and records a notice (one
+  comparison per plan; `test_cpu_halo_ghost_receiver_falls_back` checks the bytes).
+- Both byte-identical to the previous path at 1, 4 and 16 threads, fp64 and fp32, default, `v3` and `base`
+  ISA builds, also with `TM_SKIP_GHOSTS=0`, each run from a stale arena (`test_cpu_halo_switches_byte_identical`).
+- LAMMPS step, 16 cores (job 61739218, MACE-OMAT-0 medium, SrTiO3): both together 9.8-22.1% faster at one rank
+  (1080 atoms fp32 67.8 -> 52.8 ms, 10985 atoms fp64 973 -> 878 ms) and 7.9-18.5% at 2x8 and 4x4;
+  `TM_HALO_PAR` alone 1.9-16.2%, `TM_HALO_OVW` alone 3.7-12.2%. One rank now reaches 78-85% of the bare engine
+  (was 61-77%); the rest of the gap is the conv on ghost senders (#293). A periodic graph without a halo is
+  unchanged. `bench/baselines/cpu-lammps-2026-11/README.md`, section 5.
+
+### LAMMPS CPU pair style against the bare engine (#312)
+
+- `bench/baselines/cpu-lammps-2026-11/` (job 61719924, exclusive Ice Lake 8360Y node, socket 0, MACE-OMAT-0
+  medium on SrTiO3): `pair_style turbomace ... device cpu` on one rank and 16 threads reaches 59-64% of the bare
+  engine's atom-steps/s at 1080 atoms and 74-76% at 10985 atoms (fp32 and fp64). At a fixed 16 cores, 2x8 ranks x
+  threads is level with 1x16 (within 4%), 4x4 costs 1-10% and 8x2 5-22%; on 36 cores at 10985 atoms 1x36 to 4x9
+  reach 70-75% of the bare engine.
+- The gap at one rank, from the engine's time record inside LAMMPS: halo exchange 26-47% (pack, copy and the
+  serial reverse pass, with no MPI data at one rank), unfused conv 17-31% (ghost senders turn the fused sender
+  pass off; #293), other conv work on ghost senders and skin pairs 18-21%, gradient zeroing 13-19% (no
+  first-writer overwrite with a halo), graph rebuilds under 0.1%, the glue outside the engine 0.02 ms per call.
+- The default (portable) `libturbomace_lammps.so` is 36-53% slower than one built with
+  `TURBOMACE_LAMMPS_MARCH=x86-64-v4`; the LAMMPS guide now says so.
+- `TM_LAMMPS_PROFILE=1`: each rank's CPU engine prints its time record (stages, conv, halo, rebuilds, glue time)
+  to stderr when the pair style is destroyed. Timers only, results bit-identical (tested at `%.17g` on 1 and 2
+  ranks, fp64 and fp32).
+- Not kept: removing the per-step zero shift array (engine-owned graph with zero image indices) and the per-step
+  per-atom energy copy. Bit-identical, but within noise (-1.7% to +0.9% per step) and it needed a C table
+  version bump; patch in the baseline folder, entry in `TODO.md`.
+
+### CPU: BLAS threads kept to one per engine call for any BLAS, and a per-model thread count (#314)
+
+- The engine identifies the BLAS library at run time (`blas.cpp`; `turbomace._core.blas_info()`: the file that provides
+  `cblas_dgemm`, found with `dladdr`, and its control functions, found with `dlsym`) and keeps it at one thread during
+  each engine call (`blas::ThreadScope` in `Engine::compute` and `prepare_graph`): MKL and BLIS/AOCL-BLAS with their
+  thread-local setters on the calling thread (restored after the call) and on each OpenMP worker that calls a GEMM;
+  OpenBLAS pthreads builds and FlexiBLAS (unless its backend is an OpenBLAS OpenMP build) with the process-wide setter
+  while at least one call runs, restored after the last; OpenBLAS OpenMP builds need nothing (one thread inside
+  parallel regions by themselves). Before, the engine
+  called `openblas_set_num_threads(1)` once for the whole process (`TM_BLAS_SCOPE=0` keeps that), which did nothing
+  for MKL or BLIS and also limited NumPy when it shared the library. An unrecognised library records a notice
+  (`TurboMACEWarning`).
+- `turbomace.load(..., num_threads=n)` and `TurboMACE.num_threads` (`Engine.num_threads`): the OpenMP thread count of
+  one model's engine calls, set on the calling thread for the call and restored after it. Default `None`/`0`:
+  `OMP_NUM_THREADS`, unchanged. A model set to n threads gives the same bits as `OMP_NUM_THREADS=n`
+  (`tests/backends/cpu/test_cpu_blas_threads.py`, fp64 and fp32, `TM_ISA` default, `base`, `v3`).
+- Results: bit-identical to the previous path with the same BLAS (the scope changes thread counts only; tested
+  against `OMP_NUM_THREADS`). Another BLAS changes results at rounding level (table below).
+- Found on BlueBEAR: NumPy puts FlexiBLAS's `cblas_*` into the process's global scope, so the engine's GEMMs run
+  through FlexiBLAS (backend OpenBLAS 0.3.27, an OpenMP build) whatever library `_core` was linked with.
+- Per-BLAS timing (exclusive Ice Lake 8360Y node, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph mode, median of
+  3 interleaved rounds, ms per call; each library preloaded so that it serves the engine; jobs 61730756 for OpenBLAS
+  and FlexiBLAS, 61736969 for MKL 2024.2 (GNU threading layer) against OpenBLAS again, 61720395 for BLIS 1.0 against
+  OpenBLAS). OpenBLAS is 0.3.27 (OpenMP build); FlexiBLAS 3.4.4 runs the same OpenBLAS.
+
+  | config, 1080 atoms | prec | thr | OpenBLAS | FlexiBLAS | MKL (its job's OpenBLAS) | BLIS (its job's OpenBLAS) |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | default (`v4`) | fp64 | 1 | 1054.9 | 1057.0 | 1053.1 (1055.9) | 1038.9 (1041.6) |
+  | default (`v4`) | fp64 | 16 | 72.39 | 72.84 | 72.88 (72.94) | 72.49 (72.48) |
+  | default (`v4`) | fp32 | 16 | 41.33 | 41.24 | 41.24 (41.19) | 41.43 (41.71) |
+  | `TM_LIN_KERNEL=0` | fp64 | 1 | 1068.5 | 1065.0 | 1075.1 (1068.5) | 1062.4 (1048.3) |
+  | `TM_LIN_KERNEL=0` | fp64 | 16 | 74.19 | 73.78 | 74.16 (74.59) | 76.76 (74.05) |
+  | `TM_LIN_KERNEL=0` | fp32 | 16 | 42.75 | 42.74 | 42.03 (42.67) | 44.29 (43.33) |
+  | `radial="exact"` | fp64 | 1 | 2803.7 | 2799.7 | 2581.3 (2821.2) | 2777.9 (2784.4) |
+  | `radial="exact"` | fp64 | 16 | 189.1 | 190.6 | 175.6 (190.0) | 190.6 (188.9) |
+  | `radial="exact"` | fp32 | 16 | 111.0 | 115.2 | 95.9 (111.3) | 110.4 (105.4) |
+
+  Default build: no BLAS in a call (the first call's spline table build only; 5.9 s at one thread, 0.45 s at 16 at
+  40 atoms, OpenBLAS; BLIS 10% slower there), so every library is within noise. `TM_LIN_KERNEL=0` (the `base` build
+  and other architectures): MKL 1.5% faster at 16 threads in fp32 (40 atoms: 2.9%), BLIS 3.7% slower at 1080 atoms and
+  23% at 40 atoms on 16 threads (fp64 4.76 against 3.87 ms). Exact radial: MKL 7-14% faster per call, BLIS within 5%.
+  Results against OpenBLAS (16 threads, 40-1080 atoms): fp64 forces 2e-13 eV/A in every config (the spline tables
+  round differently), fp32 default identical, fp32 exact forces 3e-6 eV/A; FlexiBLAS identical bits.
+- Scope cost (40 atoms, fp64, every call through the BLAS): MKL's thread-local set and restore 0.0% (1 thread) and
+  -0.2% (16) against `TM_BLAS_SCOPE=0`; default build with the BLAS variables unset, 40 atoms, against the base
+  worktree: -1.3% to +0.4% (job 61730756); 320 and 1080 atoms at 1 and 16 threads: -0.5% to +1.1%, round ranges overlapping (job 61720395).
+  Setting FlexiBLAS's count per call cost 0.8% at 40 atoms and one thread, so FlexiBLAS with an OpenMP OpenBLAS
+  backend is left alone. `TurboMACE.num_threads=16` in a process started with `OMP_NUM_THREADS=1`: -0.4% to +0.8%
+  against `OMP_NUM_THREADS=16` (job 61720395).
+- Threads during a call (`/proc/self/task`, 16 threads, exact radial and `TM_LIN_KERNEL=0`): no thread beyond the
+  engine's team with OpenBLAS, FlexiBLAS, MKL (GNU and Intel threading layers) and BLIS, with and without
+  `TM_BLAS_SCOPE=0` (jobs 61730756, 61736969): in these runs the uncontrolled libraries did not oversubscribe either,
+  so the check does not show a case the scope fixes. BLIS 1.0: `test_cpu_linear_tasks.py` fails or times out, with
+  `TM_BLAS_SCOPE=0` as well (jobs 61720395, 61730756); not investigated further.
+
+### CPU: measured on Sapphire Rapids and Emerald Rapids as well as Ice Lake (#315)
+
+- Measurement only, no engine or selection change: `bench/baselines/cpu-types-2026-11/` (one set per CPU type,
+  write-up in its `README.md`); `docs/performance.md` now lists which CPUs are measured and which are not.
+- Setup: Xeon 8360Y (Ice Lake, job 61720039), 8480CL (Sapphire Rapids, 61730658) and 8570 (Emerald Rapids,
+  61720038), exclusive nodes, one socket pinned, main c6f5b6b built on each type with its own BEAR tree;
+  MACE-OMAT-0 medium on SrTiO3, 40-10985 atoms, fp64 and fp32, 1 and 16 threads, three interleaved rounds.
+- The automatic `v4` is the fastest module on Sapphire and Emerald Rapids in every case (`v3` 3-10% slower, `base`
+  1.6-1.8x); the packed linear kernel and the symcon chunk widths are confirmed on all three types.
+- 512-bit vectors in `v4`: fp64 4-8% faster on Emerald Rapids and 0-4% on Sapphire Rapids, fp32 12-35% slower, both
+  slower on Ice Lake; not shipped, the options are in `TODO.md`.
+- Targeted CPU tests (`test_isa`, `test_cpu_linear_tasks`, `test_cpu_activations` under v4/v3/base,
+  `test_cpu_symcon`, `test_cpu_fp32`) pass on all three types (jobs 61720432-61720434).
+- Not measured: AMD (the account cannot use BlueBEAR's Genoa partitions), AVX2-only x86, aarch64 and Apple Silicon.
+
+### CPU: host D3/D4 dispersion, vector ATM kernel, C6 table and MINRES charges (#317)
+
+- Vector three-body (ATM) kernel (`TM_ATM_SIMD=0`: the scalar loop): screening, a block gather by 4 x 4
+  transposes and the triangle formulas in short passes over four lanes, with a vector cube root (cubic seed,
+  two Newton steps and a correction from exact products; at most 0.5 ulp against 80-bit `cbrtl` in the base,
+  v3 and v4 builds). Same triangles, rounding-level results (forces 2.5e-13 relative to the largest at 320
+  atoms).
+- Per-atom-pair C6 table for that kernel (`TM_C6_CACHE_MB`, default 256 MiB: `24 N^2` bytes with forces, up
+  to 3344 atoms): bit-identical to forming the products per triangle.
+- D4 charges by Jacobi-preconditioned MINRES on a packed symmetric matrix from 1024 atoms (`TM_EEQ_MINRES`):
+  half the memory of the dense LU (27 instead of 52 MB at 2560 atoms), backward error refined to 2^-48,
+  charges independent of the thread count, results within 1e-12 relative of the LU.
+- `HostDispersionContext.info` reports the path, triangle count, table bytes, solver iterations and matrix
+  bytes of the last call; `bench/dispersion_cpu.py` records it with the peak memory.
+- SrTiO3, one Ice Lake socket: D3 + ATM and D4 + ATM 4.2-4.7x faster at 40-320 atoms and 3.5-4.1x at 2560
+  atoms (320 atoms D4 + ATM on one core 23.2 -> 5.2 s; job 61737099); D4 without ATM at 2560 atoms 9-18%
+  faster; D3 and small D4 unchanged; MACE without dispersion unchanged. Tables in `docs/guide/dispersion.md`.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

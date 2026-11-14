@@ -166,7 +166,8 @@ not establish recovery at near-zero free memory or under arbitrary external allo
 ```python
 model = tm.load("model.tmace", device="cpu")
 ```
-The CPU backend uses OpenMP; set the number of threads with `OMP_NUM_THREADS`.
+The CPU backend uses OpenMP; set the number of threads with `OMP_NUM_THREADS`, or per model with
+`tm.load(..., num_threads=8)` / `model.num_threads = 8` (see {doc}`../reference/configuration`, "Threads").
 :::
 :::{tab-item} CUDA
 ```python

@@ -203,9 +203,50 @@ void Engine::halo_map() {
   map(halo.recv_user, halo.recv_idx);
   halo.ghost.assign(size_t(N), 0);
   for (int64_t r : halo.recv_idx) halo.ghost[size_t(r)] = 1;
+  // for the parallel exchange (#312): distinct ghost rows, and the send slots of each distinct owned row in
+  // ascending order (a counting sort by row keeps k ascending within a row)
+  halo.recv_uniq.clear();
+  for (int64_t r = 0; r < N; ++r)
+    if (halo.ghost[size_t(r)]) halo.recv_uniq.push_back(r);
+  {
+    std::vector<int64_t> cnt(size_t(N) + 1, 0);
+    for (int64_t s : halo.send_idx) ++cnt[size_t(s) + 1];
+    halo.own_row.clear();
+    halo.own_ptr.assign(1, 0);
+    for (int64_t r = 0; r < N; ++r)
+      if (cnt[size_t(r) + 1]) {
+        halo.own_row.push_back(r);
+        halo.own_ptr.push_back(halo.own_ptr.back() + cnt[size_t(r) + 1]);
+      }
+    for (int64_t r = 0; r < N; ++r) cnt[size_t(r) + 1] += cnt[size_t(r)];
+    halo.own_k.assign(halo.send_idx.size(), 0);
+    for (size_t k = 0; k < halo.send_idx.size(); ++k) halo.own_k[size_t(cnt[size_t(halo.send_idx[k])]++)] = int64_t(k);
+  }
   halo.mapped_version = graph_version;
   halo.mapped_N = N;
 }
+
+namespace {
+// TM_HALO_PAR=0 (#312): the serial halo exchange (reverse pack, zeroing and owner sums in one thread, the element
+// address searched per element). Default: every pass parallel, the owner sums per distinct owned row in the same
+// slot order, so the results are the same bytes.
+bool halo_par() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_HALO_PAR");
+    return !(v && std::string(v) == "0");
+  }();
+  return on;
+}
+// TM_HALO_OVW=0 (#312): no first-writer overwrite at all while a halo is set (every gradient zeroed), as before.
+// Default: overwrite where no one reads the ghost rows the first writer leaves unwritten (Engine::plan).
+bool halo_ovw() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_HALO_OVW");
+    return !(v && std::string(v) == "0");
+  }();
+  return on;
+}
+}  // namespace
 
 void Engine::halo_exchange(int v, bool reverse) {
   Value& d = values[size_t(v)];
@@ -230,6 +271,54 @@ void Engine::halo_exchange(int v, bool reverse) {
   if (halo.sendbuf.size() < cap) halo.sendbuf.resize(cap);
   if (halo.recvbuf.size() < cap) halo.recvbuf.resize(cap);
   real* src = reverse ? d.grad.data() : d.data.data();
+  if (halo_par()) {  // #312: every pass in parallel; each element written by one task, sums in the serial order
+    std::vector<int64_t> cb(static_cast<size_t>(chunk)), cd(static_cast<size_t>(chunk));  // column base, row stride
+    const int64_t nu = int64_t(halo.recv_uniq.size()), no = int64_t(halo.own_row.size());
+    for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+      const int64_t cw = std::min(chunk, width - q0);
+      for (int64_t q = 0, b = 0; q < cw; ++q) {
+        while (b + 1 < int64_t(off.size()) && q0 + q >= cum[size_t(b) + 1]) ++b;
+        cb[size_t(q)] = N * off[size_t(b)] + (q0 + q - cum[size_t(b)]);
+        cd[size_t(q)] = dim[size_t(b)];
+      }
+      const int64_t* cbp = cb.data();
+      const int64_t* cdp = cd.data();
+      real* sb = halo.sendbuf.data();
+      real* rb = halo.recvbuf.data();
+      const int64_t* si = halo.send_idx.data();
+      const int64_t* ri = halo.recv_idx.data();
+      if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+        TM_PARALLEL_FOR
+        for (int64_t k = 0; k < ns; ++k)
+          for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + si[k] * cdp[q]];
+        halo.cb(0, cw, sb, rb);
+        TM_PARALLEL_FOR  // a ghost row is filled once per peer that lists it, with the same owner value
+        for (int64_t k = 0; k < nr; ++k)
+          for (int64_t q = 0; q < cw; ++q) src[cbp[q] + ri[k] * cdp[q]] = rb[k * cw + q];
+      } else {  // ghost rows' gradients back to their owners
+        TM_PARALLEL_FOR
+        for (int64_t k = 0; k < nr; ++k)
+          for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + ri[k] * cdp[q]];
+        const int64_t* gu = halo.recv_uniq.data();
+        TM_PARALLEL_FOR  // zeroed after packing, once per distinct ghost row
+        for (int64_t j = 0; j < nu; ++j)
+          for (int64_t q = 0; q < cw; ++q) src[cbp[q] + gu[j] * cdp[q]] = real(0);
+        halo.cb(1, cw, sb, rb);
+        const int64_t* orow = halo.own_row.data();
+        const int64_t* optr = halo.own_ptr.data();
+        const int64_t* ok = halo.own_k.data();
+        TM_PARALLEL_FOR  // per distinct owned row, its additions in ascending slot (peer) order, as the serial loop
+        for (int64_t j = 0; j < no; ++j) {
+          const int64_t row = orow[j];
+          for (int64_t t = optr[j]; t < optr[j + 1]; ++t) {
+            const real* r = rb + ok[t] * cw;
+            for (int64_t q = 0; q < cw; ++q) src[cbp[q] + row * cdp[q]] += r[q];
+          }
+        }
+      }
+    }
+    return;
+  }
   // element (row, column q) of the value in its block-major layout
   auto at = [&](int64_t row, int64_t q) -> int64_t {
     size_t b = 0;
@@ -298,6 +387,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
                            int64_t nl_version) {
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
+  blas::ThreadScope threads(num_threads_);
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
@@ -352,8 +442,14 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     }
     return;
   }
+  // A ghost row that receives an edge is outside the halo contract (receivers are owned rows), and the conv's
+  // backward would read that row of its output gradient, which the halo overwrite rule below leaves unwritten:
+  // such a graph zeroes every gradient, as TM_HALO_OVW=0, and records a notice. Edges are sorted by receiver and the
+  // ghosts sort last, so this is one comparison.
+  const bool ghost_recv = halo.on && owned_rows >= 0 && size_t(owned_rows) < g.row_ptr.size() &&
+                          g.row_ptr.back() > g.row_ptr[size_t(owned_rows)];
   if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
-      int64_t(arena.size()) >= plan_.used)
+      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used)
     return;
   const int K = int(ops.size());
   const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
@@ -396,16 +492,46 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     // not list r as an input: live for the whole backward pass (E elements)
     gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
   }
-  // first writers that overwrite (#23, O7): the gradient is then not zeroed. Not with a halo (ghost rows are
-  // skipped by row-local ops and gradients are exchanged), nor for dE/dr, dE/dY (several writers per element)
-  // or the seeded energy.
+  // first writers that overwrite (#23, O7): the gradient is then not zeroed. With a halo only where it is safe
+  // (below; TM_HALO_OVW=0: never, as before #312). Never for dE/dr, dE/dY (several writers per element) or the
+  // seeded energy.
   static const bool overwrite_on = [] {
     const char* v = std::getenv("TM_OVERWRITE");
     return !(v && std::string(v) == "0");
   }();
   std::vector<char> no_zero(nv, 0);
   for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
-  if (bwd && overwrite_on && !halo.on)
+  // With a halo (#312, TM_HALO_OVW): when the ghosts are skipped after the first conv (owned_rows >= 0), a
+  // row-local first writer there writes the owned rows only, so with overwrite the ghost rows of that gradient
+  // would keep whatever the arena held. That is safe exactly when no one reads those ghost rows: the value is not
+  // exchanged (the reverse halo pass reads the ghost rows of exchanged values' gradients), and its producer reads
+  // only owned rows of the output gradient (a row-local op at or after the first conv, or a conv, whose receivers
+  // are owned rows only). A first writer that writes all N rows (an op before the first conv, which runs on every
+  // row, or a conv, whose sender pass writes every row) is safe in any case, the halo's reverse pass coming after
+  // it. Edge values have no ghost rows (every edge has an owned receiver). Every other gradient is zeroed as before.
+  // Without skipped ghosts every op writes and reads all N rows, as without a halo.
+  std::vector<char> halo_unsafe(nv, 0);
+  const bool halo_ovw_on = halo.on && halo_ovw() && !ghost_recv;
+  if (bwd && overwrite_on && halo.on && halo_ovw() && ghost_recv)
+    notify("a ghost row of the domain halo receives edges (the halo contract has owned receivers only), so the "
+           "gradients of this graph are zeroed instead of overwritten (TM_HALO_OVW off for it; same results, slower)");
+  const size_t first_conv = first_conv_ == size_t(-1) ? ops.size() : first_conv_;
+  if (bwd && halo_ovw_on && owned_rows >= 0 && skip_ghosts()) {
+    auto owned_reader = [&](int p) {  // op p's backward reads its output gradient at rows < NA only
+      if (p < 0 || size_t(p) < first_conv) return false;
+      static const std::set<std::string> row_local = {"linear", "elem_linear", "add",  "act",    "gate", "nl_gate",
+                                                      "edge_sum", "node_div",  "zbl",  "energy", "symcon", "conv"};
+      return row_local.count(ops[size_t(p)]->name()) > 0;
+    };
+    std::vector<char> exchanged(nv, 0);
+    for (size_t i = 0; i < ops.size(); ++i)
+      for (int hv : halo_values(i)) exchanged[size_t(hv)] = 1;
+    for (size_t v = 0; v < nv; ++v) {
+      if (exchanged[v]) halo_unsafe[v] = 1;
+      else if (values[v].kind != Kind::Edge) halo_unsafe[v] = !owned_reader(prod[v]);
+    }
+  }
+  if (bwd && overwrite_on && (!halo.on || halo_ovw_on))
     for (size_t v = 0; v < nv; ++v) {
       if (!values[v].needs_grad || int(v) == r_id || int(v) == Y_id || int(v) == E_id) continue;
       int first = -1;
@@ -415,6 +541,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
             if (k == int(v)) first = i;
       if (first < 0) continue;
       Op& op = *ops[size_t(first)];
+      if (halo_unsafe[v] && size_t(first) >= first_conv && op.name() != "conv") continue;  // see above
       int slot = -1, uses = 0;
       for (size_t q = 0; q < op.in.size(); ++q)
         if (op.in[q] == int(v)) slot = int(q), ++uses;
@@ -457,6 +584,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   plan_.E = E;
   plan_.backward = backward;
   plan_.halo = halo.on;
+  plan_.owned_rows = owned_rows;
+  plan_.ghost_recv = ghost_recv;
   plan_.used = used;
   plan_.on = true;
   if (env_flag("TM_DEBUG")) {
@@ -551,6 +680,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
+  blas::ThreadScope threads(num_threads_);  // the call's OpenMP thread count, the BLAS single-threaded (#314)
   outputs_ready = false;
   // Time record (#284): a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
@@ -614,6 +744,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   lap.stage(ProfileRecord::Graph);
   if (!prepared) {
     last_spline_error = 0.0;
+    if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled (#314)
     for (auto& op : ops) op->prepare(*this, g);
     prepared = true;
   }

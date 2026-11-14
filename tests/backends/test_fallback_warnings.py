@@ -1,6 +1,7 @@
 """Fallbacks and missed accuracy targets produce notices once per distinct message."""
 
 import dataclasses
+import json
 import re
 import warnings
 
@@ -351,3 +352,92 @@ def test_cuda_graph_capture_respects_host_synchronization(precision, graph_mode)
     for label, log in sections:
         captured = "cuda graph: instantiated" in log or "cuda graph: updated in place" in log
         assert captured == (graph_mode != "0" and label in safe), (graph_mode, precision, label, log)
+
+
+_UNKNOWN_BLAS = r"""
+import json, sys, warnings
+import numpy as np
+from support.helpers import make_model, mace_oracle, sample_structures
+from support.model_cases import engine_on_oracle_graph
+from turbomace import TurboMACEWarning, _isa, load
+from turbomace.export.mace_export import export_model
+
+model = make_model()
+prog, o = export_model(model), mace_oracle(model, sample_structures())
+out = {"blas": _isa.cpu.blas_info()}
+with warnings.catch_warnings(record=True) as rec:
+    warnings.simplefilter("always", TurboMACEWarning)
+    tm = load(prog, radial="exact", precision=sys.argv[1])
+    res = engine_on_oracle_graph(tm, o)
+    engine_on_oracle_graph(tm, o, version=2)
+out["warnings"] = [str(w.message) for w in rec if issubclass(w.category, TurboMACEWarning)]
+out["forces"] = np.asarray(res["forces"]).tolist()
+print("@@" + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_unrecognised_blas_warns_once_and_stays_correct(tmp_path, precision):
+    """A BLAS whose threads TurboMACE cannot control (#314): one notice, the same results. The engine's GEMMs are
+    sent through a preloaded shim library (tests/native/blas_shim.c) that forwards them to the linked BLAS."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("LD_PRELOAD shim: Linux only")
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        pytest.skip("a C compiler is required for the BLAS shim")
+    from turbomace import _isa
+
+    real = _isa.cpu.blas_info()["path"]
+    if not real:
+        pytest.skip("no shared BLAS library to forward to")
+    shim = tmp_path / "libtm_blas_shim.so"
+    src = Path(__file__).resolve().parents[1] / "native" / "blas_shim.c"
+    subprocess.run([cc, "-shared", "-fPIC", "-O1", str(src), "-o", str(shim), "-ldl"], check=True, timeout=60)
+    env = python_env(remove=("TM_BLAS_SCOPE", "TM_PROFILE"))
+    plain = json.loads(run_python(_UNKNOWN_BLAS, precision, env=env).stdout.split("@@", 1)[1])
+    shimmed = json.loads(run_python(_UNKNOWN_BLAS, precision, env=dict(env, LD_PRELOAD=str(shim), TM_SHIM_BLAS=real))
+                         .stdout.split("@@", 1)[1])
+    assert plain["warnings"] == [] and plain["blas"]["name"] != "unknown"
+    assert shimmed["blas"]["name"] == "unknown" and shimmed["blas"]["path"] == str(shim), shimmed["blas"]
+    assert len(shimmed["warnings"]) == 1 and "not one TurboMACE recognises" in shimmed["warnings"][0]
+    assert np.array_equal(np.asarray(shimmed["forces"]), np.asarray(plain["forces"]))
+
+
+def test_halo_ghost_receiver_turns_overwrite_off_with_a_notice(variant_cases):
+    """A ghost row of a CPU domain halo that receives an edge (outside the halo contract) makes the engine zero every
+    gradient of that graph instead of overwriting under the halo (TM_HALO_OVW), with a notice; the same graph without
+    the extra edge is silent. Byte identity with TM_HALO_OVW=0: tests/backends/cpu/test_cpu_halo.py."""
+    import os
+
+    from support.halo_helpers import _cell, _graphs
+    from turbomace import _isa
+    from turbomace.lowering import lower
+    from turbomace.model import TurboMACE
+
+    if os.environ.get("TM_HALO_OVW") == "0" or os.environ.get("TM_SKIP_GHOSTS") == "0":
+        pytest.skip("the halo overwrite is off in this environment")
+    prog, _ = variant_cases("residual")[0]
+    tm = TurboMACE(prog, device="cpu")
+    _, dom = _graphs(_cell(), tm.r_max, tm.species_of)
+    e = int(np.flatnonzero(dom["sender"] >= dom["n_own"])[0])
+    bad = dict(dom, sender=np.append(dom["sender"], dom["receiver"][e]).astype(np.int32),
+               receiver=np.append(dom["receiver"], dom["sender"][e]).astype(np.int32),
+               shifts=np.zeros((len(dom["sender"]) + 1, 3)))
+
+    def notices(g):
+        eng, _ = lower(prog, engine_cls=_isa.cpu.Engine)
+        eng.set_halo(g["off"], g["send_rows"], g["off"], g["recv_rows"], 0, lambda r, c, s, d: d.__setitem__(
+            slice(None), s))
+        N = g["N"]
+        eng.compute(g["pos"], g["species"], np.zeros(N, dtype=np.int32), g["sender"], g["receiver"], g["shifts"], 1,
+                    1, True, True, np.zeros(1), np.zeros((N, 3)), np.zeros((1, 3, 3)), np.zeros(N))
+        return list(eng.notices)
+
+    assert not any("ghost row" in n for n in notices(dom))
+    got = notices(bad)
+    assert sum("ghost row of the domain halo receives edges" in n for n in got) == 1, got
