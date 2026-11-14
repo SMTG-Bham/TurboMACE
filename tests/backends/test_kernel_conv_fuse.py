@@ -3,7 +3,9 @@
 With a symmetric neighbour list (every edge s->n has the reverse edge n->s with the negated vector) and radial
 weights that do not depend on the edge direction, the conv receiver pass also forms dE/dH through the reverse
 edges and the separate sender pass is skipped (TM_CONV_FUSE=0 disables it). It changes only the summation
-order: results must agree with the reference switch to rounding, and an asymmetric graph (one edge removed) must fall back to the separate sender pass.
+order: results must agree with the reference switch to rounding. On an asymmetric graph (one edge removed, a
+domain halo) every edge that has a reverse edge stays fused and a residual sender pass takes the others (#293);
+with TM_CONV_FUSE_PART=0 such a graph falls back to the separate sender pass as a whole, as before.
 """
 
 
@@ -222,7 +224,7 @@ def _run_revt(tmp_path, cases, precision, env_extra):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"revt_{precision}_{tag}.npz"
     env = python_env()
-    for k in ("TM_CONV_REVT", "TM_CONV_FUSE"):
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART"):
         env.pop(k, None)
     env.update(env_extra)
     run_python(REVT_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
@@ -248,6 +250,143 @@ def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs, precis
         if threads == "1":  # the fused pass ran on the symmetric lists (it changes the summation order)
             unfused = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_FUSE="0"))
             assert any(not np.array_equal(got[k], unfused[k]) for k in got if "/sym/forces" in k)
+
+
+PART_SCRIPT = r'''
+import sys
+import numpy as np
+from support.halo_helpers import _cell, _graphs
+from turbomace import load
+
+precision = sys.argv[2]
+out = {}
+
+
+def run(eng, g, pos, version, tag):
+    N = g["N"]
+    energy, forces, virial, node_e = np.zeros(1), np.zeros((N, 3)), np.zeros((1, 3, 3)), np.zeros(N)
+    eng.compute(pos, g["species"], np.zeros(N, dtype=np.int32), g["sender"], g["receiver"], g["shifts"], 1,
+                version, True, True, energy, forces, virial, node_e)
+    for k, v in (("energy", energy), ("forces", forces), ("virial", virial), ("node_energy", node_e)):
+        out[f"{tag}/{k}"] = v
+
+
+def exchange(reverse, cols, send, recv):  # every ghost is an image of an own row: a copy
+    recv[:] = send
+
+
+for name, program, load_kw in CASES:
+    tm = load(program, device="cpu", precision=precision, **load_kw)
+    eng = tm.engine
+    periodic, dom = _graphs(_cell(), tm.r_max, tm.species_of)
+    n = dom["n_own"]
+    shake = 0.01 * np.sin(np.arange(3 * n)).reshape(n, 3)
+    # one engine, six calls. A domain halo (ghost senders have no reverse edge), the same list with moved atoms
+    # (the kept map is verified), the periodic list (every edge paired), that list without every seventh edge and
+    # with one edge twice (unpaired edges whose senders do receive edges), and the thinned list with moved atoms.
+    eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
+    run(eng, dom, dom["pos"], 1, f"{name}/halo")
+    moved = dom["pos"].copy()
+    moved[:n] += shake
+    moved[n:] += shake[dom["owner"]]
+    run(eng, dom, moved, 1, f"{name}/halo_moved")
+    eng.clear_halo()
+    run(eng, periodic, periodic["pos"], 2, f"{name}/sym")
+    keep = np.ones(len(periodic["sender"]), bool)
+    keep[::7] = False
+    twice = np.concatenate([np.flatnonzero(keep), [int(np.flatnonzero(keep)[5])]])
+    thin = dict(periodic, sender=periodic["sender"][twice], receiver=periodic["receiver"][twice],
+                shifts=periodic["shifts"][twice])
+    run(eng, thin, periodic["pos"], 3, f"{name}/thin")
+    run(eng, thin, periodic["pos"] + shake, 3, f"{name}/thin_moved")
+    run(eng, periodic, periodic["pos"] + shake, 4, f"{name}/sym_moved")
+    # a new engine that sees only the two moved calls (its maps come from a new scan, not from a kept one)
+    eng = load(program, device="cpu", precision=precision, **load_kw).engine
+    eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
+    run(eng, dom, moved, 1, f"{name}/fresh_halo_moved")
+    eng.clear_halo()
+    run(eng, thin, periodic["pos"] + shake, 3, f"{name}/fresh_thin_moved")
+np.savez(sys.argv[1], **out)
+'''
+
+# residual, hidden_l2, lmax4, three_layers (two exchanged values), exact (the radial network), agnesi_zbl: fused.
+# att (materialised weights) and nonlinear (weights that depend on the direction): never fused.
+PART_FUSED = ("residual", "hidden_l2", "lmax4", "three_layers", "exact", "agnesi_zbl")
+PART_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "lmax4", "att", "exact")] + [
+    (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl", "nonlinear")]
+
+
+@pytest.fixture(scope="module")
+def part_programs(tmp_path_factory):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("part-programs")
+    cases = []
+    for name, model_kw, load_kw in PART_CASES:
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**model_kw)).save(str(path))
+        cases.append((name, str(path), load_kw))
+    return cases
+
+
+def _run_part(tmp_path, cases, precision, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"part_{precision}_{tag}.npz"
+    env = python_env()
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_SKIP_GHOSTS", "TM_OVERWRITE"):
+        env.pop(k, None)
+    env.update(env_extra)
+    run_python(PART_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
+    """Partial fusion (#293, TM_CONV_FUSE_PART, default on): on a list with edges that have no reverse edge (a
+    domain halo: the edges sent by ghost rows; a thinned list; a duplicated edge) the receiver pass fuses every
+    paired edge and a residual sender pass takes the others.
+    - Against the two passes (TM_CONV_FUSE=0) it changes the order of the dE/dH sums, so results agree to
+      rounding; they do differ, which shows that the fused pass ran.
+    - With TM_CONV_FUSE_PART=0 such a list falls back to the two passes as before: byte-identical to
+      TM_CONV_FUSE=0. On a symmetric list both settings run the same fused pass: byte-identical.
+    - Materialised weights (attention) and radial weights that depend on the direction (the NonLinear block)
+      keep the two passes: byte-identical to TM_CONV_FUSE=0.
+    - Results do not depend on the thread count (1, 4 and 16), nor on the calls an engine has seen before: a
+      reverse-edge map kept from the previous call gives the bytes of a new engine's scan.
+    Each ISA module (an unsupported one falls back to base), both precisions, one engine over six calls."""
+    env = {"TM_ISA": isa}
+    two_pass = _run_part(tmp_path, part_programs, precision, dict(env, OMP_NUM_THREADS="4", TM_CONV_FUSE="0"))
+    whole = _run_part(tmp_path, part_programs, precision, dict(env, OMP_NUM_THREADS="4", TM_CONV_FUSE_PART="0"))
+    got = {t: _run_part(tmp_path, part_programs, precision, dict(env, OMP_NUM_THREADS=t)) for t in ("1", "4", "16")}
+    same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
+    for t in ("1", "16"):
+        assert got[t].keys() == got["4"].keys()
+        for k in got[t]:
+            # not "att": main's attention path already depends on the thread count in the last bits (c6f5b6b,
+            # fp64, relative 1e-17 to 1e-16 on forces and virial), with or without this change
+            assert k.startswith("att/") or same(got[t][k], got["4"][k]), (t, k)
+    part = got["4"]
+    _close(part, two_pass, precision)
+    assert whole.keys() == part.keys()
+    for k in whole:
+        graph = k.split("/")[1]
+        if graph in ("sym", "sym_moved"):  # every edge paired: the fused pass of before
+            assert same(whole[k], part[k]), k
+        else:  # the old rule: one unpaired edge sends the whole graph to the separate sender pass
+            assert same(whole[k], two_pass[k]), k
+    for name in PART_FUSED:  # the partial fusion ran on every asymmetric list
+        for graph in ("halo", "halo_moved", "thin", "thin_moved"):
+            assert not np.array_equal(part[f"{name}/{graph}/forces"], two_pass[f"{name}/{graph}/forces"]), (name, graph)
+    for name in ("att", "nonlinear"):  # never fused: the two passes, bit for bit
+        for k in part:
+            if k.startswith(name + "/"):
+                assert same(part[k], two_pass[k]), k
+    for name, _, _ in part_programs:  # a map kept from the call before is the map a new engine scans
+        for graph in ("halo_moved", "thin_moved"):
+            for q in ("energy", "forces", "virial", "node_energy"):
+                assert same(part[f"{name}/{graph}/{q}"], part[f"{name}/fresh_{graph}/{q}"]), (name, graph, q)
 
 
 ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
@@ -366,10 +505,16 @@ def test_cpu_sph_parity_native(tmp_path, isa):
 
 
 def test_cpu_asymmetric_graph_falls_back(tmp_path):
+    """One edge removed. With TM_CONV_FUSE_PART=0 (the rule before #293) the whole graph takes the separate sender
+    pass: bit identical to TM_CONV_FUSE=0. By default every other edge stays fused and only the removed edge's
+    partner takes the residual sender pass: equal to rounding, and not bit for bit."""
     ref = _run(tmp_path, ["residual"], "cpu", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
-    got = _run(tmp_path, ["residual"], "cpu", "fp64", {}, drop=True)
+    got = _run(tmp_path, ["residual"], "cpu", "fp64", {"TM_CONV_FUSE_PART": "0"}, drop=True)
     for k in ref:  # the separate sender pass ran: bit identical
         assert np.array_equal(got[k], ref[k]), k
+    part = _run(tmp_path, ["residual"], "cpu", "fp64", {}, drop=True)
+    _close(part, ref, "fp64")
+    assert any(not np.array_equal(part[k], ref[k]) for k in ref)
 
 
 @pytest.mark.cuda
