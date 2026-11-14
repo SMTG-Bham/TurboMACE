@@ -224,7 +224,9 @@ class TurboMACE:
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
         engine when a new element shows up. Entries must be integer atomic numbers of elements
-        supported by the model, checked before being passed to the engine.
+        supported by the model, checked before being passed to the engine. On CUDA the spline
+        tables and kernels for these elements are then built during loading instead of in the
+        first call (``TM_PREPARE_AT_LOAD=0`` defers them to the first call).
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
         (float32 node features and spline tables). Positions, shifts and outputs remain
@@ -387,6 +389,11 @@ class TurboMACE:
                                                       idx if self.is_cuda else "cpu")
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
+            prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
+            if prepare is not None and os.environ.get("TM_PREPARE_AT_LOAD", "1") not in ("0", ""):
+                # spline tables, coefficients and NVRTC kernels now, not in the first compute (#115)
+                prepare()
+                self._flush_notices()
 
     @property
     def spline_error(self) -> float:
@@ -396,7 +403,8 @@ class TurboMACE:
         0.1 angstrom) are normalized by the sampled column maximum. Polynomial diagnostics
         use float64 arithmetic; backend evaluation roundoff is excluded. This is a sampled
         radial diagnostic, not a global bound or an energy/force error guarantee.
-        It is ``0.0`` before the first evaluation and when splines are not in use.
+        It is ``0.0`` before the engine is first prepared (in the first evaluation, or while
+        loading when ``elements`` are given on CUDA) and when splines are not in use.
         """
         return float(self.engine.spline_error)
 
