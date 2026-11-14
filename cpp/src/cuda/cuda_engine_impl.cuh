@@ -885,6 +885,7 @@ struct CudaEngineImpl {
     drop_graph();
     version = -1;
     prepared = false;
+    rex_values = false;  // an error inside the tiled forward loop must not leave values-only views on (#113)
     plan_key[0] = -1;
     stream = user;
     if (blas) cublasSetStream(blas, user);
