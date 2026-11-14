@@ -16,6 +16,8 @@
 #include <limits>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
+#include <vector>
 #ifdef TM_PROFILE_CONV
 #include <chrono>
 #include <vector>
@@ -23,6 +25,7 @@
 
 #include "ops_common.hpp"
 #include "simd.hpp"
+#include "turbomace/env.hpp"
 
 namespace turbomace::simd {
 // Helpers of the instruction-level receiver kernel (recv_block, #287).
@@ -655,6 +658,246 @@ inline FwdFn fwd_block_fn(int nh, int np) {
   }
 }
 
+// ---------------------------------------------------------------- edge-tiled forward kernel (#316)
+// The forward pass in tiles of a node's edges (archive/cpu-conv-tiles/README.md, "Design for the engine"). Per
+// instruction and channel chunk (two vectors) the accumulator rows of the instruction's output block stay in
+// registers across the tile's edges, loaded and stored once per tile instead of once per edge; the weights of an
+// edge on the spline path are evaluated from its table row in registers where they are used (no scratch row), and
+// the pair coefficients T of the tile are formed for all its edges at once.
+// TM_CONV_TILE: 0 the per-edge fwd_block path (#288); 1 the tiled kernel with the per-edge path's sums: an output
+// row with 2 or 3 pairs adds their sum, formed first (as fwd_block and the loops before it), every other row adds
+// one term at a time, so results are bit-identical; 2 the tiled kernel adding one term at a time everywhere
+// (rounding-level, opt-in). Unset: the build's default (kConvTileDefault). TM_CONV_TILE_EDGES=n: edges per tile
+// (default 8 in fp64, 16 in fp32; 1-64; any value gives the same bits).
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_CONV_TILE_UNROLL _Pragma("GCC unroll 64")
+#else
+#define TM_CONV_TILE_UNROLL
+#endif
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+constexpr int kConvTileDefault = 1;  // v3 and v4 builds
+#else
+constexpr int kConvTileDefault = 0;  // base build (a 32-byte vector is two SSE registers) and other targets
+#endif
+inline int conv_tile_mode() {
+  static const int v = [] {
+    const char* s = std::getenv("TM_CONV_TILE");
+    if (!s || !*s) return kConvTileDefault;
+    const int x = std::atoi(s);
+    return x == 1 || x == 2 ? x : 0;
+  }();
+  return v;
+}
+inline int conv_tile_edges() {
+  static const int v = [] {
+    const char* s = std::getenv("TM_CONV_TILE_EDGES");
+    const int x = s && *s ? std::atoi(s) : 0;
+    return x > 0 ? std::min(x, 64) : (sizeof(real) == 8 ? 8 : 16);
+  }();
+  return v;
+}
+
+enum { kTileRows = 0, kTileSpline = 1 };
+struct TileArgs {
+  const real* const* hb;  // [ne] the sender's rows of the instruction's input block
+  const void* const* wp;  // [ne] kTileRows: the edge's weights (column wcol0 first); kTileSpline: its table row
+  const real* tf;         // [ne] kTileSpline: t in the edge's interval
+  int64_t woff;           // the instruction's first weight column from wp[j]
+  int64_t n_out;          // kTileSpline: columns of a table row
+  const real* T;          // pair coefficients of the tile, T[(M * D1 + m1) * tep + j]
+  int64_t tep;
+  const int8_t* rows;     // run-time pattern (MASK 0): per output component M, rows[M * (D1 + 1)] pairs and their m1
+  real* ab;               // the node's accumulator rows of the instruction's output block
+  int64_t Cn;
+  int ne;
+  bool first;  // the accumulators start from zero (the first instruction that writes the block)
+};
+using TileFn = void (*)(const TileArgs&);
+
+// W floats from p as a vector of doubles (D = double)
+template <class D>
+__attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const float* p) {
+#if defined(__GNUC__) && !defined(__CUDACC__)
+  typedef float vf __attribute__((vector_size(TM_SIMD_BYTES / 2), aligned(4), may_alias));
+  return __builtin_convertvector(*reinterpret_cast<const vf*>(p), typename simd::Vec<D>::v);
+#else
+  typename simd::Vec<D>::v r;
+  for (int i = 0; i < simd::Vec<D>::W; ++i) r[i] = D(p[i]);
+  return r;
+#endif
+}
+// the cubic from a packed fp64 row (#294): double A, B; float C, D (D = double; only instantiated in fp64)
+template <int NV, class D>
+__attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int j, int64_t o, typename simd::Vec<D>::v* w) {
+  constexpr int W = simd::Vec<D>::W;
+  const typename simd::Vec<D>::v tv = simd::bcast<D>(a.tf[j]);
+  const int64_t n = a.n_out;
+  const unsigned char* P = static_cast<const unsigned char*>(a.wp[j]);
+  const D* A = reinterpret_cast<const D*>(P) + a.woff + o;
+  const float* Cf = reinterpret_cast<const float*>(P + 16 * n) + a.woff + o;
+  TM_CONV_TILE_UNROLL
+  for (int v = 0; v < NV; ++v)
+    w[v] = simd::load(A + v * W) +
+           tv * (simd::load(A + n + v * W) + tv * (tile_f2d<D>(Cf + v * W) + tv * tile_f2d<D>(Cf + n + v * W)));
+}
+
+// Edge j's weights at channel o of the instruction, NV vectors: loaded (kTileRows), or the cubic of spline_eval
+// from the table row, A + t (B + t (C + t D)) with the same operations, so the same values
+template <int NV, int WSRC>
+__attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int64_t o, typename simd::Vec<real>::v* w) {
+  using V = simd::Vec<real>;
+  constexpr int W = V::W;
+  if constexpr (WSRC == kTileSpline) {
+    if constexpr (std::is_same_v<real, double>) {  // packed fp64 rows
+      tile_w_packed<NV, real>(a, j, o, w);
+    } else {
+      const typename V::v tv = simd::bcast<real>(a.tf[j]);
+      const int64_t n = a.n_out;
+      const real* A = static_cast<const real*>(a.wp[j]) + a.woff + o;
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v)
+        w[v] = simd::load(A + v * W) +
+               tv * (simd::load(A + n + v * W) + tv * (simd::load(A + 2 * n + v * W) + tv * simd::load(A + 3 * n + v * W)));
+    }
+  } else {
+    const real* q = static_cast<const real*>(a.wp[j]) + a.woff + o;
+    TM_CONV_TILE_UNROLL
+    for (int v = 0; v < NV; ++v) w[v] = simd::load(q + v * W);
+  }
+}
+
+// One instruction over one tile: D1 input and D2 output components; MASK bit M * D1 + m1 set for each pair (M, m1),
+// or 0 for a pattern given at run time (a.rows); NV vectors per channel chunk; ORD: the per-edge path's sums (2-3
+// pairs of a row summed first). Per chunk the D2 accumulator rows stay in registers; per edge x[m1] = h[m1] * w, then
+// each row adds its pairs in pair order (ascending m1), so an output element sums over the edges in order.
+template <int D1, int D2, uint64_t MASK, int NV, int WSRC, bool ORD>
+__attribute__((noinline)) void tile_instr(const TileArgs& a) {
+  using V = simd::Vec<real>;
+  typedef typename V::v vec;
+  constexpr int W = V::W;
+  [[maybe_unused]] constexpr uint64_t RB = (uint64_t(1) << D1) - 1;
+  const int64_t Cn = a.Cn, tep = a.tep;
+  const int ne = a.ne;
+  const bool first = a.first;
+  real* __restrict const ab = a.ab;
+  for (int64_t o = 0; o < Cn; o += NV * W) {
+    vec acc[D2][NV];
+    TM_CONV_TILE_UNROLL
+    for (int M = 0; M < D2; ++M) {
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) acc[M][v] = first ? simd::zero<real>() : simd::load(ab + M * Cn + o + v * W);
+    }
+    for (int j = 0; j < ne; ++j) {
+      vec w[NV];
+      tile_w<NV, WSRC>(a, j, o, w);
+      const real* const h = a.hb[j] + o;
+      vec x[D1][NV];
+      TM_CONV_TILE_UNROLL
+      for (int m1 = 0; m1 < D1; ++m1) {
+        TM_CONV_TILE_UNROLL
+        for (int v = 0; v < NV; ++v) x[m1][v] = simd::load(h + m1 * Cn + v * W) * w[v];
+      }
+      const real* const Tj = a.T + j;
+      if constexpr (MASK != 0) {
+        TM_CONV_TILE_UNROLL
+        for (int M = 0; M < D2; ++M) {
+          const int npm = __builtin_popcountll((MASK >> (M * D1)) & RB);
+          if (ORD && npm >= 2 && npm <= 3) {
+            vec s[NV];
+            bool any = false;
+            TM_CONV_TILE_UNROLL
+            for (int m1 = 0; m1 < D1; ++m1) {
+              if ((MASK >> (M * D1 + m1)) & 1) {
+                const vec tb = simd::bcast<real>(Tj[(M * D1 + m1) * tep]);
+                TM_CONV_TILE_UNROLL
+                for (int v = 0; v < NV; ++v) s[v] = any ? s[v] + tb * x[m1][v] : tb * x[m1][v];
+                any = true;
+              }
+            }
+            TM_CONV_TILE_UNROLL
+            for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + s[v];
+            continue;
+          }
+          TM_CONV_TILE_UNROLL
+          for (int m1 = 0; m1 < D1; ++m1) {
+            if ((MASK >> (M * D1 + m1)) & 1) {
+              const vec tb = simd::bcast<real>(Tj[(M * D1 + m1) * tep]);
+              TM_CONV_TILE_UNROLL
+              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[m1][v];
+            }
+          }
+        }
+      } else {  // pattern at run time: the same sums, written out per pair count
+        TM_CONV_TILE_UNROLL
+        for (int M = 0; M < D2; ++M) {
+          const int8_t* r = a.rows + M * (D1 + 1);
+          const int npm = r[0];
+          const real* const Tr = Tj + M * D1 * tep;
+          if (ORD && npm == 2) {
+            const vec t0 = simd::bcast<real>(Tr[r[1] * tep]), t1 = simd::bcast<real>(Tr[r[2] * tep]);
+            TM_CONV_TILE_UNROLL
+            for (int v = 0; v < NV; ++v) {
+              vec s = t0 * x[r[1]][v];
+              s = s + t1 * x[r[2]][v];
+              acc[M][v] = acc[M][v] + s;
+            }
+          } else if (ORD && npm == 3) {
+            const vec t0 = simd::bcast<real>(Tr[r[1] * tep]), t1 = simd::bcast<real>(Tr[r[2] * tep]),
+                      t2 = simd::bcast<real>(Tr[r[3] * tep]);
+            TM_CONV_TILE_UNROLL
+            for (int v = 0; v < NV; ++v) {
+              vec s = t0 * x[r[1]][v];
+              s = s + t1 * x[r[2]][v];
+              s = s + t2 * x[r[3]][v];
+              acc[M][v] = acc[M][v] + s;
+            }
+          } else {
+            for (int k = 0; k < npm; ++k) {
+              const vec tb = simd::bcast<real>(Tr[r[1 + k] * tep]);
+              TM_CONV_TILE_UNROLL
+              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[r[1 + k]][v];
+            }
+          }
+        }
+      }
+    }
+    TM_CONV_TILE_UNROLL
+    for (int M = 0; M < D2; ++M) {
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) simd::store(ab + M * Cn + o + v * W, acc[M][v]);
+    }
+  }
+}
+
+// The kernel of an instruction (d1, d2 in 1, 3, 5, 7): the pattern's own kernel for the dense patterns and the three
+// sparse patterns of MACE-OMAT-0 medium's second layer (l 1 x l 0 -> l 1, l 1 x l 1 -> l 2, l 1 x l 2 -> l 3), else
+// the run-time pattern kernel of the shape (*exact false). Null for other shapes.
+constexpr int kTileNV = 2;  // vectors per channel chunk
+template <int WSRC, bool ORD>
+inline TileFn tile_fn(int d1, int d2, uint64_t mask, bool* exact) {
+  *exact = true;
+#define TM_TILE_EXACT(D1, D2, MASK) \
+  if (d1 == D1 && d2 == D2 && mask == MASK##ull) return &tile_instr<D1, D2, MASK##ull, kTileNV, WSRC, ORD>;
+  TM_TILE_EXACT(3, 3, 0x111)
+  TM_TILE_EXACT(3, 5, 0x5DDD)
+  TM_TILE_EXACT(3, 7, 0x17FFFD)
+#undef TM_TILE_EXACT
+#define TM_TILE_SHAPE(D1, D2)                                                                    \
+  if (d1 == D1 && d2 == D2) {                                                                    \
+    constexpr uint64_t dense = (uint64_t(1) << (D1 * D2)) - 1;                                   \
+    if (mask == dense) return &tile_instr<D1, D2, dense, kTileNV, WSRC, ORD>;                    \
+    *exact = false;                                                                              \
+    return &tile_instr<D1, D2, 0, kTileNV, WSRC, ORD>;                                           \
+  }
+  TM_TILE_SHAPE(1, 1) TM_TILE_SHAPE(1, 3) TM_TILE_SHAPE(1, 5) TM_TILE_SHAPE(1, 7)
+  TM_TILE_SHAPE(3, 1) TM_TILE_SHAPE(3, 3) TM_TILE_SHAPE(3, 5) TM_TILE_SHAPE(3, 7)
+  TM_TILE_SHAPE(5, 1) TM_TILE_SHAPE(5, 3) TM_TILE_SHAPE(5, 5) TM_TILE_SHAPE(5, 7)
+  TM_TILE_SHAPE(7, 1) TM_TILE_SHAPE(7, 3) TM_TILE_SHAPE(7, 5) TM_TILE_SHAPE(7, 7)
+#undef TM_TILE_SHAPE
+  *exact = false;
+  return nullptr;
+}
+
 struct Instr {
   int in_block, out_block, sh_off;
   int64_t w_off;  // column in the radial function
@@ -994,6 +1237,7 @@ struct ConvOp : Op {
     for (char h : hit) w_cover = w_cover && h;
     plan_recv();
     plan_fwd();
+    plan_tile();
     plan_parity();
   }
 
@@ -1208,6 +1452,82 @@ struct ConvOp : Op {
       fb_ptr.push_back(int32_t(fblk.size()));
     }
   }
+  // Plan of the edge-tiled forward kernel (#316; CPU schedule, built once per op). Per instruction its kernels
+  // ([weight source][fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
+  // run-time pattern in tl_rows; per pair of every instruction the T row it writes and its triples (tile pair_T).
+  struct TileIns {
+    TileFn fn[2][2];
+    int64_t doff;
+    int32_t rows_off;
+    bool exact;  // the kernel of the instruction's own pattern (else the run-time pattern kernel)
+  };
+  std::vector<TileIns> tl;
+  std::vector<int8_t> tl_rows;
+  std::vector<int64_t> tl_pt_dst;
+  std::vector<int32_t> tl_pt_k, tl_ym;
+  std::vector<real> tl_cg;
+  int64_t tl_ndense = 0;
+  const char* tile_plan_why = nullptr;  // why this op keeps the per-edge path (null: it can be tiled)
+
+  void plan_tile() {
+    tl.clear();
+    tl_rows.clear();
+    tl_pt_dst.clear();
+    tl_pt_k.assign(1, 0);
+    tl_ym.clear();
+    tl_cg.clear();
+    tl_ndense = 0;
+    tile_plan_why = nullptr;
+    std::vector<char> out_used(ir_out.b.size(), 0);
+    for (const auto& I : ins) {
+      if (I.d1 > 7 || I.d2 > 7) {
+        tile_plan_why = "a block with l > 3";
+        return;
+      }
+      // each instruction's sums run over the tile's edges before the next instruction's: bit-identical only when no
+      // two instructions add into one output block
+      if (out_used[size_t(I.out_block)]) {
+        tile_plan_why = "two instructions write one output block";
+        return;
+      }
+      out_used[size_t(I.out_block)] = 1;
+      uint64_t mask = 0;
+      for (size_t p = 0; p < I.pM.size(); ++p) mask |= uint64_t(1) << (I.pM[p] * I.d1 + I.pm1[p]);
+      TileIns t;
+      bool ex = false;
+      t.fn[kTileRows][0] = tile_fn<kTileRows, true>(I.d1, I.d2, mask, &ex);
+      t.fn[kTileRows][1] = tile_fn<kTileRows, false>(I.d1, I.d2, mask, &ex);
+      t.fn[kTileSpline][0] = tile_fn<kTileSpline, true>(I.d1, I.d2, mask, &ex);
+      t.fn[kTileSpline][1] = tile_fn<kTileSpline, false>(I.d1, I.d2, mask, &ex);
+      if (!t.fn[0][0]) {
+        tile_plan_why = "an instruction shape without a tiled kernel";
+        return;
+      }
+      t.exact = ex;
+      t.doff = tl_ndense;
+      t.rows_off = int32_t(tl_rows.size());
+      // run-time pattern: per output component its pair count, then its input components in pair order
+      for (int M = 0; M < I.d2; ++M) {
+        int8_t row[8] = {0};
+        for (size_t p = 0; p < I.pM.size(); ++p)
+          if (I.pM[p] == M) row[1 + row[0]++] = int8_t(I.pm1[p]);
+        tl_rows.insert(tl_rows.end(), row, row + I.d1 + 1);
+      }
+      for (size_t p = 0; p < I.pM.size(); ++p) {
+        tl_pt_dst.push_back(tl_ndense + I.pM[p] * I.d1 + I.pm1[p]);
+        for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) {
+          tl_ym.push_back(I.sh_off + I.tm2[k]);
+          tl_cg.push_back(I.tcg[k]);
+        }
+        tl_pt_k.push_back(int32_t(tl_ym.size()));
+      }
+      tl_ndense += I.d1 * I.d2;
+      tl.push_back(t);
+    }
+    if (C % (kTileNV * simd::Vec<real>::W) != 0) tile_plan_why = "channels not a multiple of two vectors";
+  }
+  int tile_dbg_ = -1;  // the path last reported under TM_DEBUG
+
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
   // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
   bool w_cover = false;
@@ -1341,6 +1661,128 @@ struct ConvOp : Op {
     }
   }
 
+  // The edge-tiled forward pass (#316). False when this call keeps the per-edge path; TM_DEBUG prints the path of
+  // each op (and why it is not tiled) when it changes.
+  bool forward_tiled(Engine& eng, const Graph& g, const WeightSource& R) {
+    const int mode = conv_tile_mode();
+    const char* why = mode == 0 ? (std::getenv("TM_CONV_TILE") ? "TM_CONV_TILE=0" : "off by default in this build")
+                      : tile_plan_why                ? tile_plan_why
+                      : !(conv_simd() && conv_fwd()) ? "TM_CONV_FWD=0 or TM_CONV_SIMD=0"
+                                                     : nullptr;
+    // Weights: the spline table's rows read by the kernel (the packed layout in fp64, the float table in fp32), or
+    // rows of weights: materialised rows in place (attention, TM_REX_BLOCK=0), otherwise evaluated into the tile's
+    // scratch (the double table under TM_SPLINE_PACK=0, the per-edge exact MLP, TM_CONV_INPLACE=0) or copied there
+    // (blocked exact rows, #296: a pointer into a thread's block is valid only until the block changes)
+    int64_t n_out = 0;
+    const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
+    const bool spline = layout == (std::is_same_v<real, double> ? 1 : 2) && R.rcut <= R.R->cutoff();
+    const bool scratch = !spline && !R.W0;
+    const int path = why ? 0 : spline ? 1 : scratch ? 2 : 3;
+    if (path != tile_dbg_ && env_flag("TM_DEBUG")) {
+      static const char* const names[4] = {"per-edge path", "tiled, spline rows in the kernel",
+                                           "tiled, weights evaluated or copied into scratch", "tiled, weights in place"};
+      std::fprintf(stderr, "conv tile: value %d: %s%s%s\n", out, names[path], why ? ": " : "", why ? why : "");
+      tile_dbg_ = path;
+    }
+    if (why) return false;
+    const bool fused = mode == 2;
+    const int wsrc = spline ? kTileSpline : kTileRows;
+    const int64_t N = g.N, Cn = C;
+    const real* H = eng.val(in[0]).data.data();
+    const Value& Yv = eng.val(in[1]);
+    const real* Yd = Yv.data.data();
+    const int64_t nY = Yv.cols;
+    real* O = eng.val(out).data.data();
+    const int64_t odim = ir_out.dim;
+    const int TE = conv_tile_edges();
+    constexpr int W = simd::Vec<real>::W;
+    const int TEP = (TE + W - 1) / W * W;
+    const int nib = int(ir_in.b.size()), nob = int(ir_out.b.size());
+    const size_t npair = tl_pt_dst.size();
+    [[maybe_unused]] const int chunk = conv_chunk(N);
+    TM_PC_REGION_BEGIN;
+    TM_CONV_FOR(chunk)
+    for (int64_t n = 0; n < N; ++n) {
+      TM_PC_BEGIN;
+      thread_local ScratchBuf acc, Ys, Tt, tfb, ws;
+      thread_local std::vector<const real*> hp;
+      thread_local std::vector<const void*> wp;
+      thread_local std::vector<char> seen;
+      acc.resize(size_t(odim));
+      Ys.resize(size_t(nY * TEP));
+      Tt.resize(size_t(tl_ndense * TEP));
+      tfb.resize(size_t(TEP));
+      if (scratch) ws.resize(size_t(TE * wncol));
+      hp.resize(size_t(nib * TE));
+      wp.resize(size_t(TE));
+      seen.assign(size_t(nob), 0);
+      TileArgs a;
+      a.wp = wp.data();
+      a.tf = tfb.p;
+      a.n_out = n_out;
+      a.tep = TEP;
+      a.Cn = Cn;
+      int64_t e = g.row_ptr[n];
+      const int64_t e1 = g.row_ptr[n + 1];
+      while (e < e1) {
+        // the next tile: up to TE of the node's edges below the cutoff, in order
+        int ne = 0;
+        for (; e < e1 && ne < TE; ++e) {
+          if (!R.active(g, e)) continue;
+          const int j = ne++;
+          const int64_t s = g.sender[e];
+          for (int b = 0; b < nib; ++b)
+            hp[size_t(b * TE + j)] = H + N * ir_in.b[b].off + s * ir_in.block_dim(b);
+          const real* y = Yd + e * nY;
+          for (int64_t m = 0; m < nY; ++m) Ys.p[m * TEP + j] = y[m];
+          if (spline) {
+            wp[size_t(j)] = R.R->spline_row(g, e, tfb.p + j);
+          } else if (!scratch) {
+            wp[size_t(j)] = R.W0 + e * R.ws;
+          } else {
+            real* buf = ws.p + int64_t(j) * wncol;
+            const real* p = R.row(g, e, buf);
+            if (p != buf) std::memcpy(buf, p, size_t(wncol) * sizeof(real));
+            wp[size_t(j)] = buf;
+          }
+        }
+        if (ne == 0) break;
+        // the tile's pair coefficients T[pair row][edge], each as pair_T forms it for one edge
+        for (size_t p = 0; p < npair; ++p) {
+          real* __restrict tr = Tt.p + tl_pt_dst[p] * TEP;
+          for (int j = 0; j < TEP; ++j) tr[j] = 0;
+          for (int k = tl_pt_k[p]; k < tl_pt_k[p + 1]; ++k) {
+            const real c = tl_cg[size_t(k)];
+            const real* __restrict yp = Ys.p + int64_t(tl_ym[size_t(k)]) * TEP;
+            for (int j = 0; j < TEP; ++j) tr[j] += c * yp[j];
+          }
+        }
+        a.ne = ne;
+        for (size_t ii = 0; ii < ins.size(); ++ii) {
+          const Instr& I = ins[ii];
+          const TileIns& t = tl[ii];
+          a.hb = hp.data() + size_t(I.in_block) * size_t(TE);
+          a.woff = spline ? I.w_off : I.w_off - wcol0;
+          a.T = Tt.p + t.doff * TEP;
+          a.rows = tl_rows.data() + t.rows_off;
+          a.ab = acc.p + ir_out.b[I.out_block].off;
+          a.first = !seen[size_t(I.out_block)];
+          seen[size_t(I.out_block)] = 1;
+          t.fn[wsrc][fused ? 1 : 0](a);
+        }
+      }
+      for (int b = 0; b < nob; ++b) {  // blocks no instruction wrote (a node without edges: all of them) are zero
+        const auto& Bo = ir_out.b[size_t(b)];
+        const int64_t w_ = ir_out.block_dim(b);
+        if (!seen[size_t(b)]) std::fill(acc.p + Bo.off, acc.p + Bo.off + w_, real(0));
+        std::memcpy(O + N * Bo.off + n * w_, acc.p + Bo.off, size_t(w_) * sizeof(real));
+      }
+      TM_PC(FwdProducts);
+    }
+    TM_PC_REGION_END(true);
+    return true;
+  }
+
   // CC = channel count as a compile-time constant (0: use the runtime value C)
   template <int CC>
   void forward_impl(Engine& eng, const Graph& g) {
@@ -1349,6 +1791,7 @@ struct ConvOp : Op {
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
+    if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel (#316)
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;

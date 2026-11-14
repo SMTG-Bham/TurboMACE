@@ -666,15 +666,10 @@ struct RadialOp : Op, RadialFn {
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false);
 
-  template <class O>
-  inline void spline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
-    if (r >= cut_rmax) {
-      std::fill(out, out + ncol, O(0));
-      if (dout) std::fill(dout, dout + ncol, O(0));
-      return;
-    }
+  // the row of table tab that holds r (r < cut_rmax), t = s - i in the interval's own variable (double), and 1 / h
+  inline void spline_locate(int tab, double r, int64_t& row, double& ts, double& inv_h) const {
     int sgi;
-    double inv_h, s;
+    double s;
     int64_t base, nseg_i;
     if (per_pair) {
       sgi = int(r * inv_pseg_len);
@@ -694,11 +689,25 @@ struct RadialOp : Op, RadialFn {
     }
     int64_t i = int64_t(s);
     if (i >= nseg_i) i = nseg_i - 1;
-    const O t = O(s - double(i));
+    row = base + i;
+    ts = s - double(i);
+  }
+
+  template <class O>
+  inline void spline_eval(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
+    if (r >= cut_rmax) {
+      std::fill(out, out + ncol, O(0));
+      if (dout) std::fill(dout, dout + ncol, O(0));
+      return;
+    }
+    int64_t row;
+    double ts, inv_h;
+    spline_locate(tab, r, row, ts, inv_h);
+    const O t = O(ts);
     const O ih = O(inv_h);
     if constexpr (std::is_same_v<real, double>) {
       if (packed_stride) {  // packed fp64 rows (#294): double A, B, float C, D (same values as the rounded table)
-        const unsigned char* P = packed.data() + size_t(base + i) * size_t(packed_stride);
+        const unsigned char* P = packed.data() + size_t(row) * size_t(packed_stride);
         const double* A = reinterpret_cast<const double*>(P) + col0;
         const double* B = A + n_out;
         const float* C = reinterpret_cast<const float*>(P + 16 * n_out) + col0;
@@ -709,7 +718,7 @@ struct RadialOp : Op, RadialFn {
         return;
       }
     }
-    const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
+    const real* T = table.data() + size_t(row) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;
@@ -727,6 +736,26 @@ struct RadialOp : Op, RadialFn {
       return;
     }
     eval_exact(g, e, s, t, col0, ncol, out, dout);
+  }
+  // the spline rows read in place by the conv's edge-tiled forward kernel (#316): the layouts spline_eval reads
+  int spline_layout(int64_t* n) const override {
+    if (!use_spline) return 0;
+    *n = n_out;
+    if constexpr (std::is_same_v<real, double>)
+      if (packed_stride) return 1;
+    return 2;
+  }
+  const void* spline_row(const Graph& g, int64_t e, real* t) const override {
+    const double r = g.r[e];
+    if (!use_spline || r >= cut_rmax) return nullptr;
+    const int s = g.species[g.sender[e]], u = g.species[g.receiver[e]];
+    int64_t row;
+    double ts, inv_h;
+    spline_locate(pair_table[s * n_el + u], r, row, ts, inv_h);
+    *t = real(ts);
+    if constexpr (std::is_same_v<real, double>)
+      if (packed_stride) return packed.data() + size_t(row) * size_t(packed_stride);
+    return table.data() + size_t(row) * 4 * size_t(n_out);
   }
   // exact mode, out of line so that eval's spline path stays as small as before
   __attribute__((noinline)) void eval_exact(const Graph& g, int64_t e, int s, int t, int64_t col0, int64_t ncol,

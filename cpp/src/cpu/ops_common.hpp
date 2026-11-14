@@ -210,6 +210,19 @@ struct RadialFn {
     (void)g, (void)stride, (void)drows;
     return nullptr;
   }
+  // Spline-table rows for a consumer that evaluates the cubic itself (the conv's edge-tiled forward kernel, #316).
+  // spline_layout: 0 when eval does not read a spline table (exact MLP); 1 packed fp64 rows (double A, B, then float
+  // C, D: 24 bytes per column, RadialOp::build_packed); 2 rows of four real arrays A, B, C, D. *n_out: columns per row.
+  virtual int spline_layout(int64_t* n_out) const {
+    (void)n_out;
+    return 0;
+  }
+  // Edge e's table row and the t of its interval, such that eval gives A + t (B + t (C + t D)) column by column with
+  // t in real precision. Null for an edge past the cutoff (zero weights) or without a table.
+  virtual const void* spline_row(const Graph& g, int64_t e, real* t) const {
+    (void)g, (void)e, (void)t;
+    return nullptr;
+  }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 
