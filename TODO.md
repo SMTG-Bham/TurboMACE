@@ -1176,11 +1176,14 @@ coefficients per edge.
       sums need F + 4 instead of 2F products per channel; `lr_energy` could form its phase forces in the
       forward pass when forces are wanted. On the CPU the passes read the stored phase tables (float32 tables
       for `precision="fp32"`, fused passes).
-- [ ] Host dispersion performance (#23 follow-up): ATM is ~0.1 us per triangle and thread (D4+ATM on 320-atom
-      SrTiO3 is ~23 s on one core); a SIMD inner triangle loop (vector cube root), a per-atom-pair C6 cache
-      for moderate N, and MINRES with a matrix-free or packed EEQ for large D4 systems (the host uses dense
-      LU,
-      capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
+- [ ] Host dispersion performance (#23 follow-up; #317 did the vector ATM kernel, the C6 table and MINRES on a
+      packed EEQ matrix, see `CHANGELOG.md`). What is left, by measured share (SrTiO3, Ice Lake, job 61731917):
+      ATM is still 79-98% of a D3/D4 + ATM call (~20 ns per triangle and thread; its passes: main 33%,
+      damping 22%, gather 16%, screening 10%, cube-root pass 10%, prefactor 10%). Large D4 without ATM is
+      bound by the `N^2` EEQ matrix build (37% of the call at 2560 atoms on one core) and the charge-gradient
+      pass `eeq_reverse` (54%), not by the solve; a matrix-free MINRES would trade the 4 N^2 bytes for
+      recomputing the `erf`/Ewald entries every iteration, so it only pays together with a cheaper (real-space
+      truncated) Coulomb kernel. The 10,000-atom warning and `TM_EEQ_MAX_BYTES` still apply to the packed matrix.
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain

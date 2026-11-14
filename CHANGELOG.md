@@ -21,6 +21,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: host D3/D4 dispersion, vector ATM kernel, C6 table and MINRES charges (#317)
+
+- Vector three-body (ATM) kernel (`TM_ATM_SIMD=0`: the scalar loop): screening, a block gather by 4 x 4
+  transposes and the triangle formulas in short passes over four lanes, with a vector cube root (cubic seed,
+  two Newton steps and a correction from exact products; at most 0.5 ulp against 80-bit `cbrtl` in the base,
+  v3 and v4 builds). Same triangles, rounding-level results (forces 2.5e-13 relative to the largest at 320
+  atoms).
+- Per-atom-pair C6 table for that kernel (`TM_C6_CACHE_MB`, default 256 MiB: `24 N^2` bytes with forces, up
+  to 3344 atoms): bit-identical to forming the products per triangle.
+- D4 charges by Jacobi-preconditioned MINRES on a packed symmetric matrix from 1024 atoms (`TM_EEQ_MINRES`):
+  half the memory of the dense LU (27 instead of 52 MB at 2560 atoms), backward error refined to 2^-48,
+  charges independent of the thread count, results within 1e-12 relative of the LU.
+- `HostDispersionContext.info` reports the path, triangle count, table bytes, solver iterations and matrix
+  bytes of the last call; `bench/dispersion_cpu.py` records it with the peak memory.
+- SrTiO3, one Ice Lake socket: D3 + ATM and D4 + ATM 4.2-4.7x faster at 40-320 atoms and 3.5-4.1x at 2560
+  atoms (320 atoms D4 + ATM on one core 23.2 -> 5.2 s; job 61737099); D4 without ATM at 2560 atoms 9-18%
+  faster; D3 and small D4 unchanged; MACE without dispersion unchanged. Tables in `docs/guide/dispersion.md`.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.
