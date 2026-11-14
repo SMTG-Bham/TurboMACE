@@ -352,7 +352,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   (`TM_TILE_HOST_MB` sets another budget), keeps as many tiles as that holds and is off below a quarter of the
   tiles. 10.0 million
   atoms in a job with 240 GB of host memory: no host keep 31.3 s per call; the default budget (59 GiB, 39% of the
-  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 1 GiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 28.2 s, later calls 25.7 s). A job with
+  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 28.2 s, later calls 25.7 s). A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
   memory to it.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned

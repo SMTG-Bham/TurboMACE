@@ -146,6 +146,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
            },
            nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &Engine::set_present_elements)
+      .def("prepare", &Engine::prepare, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("spline_error", &Engine::spline_error)
       .def_prop_ro("notices", &Engine::notices)
       .def("memory_report", &Engine::memory_report)
