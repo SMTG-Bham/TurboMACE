@@ -94,9 +94,11 @@ struct RadialOp : Op, RadialFn {
   int64_t packed_rows = 0;
   bool hi_float_used = false;   // the last prepare_tables rounded C and D to float
   std::string pack_notice;      // the packed table was refused: its rounding exceeds spline_tol
+  // read at every table build (not once per process), so a test can build a CPU reference with the double table of
+  // the GPU backends beside packed engines in the same process
   static bool spline_pack_enabled() {
-    static const bool on = [] { const char* v = std::getenv("TM_SPLINE_PACK"); return !(v && v[0] == '0'); }();
-    return on;
+    const char* v = std::getenv("TM_SPLINE_PACK");
+    return !(v && v[0] == '0');
   }
   static int64_t packed_row_bytes(int64_t n_out) { return (24 * n_out + 63) / 64 * 64; }  // rows 64-byte aligned
   void build_packed() {

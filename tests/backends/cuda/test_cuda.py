@@ -15,7 +15,8 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from support.helpers import load_spline_for_accuracy, mace_oracle, make_model, sample_structures  # noqa: E402
+from support.helpers import (gpu_spline_table, load_spline_for_accuracy, mace_oracle, make_model,  # noqa: E402
+                             sample_structures)
 from support.model_cases import engine_on_oracle_graph  # noqa: E402
 from turbomace import load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
@@ -91,7 +92,8 @@ def test_cuda_atomic_energy_output_modes(precision, variant_cases):
     structures = sample_structures()[::-1]
     graph, _, _ = build_graph(structures, gpu.r_max, gpu.species_of)
     graph.version = 19
-    expected = cpu.compute_graph(graph, node_energy=True)
+    with gpu_spline_table():  # fp64 compared at 1e-11: the CPU reference reads the GPU's double table (#294)
+        expected = cpu.compute_graph(graph, node_energy=True)
     # The third consecutive call exercises replay when CUDA graphs are enabled:
     # the first call changes the key, and the second captures and launches.
     for derivatives in (False, True):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 # e3nn 0.4.4 (pinned by mace) loads its constants with a pickle that torch>=2.6 refuses
@@ -30,6 +31,27 @@ def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
     model = load(program, device=device, precision=precision, radial="spline", spline_tol=1e-10)
     model.engine.set_options(True, 1e-10, 1536 << 20)
     return model
+
+
+@contextlib.contextmanager
+def gpu_spline_table():
+    """CPU fp64 tables built inside this block are the double table the GPU backends upload (TM_SPLINE_PACK=0).
+
+    The CPU fp64 engine reads a packed table by default (#294) whose grid also meets spline_tol with float C and D
+    coefficients, so its results differ from the GPU's at the level of the spline tolerance (a relative 1e-10 to
+    1e-9 on the synthetic models). Tests that compare a GPU engine with a CPU reference at a tighter tolerance than
+    that build the reference here, so both engines read the same table. The tables are built at the first call,
+    so the CPU reference's first compute must run inside the block.
+    """
+    old = os.environ.get("TM_SPLINE_PACK")
+    os.environ["TM_SPLINE_PACK"] = "0"
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("TM_SPLINE_PACK", None)
+        else:
+            os.environ["TM_SPLINE_PACK"] = old
 
 
 def assert_spline_tables_used(model):

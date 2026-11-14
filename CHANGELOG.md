@@ -37,6 +37,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   and D rounded to float, the grid search and the stored-table error include that rounding, the packed copy is exact
   and the double table is freed; it is unpacked losslessly before an incremental rebuild (`TM_TABLE_INCR`). If the
   stored-table error with float C, D exceeds `spline_tol` the table is rebuilt in double with a notice.
+- `TM_SPLINE_PACK` is read at every table build. The CUDA tests that compare against a CPU fp64 reference more
+  tightly than the spline tolerance (`test_cuda_symcon.py`, `test_cuda_atomic_energy_output_modes`, q1's
+  `test_cuda_fp64_against_cpu_and_fp32_against_mace`) build that reference on the double table
+  (`support.helpers.gpu_spline_table`); with the packed table they differed by 2e-10 in forces (relative 1.1e-9
+  in stress), the expected spline-level change, not a CUDA defect.
 - Float B was tried and not kept: its rounding is 6e-8 of dR/dr at every knot. MACE-OMAT-0 medium's stored-table
   error became 1.04e-7 > 1e-7, and the packed table was refused at the default tolerance. Making the search include
   it pushed tables at `spline_tol=1e-8` over the memory budget (synthetic models 2.7-8 GB, MACE-OMAT-0 medium 60 GB).
