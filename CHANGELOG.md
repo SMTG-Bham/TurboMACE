@@ -21,6 +21,43 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU engine with a halo: parallel exchange and gradient overwrite (#312)
+
+- `TM_HALO_PAR` (default on): the halo exchange's reverse pass (pack, zeroing, adding the ghosts' gradients
+  to their owners) runs in parallel, the additions per distinct owned row in the serial loop's peer order, and
+  the LAMMPS glue copies image rows over the threads. `TM_HALO_PAR=0` is the serial exchange.
+- `TM_HALO_OVW` (default on): first-writer overwrite of gradients (`TM_OVERWRITE`) also under a halo, wherever
+  no one reads the ghost rows a row-local first writer leaves unwritten (not exchanged and produced by an op
+  that reads owned rows only, or a first writer that writes every row). It was off for every gradient under a
+  halo. `TM_HALO_OVW=0` restores that.
+- Both byte-identical to the previous path at 1, 4 and 16 threads, fp64 and fp32, default, `v3` and `base`
+  ISA builds, also with `TM_SKIP_GHOSTS=0`, each run from a stale arena (`test_cpu_halo_switches_byte_identical`).
+- LAMMPS step, 16 cores (job 61739218, MACE-OMAT-0 medium, SrTiO3): both together 9.8-22.1% faster at one rank
+  (1080 atoms fp32 67.8 -> 52.8 ms, 10985 atoms fp64 973 -> 878 ms) and 7.9-18.5% at 2x8 and 4x4;
+  `TM_HALO_PAR` alone 1.9-16.2%, `TM_HALO_OVW` alone 3.7-12.2%. One rank now reaches 78-85% of the bare engine
+  (was 61-77%); the rest of the gap is the conv on ghost senders (#293). A periodic graph without a halo is
+  unchanged. `bench/baselines/cpu-lammps-2026-11/README.md`, section 5.
+
+### LAMMPS CPU pair style against the bare engine (#312)
+
+- `bench/baselines/cpu-lammps-2026-11/` (job 61719924, exclusive Ice Lake 8360Y node, socket 0, MACE-OMAT-0
+  medium on SrTiO3): `pair_style turbomace ... device cpu` on one rank and 16 threads reaches 59-64% of the bare
+  engine's atom-steps/s at 1080 atoms and 74-76% at 10985 atoms (fp32 and fp64). At a fixed 16 cores, 2x8 ranks x
+  threads is level with 1x16 (within 4%), 4x4 costs 1-10% and 8x2 5-22%; on 36 cores at 10985 atoms 1x36 to 4x9
+  reach 70-75% of the bare engine.
+- The gap at one rank, from the engine's time record inside LAMMPS: halo exchange 26-47% (pack, copy and the
+  serial reverse pass, with no MPI data at one rank), unfused conv 17-31% (ghost senders turn the fused sender
+  pass off; #293), other conv work on ghost senders and skin pairs 18-21%, gradient zeroing 13-19% (no
+  first-writer overwrite with a halo), graph rebuilds under 0.1%, the glue outside the engine 0.02 ms per call.
+- The default (portable) `libturbomace_lammps.so` is 36-53% slower than one built with
+  `TURBOMACE_LAMMPS_MARCH=x86-64-v4`; the LAMMPS guide now says so.
+- `TM_LAMMPS_PROFILE=1`: each rank's CPU engine prints its time record (stages, conv, halo, rebuilds, glue time)
+  to stderr when the pair style is destroyed. Timers only, results bit-identical (tested at `%.17g` on 1 and 2
+  ranks, fp64 and fp32).
+- Not kept: removing the per-step zero shift array (engine-owned graph with zero image indices) and the per-step
+  per-atom energy copy. Bit-identical, but within noise (-1.7% to +0.9% per step) and it needed a C table
+  version bump; patch in the baseline folder, entry in `TODO.md`.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

@@ -394,6 +394,7 @@ class Engine {
   struct Plan {
     int64_t N = -1, E = -1;
     bool backward = false, halo = false;
+    int64_t owned_rows = -1;                      // the graph's owned_rows when planned (halo overwrite, #312)
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use
@@ -427,6 +428,9 @@ class Engine {
     std::vector<int32_t> send_user, recv_user;  // input order (as given)
     std::vector<int64_t> send_idx, recv_idx;    // internal order, for the current graph
     std::vector<uint8_t> ghost;                 // per internal node
+    // parallel exchange (#312, TM_HALO_PAR): the distinct ghost rows (zeroed after the reverse pack), and per
+    // distinct owned row the send slots k that add into it, ascending (the serial loop's order)
+    std::vector<int64_t> recv_uniq, own_row, own_ptr, own_k;
     int64_t mapped_version = -2, mapped_N = -1;
     int64_t max_cols = 0;
     std::vector<real> sendbuf, recvbuf;

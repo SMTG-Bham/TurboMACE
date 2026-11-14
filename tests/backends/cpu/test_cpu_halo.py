@@ -79,6 +79,58 @@ def test_cpu_halo_matches_periodic(name, precision, variant_cases):
         assert not calls
 
 
+_SWITCH_CASES = {  # name: (environment, thread counts)
+    "serial": ({"TM_HALO_PAR": "0", "TM_HALO_OVW": "0"}, (1, 4, 16)),
+    "new": ({}, (1, 4, 16)),
+    "par_only": ({"TM_HALO_OVW": "0"}, (4,)),
+    "ovw_only": ({"TM_HALO_PAR": "0"}, (4,)),
+}
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name", ["residual", "att", "density", "three_layers"])
+def test_cpu_halo_switches_byte_identical(tmp_path, name, precision, variant_cases):
+    """#312: the parallel halo exchange (TM_HALO_PAR) and first-writer overwrite under a halo (TM_HALO_OVW) give
+    the same bytes as the serial exchange with every gradient zeroed, at 1, 4 and 16 threads, each switch alone
+    and both, also without skipped ghosts (TM_SKIP_GHOSTS=0); each run starts from an arena a larger call left
+    stale, so a gradient row that is neither written nor zeroed shows. Every run also matches the periodic graph.
+    The thread counts must agree with each other wherever the serial path's do."""
+    import json
+    import subprocess
+    import sys
+
+    prog, _ = variant_cases(name)[0]
+    path = str(tmp_path / f"{name}.tmace")
+    prog.save(path)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "support",
+                          "halo_digest.py")
+
+    def digest(env, threads):
+        e = dict(os.environ, OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS="1", **env)
+        r = subprocess.run([sys.executable, script, path, precision], capture_output=True, text=True, env=e,
+                           timeout=600)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return json.loads(next(l for l in r.stdout.splitlines() if l.startswith("DIGEST "))[7:])
+
+    tol = 1e-10 if precision == "fp64" else 2e-5
+    for skip in ("1", "0"):
+        cases = _SWITCH_CASES if skip == "1" else {k: (v[0], (4,)) for k, v in _SWITCH_CASES.items()}
+        shas = {}
+        for case, (env, threads) in cases.items():
+            for t in threads:
+                d = digest(dict(env, TM_SKIP_GHOSTS=skip), t)
+                assert (d["owned_rows"] >= 0) == (skip == "1"), d
+                scale = max(1.0, d["fmax"])
+                assert d["dev"]["forces"] <= tol * scale and d["dev"]["virial"] <= tol * scale, (case, t, d)
+                shas[(case, t)] = d["sha"]
+        for t in {t for _, t in shas}:  # every switch setting gives the serial path's bytes at each thread count
+            assert len({s for (c, tt), s in shas.items() if tt == t}) == 1, (skip, t, shas)
+        # and is as thread-independent as the serial path (under TM_ISA=base the att model's serial path already
+        # differs between 1 and more threads, measured on main's code, so that is not asserted)
+        if len({s for (c, _), s in shas.items() if c == "serial"}) == 1:
+            assert len(set(shas.values())) == 1, (skip, shas)
+
+
 def test_cpu_halo_rejects_bad_rows(variant_cases):
     from turbomace.model import TurboMACE
 
