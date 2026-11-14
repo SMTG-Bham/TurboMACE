@@ -21,6 +21,34 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv: channel counts and sender groups of more than 8 pairs (#292)
+
+- The gap first (exclusive Ice Lake node, SrTiO3 40-1080 atoms, fp32 and fp64, 1 and 16 threads, three
+  interleaved rounds, jobs 61719957 and 61730763). Since #287 and #288 the receiver and forward block kernels take
+  the channel count at run time for every model, in whole vectors with a short scalar tail; only the sender kernels
+  and the row offsets had a compile-time count, for 32, 64 and 128 channels. Forcing the run-time count
+  (`TM_CONV_CC=0`) costs 3.4-6.2% of a call at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 (MACE-OMAT-0 medium)
+  and 0.5-1.5% at 192 at 320-1080 atoms; 1.0-2.6% with l = 2 hidden features at 128 channels.
+- The compile-time count now also covers 16, 96 and 192 channels. Other counts keep the run-time count and record
+  no notice: there is no slower fallback kernel, only the constant is missing.
+- An input component with more than 8 (output component, input component) pairs in the sender pass (models with
+  `max_ell=4`) forms its sum in a register in one pass over the channels (`send_group_n`) instead of a scratch
+  row with one pass per pair. `TM_CONV_SENDN=0` keeps the previous path.
+- A conv op whose blocks have different multiplicities (for example hidden irreps `128x0e+64x1o`) is rejected when
+  the engine is built, naming the instruction and the counts. Before, the CPU engine used the multiplicity of the
+  last instruction's input block for every block and computed wrong rows.
+- Bit-identical: outputs are the same bytes as `TM_CONV_CC=0` and `TM_CONV_SENDN=0` (energy, node energies, forces,
+  virial; default ISA, `base` and `v3`, fp32 and fp64, 1 and 4 threads, fused and separate sender pass;
+  `tests/backends/cpu/test_cpu_conv_channels.py`, job 61737190).
+- Against main (job 61737192), per call at 320-1080 atoms: 16 channels -2.9 to -5.5%, 96 channels -1.8 to +0.3%,
+  96 channels with l = 2 hidden features -0.5 to -1.9%, 192 channels -0.9 to +1.4% (mostly within noise); the
+  64-channel `max_ell=4` model -5.4 to -7.9% in fp32 (+3.5% at 40 atoms on 16 threads) and unchanged in fp64.
+  MACE-OMAT-0 medium (unchanged path): fp32 -0.7 to +0.5%, fp64 one thread +0.8 / +1.0% at 320 / 1080 atoms
+  (outside the round ranges; the first job measured +0.8% too), 16 threads +0.1 to +0.3%.
+- Tried and not kept: the sender kernels with a run-time count unrolled two vectors at a time for every model
+  (bit-identical; job 61730763): they recovered half of the 16-channel gap in fp32, none in fp64, and were about
+  1% slower than the compile-time count at 128 channels.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

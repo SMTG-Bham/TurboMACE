@@ -227,6 +227,31 @@ inline void send_group(const real* const* gq, const real* t, const real* __restr
   }
 }
 
+// The same for an input component with more than 8 pairs (an output block with l >= 4, e.g. max_ell = 4), the
+// number of pairs at run time: one pass over the channels with the sum in a register, in pair order (#292).
+// TM_CONV_SENDN=0: the previous path for those components (the sum formed in a scratch row, one pass over the
+// channels per pair, then a pass that adds it; A/B, bit-identical).
+inline bool conv_sendn() {
+  static const bool v = !env_flag_zero("TM_CONV_SENDN");
+  return v;
+}
+inline void send_group_n(const real* const* gq, const real* t, int np, const real* __restrict wb,
+                         real* __restrict gm, int64_t Cn) {
+  using V = simd::Vec<real>;
+  constexpr int W = V::W;
+  int64_t u = 0;
+  for (; u + W <= Cn; u += W) {
+    auto sum = simd::bcast<real>(t[0]) * simd::load(gq[0] + u);
+    for (int i = 1; i < np; ++i) sum += simd::bcast<real>(t[i]) * simd::load(gq[i] + u);
+    simd::store(gm + u, simd::load(gm + u) + simd::load(wb + u) * sum);
+  }
+  for (; u < Cn; ++u) {
+    real sum = t[0] * gq[0][u];
+    for (int i = 1; i < np; ++i) sum += t[i] * gq[i][u];
+    gm[u] += wb[u] * sum;
+  }
+}
+
 // 64-byte aligned per-thread scratch memory
 struct ScratchBuf {
   std::vector<real> v;
@@ -763,7 +788,17 @@ struct ConvOp : Op {
       max_d1 = std::max(max_d1, d1);
       t_off.push_back(n_pairs_total);
       n_pairs_total += int64_t(I.pM.size());
-      C = ir_in.b[I.in_block].mul;
+      // One channel count for the whole op (#292): every kernel, row offset and weight column uses C for the
+      // input block, the output block and the weights of every instruction. Before, C was the multiplicity of
+      // the last instruction's input block and nothing compared the others with it.
+      const int64_t mul_in = ir_in.b[I.in_block].mul, mul_out = ir_out.b[I.out_block].mul;
+      if (k == 0) C = mul_in;
+      if (mul_in != C || mul_out != C)
+        throw std::runtime_error(
+            "conv: mixed multiplicities are not supported: instruction " + std::to_string(k) + " has " +
+            std::to_string(mul_in) + " input and " + std::to_string(mul_out) + " output channels (blocks " +
+            std::to_string(I.in_block) + " and " + std::to_string(I.out_block) + "), but the convolution needs the " +
+            std::to_string(C) + " channels of its first instruction in every block it reads or writes");
       lo = std::min(lo, I.w_off);
       hi = std::max(hi, I.w_off + C);
       ins.push_back(std::move(I));
@@ -1056,6 +1091,14 @@ struct ConvOp : Op {
           case 7: send_group<7>(gq, tq, wb, gm, Cn); break;
           default: send_group<8>(gq, tq, wb, gm, Cn); break;
         }
+      } else if (np <= 32 && simd_on && conv_sendn()) {  // 9 or more pairs (#292)
+        const real* gq[32];
+        real tq[32];
+        for (int q = 0; q < np; ++q) {
+          gq[q] = gob + int64_t(I.pM[pp[q]]) * Cn;
+          tq[q] = T[pp[q]];
+        }
+        send_group_n(gq, tq, np, wb, gm, Cn);
       } else if (np == 1) {
         const real t0 = T[pp[0]];
         const real* __restrict g0 = gob + int64_t(I.pM[pp[0]]) * Cn;
@@ -1085,20 +1128,37 @@ struct ConvOp : Op {
     }
   }
 
+  // Channel dispatch (#292). forward_impl and backward_impl take the channel count as a template constant for
+  // C = 16, 32, 64, 96, 128 and 192 (before #292: 32, 64 and 128) and as a run-time value (CC = 0) for every other
+  // count. The block kernels (recv_block, fwd_block) are reached through function pointers and take the count at
+  // run time for every model, so the constant only reaches the row offsets and the sender kernels (send_instr,
+  // send_group); the results are the same bytes either way. Measured per call (Ice Lake, SrTiO3 320-1080 atoms,
+  // CHANGELOG #292): the constant is worth 3.4-5.9% at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 and 0.5-1.5%
+  // at 192. TM_CONV_CC=0: the run-time count for every model (A/B).
+  static bool conv_cc() {
+    static const bool v = !env_flag_zero("TM_CONV_CC");
+    return v;
+  }
   void forward(Engine& eng, const Graph& g) override {
     if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again (#289)
-    switch (C) {
+    switch (conv_cc() ? C : 0) {
+      case 192: return forward_impl<192>(eng, g);
       case 128: return forward_impl<128>(eng, g);
+      case 96: return forward_impl<96>(eng, g);
       case 64: return forward_impl<64>(eng, g);
       case 32: return forward_impl<32>(eng, g);
+      case 16: return forward_impl<16>(eng, g);
       default: return forward_impl<0>(eng, g);
     }
   }
   void backward(Engine& eng, const Graph& g) override {
-    switch (C) {
+    switch (conv_cc() ? C : 0) {
+      case 192: return backward_impl<192>(eng, g);
       case 128: return backward_impl<128>(eng, g);
+      case 96: return backward_impl<96>(eng, g);
       case 64: return backward_impl<64>(eng, g);
       case 32: return backward_impl<32>(eng, g);
+      case 16: return backward_impl<16>(eng, g);
       default: return backward_impl<0>(eng, g);
     }
   }

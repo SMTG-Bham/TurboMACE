@@ -885,6 +885,18 @@ coefficients per edge.
   Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds against main (job 61649278): fp32 -2.0 to -3.0%
   at 320-1080 atoms (1 and 16 threads), fp64 -0.7 to -1.7%, 40 atoms -0.4 to -2.4%; conv backward -2.4 to -5.4%;
   the old path (`TM_CONV_REVT=0`) timed as main.
+- Conv channel counts and higher l (#292, done: `TM_CONV_CC`, `TM_CONV_SENDN`, CHANGELOG). Measured gap of the
+  run-time channel count against a compile-time one (exclusive Ice Lake node, SrTiO3 320-1080 atoms, fp32/fp64,
+  1/16 threads, jobs 61719957 and 61730763): 16 channels 3.4-6.2% of a call, 96 0.1-2.7%, 128 0.3-2.0%, 192
+  0.5-1.5%, l = 2 hidden at 128 channels 1.0-2.6%. The receiver and forward kernels already run any count in whole
+  vectors with a scalar tail, so only the sender kernels and row offsets differ; compile-time counts were added for
+  16, 96 and 192 (bit-identical). Tried and not kept: the sender kernels with a run-time count unrolled two vectors
+  at a time for every model (bit-identical; recovered half of the 16-channel gap in fp32, none in fp64, ~1% slower
+  than the constant at 128 channels; patch
+  `scratch/2026-11/cpu-wave1/cpu-292-channel-paths/chunked-sender-experiment-61730762.patch`). Open: MACE-OMAT-0
+  medium fp64 one thread timed +0.8 / +1.0% against main at 320 / 1080 atoms (job 61737192; job 61719957 showed +0.8% too)
+  although its conv path is unchanged (code layout?); counts that are not a multiple of 8 (fp32) or 4
+  (fp64) were not timed; whether the CUDA host path checks mixed multiplicities was not looked at.
 - Tried and not kept (#290): dE/dr of an edge straight from its spline rows in the conv receiver pass, without
   the dweights/dr array (`RadialOp::spline_dr`: each column's derivative formed from the table row and
   accumulated at once, in the lane order of `dot8`; switch `TM_SPLINE_DR=0` in the trial build). Bit-identical
