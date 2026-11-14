@@ -809,7 +809,17 @@ coefficients per edge.
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
   receiver pass through reverse edges (`TM_CONV_FUSE`, 3-4% faster);
-- cheaper spline evaluation (fewer bytes per column); a cache of the weights does not pay at one thread;
+- cheaper spline evaluation (fewer bytes per column): done for fp64 (#294, `TM_SPLINE_PACK`, CHANGELOG): rows of
+  [double A, B; float C, D], 24 bytes per column, fp64 calls 6.1-7.0% faster (job 61730929). Bound job 61719562:
+  B, C and D all in float would give 7.7-8.7%. Tried and not kept: float B (20 bytes per column). Its rounding,
+  6e-8 of dR/dr at every knot, pushed MACE-OMAT-0 medium's stored-table error to 1.04e-7 > `spline_tol` 1e-7, and
+  a rounding-aware search blew tables at tol 1e-8 past the memory budget (job 61730655). Bound-hack patch:
+  `scratch/2026-11/cpu-wave1/cpu-294-spline-bytes/bound-hack-294.patch`. Open: the knot-storage variant (#294 item
+  3, [knot][value, slope] per column) for many-element models whose tables exceed L3; fp32 (16 bytes per column
+  already; C, D in half precision not tried). Open: the build holds the double and the packed table at once, so the
+  first call's peak RSS is higher (MACE-OMAT-0 medium 1080 atoms: 1041 -> 1294 MB, RSS after the call 1041 -> 946
+  MB, job 61737001); packing segment by segment during the fill would remove that.
+- a cache of the radial weights does not pay at one thread;
 - software prefetch of the next edge's spline row and node rows in the conv loops was tried (#23 residual,
   `TM_CONV_PF`): 5-8% slower at 16 threads (spline-row-only not measured); the conv node-loop chunk is now
   N / (16 threads) clamped to 1-4 nodes (`TM_CONV_CHUNK`, was 16, then 4; 1-4 is 16-27% faster at 40 atoms on 8-16
