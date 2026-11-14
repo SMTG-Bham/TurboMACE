@@ -374,6 +374,7 @@ class Engine {
   // Messages about fallbacks the engine took (e.g. exact radial MLP instead of spline tables);
   // the Python layer turns them into TurboMACEWarning.
   std::vector<std::string> notices;
+  int64_t subnormal_params_ = 0;  // subnormal parameter values kept by add_op (TM_FLUSH_SUBNORMAL=0), for the notice
   void notify(const std::string& m) {
     for (const auto& n : notices)
       if (n == m) return;

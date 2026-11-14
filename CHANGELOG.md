@@ -27,6 +27,74 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU radial: packed fp64 spline table, 24 bytes per column (#294)
+
+- `TM_SPLINE_PACK=0` restores the double table. CPU fp64 only; fp32 and the table the GPU backends upload are
+  unchanged.
+- Bound first (job 61719562, a hack reading B, C, D as float, accuracy ignored): fp64 calls 7.7-8.7% faster at 1080
+  and 10985 atoms, 1 and 16 threads. Patch: `scratch/2026-11/cpu-wave1/cpu-294-spline-bytes/bound-hack-294.patch`.
+- Built: a CPU-only copy with rows of [double A, double B, float C, float D], 64-byte aligned. `table` is built with C
+  and D rounded to float, the grid search and the stored-table error include that rounding, the packed copy is exact
+  and the double table is freed; it is unpacked losslessly before an incremental rebuild (`TM_TABLE_INCR`). If the
+  stored-table error with float C, D exceeds `spline_tol` the table is rebuilt in double with a notice.
+- `TM_SPLINE_PACK` is read at every table build. The CUDA tests that compare against a CPU fp64 reference more
+  tightly than the spline tolerance (`test_cuda_symcon.py`, `test_cuda_atomic_energy_output_modes`, q1's
+  `test_cuda_fp64_against_cpu_and_fp32_against_mace`) build that reference on the double table
+  (`support.helpers.gpu_spline_table`); with the packed table they differed by 2e-10 in forces (relative 1.1e-9
+  in stress), the expected spline-level change, not a CUDA defect.
+- Float B was tried and not kept: its rounding is 6e-8 of dR/dr at every knot. MACE-OMAT-0 medium's stored-table
+  error became 1.04e-7 > 1e-7, and the packed table was refused at the default tolerance. Making the search include
+  it pushed tables at `spline_tol=1e-8` over the memory budget (synthetic models 2.7-8 GB, MACE-OMAT-0 medium 60 GB).
+- Rounding-level change: another grid where the rounding moves a segment over the tolerance. MACE-OMAT-0 medium, 135
+  atoms, against the exact radial MLP: energy 6.88e-10 eV/atom, forces 7.81e-7 eV/A with either table; packed
+  against double 3.6e-13 eV/atom, 2.0e-9 eV/A. Synthetic models: within the double table's own spline error (job
+  61730928).
+- Exclusive Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds (job 61730929): fp64 -6.1 to -7.0% per
+  call at 40, 320, 1080 and 10985 atoms, 1 and 16 threads (ranges do not overlap). Conv forward -13% and backward
+  -7% at 1080 atoms, 16 threads. fp32 within -0.7 to +0.1%; `TM_SPLINE_PACK=0` times as main. The resident table is
+  25% smaller (464 to 348 MB). The first call pays the packing: +36 ms at 40 atoms, 16 threads. Peak RSS of the
+  first 1080-atom call rises from 1041 to 1294 MB (both tables briefly exist); RSS after it falls from 1041 to 946 MB
+  (job 61737001).
+
+### Docs: order of the atoms in the input (#301)
+
+- New section "Order of the atoms in the input" in `docs/performance.md`, linked from `docs/guide/compute.md`. It
+  explains what ordering atoms spatially means, which inputs are usually ordered already, and gives a tested
+  Morton-order recipe with ASE and NumPy, including how to map forces back to the original order.
+- Measured on the CPU (job 61719593; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, Ice Lake): atoms in
+  random order are 15-35% slower per call than atoms in spatial order, almost all of it in the conv backward.
+  A supercell in lattice order is within 3% of the best order, so the engine does not sort.
+
+### CPU: subnormal model weights set to zero at load, `TM_FLUSH_SUBNORMAL=0` keeps them (#281, follow-up of #303)
+
+- Found while counting paths for #303: MACE-MPA-0 medium holds 3217 fp64-subnormal weights. 1023 of them are one
+  whole output channel (56) of 8 of the 10 paths of `msg1`, the linear after the second interaction's convolution;
+  2194 are in a symmetric-contraction weight (`pc1`). In fp32 the float cast makes all but 513 zero (those 513 are in
+  the `pc0` symmetric-contraction weight). MACE-OMAT-0 medium, MACE-OFF23 small and MACE-OFF23 medium have none.
+- Cause: zeroing the values made `msg1`'s forward 10-13x faster, left its backward and the rest of the call
+  unchanged, and gave the same energy, forces and virial bit for bit (measured); the `pc1` values had no visible cost.
+  Why only the forward (inferred from where the values sit, not profiled): in the forward pass channel 56's
+  accumulator takes only subnormal products, so every multiply-add on its vector has a subnormal result, which x86
+  handles in microcode; the backward pass meets each of those weights once inside a sum of normal terms (subnormal
+  operand, normal result), which runs at full speed.
+- `Engine::add_op` (CPU engine only; CUDA, HIP and Metal unchanged) now sets every real-valued op parameter with
+  magnitude below the smallest normal number of the engine's precision to zero, silently. Default on (maintainer's
+  decision, 14 Nov: it changes what is computed, though in every measured case not a bit of the results).
+  `TM_FLUSH_SUBNORMAL=0`, set before the model is loaded, keeps the stored values (the previous behaviour) and records
+  one notice with their count that names the switch.
+- Exclusive Ice Lake 8360Y node, three interleaved rounds, flushed against kept (job 61738960), per call: MACE-MPA-0
+  fp64 -19.9% (320 atoms, 1 thread), -17.5% (320, 16), -19.2% (1080, 1), -18.3% (1080, 16), round ranges far apart;
+  `msg1` forward 79.7 -> 6.3 ms (320, 1 thread), 270.8 -> 22.5 ms (1080, 1), 5.36 -> 0.62 ms (320, 16), 18.1 -> 2.0 ms
+  (1080, 16). Controls within noise: MACE-MPA-0 fp32 -0.6 to +0.4%, MACE-OMAT-0 -1.3 to +0.6%. Kept values timed
+  as main (-0.5 to +1.6%). `base` module, shared node (job 61737717): -5 to -6%.
+- Accuracy (job 61737988): flushed against kept bit-identical in energy, forces and virial on MACE-MPA-0 and
+  MACE-OMAT-0, SrTiO3 135 and 1080 atoms, fp32 and fp64, default, `base` and `v3`, 1, 4 and 16 threads.
+  `tests/backends/test_fallback_warnings.py` (`test_subnormal_weights_notice_and_flush`: silent and flushed by
+  default, flushed equals zeroed bit for bit; with `TM_FLUSH_SUBNORMAL=0` one notice with the count in each
+  precision, silent where the values are normal or zero after the cast; a model without subnormals unchanged by the
+  switch) under the default, `base` and `v3` modules; `tests/parity/test_mace_mpa.py` CPU fp32 and fp64 pass both
+  ways in all three modules.
+
 ### CPU engine with a halo: parallel exchange and gradient overwrite (#312)
 
 - `TM_HALO_PAR` (default on): the halo exchange's reverse pass (pack, zeroing, adding the ghosts' gradients

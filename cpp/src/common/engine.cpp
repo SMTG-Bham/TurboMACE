@@ -59,8 +59,49 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
   values[r_id].needs_grad = true;
 }
 
+// Subnormal parameters (#281, follow-up of #303). A model may carry weights whose magnitude is below the smallest
+// normal number of the engine's precision (MACE-MPA-0 medium: 1023 in fp64). Arithmetic that produces subnormal
+// results takes a slow microcode path on x86 (MACE-MPA-0 fp64: the msg1 forward ~12x slower). By default every
+// real-valued parameter with 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built.
+// TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay subnormal in this precision
+// (fp32: those a float cast does not already make zero), records one notice with the count and the switch. CPU
+// engine only (the CUDA, HIP and Metal engines build their ops elsewhere and are unchanged).
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
-  auto op = make_op(kind, std::move(in), out, p);
+  const double tiny = double(std::numeric_limits<real>::min());
+  const char* flush_env = std::getenv("TM_FLUSH_SUBNORMAL");
+  const bool flush = !(flush_env && flush_env[0] == '0');
+  bool below = false;
+  int64_t nsub = 0;
+  for (const auto& kv : p.F)
+    for (double x : kv.second)
+      if (x != 0 && std::abs(x) < tiny) {
+        below = true;
+        if (real(x) != real(0)) ++nsub;
+      }
+  std::unique_ptr<Op> op;
+  if (below && flush) {
+    Params q = p;
+    for (auto& kv : q.F)
+      for (double& x : kv.second)
+        if (x != 0 && std::abs(x) < tiny) x = 0.0;
+    op = make_op(kind, std::move(in), out, q);
+  } else {
+    op = make_op(kind, std::move(in), out, p);
+    if (nsub > 0) {
+      subnormal_params_ += nsub;
+      static const char* kHead = "subnormal model parameters: ";
+      notices.erase(std::remove_if(notices.begin(), notices.end(),
+                                   [](const std::string& n) { return n.rfind(kHead, 0) == 0; }),
+                    notices.end());
+      char tbuf[32];
+      std::snprintf(tbuf, sizeof tbuf, "%.3g", tiny);
+      notify(std::string(kHead) + std::to_string(subnormal_params_) + " weight values of this model are subnormal in " +
+             (sizeof(real) == 4 ? "fp32" : "fp64") + " (0 < |x| < " + tbuf +
+             "); arithmetic on them can be many times slower on x86 CPUs. They are kept because TM_FLUSH_SUBNORMAL=0 "
+             "is set; unset it before loading the model to set them to zero (the default; a change far below "
+             "rounding level).");
+    }
+  }
   op->declare(*this);
   bool ng = false;
   for (int i : op->in) ng = ng || values.at(i).needs_grad;

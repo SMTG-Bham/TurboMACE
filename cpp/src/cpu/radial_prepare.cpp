@@ -37,7 +37,11 @@ std::mutex libsci_table_mutex;
 TM_PREC_BEGIN
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                             double& last_err, bool store_float, bool pair_grid, bool incremental) {
+                             double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float) {
+  // hi_float (#294, the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
+  // and the stored-table error include that rounding
+  hi_float = hi_float && !store_float;
+  hi_float_used = false;
   struct {
     int n_elements;
     const Options& opt;
@@ -150,7 +154,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }();
   const bool want_incr = incremental && incr_env && per_pair;
   std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
-  if (want_incr && table_cache.valid && table_cache.store_float == store_float &&
+  if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
       table_cache.fine_steps == fine_steps && table_cache.dedup == dedup_used && table_cache.n_out == n_out &&
       table_cache.table_elems == table.size()) {
@@ -286,8 +290,13 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         const double* de = d0 + (2 + j) * n_out;
         // Value error and derivative error over a 0.1 A length scale.
         for (int64_t c = 0; c < n_out; ++c) {
-          const double A = y0[c], B = hh * d0[c], m1 = hh * d1[c];
-          const double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
+          const double A = y0[c], m1 = hh * d1[c];
+          double B = hh * d0[c];
+          double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
+          if (hi_float) {  // the packed table's float C, D (#294): the grid must meet the tolerance with them
+            C = double(float(C));
+            Dd = double(float(Dd));
+          }
           const double v = A + t * (B + t * (C + t * Dd));
           const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
           err = std::max(err, scaled_error(v - ye[c], colmax[c]));
@@ -603,7 +612,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         for (int64_t c = 0; c < n_out; ++c) {
           const double A = y0[c], m0 = hh * d0[c], B = y1[c], m1 = hh * d1[c];
           const double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
-          for (int q = 0; q < 4; ++q) dst[q * n_out + c] = store_float ? real(float(cf[q])) : real(cf[q]);
+          for (int q = 0; q < 4; ++q)
+            dst[q * n_out + c] = store_float || (hi_float && q >= 2) ? real(float(cf[q])) : real(cf[q]);
         }
         // Measure the stored polynomial in double arithmetic, independently of
         // backend evaluation roundoff. Check both sides of every physical knot,
@@ -667,10 +677,26 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }
   if (!std::isfinite(stored_err))
     throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+  if (hi_float && stored_err > eng.opt.spline_tol) {
+    // with float C and D the stored table misses the tolerance (a capped segment, or a tolerance near the float
+    // floor): rebuild in double (the CPU then reads the 32-byte rows, as with TM_SPLINE_PACK=0)
+    char buf[512];
+    snprintf(buf, sizeof buf,
+             "radial spline: the packed fp64 table (float32 t^2 and t^3 coefficients) has a stored-table sampled "
+             "error %.3g above spline_tol %.3g; using float64 coefficients, which is slower (6-7%% per call on "
+             "MACE-OMAT-0 medium). Raise spline_tol to keep the packed table, or set TM_SPLINE_PACK=0 to always use "
+             "float64 coefficients.",
+             stored_err, eng.opt.spline_tol);
+    pack_notice = buf;
+    table_cache.valid = false;
+    return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental, false);
+  }
+  hi_float_used = hi_float;
   if (want_incr) {  // keep what a later build for more elements can reuse
     TableCache nc;
     nc.valid = true;
     nc.store_float = store_float;
+    nc.hi_float = hi_float;
     nc.fine_steps = fine_steps;
     nc.dedup = dedup_used;
     nc.tol = eng.opt.spline_tol;
