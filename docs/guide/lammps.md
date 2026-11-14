@@ -38,8 +38,10 @@ cmake -S lammps -B build/lammps -DLAMMPS_HEADER_DIR=../lammps_src/src \
 cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 ```
 
-For CPU runs, building TurboMACE with `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` compiles the
-library's CPU engine for your machine, which is noticeably faster than the portable default.
+For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
+`x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon the portable default was 36-53%
+slower per step than `x86-64-v4` (MACE-OMAT-0 medium, 1080 and 10985 atoms). The Python package picks its
+fastest engine build by itself; this library does not.
 
 ## Use it
 
@@ -88,8 +90,13 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
-explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads; a few ranks with several
-threads each is usually faster than one thread per rank.
+explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
+threads each are fastest: on 16 cores, 1x16 and 2x8 (ranks x threads) were within 4%, 4x4 1-10% and 8x2 5-22%
+slower, since every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer
+after it. Pin each rank to its own cores. At one rank the pair style reaches 59-76% of the throughput of
+`turbomace.compute` on the same structure (more of it on larger systems); `bench/baselines/cpu-lammps-2026-11/`
+has the measurements and where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
+record (halo exchange, convolutions, graph rebuilds) when the run ends.
 
 On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom
 (`TM_CONV_GHBUF` in [configuration](../reference/configuration.md)). It is the fastest path, and `ghbuf auto`

@@ -95,6 +95,59 @@ def test_lammps_attention_model_matches_turbomace(tmp_path, variant):
     _check_single_point(tmp_path, variant, "fp64", _model(tmp_path, "att"))
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cpu_profile_bit_identical(tmp_path, monkeypatch, precision, ranks):
+    """#312: TM_LAMMPS_PROFILE=1 prints each rank's engine time record (CPU engines) when the pair style is
+    destroyed, and changes no result bit: energies, per-atom energy sums, virial and forces over NVE steps with
+    neighbour-list rebuilds are the same text with and without it."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    from ase.io import write
+
+    model = _model(tmp_path)
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 2000.0 7 mom yes rot no
+timestep 0.0005
+fix nve all nve
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.17g
+thermo 7
+dump d all custom 10 f.dump id fx fy fz
+dump_modify d sort id format float %.17g
+run 40
+"""
+    rows, dumps, errs = {}, {}, {}
+    for prof in ("0", "1"):
+        monkeypatch.setenv("TM_LAMMPS_PROFILE", prof)
+        out, errs[prof] = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        lines = out.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+        rows[prof] = [l for l in lines[i + 1:] if l.split() and l.split()[0].isdigit()]
+        dumps[prof] = (tmp_path / "f.dump").read_text()
+        builds = [l for l in lines if "Neighbor list builds" in l]
+        assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    assert len(rows["1"]) >= 6
+    assert rows["0"] == rows["1"]
+    assert dumps["0"] == dumps["1"]
+    assert "turbomace lammps profile" not in errs["0"]
+    # one report per rank (mpirun may still interleave the ranks' lines, so count the reports in the text)
+    assert errs["1"].count(f"[turbomace lammps profile] {precision} calls ") == ranks, errs["1"][-2000:]
+    assert errs["1"].count(" halo ") >= ranks
+
+
 @pytest.mark.parametrize("variant", ALL)
 @pytest.mark.parametrize("ranks", [1, 2])  # one rank: ghost features moved locally; two: through MPI
 def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, ranks, variant):

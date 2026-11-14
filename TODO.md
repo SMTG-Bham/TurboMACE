@@ -1183,6 +1183,25 @@ coefficients per edge.
       capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
+- [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 59-64% of the bare
+      engine at 1080 atoms and 74-76% at 10985 (MACE-OMAT-0 medium, 16 threads). What would close the gap, in
+      order of its share (measured with `TM_LAMMPS_PROFILE=1`):
+  - the halo exchange (26-47%): `Engine::halo_exchange` packs, zeroes and adds the reverse pass in serial loops
+    with a per-element block search; parallel packs (the reverse add parallel over rows, which is safe per
+    peer) and, for image peers at one rank, a direct row copy without the buffers;
+  - the unfused conv on ghost senders (17-31%): #293;
+  - gradient zeroing without first-writer overwrite under a halo (13-19%): allow overwrite for gradients the
+    halo does not touch;
+  - the ghost shell: each image within cutoff + skin is a row (3,349 ghosts for 1080 atoms); the first layer
+    and the conv sender passes run over it.
+  - Default build: the portable `libturbomace_lammps.so` is 36-53% slower than `TURBOMACE_LAMMPS_MARCH=x86-64-v4`.
+    Consider ISA variants of the library chosen at load time, as the Python package does.
+- [x] LAMMPS CPU glue without the per-step zero shift array and per-atom energy copy (#312): tried and not kept.
+      Engine-owned graph (`prepare_graph` with zero image indices, a zero cell) and per-atom energies only on
+      energy steps (NULL from the pair style, C table v6). Bit-identical, but -1.7% to +0.9% per step at 16
+      cores (job 61719924), within the rounds' noise; reverted. Patch:
+      `bench/baselines/cpu-lammps-2026-11/inputs/glue-owned-graph-312.patch` (its `TM_LAMMPS_GLUE=0` is the old
+      path).
 - [ ] Bond constraints (SHAKE/RATTLE) and hydrogen mass repartitioning for 2-5 fs steps (#42), across domain
       boundaries in `turbomace.domain_decomposition`. Done: rigid X-H bonds (`hydrogen_bonds` +
       `FixBondLengths`) and `repartition_masses`, on one device and over domains (gathered constraints),

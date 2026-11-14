@@ -2,8 +2,12 @@
 #include "lammps_cpu.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
 
 #include "turbomace/engine.hpp"
@@ -11,10 +15,27 @@
 #ifdef TM_CPU_F32
 #define TM_SFX(name) name##_32
 using TmCpuEngine = turbomace::f32::Engine;
+constexpr const char* kPrecision = "fp32";
 #else
 #define TM_SFX(name) name##_64
 using TmCpuEngine = turbomace::Engine;
+constexpr const char* kPrecision = "fp64";
 #endif
+
+namespace {
+
+// TM_LAMMPS_PROFILE=1 (#312): the engine's time record from the second call on (the first builds the spline
+// tables), printed per rank to stderr when the pair style is destroyed (tm_cpu_report). Timers only: results
+// are unchanged.
+bool glue_profile() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_LAMMPS_PROFILE");
+    return v && *v && std::string(v) != "0";
+  }();
+  return on;
+}
+
+}  // namespace
 
 void* TM_SFX(tm_cpu_build)(const turbomace::tmace::Lowered& L, double tol, int64_t budget) {
   auto e = std::make_unique<TmCpuEngine>(L.n_values, L.n_elements, L.sh_lmax, L.r_max);
@@ -24,6 +45,7 @@ void* TM_SFX(tm_cpu_build)(const turbomace::tmace::Lowered& L, double tol, int64
   o.spline_mem_budget = budget;
   e->set_options(o);
   turbomace::tmace::add_ops(*e, L);
+  if (glue_profile()) e->set_profiling(true);
   return e.release();
 }
 
@@ -31,11 +53,50 @@ void TM_SFX(tm_cpu_destroy)(void* engine) { delete static_cast<TmCpuEngine*>(eng
 
 int64_t TM_SFX(tm_cpu_halo_width)(void* engine) { return static_cast<TmCpuEngine*>(engine)->halo_width(); }
 
+void TM_SFX(tm_cpu_report)(void* engine, const TmLammpsCpu& s) {
+  if (!glue_profile() || !engine) return;
+  const auto& e = *static_cast<const TmCpuEngine*>(engine);
+  const auto& P = e.profile();
+  using PR = std::decay_t<decltype(P)>;
+  const double n = double(std::max<int64_t>(P.calls, 1));
+  const std::vector<std::string> names = e.op_names();
+  double fwd = 0, bwd = 0, cf = 0, cb = 0;
+  for (size_t i = 0; i < names.size(); ++i) {
+    const double f = i < P.fwd_ms.size() ? P.fwd_ms[i] : 0.0, b = i < P.bwd_ms.size() ? P.bwd_ms[i] : 0.0;
+    fwd += f;
+    bwd += b;
+    if (names[i] == "conv") cf += f, cb += b;
+  }
+  // one write per rank, so the ranks' lines do not interleave
+  std::string line(1024, '\0');
+  int at = std::snprintf(line.data(), line.size(),
+                         "[turbomace lammps profile] %s calls %lld (after the first) builds %lld rows %lld ghosts "
+                         "%lld edges %lld | ms per call: total %.3f fwd %.3f bwd %.3f conv_fwd %.3f conv_bwd %.3f",
+                         kPrecision, (long long)P.calls, (long long)s.n_builds, (long long)s.n_rows,
+                         (long long)(s.n_rows - s.n_local), (long long)s.n_edges, P.total_ms / n, fwd / n, bwd / n,
+                         cf / n, cb / n);
+  for (int k = 0; k < PR::NStages && at > 0 && size_t(at) < line.size(); ++k)
+    at += std::snprintf(line.data() + at, line.size() - size_t(at), " %s %.3f", PR::stage_name(k),
+                        P.stage_ms[k] / n);
+  if (at > 0 && size_t(at) < line.size())
+    at += std::snprintf(line.data() + at, line.size() - size_t(at),
+                        " | glue setup %.3f ms per build, %.3f ms in all; glue outside compute (setup included) "
+                        "%.3f ms per call\n",
+                        s.setup_ms / double(std::max<int64_t>(s.n_builds, 1)), s.setup_ms,
+                        s.outside_ms / double(std::max<int64_t>(s.n_calls - 1, 1)));
+  line.resize(std::min(line.size() - 1, size_t(std::max(at, 0))));
+  if (line.empty() || line.back() != '\n') line += '\n';
+  std::fwrite(line.data(), 1, line.size(), stderr);
+}
+
 // Host arrays throughout; the engine's own halo buffers go to the exchange directly (no staging).
 void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user,
                         double* node_energy, double* forces, double* virial) {
+  using clk = std::chrono::steady_clock;
+  const bool prof = glue_profile();
+  const clk::time_point t0 = prof ? clk::now() : clk::time_point{};
   auto& e = *static_cast<TmCpuEngine*>(engine);
   const int64_t N = nlocal + nghost;
   if (N <= 0) return;
@@ -64,11 +125,26 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
     s.version = version;
     s.n_rows = N;
     s.n_edges = E;
+    ++s.n_builds;
+    if (prof) s.setup_ms += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
   }
+  s.n_local = nlocal;
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(N));
+  const clk::time_point t1 = prof ? clk::now() : clk::time_point{};
   e.compute(N, E, 1, x, species, s.system.data(), sender, receiver, s.shifts.data(), version, true,
             virial != nullptr, &energy, forces, vir, s.node_e.data());
+  const clk::time_point t2 = prof ? clk::now() : clk::time_point{};
   std::copy(s.node_e.begin(), s.node_e.begin() + nlocal, node_energy);
   if (virial) std::copy(vir, vir + 9, virial);
+  if (prof) {
+    ++s.n_calls;
+    if (s.n_calls == 1) {  // the first call builds the spline tables: not in the record
+      e.reset_profile();
+      s.setup_ms = 0.0;
+      s.n_builds = 0;
+    } else {
+      s.outside_ms += std::chrono::duration<double, std::milli>((t1 - t0) + (clk::now() - t2)).count();
+    }
+  }
 }
