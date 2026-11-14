@@ -91,6 +91,13 @@ Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads; a few ranks with several
 threads each is usually faster than one thread per rank.
 
+On the CPU the convolutions' backward pass handles the two directions of a bond together when both
+atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
+(`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). Before, one ghost atom sent
+the whole rank to the slower two-pass path. On SrTiO3 with MACE-OMAT-0 medium (1080 and 10,985 atoms,
+Ice Lake, 16 cores, fp32 and fp64) a step takes 4.9-6.8% less time on 2 ranks of 8 threads, 5.5-7.4%
+less on 1 rank of 16 threads and 3.0-5.6% less on 4 ranks of 4 threads.
+
 On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom
 (`TM_CONV_GHBUF` in [configuration](../reference/configuration.md)). It is the fastest path, and `ghbuf auto`
 uses it whenever it fits on the GPU, but it holds 2 KiB per edge in fp32 (4 KiB in fp64) on MACE-OMAT-0 medium.

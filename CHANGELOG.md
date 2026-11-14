@@ -21,6 +21,48 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv: the fused sender pass stays on domain halos and other asymmetric lists (#293)
+
+- Before: the convolution's backward formed dE/dH in its receiver pass (through each edge's reverse edge) only when
+  every edge of the graph had a reverse edge. One edge without one sent the whole graph to the separate sender
+  pass, which evaluates the radial weights of every edge a second time. A domain with a halo (a LAMMPS rank, or
+  `Engine.set_halo`) always has such edges: those sent by ghost atoms, which receive none.
+- Now (`TM_CONV_FUSE_PART`, default on): the reverse-edge map is partial. Two edges are a pair when each is the
+  other's only edge with the ends swapped and the exactly negated vector. Paired edges stay in the fused pass; a
+  residual sender pass runs over the unpaired edges only, per sender, and adds to the rows the fused pass wrote. The
+  map is kept between calls and checked once per call: every pair again, and every unpaired edge for still having
+  no partner (nothing to scan for a ghost sender), so a kept map is the map a new scan gives.
+  `TM_CONV_FUSE_PART=0` restores the old rule.
+- Results: on a list where every edge has its reverse edge the code path is the old fused pass, bit for bit. On a
+  halo or another asymmetric list the order of the dE/dH sums differs from the two passes, so results change at
+  rounding level against `TM_CONV_FUSE_PART=0`; each row's order is fixed (paired edges, then unpaired ones), so
+  results do not depend on the thread count or on the calls the engine has seen.
+- Halo rules checked in `engine.cpp` (unchanged): the residual pass writes the ghost rows of dE/dH inside the
+  convolution's backward, before `halo_exchange` returns them to their owners; first-writer overwrite is off with a
+  halo, and without one the fused pass still writes every row before the residual pass adds.
+- Tests (`tests/backends/test_kernel_conv_fuse.py::test_cpu_conv_partial_fusion`; fp64 and fp32; default, `base`
+  and `v3` modules; 1, 4 and 16 threads; one engine over a halo graph, the same with moved atoms, the periodic
+  graph, a thinned list with a duplicated edge, and a new engine): to rounding against `TM_CONV_FUSE=0`;
+  byte-identical to `TM_CONV_FUSE=0` with `TM_CONV_FUSE_PART=0` on the asymmetric lists and to the default on the
+  symmetric ones; attention and NonLinear models (never fused) byte-identical to the two passes. Also passing
+  (job 61732273): `test_cpu_halo.py` and the q1 parity tests against mace-torch under the three modules; and
+  `tests/interfaces/test_lammps.py` on the CPU with the cluster's LAMMPS, by default and with
+  `TM_CONV_FUSE_PART=0` (job 61732256).
+- Timing, exclusive Ice Lake 8360Y nodes, one socket, MACE-OMAT-0 medium, SrTiO3, three interleaved rounds per job
+  (jobs 61719933 and 61730832 with trial switches compiled in, 61732283 the committed code).
+  - Bare engine against main, one domain with every periodic image as a ghost atom (13-37% of the edges sent by
+    ghosts), per call: fp32 -3.3 to -6.7% at 320-1080 atoms and -7.9% at 10985 (16 threads); fp64 -4.0 to -7.1%
+    and -7.8%; 1 and 16 threads; round ranges never overlap. The convolution's backward is 7-13% less (one-run
+    profiles); `TM_CONV_FUSE_PART=0` timed as main (within 0.8%).
+  - LAMMPS (`pair_style turbomace` on the CPU, the cluster's LAMMPS 22Jul2025, x86-64-v4 library of this
+    change, 1080 and 10985 atoms, default against `TM_CONV_FUSE_PART=0` in the same library, job 61732283), per
+    step: 2 ranks x 8 threads -4.9 to -6.8%, 1 x 16 -5.5 to -7.4%, 4 x 4 -3.0 to -5.6%; ranges never overlap.
+  - Periodic single-process graph: no systematic change. At 320-10985 atoms within 0.7% on 16 threads, and on one
+    thread between -1.3% and +1.2% with the sign differing between the three jobs for the same case; at 40 atoms
+    -0.9 to +1.1%.
+- Measured and not kept (details in `TODO.md`): the fused pass for radial weights that depend on the direction
+  (NonLinear blocks), and a short cut for rows without edges in the conv loops.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

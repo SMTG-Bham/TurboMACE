@@ -586,6 +586,18 @@ struct Instr {
   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
+// Partial reverse-edge map (#293): edges are paired where they can be and the rest is listed by sender. Edge e and
+// rev[e] are a pair when each is the other's only edge with the ends swapped and the exactly negated vector, so the
+// pairing is an involution; every other edge has rev[e] = -1 and is "unpaired" (in a domain halo: the edges whose
+// sender is a ghost row, which receives no edges). The fused pass forms a paired edge's sender term in the receiver
+// pass of its partner, and a residual sender pass over nodes/ptr/edges forms the unpaired edges' terms.
+struct ConvRevPart {
+  std::vector<int64_t> rev;         // [E] partner edge, or -1
+  std::vector<int64_t> nodes;       // senders with at least one unpaired edge, ascending
+  std::vector<int64_t> ptr, edges;  // unpaired edges of nodes[k]: edges[ptr[k]..ptr[k + 1]), ascending edge id
+  int64_t E = -1;                   // edge count the map was built for (-1: none)
+  int64_t n_paired = 0;             // edges with a partner
+};
 // Reverse-edge map shared by the conv ops of one engine (#289; Engine::conv_rev): built once per graph and verified
 // once per compute call (the first conv op's forward starts a call) instead of once per op. TM_CONV_REVT=0: each op
 // keeps and verifies its own map and forms the reverse edge's T from that edge's harmonics, as before.
@@ -594,9 +606,18 @@ struct ConvRevMap {
   int64_t bad_e = -1, bad_E = 0;   // an edge without a unique reverse edge in the last failed scan
   uint64_t call = 0, checked = 0;  // compute calls started; the call the map was last verified in (0: none)
   bool ok = false;                 // the result of that verification
+  ConvRevPart part;                // the partial map (#293), verified once per call as well
+  uint64_t part_checked = 0;
+  bool part_ok = false;            // it has at least one pair
 };
 inline bool conv_revt() {
   static const bool v = !env_flag_zero("TM_CONV_REVT");
+  return v;
+}
+// Partial fusion (#293). TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
+// separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
+inline bool conv_fuse_part() {
+  static const bool v = !env_flag_zero("TM_CONV_FUSE_PART");
   return v;
 }
 
@@ -613,6 +634,8 @@ struct ConvOp : Op {
   // rev[e] = n->s with exactly the negated vector (so the same r) and the radial weights do not depend on the
   // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
+  // Since #293 an edge without a reverse edge no longer stops this: see ConvRevPart (TM_CONV_FUSE_PART=0 for the
+  // rule above).
   std::vector<int64_t> rev;
   int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
   std::shared_ptr<ConvRevMap> rmap_;  // the engine's shared map (TM_CONV_REVT); null for host-only copies
@@ -699,6 +722,100 @@ struct ConvOp : Op {
       return false;
     }
     return true;
+  }
+
+  // Partial fusion (#293): the partial map of this graph, or null when the op cannot fuse (weights that depend on
+  // the direction, or no pair at all). `shared`: the engine's map, verified at most once per compute call.
+  ConvRevPart part_;  // this op's own map (TM_CONV_REVT=0)
+  const ConvRevPart* partial_map(const Graph& g, const WeightSource& R, bool shared) {
+    if (!R.R || !R.R->direction_symmetric()) return nullptr;
+    if (!shared) return rev_scan_part(g, part_) ? &part_ : nullptr;
+    ConvRevMap& M = *rmap_;
+    if (M.call == 0 || M.part_checked != M.call) {
+      M.part_ok = rev_scan_part(g, M.part);
+      M.part_checked = M.call;
+    }
+    return M.part_ok ? &M.part : nullptr;
+  }
+  // Brings P up to date with g; true when it has at least one pair. A kept map is the map a new scan would give:
+  // every pair is checked again (O(1) per edge, as rev_scan does), and every unpaired edge is checked to be still
+  // unpaired and still listed under its sender (O(in-degree of its sender): nothing for a ghost sender, which
+  // receives no edges). Any failed check rebuilds the map in O(E * degree).
+  static bool rev_scan_part(const Graph& g, ConvRevPart& P) {
+    const int64_t E = g.E, N = g.N;
+    if (E == 0 || int64_t(g.vec.size()) != 3 * E) {
+      P.E = -1;
+      return false;
+    }
+    auto valid = [&](int64_t e, int64_t q) {
+      return q >= 0 && q < E && g.sender[q] == g.receiver[e] && g.receiver[q] == g.sender[e] &&
+             g.vec[3 * q] == -g.vec[3 * e] && g.vec[3 * q + 1] == -g.vec[3 * e + 1] &&
+             g.vec[3 * q + 2] == -g.vec[3 * e + 2];
+    };
+    // the only edge with e's ends swapped and its vector negated, or -1 (none, or several)
+    auto only_hit = [&](int64_t e) {
+      const int64_t s = g.sender[e];
+      int64_t hit = -1, nhit = 0;
+      for (int64_t q = g.row_ptr[s]; q < g.row_ptr[s + 1]; ++q)
+        if (valid(e, q)) { hit = q; ++nhit; }
+      return nhit == 1 ? hit : int64_t(-1);
+    };
+    if (P.E == E && int64_t(P.rev.size()) == E) {
+      int bad = 0;
+      const int64_t* const rv = P.rev.data();
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(| : bad)
+#endif
+      for (int64_t e = 0; e < E; ++e)
+        if (rv[e] >= 0) bad |= valid(e, rv[e]) ? 0 : 1;
+      const int64_t nn = int64_t(P.nodes.size());
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 64) reduction(| : bad)
+#endif
+      for (int64_t k = 0; k < nn; ++k) {
+        const int64_t s = P.nodes[size_t(k)];
+        if (s < 0 || s >= N) { bad |= 1; continue; }
+        for (int64_t i = P.ptr[size_t(k)]; i < P.ptr[size_t(k) + 1]; ++i) {
+          const int64_t e = P.edges[size_t(i)];
+          if (g.sender[e] != s) { bad |= 1; break; }
+          const int64_t h = only_hit(e);
+          if (h >= 0 && only_hit(h) == e) { bad |= 1; break; }
+        }
+      }
+      if (!bad) return P.n_paired > 0;
+    }
+    P.E = E;
+    P.rev.assign(size_t(E), -1);
+    std::vector<int64_t> cand(static_cast<size_t>(E));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 1024)
+#endif
+    for (int64_t e = 0; e < E; ++e) cand[size_t(e)] = only_hit(e);
+    int64_t np = 0;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) reduction(+ : np)
+#endif
+    for (int64_t e = 0; e < E; ++e) {
+      const int64_t q = cand[size_t(e)];
+      if (q >= 0 && cand[size_t(q)] == e) {
+        P.rev[size_t(e)] = q;
+        ++np;
+      }
+    }
+    P.n_paired = np;
+    P.nodes.clear();
+    P.edges.clear();
+    P.ptr.assign(1, 0);
+    if (np < E)  // the unpaired edges by sender, in the order of the transpose CSR
+      for (int64_t s = 0; s < N; ++s) {
+        for (int64_t i = g.send_ptr[s]; i < g.send_ptr[s + 1]; ++i)
+          if (P.rev[size_t(g.send_edges[i])] < 0) P.edges.push_back(g.send_edges[i]);
+        if (int64_t(P.edges.size()) > P.ptr.back()) {
+          P.nodes.push_back(s);
+          P.ptr.push_back(int64_t(P.edges.size()));
+        }
+      }
+    return np > 0;
   }
 
   ConvOp(const Params& p) {
@@ -1215,8 +1332,13 @@ struct ConvOp : Op {
     real* gr = eng.val(eng.r_id).grad.data();
     static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
     const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity (#289)
-    const bool fuse = fuse_env && Hv.needs_grad && (revt ? shared_reverse_map(g, R) : reverse_map(g, R));
-    const int64_t* const rv = fuse ? (revt ? rmap_->rev.data() : rev.data()) : nullptr;
+    // Partial fusion (#293): every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
+    const ConvRevPart* const part =
+        fuse_env && Hv.needs_grad && conv_fuse_part() ? partial_map(g, R, revt) : nullptr;
+    const bool fuse = part || (fuse_env && Hv.needs_grad && !conv_fuse_part() &&
+                               (revt ? shared_reverse_map(g, R) : reverse_map(g, R)));
+    const bool resid = part && part->n_paired < g.E;
+    const int64_t* const rv = !fuse ? nullptr : part ? part->rev.data() : revt ? rmap_->rev.data() : rev.data();
     // The engine's own Y is formed from the unit vector, which is exactly negated on the reverse edge (the map
     // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
     // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
@@ -1258,6 +1380,7 @@ struct ConvOp : Op {
         TM_PC(Recv);
         R.get(g, e, w.p, dw.p);
         if (gw_zero) gw.zero(size_t(wncol));
+        const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
@@ -1315,7 +1438,7 @@ struct ConvOp : Op {
               gY[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
           }
           TM_PC(Scatter);
-          if (fuse) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
+          if (fuse_e) {  // reverse edge n -> s: same weights, its own harmonics, dE/dout of s
             const real* Tq = T;  // even l by parity: the reverse edge's T is the edge's T
             if (!par) {
               real* t = Tr.p + t_off[ii];
@@ -1348,24 +1471,31 @@ struct ConvOp : Op {
       TM_PC(Sender);
     }
     TM_PC_REGION_END(false);
-    if (fuse) return;
+    if (fuse && !resid) return;
 
-    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
+    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic). After a partial fusion (#293) it
+    // is the residual pass: only the senders with unpaired edges, over those edges, added to the rows the fused
+    // pass has written (so the order of a row's sum is fixed: its paired edges, then its unpaired ones).
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
-    const bool set = setf;  // every sender row is written
+    const bool set = setf && !resid;  // every sender row is written
+    const int64_t n_send = resid ? int64_t(part->nodes.size()) : N;
+    const int64_t* const snd = resid ? part->nodes.data() : nullptr;
+    const int64_t* const sptr = resid ? part->ptr.data() : g.send_ptr.data();
+    const int64_t* const sedg = resid ? part->edges.data() : g.send_edges.data();
     TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)
-    for (int64_t s = 0; s < N; ++s) {
+    for (int64_t k = 0; k < n_send; ++k) {
       TM_PC_BEGIN;
+      const int64_t s = snd ? snd[k] : k;
       thread_local ScratchBuf w, gacc, Tb, tmp;
       w.resize(size_t(wncol));
       gacc.resize(size_t(idim));
       gacc.zero(size_t(idim));
       Tb.resize(size_t(n_pairs_total));
       tmp.resize(size_t(Cn));
-      for (int64_t q0 = g.send_ptr[s]; q0 < g.send_ptr[s + 1]; ++q0) {
-        const int64_t e = g.send_edges[q0];
+      for (int64_t q0 = sptr[k]; q0 < sptr[k + 1]; ++q0) {
+        const int64_t e = sedg[q0];
         const int64_t n = g.receiver[e];
         if (!R.active(g, e)) continue;
         TM_PC(Sender);

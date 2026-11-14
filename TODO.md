@@ -885,6 +885,41 @@ coefficients per edge.
   Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds against main (job 61649278): fp32 -2.0 to -3.0%
   at 320-1080 atoms (1 and 16 threads), fp64 -0.7 to -1.7%, 40 atoms -0.4 to -2.4%; conv backward -2.4 to -5.4%;
   the old path (`TM_CONV_REVT=0`) timed as main.
+- Fused sender pass on domain halos and other asymmetric lists (#293, done: `TM_CONV_FUSE_PART`, CHANGELOG): a
+  partial reverse-edge map (mutual, unique pairs), paired edges fused, a residual sender pass over the unpaired
+  edges. Bit-identical to the old fused pass on symmetric lists, rounding-level against the two passes on the
+  others. MACE-OMAT-0 medium, SrTiO3, exclusive Ice Lake nodes (jobs 61719933, 61730832, 61732283): halo graph
+  (periodic images as explicit ghosts) -3.3 to -7.9% per call at 320-10985 atoms, fp32 and fp64, 1 and 16 threads;
+  LAMMPS on the CPU -4.9 to -6.8% per step on 2 ranks x 8 threads (1080 and 10985 atoms; 1 x 16: -5.5 to -7.4%,
+  4 x 4: -3.0 to -5.6%), default against `TM_CONV_FUSE_PART=0` in one library. Open:
+  - The fused pass with weights stored per edge (attention blocks; the exact radial MLP is fused already): the
+    reverse edge's weights are a row of the same edge value, so no second evaluation is needed. Not tried.
+  - The per-call check of a kept map is O(in-degree) per unpaired edge whose sender receives edges (none in a
+    halo). A list made of such edges only (not a case any front end produces) pays that scan on every call; not
+    timed.
+  - Found while testing, not caused by this change: on main (c6f5b6b) the attention variant's forces and virial
+    depend on the thread count in the last bits (fp64, relative 1e-17 to 1e-16, 1 / 4 / 16 threads, job 61720171;
+    also seen in fp32 with the `base` module), with and without a halo. The other variants do not.
+- Tried and not kept (#293): the fused pass for radial weights that depend on the direction (NonLinear blocks,
+  `direction_symmetric() == false`): the receiver pass evaluated the reverse edge's weights as well (trial switch
+  `TM_CONV_FUSE_PAIR`), so only the sender pass's loop and T sums were saved. Rounding-level against the two passes
+  (tested as the symmetric case). On MACE-OMAT-0 medium with the second evaluation forced (`TM_CONV_FUSE_PAIR=2`,
+  job 61719933) it looked worth 4.5-7% of a call against the two passes, but there the second evaluation reads the
+  spline rows the first one has just read. On a model with real pair-dependent tables (synthetic NonLinear blocks,
+  128 channels, l up to 3, cutoff 6 A, O/Ti/Sr; SrTiO3 320 and 1080 atoms; job 61730832) the gain against
+  `TM_CONV_FUSE_PAIR=0` in the same build was 0.8-2.7% in fp32 on the periodic graph and within +-1.0% in fp64
+  and on the halo graph: under the 3% bar. The second, cold table read costs what the sender pass costs.
+  Patch: `scratch/2026-11/cpu-wave1/cpu-293-fuse-halo/fuse-pair-293.patch`.
+- Tried and not kept (#293): rows without edges (a halo's ghost rows) skipping the scratch accumulators in the conv
+  node loops (zero fill of the output row in the forward; nothing, or a zero fill for a first writer, in the fused
+  backward; trial switch `TM_CONV_SKIP_EMPTY`). Bit-identical in the tested cases (job 61720171). Halo graph with
+  842-1682 ghost rows for 320-1080 owned atoms (job 61719933), per call against `TM_CONV_SKIP_EMPTY=0`: -0.7% in fp32
+  on one thread (320 and 1080 atoms, ranges not overlapping), -0.4 to +0.3% in the other six cases (ranges
+  overlapping; fp64 1080 atoms on 16 threads was the slower one), and the convolution's times in the one-run
+  profiles within 2% either way. Left out as within the noise overall; as it is bit-identical, the maintainer may
+  prefer to keep it (#289 rule). The conv loops keep running over all `g.N` rows. Patch (it
+  also holds the `TM_CONV_FUSE_PAIR=2` trial of that job):
+  `scratch/2026-11/cpu-wave1/cpu-293-fuse-halo/skip-empty-rows-293.patch`.
 - Tried and not kept (#290): dE/dr of an edge straight from its spline rows in the conv receiver pass, without
   the dweights/dr array (`RadialOp::spline_dr`: each column's derivative formed from the table row and
   accumulated at once, in the lane order of `dot8`; switch `TM_SPLINE_DR=0` in the trial build). Bit-identical
