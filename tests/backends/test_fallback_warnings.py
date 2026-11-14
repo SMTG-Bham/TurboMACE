@@ -38,6 +38,21 @@ def test_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
     assert np.abs(res["forces"] - exact["forces"]).max() < tol * max(1.0, np.abs(exact["forces"]).max())
 
 
+def test_packed_spline_table_refusal_warns_once(case):
+    """fp64 CPU (#294): a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
+    double (slower) with a notice; the default tolerance keeps the packed table silently (test_normal_run_is_silent)."""
+    prog, o = case
+    tm = load(prog, precision="fp64", spline_tol=1e-12)
+    with pytest.warns(TurboMACEWarning, match="packed fp64 table.*float64 coefficients") as rec:
+        engine_on_oracle_graph(tm, o, version=1)
+    msgs = [str(r.message) for r in rec if "packed fp64 table" in str(r.message)]
+    assert msgs and len(set(msgs)) == len(msgs)  # once per radial function whose table is refused
+    assert sum("packed fp64 table" in n for n in tm.notices) == len(msgs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        engine_on_oracle_graph(tm, o, version=2)
+
+
 def test_normal_run_is_silent(case):
     prog, o = case
     with warnings.catch_warnings():

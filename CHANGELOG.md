@@ -21,6 +21,30 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU radial: packed fp64 spline table, 24 bytes per column (#294)
+
+- `TM_SPLINE_PACK=0` restores the double table. CPU fp64 only; fp32 and the table the GPU backends upload are
+  unchanged.
+- Bound first (job 61719562, a hack reading B, C, D as float, accuracy ignored): fp64 calls 7.7-8.7% faster at 1080
+  and 10985 atoms, 1 and 16 threads. Patch: `scratch/2026-11/cpu-wave1/cpu-294-spline-bytes/bound-hack-294.patch`.
+- Built: a CPU-only copy with rows of [double A, double B, float C, float D], 64-byte aligned. `table` is built with C
+  and D rounded to float, the grid search and the stored-table error include that rounding, the packed copy is exact
+  and the double table is freed; it is unpacked losslessly before an incremental rebuild (`TM_TABLE_INCR`). If the
+  stored-table error with float C, D exceeds `spline_tol` the table is rebuilt in double with a notice.
+- Float B was tried and not kept: its rounding is 6e-8 of dR/dr at every knot. MACE-OMAT-0 medium's stored-table
+  error became 1.04e-7 > 1e-7, and the packed table was refused at the default tolerance. Making the search include
+  it pushed tables at `spline_tol=1e-8` over the memory budget (synthetic models 2.7-8 GB, MACE-OMAT-0 medium 60 GB).
+- Rounding-level change: another grid where the rounding moves a segment over the tolerance. MACE-OMAT-0 medium, 135
+  atoms, against the exact radial MLP: energy 6.88e-10 eV/atom, forces 7.81e-7 eV/A with either table; packed
+  against double 3.6e-13 eV/atom, 2.0e-9 eV/A. Synthetic models: within the double table's own spline error (job
+  61730928).
+- Exclusive Ice Lake node, MACE-OMAT-0 medium SrTiO3, 3 interleaved rounds (job 61730929): fp64 -6.1 to -7.0% per
+  call at 40, 320, 1080 and 10985 atoms, 1 and 16 threads (ranges do not overlap). Conv forward -13% and backward
+  -7% at 1080 atoms, 16 threads. fp32 within -0.7 to +0.1%; `TM_SPLINE_PACK=0` times as main. The resident table is
+  25% smaller (464 to 348 MB). The first call pays the packing: +36 ms at 40 atoms, 16 threads. Peak RSS of the
+  first 1080-atom call rises from 1041 to 1294 MB (both tables briefly exist); RSS after it falls from 1041 to 946 MB
+  (job 61737001).
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

@@ -299,6 +299,14 @@ fp64 spline tables on CUDA store each row as two planes, the (a, b) coefficients
 reads one contiguous span: 2-3.5% faster per fp64 call on MACE-OMAT-0 medium from 1000 to 1M atoms, results
 bit-identical.
 
+The fp64 CPU engine reads a packed copy of its spline table (#294, `TM_SPLINE_PACK=0` for the double table): per
+column and interval the coefficients A and B in double and C and D (the t^2 and t^3 terms) in float, 24 bytes
+instead of 32. The grid search and the stored-table error include the float rounding, so `spline_tol` holds as
+before; results move by the spline tolerance (another grid), not beyond the fp64 targets. MACE-OMAT-0 medium on
+SrTiO3, exclusive Ice Lake node: 6.1-7.0% faster per fp64 call from 40 to 10985 atoms on 1 and 16 threads, conv
+forward 13% and backward 7% less (1080 atoms, 16 threads). B stays double: in float its rounding (6e-8 of dR/dr
+at every knot) used most of the default tolerance, and the packed table was refused on MACE-OMAT-0 medium.
+
 The CUDA convolution finds each edge's spline row and interval once per pass group instead of in every kernel
 (`TM_CONV_LOC=0` for the old kernels): a small kernel writes the row index and the interval parameter of every
 edge of the call or tile (12 bytes per edge in fp32, 20 in fp64) before the forward pass and once before the two

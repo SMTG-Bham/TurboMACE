@@ -169,6 +169,76 @@ void check_pair_grids(bool rounded_float) {
             << " rows=" << radial.n_int << '\n';
 }
 
+#ifndef TM_CPU_F32
+// The packed fp64 CPU table (#294): float C and D in the grid search, the stored table and the 24-byte rows.
+void check_packed_table() {
+  Options opt;  // the default spline_tol
+  Radial radial(parameters());
+  double reported = 0;
+  radial.prepare_tables(1, opt, {0}, reported, false, false, false, true);
+  assert(radial.hi_float_used && radial.pack_notice.empty() && radial.storage_notice.empty());
+  assert(std::isfinite(reported) && reported <= opt.spline_tol);
+  for (size_t q = 0; q < radial.table.size(); q += 4)  // C and D are float values, A and B are not all
+    assert(double(float(radial.table[q + 2])) == radial.table[q + 2] && double(float(radial.table[q + 3])) == radial.table[q + 3]);
+  const auto rounded = radial.table;
+  // runtime values on both sides of every knot, read from the double rows of the rounded table
+  const double scale = scale_of(radial);
+  std::vector<double> knots, from_table;
+  for (int sg = 0; sg < Radial::kSeg; ++sg) {
+    const double h = radial.seg_len / radial.seg_n[sg];
+    for (int k = 0; k < radial.seg_n[sg]; ++k) {
+      const double r = sg * radial.seg_len + k * h;
+      if (r < opt.spline_rmin || (sg == 0 && k == 0)) continue;
+      knots.push_back(r);
+    }
+  }
+  auto sample = [&](std::vector<double>& out) {
+    out.clear();
+    for (double r : knots)
+      for (double x : {std::nextafter(r, 0.0), std::nextafter(r, 4.5)}) {
+        double y, d;
+        radial.spline_eval(0, x, 0, 1, &y, &d);
+        out.push_back(y);
+        out.push_back(d);
+      }
+  };
+  sample(from_table);
+  radial.build_packed();
+  assert(radial.packed_stride == 64 && radial.table.empty());  // one column: 24 bytes, one 64-byte line
+  std::vector<double> from_packed;
+  sample(from_packed);
+  assert(from_packed == from_table);  // the packed rows hold exactly the rounded table
+  double jump_y = 0, jump_d = 0, err = 0;
+  for (size_t k = 0; k < knots.size(); ++k) {
+    jump_y = std::max(jump_y, std::abs(from_packed[4 * k] - from_packed[4 * k + 2]) / scale);
+    jump_d = std::max(jump_d, std::abs(from_packed[4 * k + 1] - from_packed[4 * k + 3]) / scale);
+    double y, d;
+    radial.exact(knots[k], 0, 0, &y, &d);
+    for (int side = 0; side < 2; ++side) {
+      err = std::max(err, std::abs(from_packed[4 * k + 2 * side] - y) / scale);
+      err = std::max(err, 0.1 * std::abs(from_packed[4 * k + 2 * side + 1] - d) / scale);
+    }
+  }
+  // float C and D: the jumps at the knots stay far below the tolerance, the error on both sides within it
+  assert(jump_y < 1e-9 && jump_d < 1e-8 && err <= opt.spline_tol);
+  radial.unpack_table();  // lossless: the same rounded table back
+  assert(radial.packed_stride == 0 && radial.table.size() == rounded.size());
+  assert(std::equal(rounded.begin(), rounded.end(), radial.table.begin()));
+  // a tolerance below the float floor: refused with a notice, and the double table of the plain build
+  Options tight;
+  tight.spline_tol = 1e-12;
+  Radial refused(parameters()), plain(parameters());
+  double e1 = 0, e2 = 0;
+  refused.prepare_tables(1, tight, {0}, e1, false, false, false, true);
+  plain.prepare_tables(1, tight, {0}, e2);
+  assert(!refused.hi_float_used && refused.pack_notice.find("packed fp64 table") != std::string::npos);
+  assert(e1 == e2 && refused.table.size() == plain.table.size());
+  assert(std::equal(plain.table.begin(), plain.table.end(), refused.table.begin()));
+  std::cout << "packed stored_error=" << reported << " knot_error=" << err << " value_jump=" << jump_y
+            << " derivative_jump=" << jump_d << " rows=" << radial.n_int << '\n';
+}
+#endif
+
 int main(int argc, char** argv) {
   if (argc == 2) coefficient_dump_prefix = argv[1];
 #ifdef TM_RADIAL_TABLE_OPENMP
@@ -186,6 +256,7 @@ int main(int argc, char** argv) {
   static_assert(std::is_same_v<decltype(Radial::table)::value_type, double>);
   check_storage_and_continuity(false);
   check_pair_grids(false);
+  check_packed_table();
 #endif
   check_storage_and_continuity(true);
   check_pair_grids(true);
