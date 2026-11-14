@@ -976,6 +976,28 @@ coefficients per edge.
   with `J` incomplete); their one-thread times are -7% to +4% against GCC 13 and the results are not bit-identical in
   any module; their 16-thread numbers are not valid (this build ran without OpenMP). Not measured: PGO with GCC 14,
   Clang with the LLVM OpenMP runtime, other CPUs.
+- Other CPU types (#315, measured, no code change; `bench/baselines/cpu-types-2026-11/README.md`): Ice Lake 8360Y
+  (job 61720039), Sapphire Rapids 8480CL (job 61730658) and Emerald Rapids 8570 (job 61720038), exclusive nodes, main
+  c6f5b6b built on each type with its own BEAR tree. The automatic `v4` is the fastest shipped module on Sapphire
+  and Emerald Rapids (`v3` 3-10% slower, `base` 1.6-1.8x); `TM_LIN_KERNEL` on and the per-precision symcon chunk
+  width are confirmed on all three. Open:
+  - **512-bit vectors for fp64 on Sapphire/Emerald Rapids**: a `v4` build with `-mprefer-vector-width=512
+    -DTM_SIMD_BYTES=64` is faster per call in fp64 on Emerald Rapids by 5.6-8.2% (ranges apart at every size and
+    thread count) and on Sapphire Rapids by 0-4% (mostly under 3%), but 12-35% slower in fp32 on both, and on
+    Ice Lake slower in both (fp64 up to +11%, fp32 up to
+    +46%); rounding-level results. Taking it needs a decision between a fourth module used for the fp64 engine only
+    on CPUs with `avx512_fp16` (the fp64 `Engine` would come from another module than `_isa.cpu`; build time and
+    wheel size grow by a third) and per-precision `TM_SIMD_BYTES` inside `_core_v4` (first key the inline helpers
+    of `simd.hpp`, `conv_host.hpp` and the other shared headers on the width, e.g. an inline namespace, or the
+    fp64 and fp32 translation units would share differently compiled inline code). Launcher that builds the
+    variant: `bench/baselines/cpu-types-2026-11/scripts/w512cc.sh`.
+  - **`v3` beats `v4` on Ice Lake at 16 threads on small cells** (40 atoms fp64 -6%, fp32 -11%; 320 atoms fp32 -3%),
+    while `v4` is 1-8% faster in every other case there and everywhere on the newer types. Not investigated (one
+    profile at 1080 atoms only); a per-size module choice is not possible, so the cause is the item (the 64-byte
+    linear kernel at a few rows per task is a candidate, inferred).
+  - **Not measured**: AMD (the account cannot submit to BlueBEAR's Genoa partitions), AVX2-only x86, aarch64
+    servers and Apple Silicon CPUs, so `_isa.py`'s choices on Zen 2-5, the `v3` default without AVX-512, a 16-byte
+    vector width and `-mcpu` builds for aarch64 are all still open.
 - 64-byte alignment and huge pages for the arena and spline tables (#297, done / not kept). Measured first (job
   61591997, Ice Lake node, 1080 atoms): arena and table bases were 16 mod 64 with glibc's operator new (and the table
   rows, 28704 / 57408 bytes in fp32 / fp64 at n_out 1794, are 32 bytes off a 64-byte multiple whatever the base:
