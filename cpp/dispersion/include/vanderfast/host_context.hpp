@@ -16,11 +16,35 @@
 
 namespace vanderfast {
 
+// Host-only evaluation paths (#317). The defaults are the fast paths; the other values keep the previous
+// code for A/B (TM_ATM_SIMD, TM_C6_CACHE_MB and TM_EEQ_MINRES in the TurboMACE adapter).
+struct HostOptions {
+  // ATM triangles in the vector kernel; false: the scalar triangle loop.
+  bool atm_simd = true;
+  // Largest per-atom-pair C6 table of the vector ATM kernel in bytes (8 n^2 for energies, 24 n^2 with
+  // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
+  std::size_t c6_cache_bytes = kDefaultC6CacheBytes;
+  // D4: from this atom count the charge equations are solved by MINRES on a packed symmetric matrix
+  // (about 4 n^2 bytes) instead of the dense LU (8 (n + 1)^2 bytes); 0: always the dense LU.
+  // EeqOptions::solver overrides it (Direct: always LU, Iterative: always MINRES).
+  std::size_t minres_min_atoms = kDefaultMinresAtoms;
+
+  static constexpr std::size_t kDefaultC6CacheBytes = std::size_t{256} << 20;
+  static constexpr std::size_t kDefaultMinresAtoms = 1024;
+};
+
+// What the host paths of the last evaluation did (diagnostics; see EeqInfo for the charge solver).
+struct HostPathInfo {
+  bool atm_simd = false;
+  std::size_t c6_cache_bytes = 0;  // 0: no table was used
+};
+
 class D3HostContext {
  public:
   D3HostContext(const std::int32_t* numbers, std::size_t n_atoms, const D3Parameters& parameters,
                 double skin = 0.0,
-                std::shared_ptr<const ReferenceData> reference = ReferenceData::embedded());
+                std::shared_ptr<const ReferenceData> reference = ReferenceData::embedded(),
+                const HostOptions& host = {});
   ~D3HostContext();
   D3HostContext(const D3HostContext&) = delete;
   D3HostContext& operator=(const D3HostContext&) = delete;
@@ -30,6 +54,7 @@ class D3HostContext {
   void invalidate_neighbors() noexcept;
   std::size_t n_atoms() const noexcept;
   ContextStats stats() const;
+  HostPathInfo path_info() const;
 
  private:
   struct Impl;
@@ -40,7 +65,8 @@ class D4HostContext {
  public:
   D4HostContext(const std::int32_t* numbers, std::size_t n_atoms, const D4Parameters& parameters,
                 double skin = 0.0, double total_charge = 0.0, const EeqOptions& eeq = {},
-                std::shared_ptr<const D4ReferenceData> reference = D4ReferenceData::embedded());
+                std::shared_ptr<const D4ReferenceData> reference = D4ReferenceData::embedded(),
+                const HostOptions& host = {});
   ~D4HostContext();
   D4HostContext(const D4HostContext&) = delete;
   D4HostContext& operator=(const D4HostContext&) = delete;
@@ -51,10 +77,14 @@ class D4HostContext {
   void invalidate_neighbors() noexcept;
   std::size_t n_atoms() const noexcept;
   ContextStats stats() const;
+  HostPathInfo path_info() const;
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// Testing hook: the vector cube root of the ATM kernel, ``n`` values (whole vectors, then a padded one).
+void host_testing_cbrt(const double* x, double* out, std::size_t n);
 
 }  // namespace vanderfast

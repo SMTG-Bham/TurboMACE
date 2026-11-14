@@ -107,11 +107,14 @@ booleans) when dispersion is configured, and optionally `total_charges`. Leaving
 ## Limits
 
 - **Metal:** not supported yet (`ValueError` at load).
-- **Large D4 systems on the CPU:** the CPU solves the EEQ charges with a dense matrix, so memory grows as
-  `8 (N+1)^2` bytes and time as `N^3`. Above 10,000 atoms creating the context warns
-  (`TurboMACEWarning`); above half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises
-  `RuntimeError`. Use a CUDA model, which has an iterative solver, or D3.
-- **ATM on the CPU** with the default 40 bohr cutoff is the most expensive term; consider whether you need it.
+- **Large D4 systems on the CPU:** the CPU keeps the EEQ charge-model matrix in memory. Below 1024 atoms it
+  solves it by dense LU (`8 (N+1)^2` bytes, `N^3` time); from 1024 atoms by MINRES on a packed symmetric
+  copy (about `4 N^2` bytes, `N^2` time per iteration, see below). Building the matrix and the charge
+  gradient stay `N^2` per call. Above 10,000 atoms creating the context warns (`TurboMACEWarning`); above
+  half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises `RuntimeError`. Use a CUDA
+  model or D3 for systems of this size.
+- **ATM on the CPU** with the default 40 bohr cutoff is still the most expensive term (about 4 times cheaper
+  than before #317, see below); consider whether you need it.
 - **CUDA synchronisation:** a corrected call checks its neighbour-list cache on the host, so it is not fully
   asynchronous and cannot be captured in your own CUDA graph. MACE's internal graph replay is unaffected.
 - **Derivatives:** first-order only through the torch op, as for MACE itself; cells and charges with
@@ -121,3 +124,43 @@ booleans) when dispersion is configured, and optionally `total_charges`. Leaving
 
 `model.dispersion_stats` reports per-system evaluations, rebuilds and allocations if you need to check that
 the neighbour-list reuse is working. On the CPU, `TM_PROFILE=1` prints the time of each dispersion stage.
+
+## CPU performance
+
+The CPU (host) terms mirror the CUDA kernels and agree with them within the parity tests' tolerances
+(`rtol=1e-10`, `atol=1e-11`). Three host-only paths (#317) make the expensive parts cheaper; each keeps the
+previous code behind a switch read when a context is created ({doc}`../reference/configuration`):
+
+- **Vector three-body (ATM) kernel** (`TM_ATM_SIMD=0` restores the scalar triangle loop): the triangles of
+  one (anchor, site) pair are screened and evaluated four at a time, with a vector cube root for the damping
+  (correctly rounded except within about `1e-8` ulp of a rounding boundary). The same triangles are
+  accepted; energies, forces and virials change at rounding level (the sums over a pair's triangles run in
+  four lanes). About 3 times faster than the scalar loop on its own.
+- **Per-atom-pair C6 table** for the vector kernel (`TM_C6_CACHE_MB`, default 256): the C6 products of every
+  ordered atom pair, `8 N^2` bytes for energies and `24 N^2` bytes with forces, built once per evaluation and
+  used while it fits the limit (with forces up to 3344 atoms by default; 157 MB at 2560 atoms). The table
+  holds exactly the values the kernel forms without it: the same bits. A further 1.4 times on the ATM term.
+- **MINRES for the D4 charges** from 1024 atoms (`TM_EEQ_MINRES=n` moves the threshold, `0` keeps the dense
+  LU for every size): Jacobi-preconditioned MINRES on a packed symmetric matrix (half the memory of the LU's,
+  27 MB instead of 52 MB at 2560 atoms), the forward and the adjoint (force) solve. It refines until the
+  normwise backward error is at most `2^-48` (about 100 iterations at 2560 atoms) and raises if it cannot
+  reach `1e-13`. Charges, energies and forces agree with the LU to about `1e-12` relative, and the charges do
+  not depend on the thread count.
+
+As before, the per-thread buffers of the ATM term are reduced in thread order, so a given thread count gives
+the same bits on every run; different thread counts agree to rounding.
+
+Measured on one Ice Lake socket of an exclusive node (SrTiO3, energy, forces and virial, default cutoffs;
+`bench/dispersion_cpu.py`, job 61737099), milliseconds per warm call, before (main) / after #317:
+
+| atoms | threads | D3 | D3 + ATM | D4 | D4 + ATM |
+| ---: | ---: | --- | --- | --- | --- |
+| 40 | 1 | 16.6 / 16.6 | 2764 / 630 | 17.6 / 17.5 | 2897 / 624 |
+| 40 | 16 | 5.1 / 5.1 | 284 / 67 | 4.4 / 4.6 | 295 / 67 |
+| 320 | 1 | 132 / 132 | 22126 / 5092 | 302 / 302 | 23152 / 5242 |
+| 320 | 16 | 11.7 / 11.8 | 1504 / 344 | 24.4 / 24.1 | 1560 / 358 |
+| 2560 | 1 | 1062 / 1059 | 178778 / 43886 | 13975 / 12737 | 196748 / 56321 |
+| 2560 | 16 | 66.7 / 66.7 | 11239 / 2783 | 972 / 825 | 12559 / 3592 |
+
+D3 without ATM and D4 without ATM below 1024 atoms take the same code as before. At 2560 atoms D4 spends most
+of its remaining time building the charge-model matrix and its gradient (both `N^2`), not in the solve.
