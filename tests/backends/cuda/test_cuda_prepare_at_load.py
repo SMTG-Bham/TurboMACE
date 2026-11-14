@@ -61,7 +61,7 @@ def test_prepare_at_load_is_bit_identical(name, radial, precision, monkeypatch):
 
 
 def test_prepare_without_elements_is_lazy(monkeypatch):
-    """No elements: nothing is prepared at load, and an explicit prepare() of an empty set is harmless."""
+    """No elements: nothing is prepared at load; the first call prepares the engine."""
     _setup()
     from support.helpers import make_model
     from support.model_cases import VARIANTS

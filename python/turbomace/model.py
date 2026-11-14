@@ -402,7 +402,8 @@ class TurboMACE:
         0.1 angstrom) are normalized by the sampled column maximum. Polynomial diagnostics
         use float64 arithmetic; backend evaluation roundoff is excluded. This is a sampled
         radial diagnostic, not a global bound or an energy/force error guarantee.
-        It is ``0.0`` before the first evaluation and when splines are not in use.
+        It is ``0.0`` before the engine is first prepared (in the first evaluation, or while
+        loading when ``elements`` are given on CUDA) and when splines are not in use.
         """
         return float(self.engine.spline_error)
 
