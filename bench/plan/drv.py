@@ -5,7 +5,8 @@ D4 (batching policy) and U2 (dispersion). Same record schema, fresh process per 
     python -m bench.plan.drv check                    (re-evaluate cached relaxed structures with tm fp64)
 
 Packages: ``tm`` (turbomace.md / turbomace.relax), ``ts-tm`` (torch-sim driving TorchSimModel), ``ts-mt`` (torch-sim driving
-MaceModel, mace-torch; ``ts-mt-cueq13`` with the model converted to cuEquivariance), ``ase-tm`` and ``ase-mt`` (ASE dynamics / optimisers on TurboMACECalculator / MACECalculator).
+MaceModel, mace-torch; ``ts-mt-cueq13`` with the model converted to cuEquivariance), ``ase-tm`` and ``ase-mt`` (ASE
+dynamics / optimisers on TurboMACECalculator / MACECalculator).
 
 Timing of MD: one run of 2 warm-up + 16 chunks of K steps; the wall time of every chunk is taken between host
 timestamps at the chunk ends (a synchronised log step of ``turbomace.md``, a trajectory-reporter property call of
