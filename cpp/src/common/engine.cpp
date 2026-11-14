@@ -401,8 +401,14 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     }
     return;
   }
+  // A ghost row that receives an edge is outside the halo contract (receivers are owned rows), and the conv's
+  // backward would read that row of its output gradient, which the halo overwrite rule below leaves unwritten:
+  // such a graph zeroes every gradient, as TM_HALO_OVW=0, and records a notice. Edges are sorted by receiver and the
+  // ghosts sort last, so this is one comparison.
+  const bool ghost_recv = halo.on && owned_rows >= 0 && size_t(owned_rows) < g.row_ptr.size() &&
+                          g.row_ptr.back() > g.row_ptr[size_t(owned_rows)];
   if (plan_.on && plan_.N == N && plan_.E == E && plan_.backward == backward && plan_.halo == halo.on &&
-      plan_.owned_rows == owned_rows && int64_t(arena.size()) >= plan_.used)
+      plan_.owned_rows == owned_rows && plan_.ghost_recv == ghost_recv && int64_t(arena.size()) >= plan_.used)
     return;
   const int K = int(ops.size());
   const int64_t T_END = 2 * int64_t(K);  // dE/dvec, forces, virial
@@ -464,7 +470,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   // it. Edge values have no ghost rows (every edge has an owned receiver). Every other gradient is zeroed as before.
   // Without skipped ghosts every op writes and reads all N rows, as without a halo.
   std::vector<char> halo_unsafe(nv, 0);
-  const bool halo_ovw_on = halo.on && halo_ovw();
+  const bool halo_ovw_on = halo.on && halo_ovw() && !ghost_recv;
+  if (bwd && overwrite_on && halo.on && halo_ovw() && ghost_recv)
+    notify("a ghost row of the domain halo receives edges (the halo contract has owned receivers only), so the "
+           "gradients of this graph are zeroed instead of overwritten (TM_HALO_OVW off for it; same results, slower)");
   const size_t first_conv = first_conv_ == size_t(-1) ? ops.size() : first_conv_;
   if (bwd && halo_ovw_on && owned_rows >= 0 && skip_ghosts()) {
     auto owned_reader = [&](int p) {  // op p's backward reads its output gradient at rows < NA only
@@ -535,6 +544,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   plan_.backward = backward;
   plan_.halo = halo.on;
   plan_.owned_rows = owned_rows;
+  plan_.ghost_recv = ghost_recv;
   plan_.used = used;
   plan_.on = true;
   if (env_flag("TM_DEBUG")) {

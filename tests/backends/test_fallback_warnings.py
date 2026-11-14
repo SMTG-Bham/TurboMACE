@@ -342,3 +342,38 @@ def test_unrecognised_blas_warns_once_and_stays_correct(tmp_path, precision):
     assert shimmed["blas"]["name"] == "unknown" and shimmed["blas"]["path"] == str(shim), shimmed["blas"]
     assert len(shimmed["warnings"]) == 1 and "not one TurboMACE recognises" in shimmed["warnings"][0]
     assert np.array_equal(np.asarray(shimmed["forces"]), np.asarray(plain["forces"]))
+
+
+def test_halo_ghost_receiver_turns_overwrite_off_with_a_notice(variant_cases):
+    """A ghost row of a CPU domain halo that receives an edge (outside the halo contract) makes the engine zero every
+    gradient of that graph instead of overwriting under the halo (TM_HALO_OVW), with a notice; the same graph without
+    the extra edge is silent. Byte identity with TM_HALO_OVW=0: tests/backends/cpu/test_cpu_halo.py."""
+    import os
+
+    from support.halo_helpers import _cell, _graphs
+    from turbomace import _isa
+    from turbomace.lowering import lower
+    from turbomace.model import TurboMACE
+
+    if os.environ.get("TM_HALO_OVW") == "0" or os.environ.get("TM_SKIP_GHOSTS") == "0":
+        pytest.skip("the halo overwrite is off in this environment")
+    prog, _ = variant_cases("residual")[0]
+    tm = TurboMACE(prog, device="cpu")
+    _, dom = _graphs(_cell(), tm.r_max, tm.species_of)
+    e = int(np.flatnonzero(dom["sender"] >= dom["n_own"])[0])
+    bad = dict(dom, sender=np.append(dom["sender"], dom["receiver"][e]).astype(np.int32),
+               receiver=np.append(dom["receiver"], dom["sender"][e]).astype(np.int32),
+               shifts=np.zeros((len(dom["sender"]) + 1, 3)))
+
+    def notices(g):
+        eng, _ = lower(prog, engine_cls=_isa.cpu.Engine)
+        eng.set_halo(g["off"], g["send_rows"], g["off"], g["recv_rows"], 0, lambda r, c, s, d: d.__setitem__(
+            slice(None), s))
+        N = g["N"]
+        eng.compute(g["pos"], g["species"], np.zeros(N, dtype=np.int32), g["sender"], g["receiver"], g["shifts"], 1,
+                    1, True, True, np.zeros(1), np.zeros((N, 3)), np.zeros((1, 3, 3)), np.zeros(N))
+        return list(eng.notices)
+
+    assert not any("ghost row" in n for n in notices(dom))
+    got = notices(bad)
+    assert sum("ghost row of the domain halo receives edges" in n for n in got) == 1, got

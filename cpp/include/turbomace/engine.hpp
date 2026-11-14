@@ -404,6 +404,7 @@ class Engine {
     int64_t N = -1, E = -1;
     bool backward = false, halo = false;
     int64_t owned_rows = -1;                      // the graph's owned_rows when planned (halo overwrite, #312)
+    bool ghost_recv = false;                      // a ghost row received edges (halo overwrite off for the graph)
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
     int64_t used = 0;                             // arena elements in use
