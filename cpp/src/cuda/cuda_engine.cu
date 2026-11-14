@@ -617,6 +617,43 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
   CK(cudaSetDevice(impl->device));
   impl->drop_graph();
 }
+// The ops' per-element preparation (spline tables, symcon coefficients, NVRTC kernels): what compute does on its first
+// call for a set of present elements. None of it reads the graph.
+static void prepare_ops(CudaEngineImpl& E) {
+  E.spline_err = 0.0;
+  cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
+  try {
+    for (auto& op : E.ops) op->prepare(E);
+  } catch (...) {
+    cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+    cuda_detail::NvrtcPrefetch::get().drop(&E);
+    throw;
+  }
+  cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+  cuda_detail::NvrtcPrefetch::get().drop(&E);
+  E.prepared = true;
+}
+// Prepare for the present elements now instead of in the first compute (load(..., elements=), #115): the spline
+// tables and kernels then cost nothing in the first call. A call whose graph adds an element prepares again.
+void TM_ENGINE::prepare() {
+  auto& E = *impl;
+  E.require_usable();
+  if (E.prepared) return;
+  CK(cudaSetDevice(E.device));
+  E.stream = nullptr;  // uploads and kernels on the legacy stream, finished before the first call's own stream
+  CB(cublasSetStream(E.blas, E.stream));
+  try {
+    if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
+      for (auto& op : E.ops) op->prefetch_jit(E, 0);
+      cuda_detail::NvrtcPrefetch::get().flush();
+    }
+    prepare_ops(E);
+    CK(cudaDeviceSynchronize());
+  } catch (const cuda_detail::RuntimeError&) {
+    E.poisoned = true;
+    throw;
+  }
+}
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
 void TM_ENGINE::set_checkpointing(bool on) {
@@ -1207,19 +1244,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.full_view();
   if (!E.prepared) {
     prof_mark("compute: prepare ops begin");
-    E.spline_err = 0.0;
-    cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
-    try {
-      for (auto& op : E.ops) op->prepare(E);
-    } catch (...) {
-      cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
-      cuda_detail::NvrtcPrefetch::get().drop(&E);
-      throw;
-    }
-    cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
-    cuda_detail::NvrtcPrefetch::get().drop(&E);
+    prepare_ops(E);
     prof_mark("compute: prepare ops end");
-    E.prepared = true;
   }
   for (auto& op : E.ops) op->poll_jit(E, N);
   // (per-view weights, TM_REX_VIEW #113: a call whose untiled plan does not fit tiles, and its tiles hold the weights
