@@ -231,7 +231,9 @@ print(res["energy"], res["forces"].shape, res["stress"].shape)
 print(abs(res["node_energy"].sum() - res["energy"]))   # per-atom energies sum to the total
 ```
 
-`compute` takes `ase.Atoms` and honours their cell and periodic boundary conditions.
+`compute` takes `ase.Atoms` and honours their cell and periodic boundary conditions. On the CPU, large
+structures whose atoms are in random order run faster after sorting the atoms spatially: see "Order of the atoms
+in the input" in {doc}`../performance`.
 
 | Key | Present when | Shape | Unit |
 | --- | --- | --- | --- |

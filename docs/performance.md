@@ -306,6 +306,67 @@ backward passes, which then read them. MACE-OMAT-0 and MPA-0 medium calls are 4-
 (fp32 and fp64, tiled runs included), 2-4% at 1000 atoms; MACE-OFF23 small 2-4% at 10k atoms. Results are
 bit-identical.
 
+## Order of the atoms in the input
+
+On the CPU, large structures run faster when their atoms are **ordered spatially**. That means atoms that are
+close in space are also close in the list of atoms: their indices are close. The neighbours of an atom then sit
+near each other in memory, so the engine finds their data in the cache instead of fetching it from main memory.
+The order does not change the results beyond rounding.
+
+Measured on the CPU engine (#301; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64, 1 and 16
+threads, one Ice Lake 8360Y socket, job 61719593):
+
+- Atoms in random order are 15-35% slower per call than the same atoms in spatial order. Almost all of the
+  difference is in the backward pass of the convolution.
+- A supercell in lattice order is already within 3% of the best order measured. Re-sorting it gains nothing
+  worth having.
+- Not measured: fewer atoms, other structures (molecules, liquids, surfaces), other models, more than 16
+  threads or two sockets, other CPUs, and the GPU backends.
+
+Input that is usually ordered already:
+
+- a supercell made by repeating a cell, for example ASE's `atoms * (n, n, n)` or `atoms.repeat((n, n, n))`.
+  The same holds when the repeated cell itself is unordered: a shuffled 135-atom cell repeated to 10985 or
+  98415 atoms was within 3% of the best order.
+
+Input that is often not ordered:
+
+- atoms in random order, for example after a shuffle;
+- atoms appended in the order a packing or insertion tool placed them;
+- a structure sorted by something unrelated to position, such as charge or a residue label.
+
+The engine groups the atoms by element itself and keeps your order within each element. Ordering the whole list
+spatially is therefore enough. The recipe below sorts the atoms along a Morton (Z-order) curve. It cuts the cell
+into a fine grid along each cell vector and numbers the grid boxes so that boxes with nearby numbers are near
+each other in space. Each atom's key is the number of its box. For a loaded `model` and an `ase.Atoms` object
+`atoms`:
+
+```python
+import numpy as np
+
+def morton_order(atoms, bits=10):
+    """Indices that sort the atoms along a Morton (Z-order) curve of their fractional coordinates."""
+    q = np.floor(atoms.get_scaled_positions(wrap=True) * (1 << bits)).astype(np.uint64)
+    q = np.minimum(q, np.uint64((1 << bits) - 1))
+    key = np.zeros(len(atoms), dtype=np.uint64)
+    for b in range(bits):  # interleave the bits of the three coordinates: x0 y0 z0 x1 y1 z1 ...
+        for d in range(3):
+            key |= ((q[:, d] >> np.uint64(b)) & np.uint64(1)) << np.uint64(3 * b + d)
+    return np.argsort(key, kind="stable")
+
+perm = morton_order(atoms)
+sorted_atoms = atoms[perm]
+res = model.compute(sorted_atoms)
+forces = np.empty_like(res["forces"])
+forces[perm] = res["forces"]  # forces in the original order of `atoms`
+```
+
+- The energy and stress are the same as for `atoms`, up to rounding.
+- Forces and other per-atom results (`node_energy`, `charges`) come back in the order of `sorted_atoms`. The last
+  two lines map them back to the order of `atoms`.
+- In MD or a relaxation, sort once before the run. Atoms usually stay near their starting positions, so the order
+  should stay good; this was not measured.
+
 ## Choosing settings for memory
 
 On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch

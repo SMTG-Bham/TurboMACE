@@ -920,7 +920,9 @@ coefficients per edge.
   natural. Shuffled input is 15-35% slower than curve order. Almost all of that is in the conv backward (10985
   atoms: +24 to +42% against natural), with +3 to +5% in the conv forward; the node ops do not change. A caller
   whose atoms arrive unordered (for example after a shuffle or a merge of fragments) would gain that much from
-  sorting them along a curve before the call, but only that case gains. Energies of the four orders agree to
+  sorting them along a curve before the call, but only that case gains. The maintainer chose to document this
+  instead of sorting in the engine: see "Order of the atoms in the input" in `docs/performance.md`, which has a
+  tested Morton recipe. Energies of the four orders agree to
   rounding: fp64 relative 1e-15 and max |dF| 1e-14 eV/A; fp32 relative 1e-9 and max |dF| 6e-6 eV/A.
   Scripts and tables: `scratch/2026-11/cpu-wave1/cpu-301-node-order/` (`node_order_bench.py`, `bound.sbatch`,
   `analyse.py`, `bound-61719593-tables.md`; there is no engine patch, since the bound needed none).

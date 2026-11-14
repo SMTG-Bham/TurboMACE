@@ -21,6 +21,15 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Docs: order of the atoms in the input (#301)
+
+- New section "Order of the atoms in the input" in `docs/performance.md`, linked from `docs/guide/compute.md`. It
+  explains what ordering atoms spatially means, which inputs are usually ordered already, and gives a tested
+  Morton-order recipe with ASE and NumPy, including how to map forces back to the original order.
+- Measured on the CPU (job 61719593; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, Ice Lake): atoms in
+  random order are 15-35% slower per call than atoms in spatial order, almost all of it in the conv backward.
+  A supercell in lattice order is within 3% of the best order, so the engine does not sort.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.
