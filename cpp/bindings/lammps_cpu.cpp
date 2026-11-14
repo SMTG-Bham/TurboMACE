@@ -35,6 +35,15 @@ bool glue_profile() {
   return on;
 }
 
+// TM_HALO_PAR=0 (#312): the image rows copied in one thread, as the engine's own exchange passes then are.
+bool glue_halo_par() {
+  static const bool on = [] {
+    const char* v = std::getenv("TM_HALO_PAR");
+    return !(v && std::string(v) == "0");
+  }();
+  return on;
+}
+
 }  // namespace
 
 void* TM_SFX(tm_cpu_build)(const turbomace::tmace::Lowered& L, double tol, int64_t budget) {
@@ -115,9 +124,21 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
                  const TmLammpsCpu& st = *sp;
                  const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
                  const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
-                 for (int64_t p = 0; p < st.n_self; ++p)  // images of own rows: a copy
-                   std::memcpy(rb + to[size_t(p)] * w, sb + from[size_t(p)] * w,
-                               size_t((from[size_t(p) + 1] - from[size_t(p)]) * w) * sizeof(T));
+                 if (glue_halo_par()) {  // images of own rows: a copy, in blocks of rows over the threads (#312)
+                   const int64_t n0 = from[0], n1 = from[size_t(st.n_self)], blk = 64;
+                   const int64_t nb = (n1 - n0 + blk - 1) / blk;
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                   for (int64_t b = 0; b < nb; ++b) {  // image peers: send and receive layouts are the same
+                     const int64_t r0 = n0 + b * blk, r1 = std::min(n1, r0 + blk);
+                     std::memcpy(rb + r0 * w, sb + r0 * w, size_t((r1 - r0) * w) * sizeof(T));
+                   }
+                 } else {
+                   for (int64_t p = 0; p < st.n_self; ++p)  // images of own rows: a copy
+                     std::memcpy(rb + to[size_t(p)] * w, sb + from[size_t(p)] * w,
+                                 size_t((from[size_t(p) + 1] - from[size_t(p)]) * w) * sizeof(T));
+                 }
                  if (st.n_self < st.n_peers)  // the other ranks' rows, from the first MPI peer on
                    st.exchange(st.user, kind, w, int(sizeof(T)), sb + from[size_t(st.n_self)] * w,
                                rb + to[size_t(st.n_self)] * w);

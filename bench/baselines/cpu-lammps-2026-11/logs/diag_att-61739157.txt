@@ -1,0 +1,129 @@
+host bear-pg0104u05b job 61739157 Sat 14 Nov 08:56:02 GMT 2026
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/.venv-deps-2026-11/lib/python3.12/site-packages/e3nn/o3/_wigner.py:10: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+/rds/bear-apps/2024a/EL8-ice/software/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/jit/_check.py:178: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.
+base att [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "e2f2d7a993f3839ed12524c933c9655076022ecc3131eacc525c923031fa7d60", "owned_
+base att [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_OVW=0] t1 DIGEST {"sha": "e2f2d7a993f3839ed12524c933c9655076022ecc3131eacc525c923031fa7d60", "owned_
+base att [TM_HALO_OVW=0] t2 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_OVW=0] t4 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_OVW=0] t16 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_PAR=0] t1 DIGEST {"sha": "e2f2d7a993f3839ed12524c933c9655076022ecc3131eacc525c923031fa7d60", "owned_
+base att [TM_HALO_PAR=0] t2 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_PAR=0] t4 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_HALO_PAR=0] t16 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_X=1] t1 DIGEST {"sha": "e2f2d7a993f3839ed12524c933c9655076022ecc3131eacc525c923031fa7d60", "owned_
+base att [TM_X=1] t2 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_X=1] t4 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base att [TM_X=1] t16 DIGEST {"sha": "a4c20784ea9ff3268207e9e0a87bb3ca8750fbe33c8dd034034924228ad4eaf6", "owned_
+base residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_OVW=0] t1 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_OVW=0] t2 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_OVW=0] t4 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_OVW=0] t16 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0] t1 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0] t2 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0] t4 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_HALO_PAR=0] t16 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_X=1] t1 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_X=1] t2 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_X=1] t4 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+base residual [TM_X=1] t16 DIGEST {"sha": "f2ce02d7b7d3c7ae65140250295a85c74f67991ca1fbd3e02d9172bd2c72eb22", "owned_
+v3 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_OVW=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_OVW=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_OVW=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_OVW=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_HALO_PAR=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_X=1] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_X=1] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_X=1] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 att [TM_X=1] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v3 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_OVW=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_OVW=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_OVW=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_OVW=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_HALO_PAR=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_X=1] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_X=1] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_X=1] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v3 residual [TM_X=1] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_OVW=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_OVW=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_OVW=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_OVW=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_HALO_PAR=0] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_X=1] t1 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_X=1] t2 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_X=1] t4 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 att [TM_X=1] t16 DIGEST {"sha": "5f96962c47fb9992221f231e45896200ead5f780464c45c11a2e4c4b9907f4ef", "owned_
+v4 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0 TM_HALO_OVW=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_OVW=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_OVW=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_OVW=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_OVW=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_HALO_PAR=0] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_X=1] t1 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_X=1] t2 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_X=1] t4 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+v4 residual [TM_X=1] t16 DIGEST {"sha": "4cbea172da1b14c58ba875cfd4be03f62f770878c3f316dd53b38a10bfdf9e31", "owned_
+DONE rc=0 Sat 14 Nov 08:58:44 GMT 2026

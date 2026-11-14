@@ -91,11 +91,11 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
-threads each are fastest: on 16 cores, 1x16 and 2x8 (ranks x threads) were within 4%, 4x4 1-10% and 8x2 5-22%
-slower, since every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer
-after it. Pin each rank to its own cores. At one rank the pair style reaches 59-76% of the throughput of
-`turbomace.compute` on the same structure (more of it on larger systems); `bench/baselines/cpu-lammps-2026-11/`
-has the measurements and where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
+threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 2-7% and 4x4 5-16% slower than 1x16, since
+every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer after it. Pin
+each rank to its own cores. At one rank the pair style reaches 78-85% of the throughput of the bare engine on
+the same structure (more of it on larger systems); `bench/baselines/cpu-lammps-2026-11/` has the measurements
+and where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
 record (halo exchange, convolutions, graph rebuilds) when the run ends.
 
 On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom

@@ -1183,17 +1183,14 @@ coefficients per edge.
       capped at half the physical memory via `TM_EEQ_MAX_BYTES`, with a warning above 10,000 atoms).
 - [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
   run.
-- [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 59-64% of the bare
-      engine at 1080 atoms and 74-76% at 10985 (MACE-OMAT-0 medium, 16 threads). What would close the gap, in
-      order of its share (measured with `TM_LAMMPS_PROFILE=1`):
-  - the halo exchange (26-47%): `Engine::halo_exchange` packs, zeroes and adds the reverse pass in serial loops
-    with a per-element block search; parallel packs (the reverse add parallel over rows, which is safe per
-    peer) and, for image peers at one rank, a direct row copy without the buffers;
-  - the unfused conv on ghost senders (17-31%): #293;
-  - gradient zeroing without first-writer overwrite under a halo (13-19%): allow overwrite for gradients the
-    halo does not touch;
-  - the ghost shell: each image within cutoff + skin is a row (3,349 ghosts for 1080 atoms); the first layer
-    and the conv sender passes run over it.
+- [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 78-85% of the bare
+      engine (MACE-OMAT-0 medium, 16 threads) since the parallel halo exchange (`TM_HALO_PAR`) and overwrite
+      under a halo (`TM_HALO_OVW`), both done in #312 (they were 26-47% and 13-19% of the gap). What is left
+      (measured with `TM_LAMMPS_PROFILE=1`):
+  - the unfused conv on ghost senders (40-57% of the remaining gap): #293;
+  - the ghost shell (34-46%): each image within cutoff + skin is a row (3,349 ghosts for 1080 atoms); the first
+    layer and the conv sender passes run over it;
+  - the halo exchange for image peers at one rank could copy rows directly without the buffers (now 4-8%).
   - Default build: the portable `libturbomace_lammps.so` is 36-53% slower than `TURBOMACE_LAMMPS_MARCH=x86-64-v4`.
     Consider ISA variants of the library chosen at load time, as the Python package does.
 - [x] LAMMPS CPU glue without the per-step zero shift array and per-atom energy copy (#312): tried and not kept.

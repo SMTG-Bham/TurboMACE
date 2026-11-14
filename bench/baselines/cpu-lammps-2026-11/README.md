@@ -57,7 +57,7 @@ One round, the experimental glue (`cand-v4`; section 4: within noise of main's).
 | fp32 | 45,992 | 31,974 (0.70) | 32,360 (0.70) | 32,445 (0.71) | 31,051 (0.68) | 29,895 (0.65) |
 | fp64 | 23,499 | 17,525 (0.75) | 17,347 (0.74) | 16,798 (0.71) | 15,824 (0.67) | 14,866 (0.63) |
 
-## 3. Where the gap goes (one rank, 16 threads)
+## 3. Where the gap goes (one rank, 16 threads; before the follow-up of section 5)
 
 Two measurements: the engine's own time record inside LAMMPS (`TM_LAMMPS_PROFILE=1`, added by #312; `PROF`
 lines of the job log, rank 0, every call after the first) and a replay of the LAMMPS graph on the bare engine in
@@ -121,6 +121,91 @@ at the noise of the rounds, as expected from what the change saves (24 bytes per
 copying nlocal doubles): no measurable gain. Since it also needed a C table version bump and a new contract
 (NULL energies), it is not a clear simplification, so it was reverted. Kept from #312: the `TM_LAMMPS_PROFILE`
 diagnostic (results unchanged at `%.17g` with it on and off, 1 and 2 ranks, fp64 and fp32: `tests/interfaces/test_lammps.py::test_lammps_cpu_profile_bit_identical`, job 61731529).
+
+## 5. Follow-up: parallel halo exchange and overwrite under a halo (kept)
+
+The two largest parts of the gap that are not the conv (section 3), removed in this issue at the maintainer's
+request. Job 61739218 (node bear-pg0203u03b), the same node type, inputs and pinning as above (`inputs/
+timing_halo.sbatch`), the candidate `x86-64-v4` library; three interleaved rounds of four settings per case:
+off (`TM_HALO_PAR=0 TM_HALO_OVW=0`, main's code), `par` (`TM_HALO_OVW=0`), `ovw` (`TM_HALO_PAR=0`), both (the
+defaults).
+
+- **`TM_HALO_PAR`** (`Engine::halo_exchange` in `cpp/src/common/engine.cpp`, and the glue's image copy): the
+  forward pack and unpack were already parallel; now the reverse pass is too. The ghost rows are packed in
+  parallel (reads), zeroed once per distinct ghost row (`Halo::recv_uniq`), and the returned rows are added per
+  distinct owned row (`own_row`/`own_ptr`/`own_k`, built once per graph in `halo_map` by a counting sort that
+  keeps the slot order), so every owned row receives its additions in the serial loop's peer order at any
+  thread count. Element addresses come from a per-chunk column table instead of a block search per element. The
+  glue copies image rows in blocks of 64 rows over the threads.
+- **`TM_HALO_OVW`** (`Engine::plan`): why overwrite was off with a halo. When the ghosts are skipped after the
+  first conv, a row-local first writer there (linear, symcon, act, ...) writes the owned rows only, and with
+  overwrite the gradient is not zeroed, so its ghost rows keep whatever the arena held (#297: the arena is not
+  zero-filled). Those rows are read in two places: by the halo's reverse pass, for exchanged values (the conv
+  and edge_mlp sender inputs of the layers after the first, `halo_values`), and by the producer's backward when
+  it runs on every row (any op before the first conv, `first_conv_` of #307). So overwrite is now kept for a
+  gradient exactly when (a) its first writer writes every row (an op before the first conv, or a conv, whose
+  sender pass writes rows 0..N-1), or (b) the value is not exchanged and its producer is a row-local op at or
+  after the first conv, or a conv (whose receivers are owned rows only, the halo contract), so nobody reads the
+  ghost rows. Edge values have no ghost rows. Everything else is zeroed as before. Without skipped ghosts
+  (`TM_SKIP_GHOSTS=0`) every op writes and reads all rows, as without a halo. The plan is also keyed on
+  `owned_rows` now.
+
+**Byte identity.** `tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_switches_byte_identical` (4 models x fp64/fp32,
+each run after a larger periodic call has left the arena stale, so a ghost row that is neither written nor zeroed
+would show): the SHA-256 of energy, forces, virial and per-atom energies over two calls is the same for off, `par`,
+`ovw` and both, at 1, 4 and 16 threads, and with `TM_SKIP_GHOSTS=0`; default ISA, `TM_ISA=v3` and `TM_ISA=base`
+(jobs 61738047, 61739216). The halo bench's output digests are the same in all four settings for every case
+(job 61739218). One finding that is not from this change: under `TM_ISA=base` the att test model's serial path
+(both switches off, main's code) already gives different bytes at 1 thread than at 2-16 threads (job 61739157,
+`diag_att.sh`); v3, v4 and the residual model are thread-independent.
+
+ms per LAMMPS step (median of 3 rounds, range in brackets) and change against off:
+
+| prec, atoms, layout | off | `par` | `ovw` | both |
+|---|---|---|---|---|
+| fp32 1080 1x16 | 67.79 (67.70-68.11) | 56.84 (-16.2%) | 63.81 (-5.9%) | 52.78 (-22.1%) |
+| fp32 1080 2x8 | 67.81 (67.73-68.15) | 60.41 (-10.9%) | 62.71 (-7.5%) | 55.29 (-18.5%) |
+| fp32 1080 4x4 | 70.46 (70.36-70.46) | 64.94 (-7.8%) | 62.93 (-10.7%) | 57.53 (-18.4%) |
+| fp32 10985 1x16 | 554.62 (554.35-554.68) | 514.57 (-7.2%) | 533.98 (-3.7%) | 492.10 (-11.3%) |
+| fp32 10985 2x8 | 555.72 (555.55-556.67) | 530.06 (-4.6%) | 531.42 (-4.4%) | 503.82 (-9.3%) |
+| fp32 10985 4x4 | 564.51 (563.29-564.72) | 547.76 (-3.0%) | 533.06 (-5.6%) | 516.00 (-8.6%) |
+| fp64 1080 1x16 | 113.71 (113.66-114.07) | 100.89 (-11.3%) | 105.05 (-7.6%) | 91.76 (-19.3%) |
+| fp64 1080 2x8 | 117.97 (117.81-118.19) | 109.74 (-7.0%) | 106.87 (-9.4%) | 98.48 (-16.5%) |
+| fp64 1080 4x4 | 126.85 (126.31-126.95) | 121.88 (-3.9%) | 111.42 (-12.2%) | 105.98 (-16.5%) |
+| fp64 10985 1x16 | 973.22 (973.03-975.42) | 922.10 (-5.3%) | 927.01 (-4.7%) | 878.19 (-9.8%) |
+| fp64 10985 2x8 | 994.51 (992.44-994.73) | 962.92 (-3.2%) | 940.46 (-5.4%) | 910.06 (-8.5%) |
+| fp64 10985 4x4 | 1037.09 (1034.85-1037.70) | 1017.60 (-1.9%) | 972.71 (-6.2%) | 955.65 (-7.9%) |
+
+Every candidate range is clear of the off range. The bare engine on a halo graph (`inputs/halo_bench.py`, #293's
+script with an output digest; periodic images as explicit ghosts, 16 threads), ms per call: fp32 1080 55.65 ->
+49.74 (`par`, -10.6%) / 53.80 (`ovw`, -3.3%) / 47.66 (both, -14.4%); fp32 10985 506.11 -> 483.08 / 489.20 /
+466.50 (-4.6 / -3.3 / -7.8%); fp64 1080 94.99 -> 89.32 / 90.13 / 84.21 (-6.0 / -5.1 / -11.3%); fp64 10985
+893.80 -> 867.82 / 857.12 / 832.35 (-2.9 / -4.1 / -6.9%). The same engine on the periodic graph (no halo) is
+unchanged: same digests, off against both within 0.4% with overlapping ranges.
+
+LAMMPS against the bare engine with both on (atom-steps/s, ratio to this job's bare periodic graph call):
+
+| prec, atoms | bare | 1x16 | 2x8 | 4x4 |
+|---|---|---|---|---|
+| fp32 1080 | 26,106 | 20,462 (0.78) | 19,533 (0.75) | 18,773 (0.72) |
+| fp32 10985 | 26,455 | 22,323 (0.84) | 21,804 (0.82) | 21,289 (0.80) |
+| fp64 1080 | 14,851 | 11,770 (0.79) | 10,967 (0.74) | 10,191 (0.69) |
+| fp64 10985 | 14,698 | 12,509 (0.85) | 12,071 (0.82) | 11,495 (0.78) |
+
+The gap at one rank after the change (in-LAMMPS record, both on, against the bare engine of section 3):
+
+| ms per call | fp32 1080 | fp32 10985 | fp64 1080 | fp64 10985 |
+|---|---|---|---|---|
+| Engine inside LAMMPS (was) | 52.5 (68.3) | 491.2 (555.3) | 91.3 (113.7) | 873.0 (973.7) |
+| Gap to the bare engine (was) | 11.1 (26.9) | 75.0 (139.1) | 18.7 (41.1) | 123.5 (224.2) |
+| Unfused conv | 4.6 (41%) | 42.6 (57%) | 7.5 (40%) | 70.0 (57%) |
+| Rest of the conv: ghost senders, skin pairs | 4.9 (44%) | 25.4 (34%) | 8.6 (46%) | 41.8 (34%) |
+| Halo exchange (was) | 0.9 (12.6) | 3.3 (45.3) | 1.5 (15.3) | 6.1 (58.2) |
+| Gradient zeroing above the bare engine's (was) | 0.1 (3.6) | 0.5 (20.8) | 0.2 (8.0) | 1.2 (43.2) |
+| Other ops on ghost rows | 0.7 | 1.1 | 1.0 | 1.8 |
+
+What is left is the conv: the fused sender pass on ghost senders (#293, measured there at 3.0-7.4% per LAMMPS
+step on its own branch; the two should add, inferred until both are merged) and the conv work on the ghost shell.
 
 ## Not measured
 
