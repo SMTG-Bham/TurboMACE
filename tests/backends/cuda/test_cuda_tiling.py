@@ -740,7 +740,7 @@ from turbomace.neighbors import build_graph
 tm = load(export_model(make_model()), device="cuda", precision={precision!r})
 g, _, _ = build_graph([sample_structures()[0] * (10, 10, 10)], tm.r_max, tm.species_of)
 e = tm.engine
-e.tile_geometry, e.keep_tiles, e.tile_rows = 1, 0, 512
+e.tile_geometry, e.keep_tiles, e.tile_rows = 1, 0, 384
 outs = [tm.compute_graph(g, node_energy=True) for _ in range(2)]
 rep = e.memory_report()
 assert rep["tile_host_keep_tiles"] > 0, rep
@@ -752,7 +752,9 @@ np.savez({out!r}, pinned=rep["tile_host_keep_pinned"],
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path):
     """#115: the host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
-    call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. Same bits
+    call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. 384-row tiles
+    put slices across chunk boundaries (512 rows filled the chunks exactly; across a boundary the copy is split per
+    registration, or it fails with an invalid argument). Same bits
     as preparing the whole buffer first (TM_HK_PROGRESSIVE=0), on the first and the second call."""
     import os
 

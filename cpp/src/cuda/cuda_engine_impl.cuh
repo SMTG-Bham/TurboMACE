@@ -705,7 +705,7 @@ struct CudaEngineImpl {
   // prepared on a background thread and the calls replay until it is ready.
   // Progressive preparation (#115, default for buffers above two chunks; TM_HK_PROGRESSIVE=0 prepares the whole buffer
   // before the call as before): the address range is reserved at once and hk_prog touches and registers it front to
-  // back in chunks of TM_HK_CHUNK_MB (default 1024) while the call runs. The copies fill the buffer front to back (tile
+  // back in chunks of TM_HK_CHUNK_MB (default 128) while the call runs. The copies fill the buffer front to back (tile
   // blocks follow each other), and each copy waits only until its own slice is ready (hk_wait). At 10.0M atoms fp32 the
   // whole-buffer preparation (59 GiB) was about 2.3 s of the first call.
   std::thread hk_prog;
@@ -716,6 +716,11 @@ struct CudaEngineImpl {
   double hk_touch_s = 0, hk_reg_s = 0;   // TM_DEBUG: zero-filling and registration time of hk_prog
   std::vector<std::pair<void*, size_t>> hk_regs;  // registered chunks (written by hk_prog, read after it is joined)
   void hk_wait(const void* end) const;   // block until [hk_host, end) is prepared
+  size_t hk_chunk_b = 0;                // chunk size of a progressive preparation (hk_chunked)
+  // one copy between the device and [host, host + bytes) of the pinned buffer on hk_stream; with hk_chunked, one
+  // cudaMemcpyAsync per registered chunk it touches: a range across two registrations is not one pinned range, and the
+  // copy fails with an invalid argument (#115: 64 and 128 MB chunks, 256 MB tile slices)
+  void hk_copy(void* dst, const void* src, size_t bytes, bool to_host) const;
   std::thread hk_thread;
   std::atomic<int> hk_state{0};  // background allocation: 0 none, 1 running, 2 done, 3 failed
   void* hk_pend = nullptr;

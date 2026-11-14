@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#115): the CUDA host keep registers its pinned buffer in 128 MiB chunks beside the first call instead of 1 GiB ones (`TM_HK_CHUNK_MB`). Each registration holds the CUDA driver lock, and the call's kernel launches waited behind it, about 40 ms per chunk: MACE-OMAT-0 medium fp32 at 10.0M atoms, the first call over the steady call 4.3% -> 2.8% (same job, two runs each; 256 MiB 3.2%, 64 MiB 2.9%, 32 MiB 4.1%). Copies into and out of the buffer are now split at chunk boundaries (`hk_copy`): a copy across two registrations failed with an invalid argument (64 and 128 MiB chunks at 10M atoms; 1 GiB chunks happened to hold whole slices). Bit-identical.
+
 Unreleased (#120): `md(..., domains=)` and `relax(..., domains=)` run on a single rank. A one-domain grid has no exchange directions, and `Grid.neighbours` returned a `(0,)` image array, so `DomainSystem` failed on `image @ cell`; it now returns `(0, 3)`, and `DomainSystem.build` takes the received ghost rows without concatenating an empty list. `test_domain_grid_matches_one_gpu[1]` checks one rank against the plain engine and MD. This is the 1-GPU baseline of strong-scaling runs.
 
 Unreleased, MI210 correctness/direct-copy, strict124 and reversed-order warmed graph/ASE confirmation pass (#218): retain owned HIP host topology uploads for successful nonnegative graph generations, independent of temporary host pointer addresses. Refresh positions/shifts every call; errors, release and resident/prepared entry invalidate readiness. The host API remains synchronous.
