@@ -241,6 +241,11 @@ atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). The wait-policy ro
 (up to +23% at 98415 atoms). Efficiency at 72 threads is 52-67% of one thread's rate
 (`bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`, #285).
 
+On the CPU the convolution reads materialised edge weights where they are stored (#291, `TM_CONV_INPLACE=0` copies
+them per edge as before): the attention block's edge-MLP output and, with `radial="exact"`, the exact radial weights.
+Bit-identical; an attention model is 1.2-3.0% faster per call and MACE-OMAT-0 medium with `radial="exact"` 4.2-4.3%
+in fp64 at one thread (320-1080 atoms, Ice Lake; under 1% at 16 threads). The spline path is unchanged.
+
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
 structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from

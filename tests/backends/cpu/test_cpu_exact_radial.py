@@ -61,6 +61,15 @@ def test_materialised_exact_matches_per_edge(variant, precision):
     close(run(variant, "exact", precision, {"TM_REX_MB": "0"}), ref, *tol)  # over the budget: per edge
 
 
+@pytest.mark.parametrize("variant", ["residual", "density", "nonlinear_mixed", "att_mixed"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_reads_materialised_weights_in_place(variant, precision):
+    """The conv reads the materialised exact weights where they are stored (#291; TM_CONV_INPLACE=0 copies each
+    edge's row into scratch): the same values, so bit-identical; the spline path keeps its copy."""
+    for radial in ("exact", "spline"):
+        assert run(variant, radial, precision, {}) == run(variant, radial, precision, {"TM_CONV_INPLACE": "0"}), radial
+
+
 @pytest.mark.parametrize("variant", ["residual", "agnesi_zbl", "soft_transform", "nonlinear"])
 def test_batched_table_build_matches_per_distance(variant):
     """Spline tables built from batched GEMMs against the per-distance build (TM_TABLE_BATCH=0)."""

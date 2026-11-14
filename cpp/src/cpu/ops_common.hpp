@@ -190,6 +190,13 @@ struct RadialFn {
   virtual bool direction_symmetric() const { return false; }
   // edges with r >= cutoff() have zero weights and zero dE/dr (Verlet-skin edges): consumers may skip them
   virtual double cutoff() const { return std::numeric_limits<double>::infinity(); }
+  // Weights of every edge of graph g stored by this call, or null (#291): edge e's row is rows + e * stride (all
+  // columns, what eval would copy out), its d/dr row drows + e * stride (*drows null when d/dr was not stored).
+  // Consumers read them in place instead of calling eval.
+  virtual const real* materialised_rows(const Graph& g, int64_t& stride, const real** drows) const {
+    (void)g, (void)stride, (void)drows;
+    return nullptr;
+  }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 
