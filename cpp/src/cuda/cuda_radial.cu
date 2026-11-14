@@ -547,32 +547,33 @@ __device__ __forceinline__ void rex_fold(const RexFold& F, int64_t e, fp& v, fp&
   }
 }
 // bias and activation (no LayerNorm) with their forward-mode derivatives, in place on Z: one thread per element
-__global__ void k_rex_act(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) {
+// (der 0: the values only, rows [Ne, 2 Ne) are neither read nor written; TM_REX_VALUES, #113)
+__global__ void k_rex_act(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z, int der) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= Ne * w) return;
   const int64_t e = i / w;
   const int o = int(i - e * w);
-  fp v = Z[i] + (L.b ? L.b[o] : fp(0)), dv = Z[Ne * w + i];
+  fp v = Z[i] + (L.b ? L.b[o] : fp(0)), dv = der ? Z[Ne * w + i] : fp(0);
   if (L.act >= 0) {
     dv = L.cst * d_dact(L.act, v) * dv;
     v = L.cst * d_act(L.act, v);
   }
   rex_fold(F, e, v, dv);
   Z[i] = v;
-  Z[Ne * w + i] = dv;
+  if (der) Z[Ne * w + i] = dv;
 }
 // bias, LayerNorm and activation with their forward-mode derivatives, in place on Z (one warp per edge)
-__global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) {
+__global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z, int der) {
   const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (e >= Ne) return;
   fp* z = Z + e * w;
-  fp* dz = Z + (Ne + e) * w;
+  fp* dz = der ? Z + (Ne + e) * w : nullptr;  // (der 0: values only)
   fp mu = 0, dmu = 0, inv = 1, cov = 0;
   if (L.lng) {
     for (int o = lane; o < w; o += 32) {
       mu += z[o] + (L.b ? L.b[o] : fp(0));
-      dmu += dz[o];
+      if (der) dmu += dz[o];
     }
     mu = warp_allsum(mu) / w;
     dmu = warp_allsum(dmu) / w;
@@ -580,14 +581,14 @@ __global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) 
     for (int o = lane; o < w; o += 32) {
       const fp c = z[o] + (L.b ? L.b[o] : fp(0)) - mu;
       var += c * c;
-      cov += c * (dz[o] - dmu);
+      if (der) cov += c * (dz[o] - dmu);
     }
     var = warp_allsum(var) / w;
     cov = warp_allsum(cov) / w;
     inv = fp(1) / sqrt(var + L.eps);
   }
   for (int o = lane; o < w; o += 32) {
-    fp v = z[o] + (L.b ? L.b[o] : fp(0)), dv = dz[o];
+    fp v = z[o] + (L.b ? L.b[o] : fp(0)), dv = der ? dz[o] : fp(0);
     if (L.lng) {
       const fp xh = (v - mu) * inv;
       const fp dxh = (dv - dmu) * inv - xh * cov * inv * inv;
@@ -600,7 +601,7 @@ __global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z) 
     }
     rex_fold(F, e, v, dv);
     z[o] = v;
-    dz[o] = dv;
+    if (der) dz[o] = dv;
   }
 }
 // a group's columns: post tanh(x^2), the output cutoff (when the basis carries none), zero past r_cut
@@ -609,7 +610,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= Ne * ncol) return;
   const int64_t e = i / ncol, o = i % ncol;
-  fp v = X[e * w + o], dv = X[(Ne + e) * w + o];
+  fp v = X[e * w + o], dv = dWm ? X[(Ne + e) * w + o] : fp(0);  // (dWm null: values only)
   if (post == 1) {
     const fp tt = tanh(v * v);
     dv = (1 - tt * tt) * 2 * v * dv;
@@ -624,7 +625,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
   }
   if (re >= r_cut) v = dv = 0;  // inactive edge (Verlet skin), as RadialOp::eval
   Wm[e * n_out + col + o] = v;
-  dWm[e * n_out + col + o] = dv;
+  if (dWm) dWm[e * n_out + col + o] = dv;
 }
 
 // ============================================================================ ops
@@ -843,7 +844,7 @@ struct CRadial : COp {
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
-    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size());
+    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), true);
   }
   // groups covering columns [c0, c1): the first and one past the last, and the column range they span
   void groups_of(int64_t c0, int64_t c1, size_t& g0, size_t& g1, int64_t& lo, int64_t& hi) const {
@@ -871,14 +872,17 @@ struct CRadial : COp {
     const int64_t e0 = full ? 0 : E.row_ptr_h[size_t(E.gv.n0)];
     const int64_t ne = (full ? E.g.E : E.row_ptr_h[size_t(E.gv.n0 + E.gv.N)]) - e0;
     const int64_t w = std::max<int64_t>(hi - lo, 0);
-    if (!(R.v_stamp == R.stamp && R.v_e0 == e0 && R.v_ne == ne && R.v_c0 == lo && R.v_c1 == hi)) {
+    // the tiled forward pass needs the values only (TM_REX_VALUES=0: values and dW/dr, as the backward passes)
+    const bool der = !(E.rex_values && values_on());
+    if (!(R.v_stamp == R.stamp && R.v_e0 == e0 && R.v_ne == ne && R.v_c0 == lo && R.v_c1 == hi && (R.v_der || !der))) {
       R.Vm.ensure(size_t(std::max<int64_t>(ne * w, 1)));
       R.dVm.ensure(size_t(std::max<int64_t>(ne * w, 1)));
       if (ne > 0 && w > 0) {
         if (!E.gv.r.p || !E.gv.sender.p)
           throw std::runtime_error("exact radial MLP: the view's edge geometry is not available");
-        run(E, e0, ne, R.Vm.p, R.dVm.p, w, lo, g0, g1);
+        run(E, e0, ne, R.Vm.p, R.dVm.p, w, lo, g0, g1, der);
       }
+      R.v_der = der;
       R.v_stamp = R.stamp;
       R.v_e0 = e0;
       R.v_ne = ne;
@@ -887,14 +891,18 @@ struct CRadial : COp {
     }
     WSrc ws;
     ws.Wm = R.Vm.p - (e0 * w + lo);  // (global edge id, absolute column, as the materialised Wm)
-    ws.dWm = R.dVm.p - (e0 * w + lo);
+    ws.dWm = R.v_der ? R.dVm.p - (e0 * w + lo) : nullptr;
     ws.wstride = w;
     return ws;
   }
+  static bool values_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_REX_VALUES"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
   // The MLP of groups [g0, g1) for global edges [ebase, ebase + Ne) of the view, written as Wm[(e - ebase) * ld + col -
-  // coff] (and dWm) for absolute columns col
+  // coff] (and dWm) for absolute columns col; der false: the values only (GEMMs over the value rows, no dWm)
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
-           size_t g1) {
+           size_t g1, bool der) {
     const int64_t mw = scratch_width(R.host);
     const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
     // groups without pair inputs share one basis input [2 chunk, n_basis] (TM_REX_DIRECT=0: per group, as before)
@@ -928,10 +936,10 @@ struct CRadial : COp {
           const Layer& L = G.layers[j];
           if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride ld)
             E.gemm(false, false, n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, Wo + G.col, ld);
-            E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0, dWo + G.col, ld);
+            if (der) E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0, dWo + G.col, ld);
             break;
           }
-          E.gemm(false, false, 2 * n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
+          E.gemm(false, false, der ? 2 * n : n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
           RexFold F;
           if (dir && j + 2 == nl) {  // input of the last layer
             F.r = r;
@@ -940,9 +948,9 @@ struct CRadial : COp {
             F.mode = R.host.apply_cutoff ? 1 : 2;
           }
           if (!L.ln_g.empty() || !direct_on())
-            k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
+            k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z, der ? 1 : 0);
           else if (!L.b.empty() || L.act >= 0 || F.mode)  // nothing to do for a plain linear layer
-            k_rex_act<<<nblocks(n * wo, 256), 256, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z);
+            k_rex_act<<<nblocks(n * wo, 256), 256, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z, der ? 1 : 0);
           x = z;  // the next layer's output goes to the other buffer (never the shared input)
           z = z == P ? Q : P;
           w = wo;
@@ -950,7 +958,7 @@ struct CRadial : COp {
         if (!dir)
           k_rex_out<<<nblocks(n * G.ncol, 256), 256, 0, E.stream>>>(
               n, w, int(G.ncol), G.col, ld, G.post, R.host.apply_cutoff, R.host.cut_p, R.host.cut_rmax, r, x, Wo,
-              dWo);
+              der ? dWo : nullptr);
       }
     }
   }
