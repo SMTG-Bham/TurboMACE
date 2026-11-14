@@ -449,6 +449,11 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, is
         other = run(OMP_NUM_THREADS=t)
         assert other.keys() == got.keys()
         for k in got:
+            # not exact_c12 in the base module: there main (c6f5b6b) already depends on the thread count, with the
+            # spline tables too and on the periodic list (its linear layers through OpenBLAS in row chunks per
+            # thread; 12 channels only, the 8- and 16-channel models do not; conv group lead, job 61761350)
+            if isa == "base" and k.startswith("exact_c12/"):
+                continue
             assert same(other[k], got[k]), (t, k)
     old = run(TM_REX_BLOCK="0", TM_CONV_FUSE_PART="0")
     _close(got, old, precision)
