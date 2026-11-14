@@ -1,5 +1,6 @@
 """Fallbacks and missed accuracy targets produce notices once per distinct message."""
 
+import dataclasses
 import re
 import warnings
 
@@ -45,6 +46,49 @@ def test_normal_run_is_silent(case):
         tm = load(prog)
         engine_on_oracle_graph(tm, o)
         assert tm.notices == []
+
+
+def _with_subnormal_weights(prog, value, n=5):
+    """A copy of ``prog`` whose first linear weight holds ``value`` in ``n`` entries of its first row."""
+    op = next(o for o in prog.ops if o.op == "linear")
+    name = op.params["w0"]
+    w = np.array(prog.tensors[name], dtype=np.float64, copy=True)
+    w.reshape(w.shape[0], -1)[0, :n] = value
+    tensors = dict(prog.tensors)
+    tensors[name] = w
+    return dataclasses.replace(prog, tensors=tensors)
+
+
+def _same_bits(a, b):
+    for k in ("energy", "forces", "dE_dstrain"):
+        assert np.array_equal(a[k], b[k]), k
+
+
+# fp64 subnormal (a float cast makes it zero) and fp32 subnormal (a normal double)
+@pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
+def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
+    prog, o = case
+    sub = _with_subnormal_weights(prog, value)
+    monkeypatch.delenv("TM_FLUSH_SUBNORMAL", raising=False)
+    tm = load(sub, precision=precision)
+    with pytest.warns(TurboMACEWarning, match="TM_FLUSH_SUBNORMAL=1") as rec:
+        engine_on_oracle_graph(tm, o, version=1)
+    mine = [str(w.message) for w in rec if "subnormal model parameters" in str(w.message)]
+    assert len(mine) == 1, [str(w.message) for w in rec]
+    notes = [n for n in tm.notices if n.startswith("subnormal model parameters")]
+    assert len(notes) == 1 and notes[0].startswith("subnormal model parameters: 5 weight values"), tm.notices
+    assert precision in notes[0]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="subnormal model parameters", category=TurboMACEWarning)
+        engine_on_oracle_graph(load(sub, precision=other), o)  # normal (fp32 above) or zero after the cast: silent
+        monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "1")
+        flushed = engine_on_oracle_graph(load(sub, precision=precision), o)
+        zeroed = engine_on_oracle_graph(load(_with_subnormal_weights(prog, 0.0), precision=precision), o)
+        _same_bits(flushed, zeroed)  # the switch sets exactly those values to zero
+        on = engine_on_oracle_graph(load(prog, precision=precision), o)
+        monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "0")
+        off = engine_on_oracle_graph(load(prog, precision=precision), o)
+    _same_bits(on, off)  # a model without subnormal weights is unchanged by the switch
 
 
 def test_exact_radial_is_a_choice_not_a_fallback(case):

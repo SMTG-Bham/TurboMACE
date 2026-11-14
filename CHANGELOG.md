@@ -21,6 +21,35 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: subnormal model weights, notice and `TM_FLUSH_SUBNORMAL` (#281, follow-up of #303)
+
+- Found while counting paths for #303: MACE-MPA-0 medium holds 3217 fp64-subnormal weights. 1023 of them are one
+  whole output channel (56) of 8 of the 10 paths of `msg1`, the linear after the second interaction's convolution;
+  2194 are in a symmetric-contraction weight (`pc1`). In fp32 the float cast makes all but 513 zero (those 513 are in
+  the `pc0` symmetric-contraction weight). MACE-OMAT-0 medium, MACE-OFF23 small and MACE-OFF23 medium have none.
+- Cause: zeroing the values made `msg1`'s forward 10-13x faster, left its backward and the rest of the call
+  unchanged, and gave the same energy, forces and virial bit for bit (measured); the `pc1` values had no visible cost.
+  Why only the forward (inferred from where the values sit, not profiled): in the forward pass channel 56's
+  accumulator takes only subnormal products, so every multiply-add on its vector has a subnormal result, which x86
+  handles in microcode; the backward pass meets each of those weights once inside a sum of normal terms (subnormal
+  operand, normal result), which runs at full speed.
+- `Engine::add_op` (CPU engine only; CUDA, HIP and Metal unchanged) now counts parameter values that are subnormal in
+  the engine's precision and records one notice with the count that names the switch. `TM_FLUSH_SUBNORMAL=1`, set
+  before the model is loaded, sets every real-valued op parameter with magnitude below the smallest normal number of
+  the engine's precision to zero. Default off (it changes what is computed, though here not a bit of the results).
+- Exclusive Ice Lake 8360Y node, three interleaved rounds, switch on against off (job 61738960), per call: MACE-MPA-0
+  fp64 -19.9% (320 atoms, 1 thread), -17.5% (320, 16), -19.2% (1080, 1), -18.3% (1080, 16), round ranges far apart;
+  `msg1` forward 79.7 -> 6.3 ms (320, 1 thread), 270.8 -> 22.5 ms (1080, 1), 5.36 -> 0.62 ms (320, 16), 18.1 -> 2.0 ms
+  (1080, 16). Controls within noise: MACE-MPA-0 fp32 -0.6 to +0.4%, MACE-OMAT-0 -1.3 to +0.6%. The switch off timed
+  as main (-0.5 to +1.6%). `base` module, shared node (job 61737717): -5 to -6%.
+- Accuracy (job 61737988): switch on against off bit-identical in energy, forces and virial on MACE-MPA-0 and
+  MACE-OMAT-0, SrTiO3 135 and 1080 atoms, fp32 and fp64, default, `base` and `v3`, 1, 4 and 16 threads. Tests (job
+  61738796, and the MACE-MPA-0 parity in job 61737984): `tests/backends/test_fallback_warnings.py`
+  (`test_subnormal_weights_notice_and_flush`: notice and count in each precision, silent where the values are normal or
+  zero after the cast, flushed equals zeroed bit for bit, a model without subnormals unchanged by the switch) under
+  the default, `base` and `v3` modules; `tests/parity/test_mace_mpa.py` CPU fp32 and fp64 pass with the switch off and
+  on in all three modules.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.
