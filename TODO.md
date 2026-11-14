@@ -204,6 +204,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       registration stalled the call's kernel launches for about 40 ms): first call over the steady call 4.3% -> 2.8%.
       Left: the arena allocation (0.4 s; allocate it in chunks beside the forward pass) and a counts-only first call
       (-0.3 s, needs a tiling prediction from the edge count).
+      #115 (14 November): 25.74M atoms fp32 now runs three calls in a row (128, 123, 123 s; the second call ran out of memory
+      on a 0.57 GiB block torch kept reserved from the first call's outputs; `compute()` empties the cache before staging).
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
       0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half

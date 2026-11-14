@@ -1437,6 +1437,11 @@ class TurboMACE:
         counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
         species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
         pos_np = np.ascontiguousarray(np.concatenate([a.positions for a in atoms_list]), dtype=np.float64)
+        if len(pos_np) >= _CUDA_RELEASE_CACHE_ATOMS:
+            # The last call's outputs sit in torch's cache. This call's inputs would be carved out of those blocks,
+            # and a block partly in use stays reserved through the empty_cache() below (0.57 GiB at 25.4M atoms,
+            # enough for the second call at the capacity limit to run out of memory, #115). Return them first.
+            torch.cuda.empty_cache()
         cell_np = np.ascontiguousarray(np.stack([a.cell.array for a in atoms_list]), dtype=np.float64)
         pbc_np = np.stack([a.pbc for a in atoms_list]).astype(bool)
         sys_np = np.repeat(np.arange(S, dtype=np.int64), counts)
