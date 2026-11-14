@@ -910,6 +910,30 @@ coefficients per edge.
   faster than `TM_CONV_FWD=0` in the same build; conv forward 11-17% less, backward unchanged. Open: the spline
   evaluation is now a larger share of the forward (not split in this job; a `TURBOMACE_PROFILE_CONV` build would
   tell), and blocks of more than 10 pairs or 512-bit vectors in the `v4` build were not tried.
+- Edge-tiled conv forward kernel (#316, prototype outside the engine, **go**; `archive/cpu-conv-tiles/`, README
+  there; nothing in the engine changed). A stand-alone benchmark of MACE-OMAT-0 medium's second conv layer on the
+  real 1080-atom SrTiO3 edge list with its spline rows: the present per-edge kernel (copied from main c6f5b6b)
+  against kernels that keep an instruction's accumulator rows in registers across a tile of 4-16 edges of the
+  node and evaluate the spline cubic in the kernel (no weight scratch). Exclusive Ice Lake 8360Y node, one socket
+  pinned, three processes of 15 passes per kernel (job 61730766), ms per pass, present -> tiles of 8 / 16 edges:
+  fp64 16 threads 13.73 -> 9.63 / 9.55 (1.42x / 1.44x), 1 thread 216.4 -> 141.3 / 142.2 (1.53x / 1.52x); fp32 16
+  threads 7.41 -> 4.39 / 4.31 (1.69x / 1.72x), 1 thread 114.4 -> 67.4 / 66.0 (1.70x / 1.73x). With the present
+  summation order the tiled kernel is bit-identical to `fwd_block` on every output (fp64 and fp32, `v4` and `v3`
+  flags) at 1.37x / 1.38x (fp64) and 1.60x / 1.62x (fp32) on 16 threads. The parts: fusion without tiling 1.06x
+  (fp64) and 0.98x (fp32), tiling with the weights through scratch 1.15x and 1.39x; tiles of 32 edges 1.28x in
+  fp64 (their spline rows no longer fit in L2); one channel vector per chunk 1.27x; software prefetch of the next
+  tile's rows 4-8% slower. Headroom measured there: the stand-alone present kernel takes 94-97% of the engine's
+  layer-2 conv forward (14.59 ms fp64, 7.92 ms fp32 at 16 threads in the same job), about 8480 cycles per edge in
+  fp64 against 2608 for its floating-point operations alone (clock estimated), and still 76% of its time with
+  every edge on one cached spline row: the 40 KB of accumulator rows per node do not stay in L1 beside the
+  weights. Where the gain shrinks: 36 threads on the socket 1.25-1.30x in fp64 (1.42-1.49x in fp32); `v3` flags
+  1.34-1.37x and 1.57x; spline rows drawn from the whole 464 MB table (from memory instead of L3) 1.22x in fp64
+  and 1.27x in fp32 with tiles of 8, 1.08-1.12x with tiles of 16. Not measured: anything in the engine, the first
+  conv layer, other channel counts, a disordered structure, 10985 atoms. Backward: the mirrored kernel for the
+  fused sender part is 1.16-1.29x at 16 threads as a pass of its own (1.9x with cached data: it is bound by
+  reading 40 KB of the sender's dE/dout rows per edge); the receiver part has per-edge outputs and was only
+  designed (fusion per edge, or the node's dE/dout rows in registers with the pair accumulators in L1), with an
+  inferred 1.1-1.25x for the conv backward; it should be prototyped in the same benchmark before engine work.
 - Reverse edge's T by parity in the fused sender pass, and one reverse-edge map per engine verified once per call
   instead of per conv op (#289, done: `TM_CONV_REVT`, CHANGELOG; kept by the maintainer although under the 3% bar,
   as it is bit-identical). The engine's Y is a sum of degree-l
