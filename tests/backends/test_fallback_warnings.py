@@ -56,6 +56,23 @@ def test_exact_radial_is_a_choice_not_a_fallback(case):
         assert tm.notices == []
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("hidden", ["12x0e+12x1o", "24x0e+24x1o+24x2e"])
+def test_cpu_conv_any_channel_count_is_not_a_fallback(hidden, precision):
+    """#292: the CPU convolution has no slower path for particular channel counts, so none records a notice.
+    Every count runs the same receiver, forward and sender kernels; 128, 64 and 32 channels differ only by a
+    compile-time count that was worth 0.1-2.7% of a call at 96-192 channels (`TM_CONV_CC` in
+    docs/reference/configuration.md). 12 channels leave a scalar tail in fp32, 24 an odd number of vectors."""
+    model = make_model(hidden=hidden, max_ell=2, correlation=2)
+    prog, o = export_model(model), mace_oracle(model, sample_structures())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        # float coefficient rounding can exceed the default 1e-7 spline target: that accuracy notice is another matter
+        tm = load(prog, precision=precision, spline_tol=1e-6 if precision == "fp32" else 1e-7)
+        engine_on_oracle_graph(tm, o)
+        assert tm.notices == []
+
+
 @pytest.mark.cuda
 def test_cuda_normal_run_is_silent(case):
     """An achievable accuracy target and specialised kernels need no notice."""
