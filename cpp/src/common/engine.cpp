@@ -257,6 +257,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
                            int64_t nl_version) {
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
+  blas::ThreadScope threads(num_threads_);
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
@@ -510,6 +511,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
+  blas::ThreadScope threads(num_threads_);  // the call's OpenMP thread count, the BLAS single-threaded (#314)
   outputs_ready = false;
   // Time record (#284): a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
@@ -573,6 +575,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   lap.stage(ProfileRecord::Graph);
   if (!prepared) {
     last_spline_error = 0.0;
+    if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled (#314)
     for (auto& op : ops) op->prepare(*this, g);
     prepared = true;
   }

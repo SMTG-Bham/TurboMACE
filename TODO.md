@@ -866,6 +866,17 @@ coefficients per edge.
   accumulator) if the base module should use it; ARM/Apple builds (OpenBLAS/Accelerate by default, kernel not
   measured). A size-based fallback to BLAS would make the bits depend on the chunking, so none was added. Not tried:
   other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135 atoms, 4 and 8 threads.
+- BLAS threads and a per-model thread count (#314, done: `blas.cpp` `ThreadScope`, `TM_BLAS_SCOPE`, `num_threads`,
+  CHANGELOG). Remaining BLAS calls on a default call (`v4`/`v3`, splines): none per call; the spline table build on
+  the first call (5.9 s at one thread, 0.45 s at 16, MACE-OMAT-0 medium, 40 atoms; the GEMM part of it not separated).
+  `TM_LIN_KERNEL=0` (what the `base` build and other architectures run): linear layers 9-10% of a call at one thread,
+  13-16% at 16 (320-1080 atoms). `radial="exact"`: the radial op (GEMMs and activations) 56-64%. Polar `polar_gemm.cpp`
+  and attention `edge_mlp` GEMMs: not profiled (no such model in the timing set). Open: OpenBLAS pthreads builds
+  (process-wide set and restore per call) and AOCL-BLAS (only `AOCL-BLAS/5.1-GCC-14.3.0` on BlueBEAR, another
+  toolchain) not run; Accelerate read from the code only; with BLIS 1.0, `test_cpu_linear_tasks.py` fails or times
+  out, also with `TM_BLAS_SCOPE=0` (jobs 61720395, 61730756; not investigated); the thread-count check found no extra
+  threads even without control (MKL Intel layer included), so it shows no failure the scope fixes; the neighbour
+  search and host dispersion do not follow a model's `num_threads`.
 - Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
   channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
   loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job

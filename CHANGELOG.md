@@ -21,6 +21,61 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: BLAS threads kept to one per engine call for any BLAS, and a per-model thread count (#314)
+
+- The engine identifies the BLAS library at run time (`blas.cpp`; `turbomace._core.blas_info()`: the file that provides
+  `cblas_dgemm`, found with `dladdr`, and its control functions, found with `dlsym`) and keeps it at one thread during
+  each engine call (`blas::ThreadScope` in `Engine::compute` and `prepare_graph`): MKL and BLIS/AOCL-BLAS with their
+  thread-local setters on the calling thread (restored after the call) and on each OpenMP worker that calls a GEMM;
+  OpenBLAS pthreads builds and FlexiBLAS (unless its backend is an OpenBLAS OpenMP build) with the process-wide setter
+  while at least one call runs, restored after the last; OpenBLAS OpenMP builds need nothing (one thread inside
+  parallel regions by themselves). Before, the engine
+  called `openblas_set_num_threads(1)` once for the whole process (`TM_BLAS_SCOPE=0` keeps that), which did nothing
+  for MKL or BLIS and also limited NumPy when it shared the library. An unrecognised library records a notice
+  (`TurboMACEWarning`).
+- `turbomace.load(..., num_threads=n)` and `TurboMACE.num_threads` (`Engine.num_threads`): the OpenMP thread count of
+  one model's engine calls, set on the calling thread for the call and restored after it. Default `None`/`0`:
+  `OMP_NUM_THREADS`, unchanged. A model set to n threads gives the same bits as `OMP_NUM_THREADS=n`
+  (`tests/backends/cpu/test_cpu_blas_threads.py`, fp64 and fp32, `TM_ISA` default, `base`, `v3`).
+- Results: bit-identical to the previous path with the same BLAS (the scope changes thread counts only; tested
+  against `OMP_NUM_THREADS`). Another BLAS changes results at rounding level (table below).
+- Found on BlueBEAR: NumPy puts FlexiBLAS's `cblas_*` into the process's global scope, so the engine's GEMMs run
+  through FlexiBLAS (backend OpenBLAS 0.3.27, an OpenMP build) whatever library `_core` was linked with.
+- Per-BLAS timing (exclusive Ice Lake 8360Y node, one socket pinned, MACE-OMAT-0 medium, SrTiO3, graph mode, median of
+  3 interleaved rounds, ms per call; each library preloaded so that it serves the engine; jobs 61730756 for OpenBLAS
+  and FlexiBLAS, 61736969 for MKL 2024.2 (GNU threading layer) against OpenBLAS again, 61720395 for BLIS 1.0 against
+  OpenBLAS). OpenBLAS is 0.3.27 (OpenMP build); FlexiBLAS 3.4.4 runs the same OpenBLAS.
+
+  | config, 1080 atoms | prec | thr | OpenBLAS | FlexiBLAS | MKL (its job's OpenBLAS) | BLIS (its job's OpenBLAS) |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | default (`v4`) | fp64 | 1 | 1054.9 | 1057.0 | 1053.1 (1055.9) | 1038.9 (1041.6) |
+  | default (`v4`) | fp64 | 16 | 72.39 | 72.84 | 72.88 (72.94) | 72.49 (72.48) |
+  | default (`v4`) | fp32 | 16 | 41.33 | 41.24 | 41.24 (41.19) | 41.43 (41.71) |
+  | `TM_LIN_KERNEL=0` | fp64 | 1 | 1068.5 | 1065.0 | 1075.1 (1068.5) | 1062.4 (1048.3) |
+  | `TM_LIN_KERNEL=0` | fp64 | 16 | 74.19 | 73.78 | 74.16 (74.59) | 76.76 (74.05) |
+  | `TM_LIN_KERNEL=0` | fp32 | 16 | 42.75 | 42.74 | 42.03 (42.67) | 44.29 (43.33) |
+  | `radial="exact"` | fp64 | 1 | 2803.7 | 2799.7 | 2581.3 (2821.2) | 2777.9 (2784.4) |
+  | `radial="exact"` | fp64 | 16 | 189.1 | 190.6 | 175.6 (190.0) | 190.6 (188.9) |
+  | `radial="exact"` | fp32 | 16 | 111.0 | 115.2 | 95.9 (111.3) | 110.4 (105.4) |
+
+  Default build: no BLAS in a call (the first call's spline table build only; 5.9 s at one thread, 0.45 s at 16 at
+  40 atoms, OpenBLAS; BLIS 10% slower there), so every library is within noise. `TM_LIN_KERNEL=0` (the `base` build
+  and other architectures): MKL 1.5% faster at 16 threads in fp32 (40 atoms: 2.9%), BLIS 3.7% slower at 1080 atoms and
+  23% at 40 atoms on 16 threads (fp64 4.76 against 3.87 ms). Exact radial: MKL 7-14% faster per call, BLIS within 5%.
+  Results against OpenBLAS (16 threads, 40-1080 atoms): fp64 forces 2e-13 eV/A in every config (the spline tables
+  round differently), fp32 default identical, fp32 exact forces 3e-6 eV/A; FlexiBLAS identical bits.
+- Scope cost (40 atoms, fp64, every call through the BLAS): MKL's thread-local set and restore 0.0% (1 thread) and
+  -0.2% (16) against `TM_BLAS_SCOPE=0`; default build with the BLAS variables unset, 40 atoms, against the base
+  worktree: -1.3% to +0.4% (job 61730756); 320 and 1080 atoms at 1 and 16 threads: -0.5% to +1.1%, round ranges overlapping (job 61720395).
+  Setting FlexiBLAS's count per call cost 0.8% at 40 atoms and one thread, so FlexiBLAS with an OpenMP OpenBLAS
+  backend is left alone. `TurboMACE.num_threads=16` in a process started with `OMP_NUM_THREADS=1`: -0.4% to +0.8%
+  against `OMP_NUM_THREADS=16` (job 61720395).
+- Threads during a call (`/proc/self/task`, 16 threads, exact radial and `TM_LIN_KERNEL=0`): no thread beyond the
+  engine's team with OpenBLAS, FlexiBLAS, MKL (GNU and Intel threading layers) and BLIS, with and without
+  `TM_BLAS_SCOPE=0` (jobs 61730756, 61736969): in these runs the uncontrolled libraries did not oversubscribe either,
+  so the check does not show a case the scope fixes. BLIS 1.0: `test_cpu_linear_tasks.py` fails or times out, with
+  `TM_BLAS_SCOPE=0` as well (jobs 61720395, 61730756); not investigated further.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

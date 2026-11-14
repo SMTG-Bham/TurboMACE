@@ -1,5 +1,6 @@
 """Fallbacks and missed accuracy targets produce notices once per distinct message."""
 
+import json
 import re
 import warnings
 
@@ -287,3 +288,57 @@ def test_cuda_graph_capture_respects_host_synchronization(precision, graph_mode)
     for label, log in sections:
         captured = "cuda graph: instantiated" in log or "cuda graph: updated in place" in log
         assert captured == (graph_mode != "0" and label in safe), (graph_mode, precision, label, log)
+
+
+_UNKNOWN_BLAS = r"""
+import json, sys, warnings
+import numpy as np
+from support.helpers import make_model, mace_oracle, sample_structures
+from support.model_cases import engine_on_oracle_graph
+from turbomace import TurboMACEWarning, _isa, load
+from turbomace.export.mace_export import export_model
+
+model = make_model()
+prog, o = export_model(model), mace_oracle(model, sample_structures())
+out = {"blas": _isa.cpu.blas_info()}
+with warnings.catch_warnings(record=True) as rec:
+    warnings.simplefilter("always", TurboMACEWarning)
+    tm = load(prog, radial="exact", precision=sys.argv[1])
+    res = engine_on_oracle_graph(tm, o)
+    engine_on_oracle_graph(tm, o, version=2)
+out["warnings"] = [str(w.message) for w in rec if issubclass(w.category, TurboMACEWarning)]
+out["forces"] = np.asarray(res["forces"]).tolist()
+print("@@" + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_unrecognised_blas_warns_once_and_stays_correct(tmp_path, precision):
+    """A BLAS whose threads TurboMACE cannot control (#314): one notice, the same results. The engine's GEMMs are
+    sent through a preloaded shim library (tests/native/blas_shim.c) that forwards them to the linked BLAS."""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("LD_PRELOAD shim: Linux only")
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if cc is None:
+        pytest.skip("a C compiler is required for the BLAS shim")
+    from turbomace import _isa
+
+    real = _isa.cpu.blas_info()["path"]
+    if not real:
+        pytest.skip("no shared BLAS library to forward to")
+    shim = tmp_path / "libtm_blas_shim.so"
+    src = Path(__file__).resolve().parents[1] / "native" / "blas_shim.c"
+    subprocess.run([cc, "-shared", "-fPIC", "-O1", str(src), "-o", str(shim), "-ldl"], check=True, timeout=60)
+    env = python_env(remove=("TM_BLAS_SCOPE", "TM_PROFILE"))
+    plain = json.loads(run_python(_UNKNOWN_BLAS, precision, env=env).stdout.split("@@", 1)[1])
+    shimmed = json.loads(run_python(_UNKNOWN_BLAS, precision, env=dict(env, LD_PRELOAD=str(shim), TM_SHIM_BLAS=real))
+                         .stdout.split("@@", 1)[1])
+    assert plain["warnings"] == [] and plain["blas"]["name"] != "unknown"
+    assert shimmed["blas"]["name"] == "unknown" and shimmed["blas"]["path"] == str(shim), shimmed["blas"]
+    assert len(shimmed["warnings"]) == 1 and "not one TurboMACE recognises" in shimmed["warnings"][0]
+    assert np.array_equal(np.asarray(shimmed["forces"]), np.asarray(plain["forces"]))
