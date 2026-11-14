@@ -29,7 +29,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - `TM_HALO_OVW` (default on): first-writer overwrite of gradients (`TM_OVERWRITE`) also under a halo, wherever
   no one reads the ghost rows a row-local first writer leaves unwritten (not exchanged and produced by an op
   that reads owned rows only, or a first writer that writes every row). It was off for every gradient under a
-  halo. `TM_HALO_OVW=0` restores that.
+  halo. `TM_HALO_OVW=0` restores that. The rule assumes the halo contract's owned receivers: a graph in which a
+  ghost row receives edges is run with every gradient zeroed, as with `TM_HALO_OVW=0`, and records a notice (one
+  comparison per plan; `test_cpu_halo_ghost_receiver_falls_back` checks the bytes).
 - Both byte-identical to the previous path at 1, 4 and 16 threads, fp64 and fp32, default, `v3` and `base`
   ISA builds, also with `TM_SKIP_GHOSTS=0`, each run from a stale arena (`test_cpu_halo_switches_byte_identical`).
 - LAMMPS step, 16 cores (job 61739218, MACE-OMAT-0 medium, SrTiO3): both together 9.8-22.1% faster at one rank
@@ -57,6 +59,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Not kept: removing the per-step zero shift array (engine-owned graph with zero image indices) and the per-step
   per-atom energy copy. Bit-identical, but within noise (-1.7% to +0.9% per step) and it needed a C table
   version bump; patch in the baseline folder, entry in `TODO.md`.
+
 ### CPU: BLAS threads kept to one per engine call for any BLAS, and a per-model thread count (#314)
 
 - The engine identifies the BLAS library at run time (`blas.cpp`; `turbomace._core.blas_info()`: the file that provides
@@ -111,6 +114,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   `TM_BLAS_SCOPE=0` (jobs 61730756, 61736969): in these runs the uncontrolled libraries did not oversubscribe either,
   so the check does not show a case the scope fixes. BLIS 1.0: `test_cpu_linear_tasks.py` fails or times out, with
   `TM_BLAS_SCOPE=0` as well (jobs 61720395, 61730756); not investigated further.
+
 ### CPU: measured on Sapphire Rapids and Emerald Rapids as well as Ice Lake (#315)
 
 - Measurement only, no engine or selection change: `bench/baselines/cpu-types-2026-11/` (one set per CPU type,
@@ -125,6 +129,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - Targeted CPU tests (`test_isa`, `test_cpu_linear_tasks`, `test_cpu_activations` under v4/v3/base,
   `test_cpu_symcon`, `test_cpu_fp32`) pass on all three types (jobs 61720432-61720434).
 - Not measured: AMD (the account cannot use BlueBEAR's Genoa partitions), AVX2-only x86, aarch64 and Apple Silicon.
+
 ### CPU: host D3/D4 dispersion, vector ATM kernel, C6 table and MINRES charges (#317)
 
 - Vector three-body (ATM) kernel (`TM_ATM_SIMD=0`: the scalar loop): screening, a block gather by 4 x 4
