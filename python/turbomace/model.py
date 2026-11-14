@@ -133,7 +133,8 @@ def default_spline_budget(device: str = "cpu") -> int:
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
     ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, about 1.6x slower). Metal: 512 MiB."""
+    rarely the limit, and over budget the CPU falls back to the exact MLP, about 1.7-2.0x slower on MACE-OMAT-0 medium). Metal:
+    512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch

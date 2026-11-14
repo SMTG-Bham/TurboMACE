@@ -470,12 +470,12 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     char buf[512];
     snprintf(buf, sizeof buf,
              "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
-             "falling back to the exact radial MLP, which is slower (%s; it keeps the radial weights and "
-             "their r derivatives of every edge, %.1f KB per edge for this radial function). Use fewer distinct "
-             "elements, raise spline_tol, or raise the budget "
+             "falling back to the exact radial MLP, which is slower (%s; it keeps the input of the network's "
+             "last layer and its r derivative for every edge, %.1f KB per edge for this radial function). Use "
+             "fewer distinct elements, raise spline_tol, or raise the budget "
              "with model.engine.set_options(True, spline_tol, budget_in_bytes).",
              (long long)P, bytes / 1048576.0, eng.opt.spline_mem_budget / 1048576.0, kExactCostCpu,
-             2.0 * double(n_out) * double(store_float ? sizeof(float) : sizeof(real)) / 1024.0);
+             2.0 * double(rex_stored_width()) * double(store_float ? sizeof(float) : sizeof(real)) / 1024.0);
     fallback_notice = buf;
     return;
   }
