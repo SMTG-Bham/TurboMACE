@@ -648,6 +648,9 @@ struct CudaEngineImpl {
     return e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   uint32_t tile_keep = 0;  // bit k: tiled segment k keeps instead of replaying
+  // set while the forward pass runs a tiled layer's ops tile by tile (not replays): exact radial views then compute
+  // the weights only, without dW/dr, which only the backward passes read (TM_REX_VALUES, #113)
+  bool rex_values = false;
   int64_t keep_key[5] = {-1, -1, -1, -1, -1};
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
@@ -705,7 +708,7 @@ struct CudaEngineImpl {
   // prepared on a background thread and the calls replay until it is ready.
   // Progressive preparation (#115, default for buffers above two chunks; TM_HK_PROGRESSIVE=0 prepares the whole buffer
   // before the call as before): the address range is reserved at once and hk_prog touches and registers it front to
-  // back in chunks of TM_HK_CHUNK_MB (default 1024) while the call runs. The copies fill the buffer front to back (tile
+  // back in chunks of TM_HK_CHUNK_MB (default 128) while the call runs. The copies fill the buffer front to back (tile
   // blocks follow each other), and each copy waits only until its own slice is ready (hk_wait). At 10.0M atoms fp32 the
   // whole-buffer preparation (59 GiB) was about 2.3 s of the first call.
   std::thread hk_prog;
@@ -716,6 +719,11 @@ struct CudaEngineImpl {
   double hk_touch_s = 0, hk_reg_s = 0;   // TM_DEBUG: zero-filling and registration time of hk_prog
   std::vector<std::pair<void*, size_t>> hk_regs;  // registered chunks (written by hk_prog, read after it is joined)
   void hk_wait(const void* end) const;   // block until [hk_host, end) is prepared
+  size_t hk_chunk_b = 0;                // chunk size of a progressive preparation (hk_chunked)
+  // one copy between the device and [host, host + bytes) of the pinned buffer on hk_stream; with hk_chunked, one
+  // cudaMemcpyAsync per registered chunk it touches: a range across two registrations is not one pinned range, and the
+  // copy fails with an invalid argument (#115: 64 and 128 MB chunks, 256 MB tile slices)
+  void hk_copy(void* dst, const void* src, size_t bytes, bool to_host) const;
   std::thread hk_thread;
   std::atomic<int> hk_state{0};  // background allocation: 0 none, 1 running, 2 done, 3 failed
   void* hk_pend = nullptr;
@@ -882,6 +890,7 @@ struct CudaEngineImpl {
     drop_graph();
     version = -1;
     prepared = false;
+    rex_values = false;  // an error inside the tiled forward loop must not leave values-only views on (#113)
     plan_key[0] = -1;
     stream = user;
     if (blas) cublasSetStream(blas, user);
@@ -945,6 +954,7 @@ struct CudaRadial {
   bool view_full = true;  // this plan has a consumer outside every tiled segment
   DBuf<fp> Vm, dVm;
   int64_t stamp = 0, v_stamp = -1, v_e0 = -1, v_ne = -1, v_c0 = -1, v_c1 = -1, span = 0;
+  bool v_der = false;  // the held view has dW/dr too (a values-only view, TM_REX_VALUES, serves no backward pass)
   COp* owner = nullptr;
   explicit CudaRadial(const Params& p) : host(p) {}
 };

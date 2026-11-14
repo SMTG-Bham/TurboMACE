@@ -68,7 +68,7 @@ print("@@" + json.dumps(out))
 
 def _run(name, mode, env_add, threads="4"):
     env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
-                     remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_PROFILE", "TM_SKIP_GHOSTS"))
+                     remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_LIN_FIXED", "TM_PROFILE", "TM_SKIP_GHOSTS"))
     r = run_python(SCRIPT, name, mode, env=env)
     return json.loads(r.stdout.split("@@", 1)[1])
 
@@ -87,9 +87,29 @@ CASES = [("residual", "periodic"), ("hidden_l2", "periodic"), ("bias_readout_mul
 
 @pytest.mark.parametrize("name,mode", CASES)
 def test_cpu_linear_tasks_match_earlier_loop(name, mode):
-    ref = _run(name, mode, {"TM_LIN_KERNEL": "0", "TM_LIN_TASKS": "0"})
-    out = _run(name, mode, {"TM_LIN_KERNEL": "0"})
+    # the per-thread-count split (TM_LIN_FIXED=0), where TM_LIN_TASKS chooses the loop
+    ref = _run(name, mode, {"TM_LIN_KERNEL": "0", "TM_LIN_FIXED": "0", "TM_LIN_TASKS": "0"})
+    out = _run(name, mode, {"TM_LIN_KERNEL": "0", "TM_LIN_FIXED": "0"})
     _close(out, ref, (name, mode))
+
+
+FIXED_NAMES = ["residual", "nonlinear", "three_layers", "att", "att_mixed"]
+
+
+@pytest.mark.parametrize("name", FIXED_NAMES)
+def test_cpu_linear_openblas_same_bits_at_any_thread_count(name):
+    """TM_LIN_FIXED (default): the OpenBLAS path cuts its tasks from the row layout only and runs every GEMM call inside
+    a parallel region, so a 216-atom cell gives the same bits at 1, 4 and 16 threads, fp64 and fp32 (with the
+    per-thread split, TM_LIN_FIXED=0, the last bits changed with the thread count at this size). TM_LIN_KERNEL=0 forces
+    OpenBLAS in every ISA module (run the file under TM_ISA=base, its default there). Agrees with TM_LIN_FIXED=0 to
+    rounding."""
+    by_threads = {t: _run(name, "periodic", {"TM_LIN_KERNEL": "0"}, threads=t) for t in ("1", "4", "16")}
+    for t in ("4", "16"):
+        for p in ("fp64", "fp32"):
+            for key in by_threads["1"][p]:
+                assert np.asarray(by_threads[t][p][key]).tobytes() == np.asarray(by_threads["1"][p][key]).tobytes(), \
+                    (name, t, p, key)
+    _close(by_threads["4"], _run(name, "periodic", {"TM_LIN_KERNEL": "0", "TM_LIN_FIXED": "0"}), (name, "split"))
 
 
 @pytest.mark.parametrize("name,mode", CASES)

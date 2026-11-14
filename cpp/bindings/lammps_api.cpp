@@ -265,8 +265,8 @@ void tm_destroy(void* state) {
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
     case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
 #endif
-    case kCpu64: tm_cpu_destroy_64(s->engine); break;
-    case kCpu32: tm_cpu_destroy_32(s->engine); break;
+    case kCpu64: tm_cpu_report_64(s->engine, s->cpu); tm_cpu_destroy_64(s->engine); break;
+    case kCpu32: tm_cpu_report_32(s->engine, s->cpu); tm_cpu_destroy_32(s->engine); break;
     default: break;
   }
   delete s;

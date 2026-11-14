@@ -29,6 +29,7 @@ class CudaEngine {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
+  void prepare();  // per-element preparation now instead of in the first compute (#115)
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
@@ -208,6 +209,7 @@ class CudaEngineF32 {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
+  void prepare();  // per-element preparation now instead of in the first compute (#115)
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and

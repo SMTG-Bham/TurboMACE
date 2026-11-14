@@ -656,7 +656,10 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   hk_free_host();  // (too small: given back before the new one is made)
   static const size_t chunk = [] {
     const char* v = std::getenv("TM_HK_CHUNK_MB");
-    const long mb = v && *v ? std::atol(v) : 1024;
+    // 128 MiB (was 1024): each cudaHostRegister holds the driver lock while it pins its chunk (about 40 ms per GiB), and
+    // the kernel launches of the call wait behind it; 10.0M atoms fp32 first call 4.3% -> 2.8% over the steady call
+    // in one job (32 MiB: 4.1%, registration overhead per chunk)
+    const long mb = v && *v ? std::atol(v) : 128;
     return size_t(std::max(1L, mb)) << 20;
   }();
   static const bool progressive = [] {
@@ -675,6 +678,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
     hk_host = static_cast<fp*>(p);
     hk_host_n = size_t(elems);
     hk_chunked = true;
+    hk_chunk_b = chunk;
     hk_regs.clear();
     hk_ready = 0;
     hk_prog_stop = false;
@@ -769,6 +773,20 @@ void CudaEngineImpl::hk_wait(const void* end) const {
   const auto t0 = std::chrono::steady_clock::now();
   while (hk_ready.load() < need) std::this_thread::sleep_for(std::chrono::microseconds(50));
   hk_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void CudaEngineImpl::hk_copy(void* dst, const void* src, size_t bytes, bool to_host) const {
+  const cudaMemcpyKind kind = to_host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
+  if (!hk_chunked || hk_chunk_b == 0) {
+    CK(cudaMemcpyAsync(dst, src, bytes, kind, hk_stream));
+    return;
+  }
+  const size_t off0 = size_t(static_cast<const char*>(to_host ? dst : src) - reinterpret_cast<const char*>(hk_host));
+  for (size_t done = 0; done < bytes;) {
+    const size_t n = std::min(bytes - done, hk_chunk_b - (off0 + done) % hk_chunk_b);
+    CK(cudaMemcpyAsync(static_cast<char*>(dst) + done, static_cast<const char*>(src) + done, n, kind, hk_stream));
+    done += n;
+  }
 }
 
 void CudaEngineImpl::hk_free_host() {  // (no throw: also used by the destructor)

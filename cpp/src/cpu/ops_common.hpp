@@ -185,11 +185,31 @@ struct RadialFn {
                     real* dout) const = 0;
   virtual void debug(const std::vector<double>& rs, int s, int t, bool spline,
                      std::vector<double>& out, std::vector<double>& dout) const = 0;
+  // A consumer that calls eval edge by edge says here that its edges come grouped by sender (g.send_edges, the conv's
+  // sender pass) until it resets the flag; otherwise they come by receiver, in edge order. A provider that evaluates
+  // a block of edges at once (the exact radial MLP, #296) chooses the block from it. Set outside parallel regions.
+  virtual void sender_order(bool) const {}
+  // The weights of edge e, columns [col0, col0 + ncol), in place in the calling thread's block of a provider that
+  // evaluates blocks of edges (#296), and their d/dr in *drow when want_d; valid until the thread asks the provider
+  // for another edge. Null when there is no such block (no blocks, an edge past the cutoff, columns of more than
+  // one block): the consumer then calls eval.
+  virtual const real* block_row(const Graph&, int64_t /*e*/, int64_t /*col0*/, int64_t /*ncol*/, bool /*want_d*/,
+                                const real** /*drow*/) const {
+    return nullptr;
+  }
+  virtual bool has_blocks(const Graph&) const { return false; }  // block_row can give rows in this call
   // true when R(s->t, r) == R(t->s, r) for every species pair by construction (no element-pair inputs).
   // The conv fused sender pass (TM_CONV_FUSE) relies on it; decided from the model, never from sampled edges.
   virtual bool direction_symmetric() const { return false; }
   // edges with r >= cutoff() have zero weights and zero dE/dr (Verlet-skin edges): consumers may skip them
   virtual double cutoff() const { return std::numeric_limits<double>::infinity(); }
+  // Weights of every edge of graph g stored by this call, or null (#291): edge e's row is rows + e * stride (all
+  // columns, what eval would copy out), its d/dr row drows + e * stride (*drows null when d/dr was not stored).
+  // Consumers read them in place instead of calling eval.
+  virtual const real* materialised_rows(const Graph& g, int64_t& stride, const real** drows) const {
+    (void)g, (void)stride, (void)drows;
+    return nullptr;
+  }
 };
 RadialFn* get_radial(Engine& eng, int value_id);
 

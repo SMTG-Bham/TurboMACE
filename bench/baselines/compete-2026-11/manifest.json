@@ -19,6 +19,8 @@
       "61307968": "cm-t2e: T2 water e2e",
       "61293895": "cm-s1: first call, cold and warm kernel cache",
       "61293896": "cm-d4: D1 MD and D4 mixed relaxation against torch-sim",
+      "61689729": "tscq2: D1 torch-sim + mace-torch on cuEquivariance 0.13 (#123); its D4 failed (NeighborOverflowError)",
+      "61692927": "tscq3: D4 torch-sim + mace-torch on cuEquivariance 0.13 (#123), vesin 0.6.2 added to the cueq13 env",
       "61293897": "cm-l1: LAMMPS tm and Symmetrix at 40k, 975k, 10M atoms",
       "61293898": "cm-l2: mace-million capacity, chunk 16384",
       "61298172": "cm-l3: Symmetrix LAMMPS 1.7M-6.7M atoms (no_domain_decomposition)",

@@ -617,6 +617,43 @@ void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
   CK(cudaSetDevice(impl->device));
   impl->drop_graph();
 }
+// The ops' per-element preparation (spline tables, symcon coefficients, NVRTC kernels): what compute does on its first
+// call for a set of present elements. None of it reads the graph.
+static void prepare_ops(CudaEngineImpl& E) {
+  E.spline_err = 0.0;
+  cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
+  try {
+    for (auto& op : E.ops) op->prepare(E);
+  } catch (...) {
+    cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+    cuda_detail::NvrtcPrefetch::get().drop(&E);
+    throw;
+  }
+  cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
+  cuda_detail::NvrtcPrefetch::get().drop(&E);
+  E.prepared = true;
+}
+// Prepare for the present elements now instead of in the first compute (load(..., elements=), #115): the spline
+// tables and kernels then cost nothing in the first call. A call whose graph adds an element prepares again.
+void TM_ENGINE::prepare() {
+  auto& E = *impl;
+  E.require_usable();
+  if (E.prepared) return;
+  CK(cudaSetDevice(E.device));
+  E.stream = nullptr;  // uploads and kernels on the legacy stream, finished before the first call's own stream
+  CB(cublasSetStream(E.blas, E.stream));
+  try {
+    if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
+      for (auto& op : E.ops) op->prefetch_jit(E, 0);
+      cuda_detail::NvrtcPrefetch::get().flush();
+    }
+    prepare_ops(E);
+    CK(cudaDeviceSynchronize());
+  } catch (const cuda_detail::RuntimeError&) {
+    E.poisoned = true;
+    throw;
+  }
+}
 double TM_ENGINE::spline_error() const { return impl->spline_err; }
 std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
 void TM_ENGINE::set_checkpointing(bool on) {
@@ -1207,19 +1244,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   E.full_view();
   if (!E.prepared) {
     prof_mark("compute: prepare ops begin");
-    E.spline_err = 0.0;
-    cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
-    try {
-      for (auto& op : E.ops) op->prepare(E);
-    } catch (...) {
-      cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
-      cuda_detail::NvrtcPrefetch::get().drop(&E);
-      throw;
-    }
-    cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
-    cuda_detail::NvrtcPrefetch::get().drop(&E);
+    prepare_ops(E);
     prof_mark("compute: prepare ops end");
-    E.prepared = true;
   }
   for (auto& op : E.ops) op->poll_jit(E, N);
   // (per-view weights, TM_REX_VIEW #113: a call whose untiled plan does not fit tiles, and its tiles hold the weights
@@ -1500,11 +1526,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (int v : ts.fwd_gather)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
       prof.end();
+      E.rex_values = true;  // exact radial views without dW/dr in this pass (#113)
       for (int j = ts.first; j <= ts.last; ++j) {
         prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
         E.ops[size_t(j)]->forward(E);
         prof.end();
       }
+      E.rex_values = false;
       prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
@@ -1517,8 +1545,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
           E.hk_wait(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0) + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
-          CK(cudaMemcpyAsync(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
-                             size_t((t.n1 - t.n0) * w) * sizeof(fp), cudaMemcpyDeviceToHost, E.hk_stream));
+          E.hk_copy(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
+                    size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
@@ -1631,9 +1659,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
           E.hk_wait(E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0) + (tu.n1 - tu.n0) * w);
-          CK(cudaMemcpyAsync(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w,
-                             E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0), size_t((tu.n1 - tu.n0) * w) * sizeof(fp),
-                             cudaMemcpyHostToDevice, E.hk_stream));
+          E.hk_copy(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w, E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0),
+                    size_t((tu.n1 - tu.n0) * w) * sizeof(fp), false);
         }
         CK(cudaEventRecord(E.hk_ev[2 + (u & 1)], E.hk_stream));
       };

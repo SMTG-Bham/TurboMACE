@@ -146,6 +146,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
            },
            nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &Engine::set_present_elements)
+      .def("prepare", &Engine::prepare, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("spline_error", &Engine::spline_error)
       .def_prop_ro("notices", &Engine::notices)
       .def("memory_report", &Engine::memory_report)
@@ -373,6 +374,18 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.attr("has_metal") = false;
 #endif
   m.def("num_threads", &tm_max_threads);
+  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
+  m.def("blas_info", [] {
+    const turbomace::blas::Info i = turbomace::blas::info();
+    nb::dict d;
+    d["name"] = i.name;
+    d["path"] = i.path;
+    d["version"] = i.version;
+    d["control"] = i.control;
+    d["openblas_threading"] = i.openblas_threading;
+    d["threads"] = i.threads;
+    return d;
+  });
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");
