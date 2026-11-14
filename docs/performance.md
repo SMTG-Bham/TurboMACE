@@ -169,6 +169,32 @@ takes about 7 s for MACE-OMAT-0 medium with three elements.
 
 **Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
 
+## CPU types measured
+
+Every CPU number in these pages comes from Intel Xeon CPUs. Measured on main c6f5b6b (#315; exclusive node, one
+socket pinned, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt graph; full tables, method
+and provenance in `bench/baselines/cpu-types-2026-11/`):
+
+| CPU | Module chosen | ms per call, 1080 atoms, 16 threads (fp64 / fp32) | 1 thread (fp64 / fp32) |
+| --- | --- | --- | --- |
+| Xeon Platinum 8360Y (Ice Lake) | `v4` | 72.8 / 41.1 | 1054 / 589 |
+| Xeon Platinum 8480CL (Sapphire Rapids) | `v4` | 67.8 / 38.8 | 1037 / 572 |
+| Xeon Platinum 8570 (Emerald Rapids) | `v4` | 60.4 / 34.7 | 954 / 523 |
+
+- On Sapphire and Emerald Rapids the automatic module (`v4`) is the fastest at every size and thread count:
+  `TM_ISA=v3` is 3-10% slower and `base` 1.6-1.8x slower. On Ice Lake `v4` is fastest too, except on 16 threads at
+  40 atoms (`v3` 6% faster in fp64, 11% in fp32) and 320 atoms in fp32 (3%).
+- fp32 takes 0.53-0.64 of the fp64 time on all three.
+- The linear-layer kernel (`TM_LIN_KERNEL`) and the symmetric-contraction chunk widths are the fastest settings
+  on all three.
+- The modules use 256-bit vectors. A `v4` rebuilt with 512-bit vectors was 4-8% faster in fp64 on Emerald Rapids
+  (0-4% on Sapphire Rapids) but 12-35% slower in fp32, and slower in both precisions on Ice Lake, so it is not
+  shipped (`TODO.md`).
+
+**Not measured:** AMD CPUs (Zen 2-5; `_isa.py` picks `v4` on Zen 4 and later and `v3` on Zen 2/3 without
+timings), x86 CPUs without AVX-512, aarch64 servers (Graviton, Ampere; only the `base` build exists there) and
+Apple Silicon CPUs.
+
 ## Batched relaxation and MD
 
 `turbomace.relax` and `turbomace.md` (see {doc}`guide/relax` and {doc}`guide/md`) against the same work done
@@ -228,9 +254,9 @@ fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, be
 | Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
-| Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`) | |
+| Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
 | OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and a large spin count are within about 1% of it (5-1080 atoms, 1-16 Ice Lake cores, #300 and #286); `passive` and `GOMP_SPINCOUNT=0` are slower: +14 to +62% at 5-40 atoms on 16 threads (#286), +9 to +20% at 1080 atoms on 64-72 threads (#285), 0 to +3.5% at 10985 atoms | `active` keeps idle threads spinning, which slows other work sharing the cores |
-| CPU module | automatic: the AVX2 and AVX-512 builds are 1.4-1.7x faster than baseline x86-64 | see `TM_ISA` in {doc}`reference/configuration` |
+| CPU module | automatic: the AVX-512 build is 1.6-1.9x faster than baseline x86-64 on the Xeons measured (see "CPU types measured") | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small structures on the CPU (MACE-OMAT-0 medium, Ice Lake, 16 threads, 3-200 atoms; measurements in
 `bench/baselines/cpu-small-systems-2026-11/small-systems.md`): 16 threads is the fastest of 1-16 from 10 atoms; at 3-5

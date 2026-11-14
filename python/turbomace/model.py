@@ -235,6 +235,9 @@ class TurboMACE:
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
+    num_threads : int, optional
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
+        :attr:`num_threads`.
 
     Attributes
     ----------
@@ -280,7 +283,8 @@ class TurboMACE:
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
-                 precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None):
+                 precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None,
+                 num_threads: Optional[int] = None):
         from ._hip_backend import canonical_device
 
         self.device = canonical_device(str(device))
@@ -393,6 +397,29 @@ class TurboMACE:
                 # spline tables, coefficients and NVRTC kernels now, not in the first compute (#115)
                 prepare()
                 self._flush_notices()
+        if num_threads is not None:
+            self.num_threads = num_threads
+
+    @property
+    def num_threads(self) -> int:
+        """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses ``OMP_NUM_THREADS``.
+
+        Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
+        whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
+        calling thread for each call and restored afterwards, so other models, NumPy and torch keep their own.
+        Results are the same bits as a process started with ``OMP_NUM_THREADS`` equal to it. It covers the engine
+        call (graph build, spline tables, forward and backward), not the neighbour search of :meth:`compute` nor
+        dispersion, which follow ``OMP_NUM_THREADS``. CPU models only.
+        """
+        return int(getattr(self.engine, "num_threads", 0))
+
+    @num_threads.setter
+    def num_threads(self, n) -> None:
+        if self.is_cuda or self.is_hip or self.is_metal:
+            raise ValueError("num_threads applies to CPU models only")
+        if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 0:
+            raise ValueError("num_threads must be 0 (OMP_NUM_THREADS) or a positive integer")
+        self.engine.num_threads = int(n)
 
     @property
     def spline_error(self) -> float:
@@ -1610,7 +1637,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
-         spline_mem_budget: Optional[int] = None) -> TurboMACE:
+         spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -1636,6 +1663,9 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     dispersion : Dispersion, optional
         Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
         ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
+    num_threads : int, optional
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
+        :attr:`TurboMACE.num_threads`.
 
     Returns
     -------
@@ -1656,4 +1686,5 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)
+                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
+                     num_threads=num_threads)

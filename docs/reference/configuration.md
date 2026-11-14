@@ -22,7 +22,7 @@ when to change them.
 ## Loading a model
 
 `turbomace.load(path_or_program, device="cpu", radial="spline", spline_tol=1e-7, elements=None,
-precision="fp64", dispersion=None, spline_mem_budget=None)`
+precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -33,6 +33,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None)`
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
 | `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models and explicitly on the host with HIP (MI210-qualified) ({doc}`../guide/dispersion`). |
+| `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
 
@@ -125,6 +126,47 @@ full-graph weights for any untiled consumers. Held bytes can exceed planned byte
 and allocation headroom. Switching back to splines releases the per-view weights before table upload; the
 shared scratch remains allocated.
 
+## Threads
+
+The CPU engine runs its own OpenMP threads, `OMP_NUM_THREADS` of them unless a model sets its own count:
+
+```python
+model = turbomace.load("model.tmace", num_threads=8)  # or later: model.num_threads = 8 (0: OMP_NUM_THREADS)
+```
+
+The count is per model, not per process: it is set on the calling thread for each engine call (graph build, spline
+tables, forward and backward) and put back afterwards, so other models, NumPy and torch in the same process keep their
+own. Results are the same bits as a process started with `OMP_NUM_THREADS` equal to it. The neighbour search of
+`model.compute` and the host dispersion correction still follow `OMP_NUM_THREADS`. Leaving it unset changes nothing.
+
+The BLAS library the engine calls (linear layers of the baseline x86-64 build and of other architectures, the exact
+radial network, the spline table build, attention and polar models) must not start threads of its own inside the
+engine's. TurboMACE identifies the library at run time from the file that provides `cblas_dgemm`
+(`turbomace._core.blas_info()` reports it) and keeps it at one thread during engine calls:
+
+| Library | What the engine does |
+| --- | --- |
+| MKL (`libmkl_rt` or the split libraries) | `mkl_set_num_threads_local(1)` on the calling thread for the call, restored after it; each OpenMP worker that calls a GEMM sets its own to 1 once. Needed with MKL's Intel threading layer, which does not see GNU OpenMP's parallel regions. |
+| BLIS, AOCL-BLAS | `bli_thread_set_num_threads(1)`, which BLIS keeps per application thread: as MKL. |
+| OpenBLAS, pthreads build | `openblas_set_num_threads(1)` while at least one engine call runs, the earlier count after the last one (the setting is global to the process, so NumPy calls made by other threads during an engine call also run on one thread). |
+| OpenBLAS, OpenMP build (BlueBEAR's 0.3.27, conda-forge's `openmp` variant) | Nothing: inside an OpenMP parallel region it runs on one thread by itself, and outside one it uses `omp_get_max_threads()` threads, the engine's own idle team. |
+| FlexiBLAS | Nothing when its backend is an OpenBLAS OpenMP or serial build (BlueBEAR's default; setting and restoring it per call cost 0.8% of a 40-atom call, #314). Otherwise `flexiblas_set_num_threads(1)` while engine calls run, as an OpenBLAS pthreads build (FlexiBLAS forwards it to its backend). |
+| Accelerate (macOS) | Nothing (not checked on a Mac). |
+| Netlib reference BLAS | Nothing (single-threaded). |
+| any other | Nothing, and a `TurboMACEWarning` (see below). |
+
+The library that runs the GEMMs is not always the one TurboMACE was linked with: the dynamic linker binds `cblas_dgemm`
+to the first library in the process's global scope. On BlueBEAR (bear-apps 2024a), importing NumPy puts FlexiBLAS
+there, so the engine's GEMMs go through FlexiBLAS to its OpenBLAS 0.3.27 backend (an OpenMP build) even in a build
+linked to `libopenblas.so` directly; `blas_info()` names the library actually bound. To run another BLAS in such a
+process, preload it (`LD_PRELOAD=/path/to/libmkl_rt.so`) or set FlexiBLAS's backend (`FLEXIBLAS=...`).
+
+Before #314 the engine called `openblas_set_num_threads(1)` once for the whole process (`TM_BLAS_SCOPE=0` restores
+that), which also slowed NumPy when it shared the library and did nothing for MKL or BLIS. To check a build for
+oversubscription, count the process's threads during a call that goes through the BLAS:
+`tests/backends/cpu/test_cpu_blas_threads.py` does it from `/proc/self/task` (exact radial network,
+`TM_LIN_KERNEL=0`, up to 16 threads, the BLAS's own thread variables unset).
+
 ## Warnings and fallbacks
 
 When TurboMACE takes a slower path than the one you asked for, or a spline table misses its accuracy target,
@@ -140,8 +182,10 @@ the messages so far.
 | CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
 | Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
 | CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module (1.4-1.7x slower). |
+| CPU, domain halo | A ghost row (a halo receive row) receives edges, outside the halo contract (owned receivers only) | Every gradient of that graph is zeroed before its first writer, as with `TM_HALO_OVW=0` (same results, a few percent slower under a halo). |
+| CPU | The linked BLAS library is not one TurboMACE recognises (OpenBLAS, MKL, BLIS, AOCL-BLAS, FlexiBLAS, Accelerate, reference BLAS) | Its threads are not controlled: if it is multithreaded, it may start threads inside the engine's own and oversubscribe the cores (set its own thread variable to 1). Results are unaffected. |
 | all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
-| CPU, D4 | More than 10,000 atoms | Warning about the dense charge solver's cost ({doc}`../guide/dispersion`). |
+| CPU, D4 | More than 10,000 atoms | Warning about the charge model's `N^2` matrix ({doc}`../guide/dispersion`). |
 | CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
 
 Choices you make yourself (`radial="exact"`, `TM_JIT=0`) do not warn. To turn the warnings into errors, or
@@ -162,7 +206,8 @@ Set these before starting Python (they are read once per process).
 
 | Variable | Effect |
 | --- | --- |
-| `OMP_NUM_THREADS` | CPU threads. |
+| `OMP_NUM_THREADS` | CPU threads (a model's `num_threads` overrides it for that model's engine calls). |
+| `TM_BLAS_SCOPE=0` | CPU: the rule before #314 for the BLAS library's own threads: `openblas_set_num_threads(1)` once for the whole process at the first OpenBLAS GEMM, nothing for other libraries and no notice. Default: see "Threads" above. For A/B. |
 | `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. On the CPU it also turns on the engine's time record (`model.engine.profile()`, see {doc}`../performance`). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
 | `TM_PLAN=0` | CPU/CUDA/HIP: give values separate buffers instead of the lifetime-planned arena; also disables CUDA tiling. CPU planner comparisons retain exact outputs in both precisions. For debugging and comparisons. |
@@ -182,6 +227,9 @@ Set these before starting Python (they are read once per process).
 | `TM_CONV_SPLIT=0/1` | CUDA: how the convolution's backward passes run. Default (automatic): fp64 only, the sender pass as one specialised kernel per group of paths from 4096 atoms per call or tile (`TM_CONV_SPLIT_MIN`; `TM_CONV_SPLIT_REGS=n` limits it to kernels needing at least n registers, default 0), and the receiver pass with one channel per thread where it would use two; 4-7% faster from 10k atoms on MACE-OMAT-0 medium. `0`: the previous kernels (one per pass). `1`: split the passes in `TM_CONV_SPLIT_PASSES` (default `frs`: forward, receiver, sender) into `TM_CONV_SPLIT_K` groups (default 2), in both precisions; for comparisons. Results agree to rounding. |
 | `TM_CONV_GHBUF=0/1` | CUDA: how the convolution's sender pass forms dE/dH. Default (automatic): the receiver pass also writes each edge's dE/dH contribution (input components x channels: 2 KB per edge in fp32, 4 KB in fp64 on MACE-OMAT-0 medium) into an edge buffer and the sender pass only sums those rows per sender, whenever the call's plan plus that buffer fits under the 15% memory margin: untiled calls (in blocks of receivers when all edges do not fit), and tiled calls (one tile's edges, or when those do not fit, blocks of receivers inside each tile: fp64 at 1M atoms 15% faster, 5.25 -> 4.47 s) away from the capacity limit; never with checkpointing; 9-17% faster per call on MACE-OMAT-0 medium from 135 atoms to 1M in fp32 (to 400k in fp64). The tiling and checkpoint choices are made without it, so capacity is unchanged. `memory_report()` shows it as `conv_gh_edge`. `0`: always the previous sender kernels; `1`: use it whenever allowed without checking the room (for tests). `TM_CONV_GHBUF_MIN=n`: only from n atoms per call (default 0). `TM_CONV_GHBUF_SUB=R`: tiled calls always run it in blocks of R receivers inside each tile (tests, A/B; `memory_report()` `conv_gh_sub` is the block lists' scratch). The engine property `conv_ghbuf` (-1, 0, 1; `conv_ghbuf_active` for the last call) and the LAMMPS `pair_style turbomace ... ghbuf auto|no|yes` keyword override it per engine. Results agree to rounding (the sum order changes). |
 | `TM_CONV_GHSKIP=0` | CUDA, with `TM_CONV_GHBUF` and the per-edge spline location buffer (`TM_CONV_LOC`): the receiver pass writes no dE/dH row for an edge past the cutoff, and the sender sum skips it. Skin lists (LAMMPS, `turbomace.md`, torch-sim) hold many such edges: 40,000 atoms of SrTiO3 with a 0.5 A skin (4.10M edges against 2.96M within the cutoff) 2.2% faster per call in fp32 and 1.3% in fp64 on an A100-40, bit-identical. `0`: every edge gets its row (zeros past the cutoff) and the sum reads them all (A/B). |
+| `TM_HALO_PAR=0` | CPU engine with a domain halo (the LAMMPS CPU pair style): the previous serial halo exchange (the gradients' reverse pass packs, zeroes and adds into the owned rows in one thread, the element address searched per element; the LAMMPS glue copies image rows in one thread). Default: every pass in parallel, each owned row's additions in the same peer order, so results are the same bytes at any thread count (#312). For A/B. |
+| `TM_HALO_OVW=0` | CPU engine with a domain halo: no first-writer overwrite of gradients (every gradient zeroed before its first writer), as before #312. Default: overwrite (`TM_OVERWRITE`) also under a halo wherever the ghost rows a row-local first writer leaves unwritten are never read: the value is not exchanged and its producer reads owned rows only, or the first writer writes every row (an op before the first conv, or a conv). Same bytes. For A/B. A graph in which a ghost row receives edges (outside the halo contract) is run as with `=0`, with a notice. |
+| `TM_LAMMPS_PROFILE=1` | LAMMPS `pair_style turbomace` on the CPU: each rank's engine records its time from the second call on and prints it to stderr when the pair style is destroyed (one `[turbomace lammps profile]` line per rank: rows, ghosts, edges, graph builds, ms per call in total, forward, backward, conv and each stage including `halo` and `zero_grad`, and the glue's own time). Timers only; results are bit-identical (#312). |
 | `TM_FWD_J=1\|2\|4`, `TM_FWD_JW=n` | CUDA: warps per (node, channel slab) of the specialised convolution forward kernel. By default small graphs split each node's edges over J warps (J doubles up to 4 while the graph's warps times 2J stay within `TM_FWD_JW` per SM; default 40 in fp32, 32 in fp64: J = 4 at 64-135 atoms, 1 from about 500 atoms in fp64 and 1000 in fp32); `TM_FWD_J` forces J. J = 1 gives the previous results bit for bit, J > 1 sums each node's edges as J partial sums (rounding). |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | CUDA: how linear and element-dependent linear layers run on small graphs. By default, while the graph has at most `TM_LIN_SMALL_N` atoms (default 1280 in fp32, 512 in fp64), each such layer whose channel counts are multiples of 4 (fp32) or 2 (fp64) runs as one kernel per pass (every irreps block, element and path) instead of one cuBLAS GEMM per path and element; on an A100, MACE-OMAT-0 medium calls are about 30% faster at 64-135 atoms in fp32 (6-10% at 480-512 atoms) and 10% faster at 64-135 atoms in fp64. `0`: always cuBLAS; `1`: the kernel at any size. `TM_LIN_SMALL_CTA` (default 2) sets the thread blocks per SM the kernel aims for when it splits the inner dimension, `TM_LIN_SMALL_RM` (fp32; default 4) the output rows per thread and `TM_LIN_SMALL_KCD` (default 2) the divisor of the 512-byte K chunk (tuning only; `RM=2 KCD=1 CTA=8` is the earlier shape, bit for bit). Results agree to rounding (another summation order). |
 | `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | CUDA fp32: linear and element-dependent linear layers of graphs above `TM_LIN_SMALL_N` atoms (and `1`: any size) run as one launch per layer and pass (every block, element and path, the segments of the small-row kernel) on the TF32 tensor cores with 3xTF32 compensation (`k_lin_tc` in `cuda_node_ops.cu`; each operand is split into a TF32 high part and a TF32 remainder and a product is `hi*hi + hi*lo + lo*hi`), instead of one cuBLAS fp32 GEMM per path. Needs channel counts that are multiples of 4 and 16-byte aligned buffers (the small-row kernel's rule). On an A100, MACE-OMAT-0 medium fp32, 102k atoms: GEMM time 31.5 -> 25.4 ms (call -3.3%); fp32 error against the fp64 engine 1e-7 -> 9e-7 eV/atom, forces unchanged (4e-6 eV/A). The tensor cores truncate when they accumulate, so each k8 step is summed in a fresh fragment and added with a rounded fp32 add; `TM_LIN_TC_CHAIN` sets how many k8 steps share a fragment (default 1; 2 and 4 are no faster and 2-5x less accurate in energy). `0`: cuBLAS (bit-identical to before). No effect in fp64. Results change at rounding level; each output depends only on its own row, so tiles and replays agree bit for bit. |
@@ -256,7 +304,10 @@ Set these before starting Python (they are read once per process).
 | `TM_TABLE_INCR=0` | CPU, element-pair spline tables with per-pair grids: build the tables of all present element pairs again whenever an element is added (the behaviour before #295). Default: a build for a larger element set keeps the tables of the pairs it already has (their segments are checked against the new column scale and copied into the new layout; only new pairs and the few segments whose grid would change are searched and filled). The tables are bit-identical either way. |
 | `TM_TABLE_HASH=1` | Print `TABLE_HASH <hash> rows <n> tables <n> err <e>` to stderr after every CPU spline table build: an FNV-1a hash of the table bytes, the pair index and the grids, with the stored-table error, for bit-for-bit comparison of two builds. |
 | `TM_PARALLEL_GRAPH=0` / `=n` | CPU, and the host graph build of the GPU engines (built with OpenMP): the engine's internal graph (index checks, nodes sorted by species, edges by receiver, the sender transpose) is built on all OpenMP threads for graphs of at least `n` atoms or edges (default 32768): per-chunk bucket counts, prefix sums and one bucket per thread, so the arrays are identical bit for bit to the serial build, on any thread count, and a bad index raises the same error (the first offending atom or edge). `0`: the serial build as before (A/B). Read at every graph build. MACE-OMAT-0 medium, SrTiO3, `compute()` (graph rebuilt every call), Ice Lake: the build 20 -> 1.6 ms at 10985 atoms and 192 -> 11 ms at 98415 atoms on 64 threads (it was 5-9% of the call), 178 -> 17 ms at 98415 atoms on 16 threads. |
-| `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest dense charge-model matrix (default half of the physical memory); above it `RuntimeError`. |
+| `TM_EEQ_MAX_BYTES=n` | CPU D4 dispersion: largest charge-model matrix, dense (LU) or packed (MINRES) (default half of the physical memory); above it `RuntimeError`. |
+| `TM_ATM_SIMD=0` | CPU D3/D4 dispersion: the scalar three-body (ATM) triangle loop (the path before #317) instead of the vector kernel. The vector kernel accepts the same triangles and changes results at rounding level (forces about `1e-13` relative); D3 + ATM and D4 + ATM calls 3.5-4.7x faster with the C6 table, Ice Lake, 40-2560 atoms, 1 and 16 threads. Read when a context is created; for A/B. |
+| `TM_C6_CACHE_MB=n` | CPU D3/D4 dispersion with ATM: largest per-atom-pair C6 table of the vector ATM kernel in MiB (default 256; `8 N^2` bytes for energies, `24 N^2` with forces, so up to 3344 atoms with forces by default). `0`: no table (each triangle forms its C6 products). Same bits either way; the table makes ATM calls 1.35-1.47x faster. Read when a context is created. |
+| `TM_EEQ_MINRES=n` | CPU D4 dispersion: solve the charge equations by MINRES on a packed symmetric matrix (about `4 N^2` bytes instead of `8 (N+1)^2`) from `n` atoms (default 1024); `0`: always the dense LU (the path before #317), `1`: always MINRES. Converges to a normwise backward error of `2^-48` (accepts `1e-13`, else `RuntimeError`); results agree with the LU to about `1e-12` relative and do not depend on the thread count. D4 without ATM at 2560 atoms 9-18% faster (1 and 16 threads). Read when a context is created. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later; `turbomace-export` sets it. |

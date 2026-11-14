@@ -255,6 +255,26 @@ for the first selected case; use wall timings rather than CPU annotation spans
 for latency comparisons. The commands above match the sample counts in the
 [retained measurements](baselines/README.md#combined-dispersion-measurements).
 
+## Host (CPU) dispersion
+
+`bench/dispersion_cpu.py` times the host D3/D4 contexts alone (energy, forces and virial, default cutoffs,
+0.5 Å skin) on SrTiO3 supercells of `5 n^3` atoms:
+
+```bash
+OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_atm d4_noatm d4 --repeat 3
+```
+
+- Each row has the median warm call and one call with a neighbour-list rebuild per case (`d4` includes the
+  three-body term, `d4_noatm` does not), the context's diagnostics (`<case>_info`: triangle count, C6 table
+  bytes, charge solver, its iterations and matrix bytes) and the process's peak resident memory.
+- A/B of the host paths (#317): run one process per setting of `TM_ATM_SIMD=0`, `TM_C6_CACHE_MB=n` and
+  `TM_EEQ_MINRES=n` (listed in the [configuration reference](../docs/reference/configuration.md)), interleaved, on an
+  otherwise idle node with one socket pinned.
+- `TM_PROFILE=1` prints the stage times of every call and, for the vector three-body kernel, the time of its
+  passes summed over the threads.
+- The scalar three-body loop takes about 0.07 s per atom and thread at the default 40 bohr cutoff (minutes
+  per call at 2560 atoms on one thread): cap `--repeat` there.
+
 ## Workloads and timing scopes
 
 The checked-in JSON configurations are the workload definitions. Use `list` to

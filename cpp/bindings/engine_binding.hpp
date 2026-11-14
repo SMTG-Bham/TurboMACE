@@ -221,6 +221,8 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def("memory_report", &Engine::memory_report)
       // per-call time record (#284): set_profiling(True) starts accumulating, profile() returns the sums since
       // the last reset_profile(); TM_PROFILE=1 turns it on as well
+      // OpenMP threads of this engine's calls (#314): 0 = OMP_NUM_THREADS (the calling thread's count)
+      .def_prop_rw("num_threads", &Engine::num_threads, &Engine::set_num_threads)
       .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
       .def_prop_ro("profiling", &Engine::profiling)
       .def("reset_profile", &Engine::reset_profile)

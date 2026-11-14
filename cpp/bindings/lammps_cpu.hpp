@@ -19,6 +19,9 @@ struct TmLammpsCpu {
   std::vector<double> shifts, node_e;
   tm_exchange_fn exchange = nullptr;  // this call's
   void* user = nullptr;
+  // TM_LAMMPS_PROFILE=1 (#312): calls, graph builds and glue time since the first call
+  int64_t n_calls = 0, n_builds = 0, n_local = 0;
+  double setup_ms = 0.0, outside_ms = 0.0;
 };
 
 // The halo spec of a new graph version: offsets, the number of image peers (rank -1, first), checks.
@@ -45,6 +48,7 @@ inline void tm_take_halo(const tm_halo_spec* halo, std::vector<int64_t>& send_of
   void* tm_cpu_build_##sfx(const turbomace::tmace::Lowered& L, double tol, int64_t budget);                      \
   void tm_cpu_destroy_##sfx(void* engine);                                                                       \
   int64_t tm_cpu_halo_width_##sfx(void* engine);                                                                 \
+  void tm_cpu_report_##sfx(void* engine, const TmLammpsCpu& s);                                                  \
   void tm_cpu_run_##sfx(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, \
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,                   \
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange,       \
