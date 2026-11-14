@@ -1500,11 +1500,13 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (int v : ts.fwd_gather)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
       prof.end();
+      E.rex_values = true;  // exact radial views without dW/dr in this pass (#113)
       for (int j = ts.first; j <= ts.last; ++j) {
         prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
         E.ops[size_t(j)]->forward(E);
         prof.end();
       }
+      E.rex_values = false;
       prof.begin("tile fwd copy in/out");
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
