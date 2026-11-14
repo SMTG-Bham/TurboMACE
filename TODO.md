@@ -813,6 +813,21 @@ coefficients per edge.
   `OMP_WAIT_POLICY=active` and `GOMP_SPINCOUNT` large: within +-1%; `passive` and `GOMP_SPINCOUNT=0`: +4.5% to
   +60%. The bimodal 40-atom call above is the unaligned arena (`TM_ALIGN=0` brings it back: fp64 4.22 or 4.36 ms, fp32
   2.52 or 2.62; both modes vanish on main, 8-12 processes per variant).
+- Thread-count determinism of the OpenBLAS linear layers (done, `TM_LIN_FIXED`, CHANGELOG): the tasks are cut as
+  for 8 threads at every thread count. Open, other callers of `blas::gemm_rows` and BLAS calls (read, not
+  measured): the polar code can depend on the thread count (`polar.cpp` lines 435, 527, 621, 693, 780-781,
+  888-889, 1143-1145, 1370-1371 through `gemm_rows`; the fallback in `polar_gemm.cpp`; `tgemm`, whose chunks follow
+  `tm_max_threads()`); the exact radial path (`radial_host.hpp`, blocks of a fixed `kRexRows` inside a parallel
+  region) and the spline table build (`radial_prepare.cpp`, `exact_rows` per pair inside a parallel loop) are likely
+  independent of it.
+- Thread-count determinism of the attention models (done, `TM_ATT_GEMM`, CHANGELOG): the edge MLP multiplies
+  through the packed linear kernel in the `v3`/`v4` modules and through OpenBLAS in calls of a row count fixed by
+  the edge count in the baseline module; `att`/`att_mixed` are the same bits at 1-16 threads.
+- Open, follow-up of `TM_ATT_GEMM`: the packed kernel (`linear_kernel.hpp`) is slower in fp64 than OpenBLAS's DGEMM on
+  one core for the 128-wide edge-MLP layers, so fp64 calls of the att128 model are 4.9-6.5% slower on one thread
+  than with `TM_ATT_GEMM=0` (job 61748050; fp32 and 16 threads are faster). A faster fp64 kernel would remove that
+  cost; the same holds for the baseline module, whose fixed OpenBLAS calls cost 5.9-7.2% on one thread and 11-15%
+  on 16 threads at 40 atoms (a deterministic kernel fast enough there would replace them).
 
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
