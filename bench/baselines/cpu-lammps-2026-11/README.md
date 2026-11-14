@@ -36,7 +36,7 @@ Main's glue (`base-v4`), ratio to the bare engine's cached-graph call in bracket
 | fp64 | 1080 | 14,866 | 14,658 | 9,465 (0.64) | 9,104 (0.61) | 8,497 (0.57) | 7,420 (0.50) | 6,492 (0.44) |
 | fp64 | 10985 | 14,686 | 14,519 | 11,234 (0.76) | 11,019 (0.75) | 10,601 (0.72) | 9,758 (0.66) | 7,343 (0.50) |
 
-ms per step (medians; round ranges in `logs/timing_lmp-61719924.out`, all within 1.5%): fp32 1080: bare 41.34,
+ms per step (medians; round ranges in `logs/timing_lmp-61719924.txt`, all within 1.5%): fp32 1080: bare 41.34,
 LAMMPS 69.71 / 69.09 / 71.01 / 77.44, portable 94.97; fp32 10985: bare 414.55, LAMMPS 559.28 / 560.19 / 566.12 /
 589.79, portable 821.91; fp64 1080: bare 72.65, LAMMPS 114.10 / 118.63 / 127.10 / 145.56, portable 166.36; fp64
 10985: bare 748.00, LAMMPS 977.88 / 996.92 / 1036.21 / 1125.70, portable 1495.94.
