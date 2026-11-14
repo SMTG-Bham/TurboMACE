@@ -21,6 +21,31 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: OpenBLAS linear layers no longer depend on the thread count (#281)
+
+- Cause: on OpenBLAS (`TM_LIN_KERNEL=0`, the default in the baseline module `TM_ISA=base`) the linear layers cut
+  their row tasks per thread count (`TM_LIN_TASKS`), and at one thread ran one `blas::gemm_rows` call per path.
+  OpenBLAS rounds a row differently depending on the call it is in, so on main c6f5b6b results in the baseline
+  module changed with the thread count in the last bits for every model: on a 216-atom cell the forces and virial
+  of `nonlinear`, the node energies of `residual` and `three_layers`, every force and virial of `att` and
+  `att_mixed` (jobs 61737734, 61738181).
+- Fix (`TM_LIN_FIXED`, default on; `0` keeps the earlier split): the OpenBLAS tasks are cut from the row layout as
+  for 8 threads at every thread count, one thread included, and every GEMM call runs inside a parallel region
+  (OpenBLAS single-threaded). The packed-weight kernel (`v3`/`v4` default) is unchanged. Residual, nonlinear and
+  three_layers are the same bits at 1, 2, 4 and 16 threads in the baseline module and with `TM_LIN_KERNEL=0` in the
+  default module, fp64 and fp32 (job 61781087). The attention models also need their edge MLP fixed, a separate
+  change.
+- Results change at rounding level against `TM_LIN_FIXED=0`, at one thread too: up to 1.7e-15 relative in fp64 and
+  5.3e-7 in fp32 on the 216-atom cell (residual, nonlinear, three_layers, att, att_mixed), energies unchanged there
+  (job 61771685). Parity under `TM_ISA=base`: fp32 `agnesi_zbl` stress against mace-torch 3.89e-7 (limit 1e-6), as
+  before. Test: `test_cpu_linear_openblas_same_bits_at_any_thread_count`.
+- Split chosen by measurement (job 61776447, MACE-OMAT-0, `TM_ISA=base`): as for 16 threads cost up to 2.8% at
+  40 atoms on one thread, as for 8 threads up to 2.1% with no loss at 16 threads; 32-row minimum chunks cost up to
+  3.8% at 40 atoms on 16 threads.
+- Timing (job 61785681, exclusive Ice Lake node, MACE-OMAT-0 medium, SrTiO3, `TM_ISA=base`, median of 3 interleaved
+  rounds, against main): one thread +1.9% (fp32) and +2.9% (fp64) at 40 atoms, +0.4 to +1.0% at 320 and 1080
+  atoms; 16 threads -1.0% (fp32) and +0.8% (fp64) at 40 atoms, +0.1 to +1.0% at 320 and 1080 atoms.
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

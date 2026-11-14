@@ -805,6 +805,14 @@ coefficients per edge.
   `OMP_WAIT_POLICY=active` and `GOMP_SPINCOUNT` large: within +-1%; `passive` and `GOMP_SPINCOUNT=0`: +4.5% to
   +60%. The bimodal 40-atom call above is the unaligned arena (`TM_ALIGN=0` brings it back: fp64 4.22 or 4.36 ms, fp32
   2.52 or 2.62; both modes vanish on main, 8-12 processes per variant).
+- Thread-count determinism of the OpenBLAS linear layers (done, `TM_LIN_FIXED`, CHANGELOG): the tasks are cut as
+  for 8 threads at every thread count. Open, other callers of `blas::gemm_rows` and BLAS calls (read, not
+  measured): the polar code can depend on the thread count (`polar.cpp` lines 435, 527, 621, 693, 780-781,
+  888-889, 1143-1145, 1370-1371 through `gemm_rows`; the fallback in `polar_gemm.cpp`; `tgemm`, whose chunks follow
+  `tm_max_threads()`); the exact radial path (`radial_host.hpp`, blocks of a fixed `kRexRows` inside a parallel
+  region) and the spline table build (`radial_prepare.cpp`, `exact_rows` per pair inside a parallel loop) are likely
+  independent of it. The attention models' edge MLP still runs `gemm_rows` (fp64 forces and virial differ in the
+  last bits between thread counts; a fix is waiting for a decision on its one-thread fp64 cost).
 
 - blocking several edges per node in the conv forward was tried (#23 residual, `TM_FWD_EB`, 2-4 edges): 2-3%
   slower at 16 threads (the gain seen at one thread does not survive); the sender pass is now fused into the
