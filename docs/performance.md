@@ -243,13 +243,14 @@ atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). The wait-policy ro
 
 Subnormal weights (CPU). Some trained models hold weights so small that they are subnormal numbers (below 2.2e-308
 in fp64, 1.18e-38 in fp32), and on x86 CPUs arithmetic whose result is subnormal runs far slower. MACE-MPA-0 medium
-has 3217 of them in fp64: with `TM_FLUSH_SUBNORMAL=1` its fp64 calls were 17.5-19.9% faster on an exclusive Ice Lake
-node (SrTiO3, 320 and 1080 atoms, 1 and 16 threads, AVX-512 build; the second interaction's linear layer `msg1` alone
-10-13x faster), and 5-6% in the baseline build (shared node). fp32 is not affected (within 0.6%): the float conversion
-already makes most of them zero, and the 513 that stay subnormal in fp32 cost nothing measurable. The engine warns
-when it loads such a model; `TM_FLUSH_SUBNORMAL=1` set before loading sets them to zero, which gave the same energy,
-forces and stress bit for bit on that model ({doc}`reference/configuration`). MACE-OMAT-0 medium and MACE-OFF23 small
-and medium have none.
+has 3217 of them in fp64. The CPU engine sets such weights to zero when it loads a model (default since 14 Nov 2026),
+which gave the same energy, forces and stress bit for bit on that model; with them flushed its fp64 calls were
+17.5-19.9% faster than with them kept on an exclusive Ice Lake node (SrTiO3, 320 and 1080 atoms, 1 and 16 threads,
+AVX-512 build; the second interaction's linear layer `msg1` alone 10-13x faster), and 5-6% in the baseline build
+(shared node). fp32 is not affected (within 0.6%): the float conversion already makes most of them zero, and the 513
+that stay subnormal in fp32 cost nothing measurable. `TM_FLUSH_SUBNORMAL=0` set before loading keeps the stored
+values, and the engine then warns that the model has them ({doc}`reference/configuration`). MACE-OMAT-0 medium and
+MACE-OFF23 small and medium have none.
 
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small

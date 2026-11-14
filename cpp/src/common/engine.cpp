@@ -61,13 +61,15 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
 
 // Subnormal parameters (#281, follow-up of #303). A model may carry weights whose magnitude is below the smallest
 // normal number of the engine's precision (MACE-MPA-0 medium: 1023 in fp64). Arithmetic that produces subnormal
-// results takes a slow microcode path on x86 (MACE-MPA-0 fp64: the msg1 forward ~12x slower). TM_FLUSH_SUBNORMAL=1
-// sets every real-valued parameter with 0 < |x| < numeric_limits<real>::min() to zero before the op is built;
-// otherwise the values are kept and, when some of them stay subnormal in this precision (fp32: those a float cast
-// does not already make zero), one notice names the count and the switch. CPU engine only (the CUDA, HIP and Metal
-// engines build their ops elsewhere and are unchanged).
+// results takes a slow microcode path on x86 (MACE-MPA-0 fp64: the msg1 forward ~12x slower). By default every
+// real-valued parameter with 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built.
+// TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay subnormal in this precision
+// (fp32: those a float cast does not already make zero), records one notice with the count and the switch. CPU
+// engine only (the CUDA, HIP and Metal engines build their ops elsewhere and are unchanged).
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   const double tiny = double(std::numeric_limits<real>::min());
+  const char* flush_env = std::getenv("TM_FLUSH_SUBNORMAL");
+  const bool flush = !(flush_env && flush_env[0] == '0');
   bool below = false;
   int64_t nsub = 0;
   for (const auto& kv : p.F)
@@ -77,7 +79,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
         if (real(x) != real(0)) ++nsub;
       }
   std::unique_ptr<Op> op;
-  if (below && env_flag("TM_FLUSH_SUBNORMAL")) {
+  if (below && flush) {
     Params q = p;
     for (auto& kv : q.F)
       for (double& x : kv.second)
@@ -95,8 +97,9 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
       std::snprintf(tbuf, sizeof tbuf, "%.3g", tiny);
       notify(std::string(kHead) + std::to_string(subnormal_params_) + " weight values of this model are subnormal in " +
              (sizeof(real) == 4 ? "fp32" : "fp64") + " (0 < |x| < " + tbuf +
-             "); arithmetic on them can be many times slower on x86 CPUs. Set TM_FLUSH_SUBNORMAL=1 before loading "
-             "the model to set them to zero (a change far below rounding level).");
+             "); arithmetic on them can be many times slower on x86 CPUs. They are kept because TM_FLUSH_SUBNORMAL=0 "
+             "is set; unset it before loading the model to set them to zero (the default; a change far below "
+             "rounding level).");
     }
   }
   op->declare(*this);

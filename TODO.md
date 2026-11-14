@@ -895,11 +895,10 @@ coefficients per edge.
   `scratch/2026-11/cpu-wave1/cpu-303-linear-block/blkprof-303.patch`, scripts `count303.py`, `count303.sbatch` there.
   Found on the way: MACE-MPA-0 medium in fp64 spends 10-12x longer than MACE-OMAT-0 in the forward pass of `msg1`
   because of subnormal weights; followed up as `TM_FLUSH_SUBNORMAL` (next entry).
-- Subnormal model weights (`TM_FLUSH_SUBNORMAL`, CHANGELOG, follow-up of #303): the engine now warns when a model
-  holds weights that are subnormal in its precision, and `TM_FLUSH_SUBNORMAL=1` sets them to zero at load (default
-  off). MACE-MPA-0 medium fp64: -17.5 to -19.9% per call, bit-identical results (job 61738960, 61737988). Open
-  decision for the maintainer: make it the default (the results of every model and setting measured were
-  bit-identical; it would then stay a switch, `TM_FLUSH_SUBNORMAL=0` for the old behaviour). Not done: a flush in the
+- Subnormal model weights (`TM_FLUSH_SUBNORMAL`, CHANGELOG, follow-up of #303): the CPU engine sets weights that are
+  subnormal in its precision to zero when it loads a model. Default on (maintainer's decision, 14 Nov 2026: the
+  results of every model and setting measured were bit-identical); `TM_FLUSH_SUBNORMAL=0` keeps the stored values and
+  warns. MACE-MPA-0 medium fp64: -17.5 to -19.9% per call, bit-identical results (job 61738960, 61737988). Not done: a flush in the
   exporter (new `.tmace` files would carry no subnormals for any backend), and the CUDA, HIP and Metal engines (GPU
   arithmetic flushes or handles subnormals differently; not measured).
 - Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
