@@ -876,6 +876,32 @@ coefficients per edge.
   accumulator) if the base module should use it; ARM/Apple builds (OpenBLAS/Accelerate by default, kernel not
   measured). A size-based fallback to BLAS would make the bits depend on the chunking, so none was added. Not tried:
   other tile shapes in the `v4` build, packing the A rows of large blocks. Not timed: 135 atoms, 4 and 8 threads.
+- One GEMM per written block of a linear layer (#303, no-go, nothing built beyond a diagnostic). Count (job
+  61719617, shared Ice Lake node, 16 cores): in MACE-OMAT-0 medium, MACE-MPA-0 medium and MACE-OFF23 medium the only
+  linear with blocks of more than one path is `msg1`, the linear after the second interaction's convolution (10
+  input blocks of 128 channels to 128x0e+128x1o+128x2e+128x3o: 2, 3, 3 and 2 paths per output block in the forward
+  pass; its backward, and every other linear in both passes, writes each block from one path). MACE-OFF23 small has
+  none. With a per-task timer (patch below, `TM_LIN_BLKPROF=1`), those blocks carry 19-29% of the linear time and
+  an estimated 1.2-3.5% of a call at 320-1080 atoms (SrTiO3; 375-1029 atoms of water for MACE-OFF23 medium), fp32
+  and fp64, 1 and 16 threads, in both the default (`v4`) and the `base` module; at 40-81 atoms 1.4-2.6% on one
+  thread and 2.8-6.6% on 16 (MPA-0 fp64 excluded, see below; the 16-thread shares are task thread time times the
+  linear share, an estimate). In the
+  `v3` and `v4` modules there is nothing to gain: the #302 kernel already runs every path into a block as one
+  multiplication over the stacked weights (one accumulator, no copy). Only the OpenBLAS path (`base`, or
+  `TM_LIN_KERNEL=0`) still runs one GEMM per path, and fusing it there could save only the extra passes over the
+  output and the extra calls of the second and third path, a fraction of the 1.2-4.7% of a `base` call those blocks
+  carry (1.2-2.3% from 320 atoms); with a copied
+  input, a rounding-level change, so it falls under the 3% bar. Patch of the diagnostic:
+  `scratch/2026-11/cpu-wave1/cpu-303-linear-block/blkprof-303.patch`, scripts `count303.py`, `count303.sbatch` there.
+  Found on the way: MACE-MPA-0 medium in fp64 spends 10-12x longer than MACE-OMAT-0 in the forward pass of `msg1`
+  because of subnormal weights; followed up as `TM_FLUSH_SUBNORMAL` (next entry).
+- Subnormal model weights (`TM_FLUSH_SUBNORMAL`, CHANGELOG, follow-up of #303): the engine now warns when a model
+  holds weights that are subnormal in its precision, and `TM_FLUSH_SUBNORMAL=1` sets them to zero at load (default
+  off). MACE-MPA-0 medium fp64: -17.5 to -19.9% per call, bit-identical results (job 61738960, 61737988). Open
+  decision for the maintainer: make it the default (the results of every model and setting measured were
+  bit-identical; it would then stay a switch, `TM_FLUSH_SUBNORMAL=0` for the old behaviour). Not done: a flush in the
+  exporter (new `.tmace` files would carry no subnormals for any backend), and the CUDA, HIP and Metal engines (GPU
+  arithmetic flushes or handles subnormals differently; not measured).
 - Conv forward kernel (#288, done: `fwd_block`, `TM_CONV_FWD`, CHANGELOG): blocks of up to 10 pairs with the
   channel vector outermost, weighted inputs h * w in registers (no scratch row), bit-identical to the previous
   loops (native kernel test job 61646573; whole models under default / base / v3, fp32 / fp64, 1 / 4 threads, job
