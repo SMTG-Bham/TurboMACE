@@ -956,9 +956,9 @@ coefficients per edge.
   61737196); the fp32 bimodality of the old path is gone with it. Open: 40 and 135 atoms not timed; the exact path is
   still about 2x the spline path, now mostly in the conv (its forward and backward read the last layer through the
   thread's block: conv backward 1057 ms against 589 ms with splines at 1080 atoms fp64, one thread) and in the
-  last-layer GEMMs it now contains; the user-facing cost string `kExactCostCpu` ("about 1.6x") and the
-  `default_spline_budget` docstring in `model.py` were left as they were; `edge_sum` still copies a row per edge from
-  the block.
+  last-layer GEMMs it now contains; `edge_sum` still copies a row per edge from the block. The cost text of the
+  over-budget notice (`kExactCostCpu`, text only, it steers nothing) and the `default_spline_budget` docstring in
+  `model.py` now say 1.7-2.0x (they said 1.6x, measured before #296 on an older engine; conv group merge, #281).
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

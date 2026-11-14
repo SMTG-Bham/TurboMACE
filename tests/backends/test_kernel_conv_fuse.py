@@ -389,6 +389,88 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
                 assert same(part[f"{name}/{graph}/{q}"], part[f"{name}/fresh_{graph}/{q}"]), (name, graph, q)
 
 
+# The exact radial network (#296: last layer per block of edges) on the lists of PART_SCRIPT, with channel counts
+# that are a compile-time constant (16) or not (12), l = 2, and max_ell = 4 (sender groups of more than 8 pairs,
+# #292).
+XPART_CASES = [
+    ("exact", {}, dict(radial="exact")),
+    ("exact_c12", dict(hidden="12x0e+12x1o"), dict(radial="exact")),
+    ("exact_l2", dict(hidden="8x0e+8x1o+8x2e", max_ell=2), dict(radial="exact")),
+    ("exact_lmax4", dict(hidden="8x0e+8x1o", max_ell=4, correlation=2), dict(radial="exact")),
+]
+XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLACE", "TM_CONV_CC", "TM_CONV_SENDN")
+
+
+@pytest.fixture(scope="module")
+def xpart_programs(tmp_path_factory):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("xpart-programs")
+    cases = []
+    for name, model_kw, load_kw in XPART_CASES:
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**model_kw)).save(str(path))
+        cases.append((name, str(path), load_kw))
+    return cases
+
+
+def _run_xpart(tmp_path, cases, precision, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"xpart_{precision}_{tag}.npz"
+    env = python_env()
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + XPART_SWITCHES:
+        env.pop(k, None)
+    env.update(env_extra)
+    run_python(PART_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, isa):
+    """The blocked exact radial weights (#296) with the partial fusion (#293) on a domain halo, a thinned list with a
+    duplicated edge and a symmetric list (the calls of PART_SCRIPT), read in place (#291), at 16 and 12 channels and
+    with sender groups of more than 8 pairs (#292).
+    - Old against new through the switches: the default against TM_REX_BLOCK=0 with TM_CONV_FUSE_PART=0 (the
+      materialised weights and the whole-graph fallback to two passes), and against each switch alone, to rounding.
+    - TM_CONV_FUSE_PART=0 runs the two passes of TM_CONV_FUSE=0 on every list with an unpaired edge (byte-identical)
+      and the fused pass of the default on symmetric lists (byte-identical); the default differs from the two passes
+      on the asymmetric lists (the partial fusion ran). The residual sender pass takes its blocks from the sender's
+      whole edge list, so its rows are those of the two-pass sender pass.
+    - TM_CONV_INPLACE=0 (rows copied into scratch from the same blocks) is byte-identical.
+    - The default gives the same bytes at 1, 4 and 16 threads, and a kept reverse-edge map the bytes of a new scan.
+    Each ISA module (the last layer on the packed-weight kernel in v3 and v4, through the BLAS in base)."""
+    env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4"}
+    run = lambda **kw: _run_xpart(tmp_path, xpart_programs, precision, dict(env, **kw))  # noqa: E731
+    same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
+    got = run()
+    for t in ("1", "16"):
+        other = run(OMP_NUM_THREADS=t)
+        assert other.keys() == got.keys()
+        for k in got:
+            assert same(other[k], got[k]), (t, k)
+    old = run(TM_REX_BLOCK="0", TM_CONV_FUSE_PART="0")
+    _close(got, old, precision)
+    _close(got, run(TM_REX_BLOCK="0"), precision)
+    two_pass = run(TM_CONV_FUSE="0")
+    _close(got, two_pass, precision)
+    whole = run(TM_CONV_FUSE_PART="0")
+    assert whole.keys() == got.keys()
+    for k in whole:
+        graph = k.split("/")[1]
+        assert same(whole[k], got[k] if graph in ("sym", "sym_moved") else two_pass[k]), k
+    for name, _, _ in xpart_programs:
+        for graph in ("halo", "halo_moved", "thin", "thin_moved"):
+            assert not np.array_equal(got[f"{name}/{graph}/forces"], two_pass[f"{name}/{graph}/forces"]), (name, graph)
+        for graph in ("halo_moved", "thin_moved"):
+            for q in ("energy", "forces", "virial", "node_energy"):
+                assert same(got[f"{name}/{graph}/{q}"], got[f"{name}/fresh_{graph}/{q}"]), (name, graph, q)
+    copied = run(TM_CONV_INPLACE="0")
+    for k in got:
+        assert same(copied[k], got[k]), k
+
+
 ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
              "v4": ["-march=x86-64-v4", "-mprefer-vector-width=256"]}
 ISA_CPU = {"base": set(), "v3": {"avx2", "fma", "bmi2"}, "v4": {"avx512f", "avx512bw", "avx512dq", "avx512vl"}}

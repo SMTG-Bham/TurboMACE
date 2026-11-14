@@ -78,6 +78,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - MACE-OMAT-0 medium with splines (control): within 0.8% either way.
   - conv forward 14-19% less and backward 6-12% less at one thread on the attention and exact cases (one-run
     profiles), 2-10% at 16 threads. Under 3% of a call at 16 threads: kept as bit-identical (#289 rule).
+
 ### CPU conv: the fused sender pass stays on domain halos and other asymmetric lists (#293)
 
 - Before: the convolution's backward formed dE/dH in its receiver pass (through each edge's reverse edge) only when
@@ -119,6 +120,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
     -0.9 to +1.1%.
 - Measured and not kept (details in `TODO.md`): the fused pass for radial weights that depend on the direction
   (NonLinear blocks), and a short cut for rows without edges in the conv loops.
+
 ### CPU conv: channel counts and sender groups of more than 8 pairs (#292)
 
 - The gap first (exclusive Ice Lake node, SrTiO3 40-1080 atoms, fp32 and fp64, 1 and 16 threads, three
