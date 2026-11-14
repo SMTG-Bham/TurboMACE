@@ -22,7 +22,7 @@ when to change them.
 ## Loading a model
 
 `turbomace.load(path_or_program, device="cpu", radial="spline", spline_tol=1e-7, elements=None,
-precision="fp64", dispersion=None, spline_mem_budget=None)`
+precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -33,6 +33,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None)`
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
 | `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models and explicitly on the host with HIP (MI210-qualified) ({doc}`../guide/dispersion`). |
+| `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
 
@@ -125,6 +126,47 @@ full-graph weights for any untiled consumers. Held bytes can exceed planned byte
 and allocation headroom. Switching back to splines releases the per-view weights before table upload; the
 shared scratch remains allocated.
 
+## Threads
+
+The CPU engine runs its own OpenMP threads, `OMP_NUM_THREADS` of them unless a model sets its own count:
+
+```python
+model = turbomace.load("model.tmace", num_threads=8)  # or later: model.num_threads = 8 (0: OMP_NUM_THREADS)
+```
+
+The count is per model, not per process: it is set on the calling thread for each engine call (graph build, spline
+tables, forward and backward) and put back afterwards, so other models, NumPy and torch in the same process keep their
+own. Results are the same bits as a process started with `OMP_NUM_THREADS` equal to it. The neighbour search of
+`model.compute` and the host dispersion correction still follow `OMP_NUM_THREADS`. Leaving it unset changes nothing.
+
+The BLAS library the engine calls (linear layers of the baseline x86-64 build and of other architectures, the exact
+radial network, the spline table build, attention and polar models) must not start threads of its own inside the
+engine's. TurboMACE identifies the library at run time from the file that provides `cblas_dgemm`
+(`turbomace._core.blas_info()` reports it) and keeps it at one thread during engine calls:
+
+| Library | What the engine does |
+| --- | --- |
+| MKL (`libmkl_rt` or the split libraries) | `mkl_set_num_threads_local(1)` on the calling thread for the call, restored after it; each OpenMP worker that calls a GEMM sets its own to 1 once. Needed with MKL's Intel threading layer, which does not see GNU OpenMP's parallel regions. |
+| BLIS, AOCL-BLAS | `bli_thread_set_num_threads(1)`, which BLIS keeps per application thread: as MKL. |
+| OpenBLAS, pthreads build | `openblas_set_num_threads(1)` while at least one engine call runs, the earlier count after the last one (the setting is global to the process, so NumPy calls made by other threads during an engine call also run on one thread). |
+| OpenBLAS, OpenMP build (BlueBEAR's 0.3.27, conda-forge's `openmp` variant) | Nothing: inside an OpenMP parallel region it runs on one thread by itself, and outside one it uses `omp_get_max_threads()` threads, the engine's own idle team. |
+| FlexiBLAS | Nothing when its backend is an OpenBLAS OpenMP or serial build (BlueBEAR's default; setting and restoring it per call cost 0.8% of a 40-atom call, #314). Otherwise `flexiblas_set_num_threads(1)` while engine calls run, as an OpenBLAS pthreads build (FlexiBLAS forwards it to its backend). |
+| Accelerate (macOS) | Nothing (not checked on a Mac). |
+| Netlib reference BLAS | Nothing (single-threaded). |
+| any other | Nothing, and a `TurboMACEWarning` (see below). |
+
+The library that runs the GEMMs is not always the one TurboMACE was linked with: the dynamic linker binds `cblas_dgemm`
+to the first library in the process's global scope. On BlueBEAR (bear-apps 2024a), importing NumPy puts FlexiBLAS
+there, so the engine's GEMMs go through FlexiBLAS to its OpenBLAS 0.3.27 backend (an OpenMP build) even in a build
+linked to `libopenblas.so` directly; `blas_info()` names the library actually bound. To run another BLAS in such a
+process, preload it (`LD_PRELOAD=/path/to/libmkl_rt.so`) or set FlexiBLAS's backend (`FLEXIBLAS=...`).
+
+Before #314 the engine called `openblas_set_num_threads(1)` once for the whole process (`TM_BLAS_SCOPE=0` restores
+that), which also slowed NumPy when it shared the library and did nothing for MKL or BLIS. To check a build for
+oversubscription, count the process's threads during a call that goes through the BLAS:
+`tests/backends/cpu/test_cpu_blas_threads.py` does it from `/proc/self/task` (exact radial network,
+`TM_LIN_KERNEL=0`, up to 16 threads, the BLAS's own thread variables unset).
+
 ## Warnings and fallbacks
 
 When TurboMACE takes a slower path than the one you asked for, or a spline table misses its accuracy target,
@@ -140,6 +182,7 @@ the messages so far.
 | CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
 | Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
 | CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module (1.4-1.7x slower). |
+| CPU | The linked BLAS library is not one TurboMACE recognises (OpenBLAS, MKL, BLIS, AOCL-BLAS, FlexiBLAS, Accelerate, reference BLAS) | Its threads are not controlled: if it is multithreaded, it may start threads inside the engine's own and oversubscribe the cores (set its own thread variable to 1). Results are unaffected. |
 | all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
 | CPU, D4 | More than 10,000 atoms | Warning about the dense charge solver's cost ({doc}`../guide/dispersion`). |
 | CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
@@ -162,7 +205,8 @@ Set these before starting Python (they are read once per process).
 
 | Variable | Effect |
 | --- | --- |
-| `OMP_NUM_THREADS` | CPU threads. |
+| `OMP_NUM_THREADS` | CPU threads (a model's `num_threads` overrides it for that model's engine calls). |
+| `TM_BLAS_SCOPE=0` | CPU: the rule before #314 for the BLAS library's own threads: `openblas_set_num_threads(1)` once for the whole process at the first OpenBLAS GEMM, nothing for other libraries and no notice. Default: see "Threads" below. For A/B. |
 | `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. On the CPU it also turns on the engine's time record (`model.engine.profile()`, see {doc}`../performance`). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
 | `TM_PLAN=0` | CPU/CUDA/HIP: give values separate buffers instead of the lifetime-planned arena; also disables CUDA tiling. CPU planner comparisons retain exact outputs in both precisions. For debugging and comparisons. |
