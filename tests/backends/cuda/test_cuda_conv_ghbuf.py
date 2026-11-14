@@ -137,8 +137,13 @@ def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
     at = bulk("C", "diamond", a=3.57, cubic=True) * (16, 16, 16)
     at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
     at.rattle(0.05, seed=1)
-    tm.compute(at, forces=True, max_atoms=len(at))  # warm: first-use allocations (kernel modules, workspaces) come before the checks
+    # warm: first-use allocations (kernel modules, workspaces) come before the checks. The chunked sender pass's
+    # kernels load lazily on their first launch (3.4 MB fp64, 1.3 MB fp32 of device memory), so warm with block
+    # lists too, then drop them; otherwise the test failed when run alone and passed after other tests loaded them.
     e = tm.engine
+    for rows in (4096, 0):
+        e.sender_chunk_rows = rows
+        tm.compute(at, forces=True, max_atoms=len(at))
     rooms = []
     for rows in (4096, 8192, 4096, 0):  # block lists: none held, built, rebuilt over the held ones, dropped
         e.sender_chunk_rows = rows
