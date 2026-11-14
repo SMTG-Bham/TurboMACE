@@ -200,7 +200,10 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       (28.9 s against 25.6 s, job 61476011): model preparation 0.9 s (spline tables 0.55 s), the arena cudaMalloc 0.62 s, the
       first GPU neighbour list +0.5 s, Python setup +0.3 s; `load(..., elements=)` now prepares the tables and
       kernels while loading (#115, `TM_PREPARE_AT_LOAD`: first call 28.5 -> 28.2 s, 8.0% above steady; at 98k atoms
-      0.77 -> 0.32 s). Left: allocate the arena in chunks beside the forward pass.
+      0.77 -> 0.32 s). The host keep registers 128 MiB chunks (#115 follow-up, job 61736409; was 1 GiB, and each
+      registration stalled the call's kernel launches for about 40 ms): first call over the steady call 4.3% -> 2.8%.
+      Left: the arena allocation (0.4 s; allocate it in chunks beside the forward pass) and a counts-only first call
+      (-0.3 s, needs a tiling prediction from the edge count).
       Tried and not kept (round 5): harmonics computed in the per-tile geometry kernel, and the receiver of each edge
       read from the tile's receiver array instead of a binary search (bit-identical): per-tile geometry 0.53/0.58 ->
       0.47/0.52 s per call at 10.0M atoms (forward/backward), 0.4% of the call (job 61219333); host keep of only half
