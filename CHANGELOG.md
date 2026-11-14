@@ -21,6 +21,42 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: attention models no longer depend on the thread count (#281)
+
+- Cause: the `edge_mlp` op (`cpp/src/cpu/edge_mlp.cpp`) ran its GEMMs through `blas::gemm_rows`, which cuts the
+  edge rows into one OpenBLAS chunk per thread (one call, threaded by OpenBLAS itself, at one thread or below 128
+  rows). OpenBLAS rounds a row differently depending on the call it is in, so on main c6f5b6b the fp64 forces and
+  virial of `att` and `att_mixed` differed between 1, 2, 4 and 16 threads in the last bits (relative 6e-18 to
+  1.2e-16; default and `v3` modules; fp32 and energies were the same bits there). Forcing one serial call does not
+  help; calls of a fixed row count do (jobs 61737734, 61738181).
+- Fix (`TM_ATT_GEMM`): in the `v3` and `v4` modules the edge MLP multiplies through the packed-weight kernel of the
+  linear layers (`linear_kernel.hpp`, unchanged), whose bits do not depend on the row split, so the rows are still
+  split per thread; in the baseline module (no FMA, where the linear layers also keep OpenBLAS) through OpenBLAS in
+  48 calls of at least 128 rows, a function of the edge count only, each made inside a parallel region. `att` and
+  `att_mixed` are the same bits at 1, 2, 4 and 16 threads, fp64 and fp32, default, `v3` and baseline modules
+  (jobs 61746684, 61781087; the baseline module needs the linear-layer entry below as well).
+- Results change at rounding level against `TM_ATT_GEMM=0` (main's split, the same bits as main at one thread):
+  default module fp64 forces and virial up to 3.6e-16 relative at one thread, fp32 the same bits on the cases
+  measured, energies unchanged (job 61771685). Test: `test_att_results_do_not_depend_on_thread_count`.
+- Calls of fixed row counts through OpenBLAS everywhere were measured first and not kept (job 61738867, att128):
+  128-row calls cost 7-10% at one thread; 48 calls of at least 128 rows cost 8-10% at 40 atoms on one thread and
+  17-26% at 40 atoms on 16 threads.
+- Cost, accepted for determinism (job 61748050, exclusive Ice Lake node, synthetic 128-wide att128 model, SrTiO3,
+  median of 3 interleaved rounds, against main). The default (`v3`/`v4`) module is slower in fp64 on one thread,
+  because the packed kernel's single-core fp64 rate is below OpenBLAS's AVX-512 DGEMM on these 128-wide layers:
+
+  | fp64, one thread | main (ms) | this change (ms) | change |
+  | --- | --- | --- | --- |
+  | 40 atoms | 144.0 | 153.4 | +6.5% |
+  | 320 atoms | 1195.6 | 1253.9 | +4.9% |
+  | 1080 atoms | 4057.6 | 4260.4 | +5.0% |
+
+  The baseline module's fixed OpenBLAS calls cost most on small cells: at 40 atoms +5.9% (fp64) and +7.2% (fp32)
+  on one thread, +11.3% (fp64) and +15.1% (fp32) on 16 threads; within -0.4 to +1.9% at 320 and 1080 atoms.
+  Everything else is faster: default module fp32 1.3-1.6% at one thread and 4.4-5.8% at 16 threads, fp64 1.8-3.3%
+  at 16 threads. MACE-OMAT-0 (no edge MLP, control): within -0.2 to +0.9%. `TM_ATT_GEMM=0` restores the earlier
+  split and its speed (and its thread-count dependence).
+
 ### CPU: OpenBLAS linear layers no longer depend on the thread count (#281)
 
 - Cause: on OpenBLAS (`TM_LIN_KERNEL=0`, the default in the baseline module `TM_ISA=base`) the linear layers cut

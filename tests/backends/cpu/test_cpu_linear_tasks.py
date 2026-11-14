@@ -93,7 +93,7 @@ def test_cpu_linear_tasks_match_earlier_loop(name, mode):
     _close(out, ref, (name, mode))
 
 
-FIXED_NAMES = ["residual", "nonlinear", "three_layers"]
+FIXED_NAMES = ["residual", "nonlinear", "three_layers", "att", "att_mixed"]
 
 
 @pytest.mark.parametrize("name", FIXED_NAMES)
