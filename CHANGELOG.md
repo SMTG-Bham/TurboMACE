@@ -21,6 +21,44 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU exact radial: the last layer per block of edges, no per-edge fallback (#296)
+
+- `radial="exact"` on the CPU (`RadialOp` in `radial_host.hpp`): the forward pass runs each radial network up to
+  the input of its last layer and keeps that per edge with its r derivative (`rex_h`, 2 KB per edge in fp64 on
+  MACE-OMAT-0 medium instead of the 30 KB of weights and dW/dr). The last layer is evaluated for a block of one
+  atom's edges below the cutoff (the receiver's row; in the conv's separate sender pass the sender's list,
+  `RadialFn::sender_order`) into a buffer of the calling thread, just before the consumer reads it; the conv reads
+  the rows there in place (`RadialFn::block_row`, `WeightSource` in `conv_host.hpp`), other consumers copy them.
+  The last layer runs on the packed-weight kernel of #302 in the `v3` and `v4` modules (`TM_REX_KERNEL`), the
+  BLAS in the baseline module; at most `TM_REX_ROWS` rows per product (default 48 on the kernel, 128 on the BLAS).
+  The hidden layers use the vector activations of #304 (`RexKernel::act_layer`, registered by `radial.cpp` so
+  that the GPU hosts, which include the header, compile the same inline code).
+- No memory budget and no per-edge fallback: `TM_REX_MB` now only applies with `TM_REX_BLOCK=0`, which restores the
+  materialised path bit for bit (same result hashes as main), and above it that path also takes the blocked one.
+  `TM_REX=0` (per-edge float64 evaluation) remains as the tests' reference.
+- Rounding level against the materialised path (vector activations, kernel sums). A block follows from the graph
+  alone, so results are the same bits at 1, 4 and 16 threads and, on the kernel, for any block size. Tests in
+  `test_cpu_exact_radial.py`: per-edge reference (fp64 1e-11 / 1e-10), the materialised path to rounding, bit
+  identity across block sizes and threads (fp32 and fp64, default, `base` and `v3` modules, fused and separate
+  sender pass, skin edges), the over-budget case bit-identical to the default, in-place reads; the exact parity
+  tests against mace-torch pass at 1e-10 eV/atom and 1e-9 eV/A in fp64 in every module (job 61737195).
+- Exclusive Ice Lake 8360Y node, MACE-OMAT-0 medium on SrTiO3, four interleaved rounds, a fresh process each
+  (job 61737196), exact against spline per call (main -> this change) and peak RSS:
+
+  | prec | atoms | 1 thread | 16 threads | peak RSS (16 threads) |
+  | --- | --- | --- | --- | --- |
+  | fp32 | 320 | 2.45 -> 1.87 | 2.52 -> 1.67 | 508 -> 219 MB |
+  | fp32 | 1080 | 2.79 -> 1.88 | 2.55 -> 1.78 | 1337 -> 331 MB |
+  | fp32 | 10985 | 2.43 -> 1.83 | 2.38 -> 1.78 | 12136 -> 1929 MB |
+  | fp64 | 320 | 2.70 -> 2.00 | 2.60 -> 1.84 | 952 -> 309 MB |
+  | fp64 | 1080 | 2.65 -> 1.97 | 2.61 -> 1.88 | 2548 -> 525 MB |
+  | fp64 | 10985 | 2.56 -> 1.93 | 2.57 -> 1.85 | 23855 -> 3474 MB |
+
+  The call is 23-34% faster. Over the old budget (`TM_REX_BLOCK=0 TM_REX_MB=1`) the times and hashes equal the
+  default's. The spline control is within 0.8% of main. The two timing modes of main's fp32 exact path from process
+  to process (fp32 320 atoms, 1 thread: 389-483 ms) are gone: the blocked path's round range is under 1.9% in every
+  case.
+
 ### CPU conv: materialised weights read in place (#291)
 
 - The convolution's weight source (`WeightSource::row`, `row_d` in `conv_host.hpp`) hands the kernels a pointer

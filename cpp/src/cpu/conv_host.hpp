@@ -89,6 +89,7 @@ struct WeightSource {
   const real* W0 = nullptr;
   const real* dW0 = nullptr;
   int64_t ws = 0;
+  bool blk = false;  // the radial function keeps blocks of edges (exact radial MLP, #296): rows read in its block
   WeightSource(Engine& eng, int id, int64_t c0, int64_t nc, const Graph* g = nullptr) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
     if (v.provider) {
@@ -102,6 +103,8 @@ struct WeightSource {
         if (const real* w = R->materialised_rows(*g, ws, &d)) {
           W0 = w + col0;
           dW0 = d ? d + col0 : nullptr;
+        } else {
+          blk = R->has_blocks(*g);
         }
       } else {
         W0 = V->data.data() + col0;
@@ -114,6 +117,8 @@ struct WeightSource {
   // TM_CONV_INPLACE=0)
   inline const real* row(const Graph& g, int64_t e, real* w) const {
     if (W0) return W0 + e * ws;
+    if (blk)
+      if (const real* p = R->block_row(g, e, col0, ncol, false, nullptr)) return p;
     get(g, e, w, nullptr);
     return w;
   }
@@ -124,6 +129,8 @@ struct WeightSource {
       *dwp = dW0 ? dW0 + e * ws : nullptr;
       return W0 + e * ws;
     }
+    if (blk)
+      if (const real* p = R->block_row(g, e, col0, ncol, true, dwp)) return p;
     get(g, e, w, dw);
     *dwp = dw;
     return w;
@@ -148,6 +155,19 @@ struct WeightSource {
         for (int64_t c = 0; c < ncol; ++c) dst[c] += gw[c];
     }
   }
+  // The sender pass holds one of these: a radial function that evaluates a block of edges at once (exact radial
+  // MLP, #296) then takes its blocks from the sender's edge list instead of the receiver's row
+  struct SenderOrder {
+    const RadialFn* R;
+    explicit SenderOrder(const RadialFn* r) : R(r) {
+      if (R) R->sender_order(true);
+    }
+    ~SenderOrder() {
+      if (R) R->sender_order(false);
+    }
+    SenderOrder(const SenderOrder&) = delete;
+    SenderOrder& operator=(const SenderOrder&) = delete;
+  };
 };
 
 // Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
@@ -1395,6 +1415,7 @@ struct ConvOp : Op {
     // sender pass: dE/dH (gathers over edges grouped by sender; deterministic)
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
+    const WeightSource::SenderOrder by_sender(R.R);  // #296
     const bool set = setf;  // every sender row is written
     TM_PC_REGION_BEGIN;
     TM_CONV_FOR(chunk)

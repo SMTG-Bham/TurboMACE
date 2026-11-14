@@ -1,7 +1,9 @@
-"""CPU exact radial MLP materialised by batched GEMMs, and the batched spline-table build (#23 follow-up).
+"""CPU exact radial MLP: the last layer per block of edges (#296), the weights materialised by batched GEMMs
+(#23 follow-up, TM_REX_BLOCK=0), and the batched spline-table build.
 
-The switches (TM_REX, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL, TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each variant runs in its own
-subprocess and the results are compared here: the batched paths reorder floating-point sums only.
+The switches (TM_REX, TM_REX_BLOCK, TM_REX_ROWS, TM_REX_KERNEL, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL,
+TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each variant runs in its own subprocess and the results
+are compared here: the batched paths reorder floating-point sums only.
 """
 import json
 from pathlib import Path
@@ -52,22 +54,128 @@ def close(a, b, tol_e, tol_f):
                                      "chebyshev_basis", "gaussian_basis"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_materialised_exact_matches_per_edge(variant, precision):
-    """Materialised weights (default) against the per-edge evaluation (TM_REX=0) and the over-budget path."""
-    # fp32: the materialised MLP runs in float (as CUDA fp32), the per-edge path in float64 rounded to float; the
+    """The blocked last layer (default, #296) and the materialised weights (TM_REX_BLOCK=0) against the per-edge
+    evaluation (TM_REX=0)."""
+    # fp32: the batched MLP runs in float (as CUDA fp32), the per-edge path in float64 rounded to float; the
     # fp32 contract against mace-torch is 2e-5 eV/atom and 2e-4 eV/A (these are whole-structure energies)
     tol = (1e-11, 1e-10) if precision == "fp64" else (2e-5, 2e-4)
     ref = run(variant, "exact", precision, {"TM_REX": "0"})
     close(run(variant, "exact", precision, {}), ref, *tol)
-    close(run(variant, "exact", precision, {"TM_REX_MB": "0"}), ref, *tol)  # over the budget: per edge
+    close(run(variant, "exact", precision, {"TM_REX_BLOCK": "0"}), ref, *tol)
+
+
+# The blocked path (#296). Each model is exported once; every switch setting gets one fresh process that runs all
+# models on a plain neighbour list and on one with a 0.6 A skin (edges past the cutoff, which the blocks leave out).
+BLOCK_CASES = ["residual", "density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed", "chebyshev_basis"]
+
+BLOCK_SCRIPT = r'''
+import sys, warnings
+import numpy as np
+from support.helpers import sample_structures
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+warnings.simplefilter("ignore")
+precision = sys.argv[2]
+out = {}
+for name, path, zs in CASES:
+    tm = load(path, radial="exact", precision=precision)
+    for skin in (0.0, 0.6):
+        g, _, _ = build_graph(sample_structures(zs), tm.r_max + skin, tm.species_of)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}/skin{skin}/{k}"] = v
+    assert not tm.notices, tm.notices
+np.savez(sys.argv[1], **out)
+'''
+
+
+@pytest.fixture(scope="module")
+def block_programs(tmp_path_factory):
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("rex-programs")
+    cases = []
+    for name in BLOCK_CASES:
+        kw = dict(VARIANTS[name])
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**kw)).save(str(path))
+        cases.append((name, str(path), tuple(kw.get("zs", (1, 6, 8)))))
+    return cases
+
+
+def run_block(tmp_path, cases, precision, env):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env.items())) or "default"
+    path = tmp_path / f"rex_{precision}_{tag}.npz"
+    run_python(BLOCK_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=python_env(env),
+               timeout=1800)
+    return dict(np.load(path))
+
+
+def same_bits(a, b, what):
+    assert a.keys() == b.keys()
+    for k in a:
+        assert np.array_equal(a[k], b[k]), (k, what, float(np.abs(a[k] - b[k]).max()))
+
+
+def close_block(a, b, rtol):
+    assert a.keys() == b.keys()
+    for k in a:
+        scale = max(1.0, float(np.abs(b[k]).max()))
+        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()) / scale)
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_blocked_exact_kernel_same_bits_for_any_blocks_and_threads(tmp_path, block_programs, precision, isa):
+    """The last layer on the packed-weight kernel (TM_REX_KERNEL=1, the default in the v3 and v4 builds): every
+    weight is one fixed sum whatever rows share its matrix product, so neither the block size (TM_REX_ROWS) nor the
+    thread count changes a bit, with the fused receiver pass and with the sender pass (TM_CONV_FUSE=0, blocks by
+    sender), in each ISA build."""
+    env = {"TM_ISA": isa, "TM_REX_KERNEL": "1", "OMP_NUM_THREADS": "4"}
+    ref = run_block(tmp_path, block_programs, precision, env)
+    for extra in ({"TM_REX_ROWS": "1"}, {"TM_REX_ROWS": "5"}, {"TM_REX_ROWS": "0"}, {"OMP_NUM_THREADS": "1"},
+                  {"OMP_NUM_THREADS": "16"}):
+        same_bits(run_block(tmp_path, block_programs, precision, {**env, **extra}), ref, extra)
+    env["TM_CONV_FUSE"] = "0"
+    ref = run_block(tmp_path, block_programs, precision, env)
+    for extra in ({"TM_REX_ROWS": "5"}, {"OMP_NUM_THREADS": "1"}):
+        same_bits(run_block(tmp_path, block_programs, precision, {**env, **extra}), ref, ("unfused", extra))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_blocked_exact_against_materialised(tmp_path, block_programs, precision, isa):
+    """The blocked path against the materialised weights (TM_REX_BLOCK=0), to rounding: the default (vector
+    activations in the hidden layers; last layer on the kernel in the v3 and v4 builds, through the BLAS in the
+    baseline build), and the BLAS last layer with scalar activations, which repeats the materialised path's sums
+    over other row sets (bit-identical only where the BLAS rounds a row independently of the other rows of its
+    call, so not asserted). The BLAS path keeps its bits across thread counts, since a block follows from the graph
+    alone. No per-edge fallback: a model over the old budget (TM_REX_BLOCK=0 with TM_REX_MB=0) takes the blocked
+    path, bit for bit."""
+    env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4"}
+    got = run_block(tmp_path, block_programs, precision, env)
+    close_block(got, run_block(tmp_path, block_programs, precision, {**env, "TM_REX_BLOCK": "0"}),
+                1e-12 if precision == "fp64" else 2e-5)
+    blas = {**env, "TM_REX_KERNEL": "0", "TM_ACT_SIMD": "0"}
+    got_blas = run_block(tmp_path, block_programs, precision, blas)
+    close_block(got_blas, run_block(tmp_path, block_programs, precision, {**blas, "TM_REX_BLOCK": "0"}),
+                1e-13 if precision == "fp64" else 2e-5)
+    same_bits(run_block(tmp_path, block_programs, precision, {**blas, "OMP_NUM_THREADS": "1"}), got_blas, "threads")
+    over = {**env, "TM_REX_BLOCK": "0", "TM_REX_MB": "0"}
+    same_bits(run_block(tmp_path, block_programs, precision, over), got, "over the budget")
 
 
 @pytest.mark.parametrize("variant", ["residual", "density", "nonlinear_mixed", "att_mixed"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_reads_materialised_weights_in_place(variant, precision):
-    """The conv reads the materialised exact weights where they are stored (#291; TM_CONV_INPLACE=0 copies each
-    edge's row into scratch): the same values, so bit-identical; the spline path keeps its copy."""
-    for radial in ("exact", "spline"):
-        assert run(variant, radial, precision, {}) == run(variant, radial, precision, {"TM_CONV_INPLACE": "0"}), radial
+    """The conv reads the exact weights where they are (#291; TM_CONV_INPLACE=0 copies each edge's row into
+    scratch): the materialised arrays (TM_REX_BLOCK=0) or, by default, the thread's block of the last layer (#296).
+    The same values, so bit-identical; the spline path keeps its copy."""
+    for radial, env in (("exact", {}), ("exact", {"TM_REX_BLOCK": "0"}), ("spline", {})):
+        assert run(variant, radial, precision, env) == run(variant, radial, precision,
+                                                           {**env, "TM_CONV_INPLACE": "0"}), (radial, env)
 
 
 @pytest.mark.parametrize("variant", ["residual", "agnesi_zbl", "soft_transform", "nonlinear"])

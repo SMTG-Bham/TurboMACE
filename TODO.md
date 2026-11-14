@@ -903,6 +903,15 @@ coefficients per edge.
   at 16; splines unchanged. Open: fp32 `radial="exact"` timings are bimodal per process in the exact radial op's
   forward (233-303 ms at 320 atoms, one thread; not caused by this change, not investigated); the other consumers
   of the exact weights (`edge_sum`, `RadialOp::eval_exact`) still copy per edge; 40, 135 and 10985 atoms not timed.
+- CPU exact radial: last layer per block of edges (#296, done: `TM_REX_BLOCK`, `TM_REX_KERNEL`, `TM_REX_ROWS`,
+  CHANGELOG): no `[E, n_out]` weight arrays and no per-edge fallback; exact against spline 1.67-2.00x instead of
+  2.43-2.79x on MACE-OMAT-0 medium (320-10985 atoms), peak memory 5-7x lower at 10985 atoms, rounding level (job
+  61737196); the fp32 bimodality of the old path is gone with it. Open: 40 and 135 atoms not timed; the exact path is
+  still about 2x the spline path, now mostly in the conv (its forward and backward read the last layer through the
+  thread's block: conv backward 1057 ms against 589 ms with splines at 1080 atoms fp64, one thread) and in the
+  last-layer GEMMs it now contains; the user-facing cost string `kExactCostCpu` ("about 1.6x") and the
+  `default_spline_budget` docstring in `model.py` were left as they were; `edge_sum` still copies a row per edge from
+  the block.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

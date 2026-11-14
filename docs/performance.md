@@ -223,7 +223,7 @@ fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, be
 | Setting | Faster choice | Cost |
 | --- | --- | --- |
 | `precision` | `"fp32"`: 1.3-2x on GPUs, about 1.9x on CPUs | errors of about 1e-7 eV/atom and 3e-6 eV/Å ({doc}`accuracy`) |
-| `radial` | `"spline"` (default) | `"exact"` is about 1.6x slower on the CPU and 2x on CUDA |
+| `radial` | `"spline"` (default) | `"exact"` is 1.7-2.0x slower on the CPU (MACE-OMAT-0 medium, Ice Lake) and 2x on CUDA |
 | `model.engine.tf32 = True` | CUDA fp32: dense layers 10-15% faster | errors of about 1e-3 relative |
 | Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
@@ -245,6 +245,13 @@ On the CPU the convolution reads materialised edge weights where they are stored
 them per edge as before): the attention block's edge-MLP output and, with `radial="exact"`, the exact radial weights.
 Bit-identical; an attention model is 1.2-3.0% faster per call and MACE-OMAT-0 medium with `radial="exact"` 4.2-4.3%
 in fp64 at one thread (320-1080 atoms, Ice Lake; under 1% at 16 threads). The spline path is unchanged.
+
+With `radial="exact"` the CPU keeps only the input of each radial network's last layer per edge and evaluates the last
+layer for a block of one atom's edges just before the convolution or density sum reads them (#296; `TM_REX_BLOCK=0`
+keeps every edge's weights as before). On MACE-OMAT-0 medium (SrTiO3, exclusive Ice Lake node, job 61737196) calls are
+23-34% faster and the exact path costs 1.67-2.00x the spline path instead of 2.43-2.79x at 320-10985 atoms; peak memory
+at 10985 atoms is 3.3 GB instead of 23.7 GB in fp64 and 1.9 GB instead of 12.1 GB in fp32. There is no memory budget
+and no slower per-edge fallback any more. Results change at rounding level and do not depend on the thread count.
 
 Small and mid-size systems on CUDA (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small

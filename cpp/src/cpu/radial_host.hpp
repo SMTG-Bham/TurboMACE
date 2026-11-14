@@ -2,6 +2,7 @@
 // Host-side radial functions: exact MLP (forward-mode d/dr) and the adaptive
 // cubic-Hermite tables built from it. Shared by the CPU and GPU backends.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +44,26 @@ struct Group {
 
 enum Basis { BASIS_BESSEL = 0, BASIS_GAUSSIAN = 1, BASIS_CHEBYSHEV = 2 };
 enum Transform { TRANSFORM_NONE = 0, TRANSFORM_AGNESI = 1, TRANSFORM_SOFT = 2 };
+
+// The packed-weight kernel of the linear layers (linear_kernel.hpp, #302) for the last layer of the blocked exact
+// MLP (#296). radial.cpp, a CPU engine source, registers it when the module is loaded; builds without that source
+// (the HIP host, the native test harnesses) leave it empty and the layer runs through blas::gemm.
+typedef std::vector<real, AlignedAlloc<real>> RexPacked;
+struct RexKernel {
+  void (*pack)(const real* W, int64_t K, int64_t n, RexPacked& out) = nullptr;  // W [K, n] row-major
+  // C [m, n] = X [m, K] P, every element one sum over k = 0..K-1 in order, whatever the rows of the call
+  void (*gemm)(const real* P, int64_t K, const real* X, int64_t ldx, int64_t m, int64_t n, real* C,
+               int64_t ldc) = nullptr;
+  bool dflt = false;  // on by default in this ISA build (TM_REX_KERNEL=0 / 1 forces)
+  // A layer's bias, LayerNorm and activation for n rows with the activation through act_eval (#304), for the hidden
+  // layers of the blocked path (RadialOp::rex_layer_v). Registered by radial.cpp too, so that the GPU hosts, which
+  // compile this header but never run the op's forward, see the same inline functions as the CPU sources.
+  void (*act_layer)(const Layer& L, int64_t n, real* zv, int64_t ldv, real* zd, int64_t ldd) = nullptr;
+};
+inline RexKernel& rex_kernel() {
+  static RexKernel k;
+  return k;
+}
 
 struct RadialOp : Op, RadialFn {
   int basis = BASIS_BESSEL;
@@ -638,7 +659,11 @@ struct RadialOp : Op, RadialFn {
       if (dout) std::fill(dout, dout + ncol, double(0));
       return;
     }
-    // per-edge evaluation (TM_REX=0, or the materialised weights over TM_REX_MB): every column
+    if (rex_hrows == g.E && (rex_hd || !dout)) {  // the last layer per block of edges (#296)
+      rex_eval_blocked(g, e, col0, ncol, out, dout);
+      return;
+    }
+    // per-edge evaluation (TM_REX=0): every column
     thread_local std::vector<double> y, d;
     y.resize(size_t(n_out));
     d.resize(size_t(n_out));
@@ -660,11 +685,12 @@ struct RadialOp : Op, RadialFn {
   double cutoff() const override { return cut_rmax; }
 
   // ------------------------------------------------------------ materialised exact weights (#23 follow-up)
-  // Exact mode on the CPU: forward() evaluates the radial MLP of every edge with exact_rows (blocks of kRexRows
-  // edges per task, GEMMs per layer) into Wm/dWm [E, n_out], which eval() then copies. Before, every consumer
-  // evaluated the whole MLP of one edge per call (conv forward, receiver and sender passes and edge_sum: 4-6 times
-  // per edge and call). Memory 2 E n_out values per radial op (OMAT-0 medium: 30 KB per edge fp64); above TM_REX_MB
-  // (default: a quarter of the physical memory) or with TM_REX=0 the per-edge path remains.
+  // Exact mode on the CPU before #296, now TM_REX_BLOCK=0: forward() evaluates the radial MLP of every edge with
+  // exact_rows (blocks of kRexRows edges per task, GEMMs per layer) into Wm/dWm [E, n_out], which eval() then copies.
+  // Memory 2 E n_out values per radial op (OMAT-0 medium: 30 KB per edge fp64); above TM_REX_MB (default: a quarter
+  // of the physical memory) the blocked path below runs instead (before #296: the per-edge path). TM_REX=0: every
+  // consumer evaluates the whole MLP of one edge per call in float64 (conv forward, receiver and sender passes and
+  // edge_sum: 4-6 times per edge and call), the reference.
   static constexpr int64_t kRexRows = 64;
   std::vector<real> Wm, dWm;
   int64_t rex_rows = -1;  // edges materialised in this call (-1: none)
@@ -680,23 +706,385 @@ struct RadialOp : Op, RadialFn {
     }();
     return b;
   }
-  size_t workspace_bytes() const override { return (Wm.capacity() + dWm.capacity()) * sizeof(real); }
-  void release_workspace() override {
+  size_t workspace_bytes() const override {
+    size_t n = Wm.capacity() + dWm.capacity();
+    for (const RexHidden& h : rex_h) n += h.x.capacity() + h.dx.capacity();
+    return n * sizeof(real);
+  }
+  void rex_free_weights() {
     std::vector<real>().swap(Wm);
     std::vector<real>().swap(dWm);
     rex_rows = -1;
   }
+  void release_workspace() override {
+    rex_free_weights();
+    std::vector<RexHidden>().swap(rex_h);
+    rex_hrows = -1;
+  }
+
+  // ------------------------------------------------------------ blocked exact weights (#296)
+  // Exact mode on the CPU, the default: forward() runs the MLP up to the input of each group's last layer and keeps
+  // that for every edge (rex_h: values and d/dr, [E, w] each; w = 64 on OMAT-0 medium, 2 KB per edge in fp64 for its
+  // two groups against 30 KB of weights), in the 64-edge GEMM blocks of the materialised path. The last layer, which
+  // is most of the MLP's arithmetic and all of its output, is evaluated by eval() for a block of edges
+  // of one node at a time, just before the consumer reads them, into a buffer of the calling thread that stays in
+  // cache (rex_row). So no [E, n_out] array is written to memory and read back, and nothing depends on a budget.
+  //   Blocks: the edges of a node below the cutoff (the receiver's row; in the conv's sender pass the sender's
+  //   list, sender_order), in order, split evenly into the fewest blocks of at most rex_rows_max() edges. A block
+  //   depends on the graph and on whether d/dr is asked for, never on the thread count or the schedule.
+  //   Rounding: the stored input is the materialised path's, GEMM call for GEMM call, when the activations are
+  //   scalar (TM_ACT_SIMD=0); the last layer is one GEMM over the block's rows instead of two over a 64-edge block,
+  //   so the weights are bit-identical to the materialised ones when the BLAS rounds a row independently of the
+  //   other rows of the call. By default the hidden activations run through act_eval (#304), a few ulp from the
+  //   scalar ones.
+  struct RexHidden {
+    std::vector<real, AlignedAlloc<real, true>> x, dx;  // [E, w]: input of the last layer, and its d/dr
+    int64_t w = 0;
+    bool gemm = false;  // the last layer writes the group's columns; else x holds them after every layer
+  };
+  std::vector<RexHidden> rex_h;   // per group
+  std::vector<std::vector<RexPacked>> rex_pk;  // [group][layer]: weights packed for the kernel (none: blas::gemm)
+  int64_t rex_hrows = -1;         // edges stored in this call (-1: none)
+  bool rex_hd = false;            // d/dr stored too
+  bool rex_tiled = false;         // the groups cover every column once
+  uint64_t rex_epoch = 0;         // unique per forward(): a thread's block belongs to one call of one op
+  mutable bool rex_snd = false;   // sender_order
+  void sender_order(bool on) const override { rex_snd = on; }
+  static bool rex_blocked() {
+    static const bool on = [] { const char* v = std::getenv("TM_REX_BLOCK"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  // Edges per block of the last layer: its matrix product has at most TM_REX_ROWS rows, one per edge, or two where
+  // d/dr is asked for (0: all of a node's edges in one block). Default 48 rows on the packed-weight kernel, which
+  // sweeps the packed weights once per 48 rows with the rows' inputs in L1; 128 through the BLAS, whose calls each
+  // pack the weights again (16 edges per block were 5-20% slower per call than 64, job 61730771).
+  static int64_t rex_rows_max(bool want_d) {
+    static const int64_t n = [] {
+      const char* v = std::getenv("TM_REX_ROWS");
+      const long long x = v && *v ? std::atoll(v) : rex_kernel_on() ? 48 : 128;
+      return int64_t(x < 0 ? 0 : x);
+    }();
+    return want_d ? (n + 1) / 2 : n;
+  }
+  // width of a group's stored row (the input of its last layer), and of all groups: values kept per edge
+  int64_t rex_width(const Group& G) const {
+    const size_t nl = G.layers.size();
+    if (nl == 0 || G.layers.back().n_out != G.ncol) return G.ncol;
+    return nl > 1 ? G.layers[nl - 2].n_out : n_basis + 2 * G.pair_w;
+  }
+  int64_t rex_stored_width() const {
+    int64_t w = 0;
+    for (const Group& G : groups) w += rex_width(G);
+    return w;
+  }
+  // the last layer on the packed-weight kernel instead of blas::gemm (TM_REX_KERNEL; default per ISA build, as
+  // TM_LIN_KERNEL: the x86 builds with FMA)
+  static bool rex_kernel_on() {
+    static const bool on = [] {
+      const RexKernel& k = rex_kernel();
+      if (!k.gemm || !k.pack) return false;
+      const char* v = std::getenv("TM_REX_KERNEL");
+      if (!v || !*v) return k.dflt;
+      return std::string(v) != "0";
+    }();
+    return on;
+  }
+  static uint64_t rex_next_epoch() {
+    static std::atomic<uint64_t> c{0};
+    return ++c;
+  }
+
+  // rex_layer with each row's activation through act_eval (whole vectors, one exponential for the value and the
+  // derivative; RexKernel::act_layer, registered by radial.cpp). TM_ACT_SIMD=0, or a build without radial.cpp: rex_layer
+  // itself. CPU only: the table build and the materialised path keep rex_layer.
+  static void rex_layer_v(const Layer& L, int64_t n, real* zv, int64_t ldv, real* zd, int64_t ldd) {
+    const RexKernel& k = rex_kernel();
+    if (L.act < 0 || !k.act_layer || !act_simd_enabled()) return rex_layer<real>(L, n, zv, ldv, zd, ldd);
+    k.act_layer(L, n, zv, ldv, zd, ldd);
+  }
+
+  // exact_rows up to the input of each group's last layer, for the n edges from e0 (species sp, tp per row), into
+  // rex_h: the same basis, the same GEMM calls ([2n, w] activations when want_d) and, with scalar activations, the
+  // same values as exact_rows has there
+  void rex_hidden_rows(int64_t e0, int64_t n, const double* r, const int32_t* sp, const int32_t* tp, bool want_d,
+                       RexBuf<real>& buf) {
+    const int64_t nb = n_basis, R = want_d ? 2 * n : n;
+    buf.bv.resize(size_t(n * nb));
+    buf.bd.resize(size_t(n * nb));
+    for (int64_t i = 0; i < n; ++i) {
+      double cut, dcut, x, dx;
+      poly_cutoff(r[i], cut_rmax, cut_p, cut, dcut);
+      transformed(r[i], sp[i], tp[i], x, dx);
+      double* h0 = buf.bv.data() + i * nb;
+      double* d0 = buf.bd.data() + i * nb;
+      basis_eval(x, h0, d0);
+      for (int64_t k = 0; k < nb; ++k) {
+        const double b = h0[k], db = d0[k] * dx;
+        if (apply_cutoff) {
+          h0[k] = b * cut;
+          d0[k] = db * cut + b * dcut;
+        } else {
+          d0[k] = db;
+        }
+      }
+    }
+    buf.X.resize(size_t(R * hidden_width));
+    buf.Z.resize(size_t(R * hidden_width));
+    for (size_t gi = 0; gi < groups.size(); ++gi) {
+      const Group& G = groups[gi];
+      RexHidden& Hh = rex_h[gi];
+      int64_t w = nb + 2 * G.pair_w;
+      real* x = buf.X.data();
+      real* z = buf.Z.data();
+      const real* src = G.pair_inputs ? tp_<real>(G.src, G.srcf) : nullptr;
+      const real* tgt = G.pair_inputs ? tp_<real>(G.tgt, G.tgtf) : nullptr;
+      for (int64_t i = 0; i < n; ++i) {
+        real* h = x + i * w;
+        for (int64_t k = 0; k < nb; ++k) h[k] = real(buf.bv[size_t(i * nb + k)]);
+        if (G.pair_inputs)  // constant in r
+          for (int64_t k = 0; k < G.pair_w; ++k) {
+            h[nb + k] = src[sp[i] * G.pair_w + k];
+            h[nb + G.pair_w + k] = tgt[tp[i] * G.pair_w + k];
+          }
+        if (want_d) {
+          real* d = x + (n + i) * w;
+          for (int64_t k = 0; k < nb; ++k) d[k] = real(buf.bd[size_t(i * nb + k)]);
+          for (int64_t k = nb; k < w; ++k) d[k] = real(0);
+        }
+      }
+      const size_t nh = G.layers.size() - (Hh.gemm ? 1 : 0);
+      for (size_t j = 0; j < nh; ++j) {
+        const Layer& L = G.layers[j];
+        const int64_t wo = L.n_out;
+        if (!rex_pk[gi].empty())  // packed-weight kernel
+          rex_kernel().gemm(rex_pk[gi][j].data(), w, x, w, R, wo, z, wo);
+        else
+          blas::gemm(false, false, R, wo, w, 1.0, x, w, tp_<real>(L.W, L.Wf), wo, 0.0, z, wo);
+        rex_layer_v(L, n, z, wo, want_d ? z + n * wo : nullptr, wo);
+        std::swap(x, z);
+        w = wo;
+      }
+      for (int64_t i = 0; i < n; ++i) {
+        std::memcpy(Hh.x.data() + (e0 + i) * Hh.w, x + i * w, size_t(Hh.w) * sizeof(real));
+        if (want_d) std::memcpy(Hh.dx.data() + (e0 + i) * Hh.w, x + (n + i) * w, size_t(Hh.w) * sizeof(real));
+      }
+    }
+  }
+
+  void rex_forward_hidden(const Graph& g, bool need_d) {
+    const int64_t E = g.E;
+    rex_h.resize(groups.size());
+    int64_t next = 0;
+    rex_tiled = true;
+    for (size_t gi = 0; gi < groups.size(); ++gi) {
+      const Group& G = groups[gi];
+      RexHidden& Hh = rex_h[gi];
+      const size_t nl = G.layers.size();
+      Hh.gemm = nl > 0 && G.layers.back().n_out == G.ncol;
+      Hh.w = rex_width(G);
+      if (rex_pk.size() < groups.size()) rex_pk.resize(groups.size());
+      if (rex_pk[gi].empty() && rex_kernel_on()) {
+        rex_pk[gi].resize(nl);
+        for (size_t j = 0; j < nl; ++j) {
+          const Layer& L = G.layers[j];
+          rex_kernel().pack(tp_<real>(L.W, L.Wf), L.n_in, L.n_out, rex_pk[gi][j]);
+        }
+      }
+      Hh.x.resize(size_t(E * Hh.w));
+      if (need_d) Hh.dx.resize(size_t(E * Hh.w));
+      rex_tiled = rex_tiled && G.col == next;
+      next = G.col + G.ncol;
+    }
+    rex_tiled = rex_tiled && next == n_out;
+    const int64_t nblk = (E + kRexRows - 1) / kRexRows;
+    blas_serial();
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+    for (int64_t b = 0; b < nblk; ++b) {
+      const int64_t e0 = b * kRexRows, n = std::min(kRexRows, E - e0);
+      thread_local RexBuf<real> buf;
+      thread_local std::vector<int32_t> ss, tt;
+      ss.resize(size_t(n));
+      tt.resize(size_t(n));
+      for (int64_t i = 0; i < n; ++i) {
+        ss[size_t(i)] = g.species[size_t(g.sender[size_t(e0 + i)])];
+        tt[size_t(i)] = g.species[size_t(g.receiver[size_t(e0 + i)])];
+      }
+      rex_hidden_rows(e0, n, g.r.data() + e0, ss.data(), tt.data(), need_d, buf);
+    }
+    rex_epoch = rex_next_epoch();
+    rex_snd = false;
+    rex_hrows = E;
+    rex_hd = need_d;
+  }
+
+  // The last layer of group G for m edges below the cutoff: X [R, w] is its input (values, then d/dr when want_d;
+  // R = 2m or m), rr the m distances; out [R, G.ncol] gets the weights (rows [0, m)) and their d/dr ([m, 2m)).
+  void rex_last_rows(const Group& G, bool gemm, const real* P, int64_t m, bool want_d, const real* X, int64_t w,
+                     const double* rr, real* out) const {
+    const int64_t nc = G.ncol, R = want_d ? 2 * m : m;
+    real* ov = out;
+    real* od = want_d ? out + m * nc : nullptr;
+    if (gemm) {
+      const Layer& L = G.layers.back();
+      if (P)  // packed-weight kernel
+        rex_kernel().gemm(P, w, X, w, R, nc, out, nc);
+      else
+        blas::gemm(false, false, R, nc, w, 1.0, X, w, tp_<real>(L.W, L.Wf), nc, 0.0, out, nc);
+      rex_layer_v(L, m, ov, nc, od, nc);
+    } else {
+      std::memcpy(out, X, size_t(R * nc) * sizeof(real));  // w == nc
+    }
+    // post tanh(x^2) and the output cutoff (when the basis carries none), as exact_rows
+    for (int64_t i = 0; i < m; ++i) {
+      real* v = ov + i * nc;
+      real* dv = od ? od + i * nc : nullptr;
+      if (G.post == 1)
+        for (int64_t o = 0; o < nc; ++o) {
+          const real tt = std::tanh(v[o] * v[o]);
+          if (dv) dv[o] = (1 - tt * tt) * 2 * v[o] * dv[o];
+          v[o] = tt;
+        }
+      if (!apply_cutoff) {
+        double cut, dcut;
+        poly_cutoff(rr[i], cut_rmax, cut_p, cut, dcut);
+        const real c = real(cut), dc = real(dcut);
+        for (int64_t o = 0; o < nc; ++o) {
+          if (dv) dv[o] = dv[o] * c + v[o] * dc;
+          v[o] = v[o] * c;
+        }
+      }
+    }
+  }
+
+  // One block of a thread: the weights (and d/dr) of m edges of one node for one group
+  struct RexBlock {
+    const void* op = nullptr;
+    uint64_t epoch = 0;
+    bool snd = false, has_d = false;
+    int64_t m = 0, cur = 0;         // rows; row of the last edge asked for
+    std::vector<int64_t> ids, act;  // the rows' edges; scratch: the node's edges below the cutoff
+    std::vector<double> rr;
+    std::vector<real, AlignedAlloc<real, true>> X, W;  // [R, w] input, [R, ncol] output
+  };
+  static std::vector<RexBlock>& rex_blocks() {
+    static thread_local std::vector<RexBlock> v;
+    return v;
+  }
+  // The weights of edge e (below the cutoff) for group gi, ncol values, in the calling thread's block; *dv their d/dr
+  // (want_d). A block is kept until the thread asks for an edge outside it, and is only used for the kind of request
+  // (want_d, receiver or sender order) it was evaluated for, so that a row's rounding never depends on what the
+  // thread did before.
+  const real* rex_row(const Graph& g, int64_t e, size_t gi, bool want_d, const real** dv) const {
+    std::vector<RexBlock>& blocks = rex_blocks();
+    if (blocks.size() <= gi) blocks.resize(gi + 1);
+    RexBlock& B = blocks[gi];
+    const Group& G = groups[gi];
+    const int64_t nc = G.ncol;
+    if (B.op == this && B.epoch == rex_epoch && B.snd == rex_snd && B.has_d == want_d) {
+      for (int64_t k = 0; k < B.m; ++k) {
+        int64_t j = B.cur + k;
+        if (j >= B.m) j -= B.m;
+        if (B.ids[size_t(j)] == e) {
+          B.cur = j;
+          if (want_d) *dv = B.W.data() + (B.m + j) * nc;
+          return B.W.data() + j * nc;
+        }
+      }
+    }
+    B.op = nullptr;
+    // the node's edges below the cutoff, and the block of them that holds e
+    B.act.clear();
+    if (rex_snd) {
+      const int64_t s = g.sender[size_t(e)];
+      for (int64_t q = g.send_ptr[size_t(s)]; q < g.send_ptr[size_t(s) + 1]; ++q)
+        if (g.r[size_t(g.send_edges[size_t(q)])] < cut_rmax) B.act.push_back(g.send_edges[size_t(q)]);
+    } else {
+      const int64_t n = g.receiver[size_t(e)];
+      for (int64_t q = g.row_ptr[size_t(n)]; q < g.row_ptr[size_t(n) + 1]; ++q)
+        if (g.r[size_t(q)] < cut_rmax) B.act.push_back(q);
+    }
+    int64_t na = int64_t(B.act.size()), a = 0;
+    while (a < na && B.act[size_t(a)] != e) ++a;
+    if (a == na) {  // not in its node's list (cannot happen on a consistent graph): a block of its own
+      B.act.assign(1, e);
+      na = 1;
+      a = 0;
+    }
+    const int64_t cap = rex_rows_max(want_d);
+    const int64_t nblk = cap > 0 ? (na + cap - 1) / cap : 1;
+    int64_t b = a * nblk / na;  // block b holds [na b / nblk, na (b + 1) / nblk)
+    while (na * b / nblk > a) --b;
+    while (na * (b + 1) / nblk <= a) ++b;
+    const int64_t lo = na * b / nblk, m = na * (b + 1) / nblk - lo;
+    const RexHidden& Hh = rex_h[gi];
+    const int64_t w = Hh.w, R = want_d ? 2 * m : m;
+    B.ids.assign(B.act.begin() + lo, B.act.begin() + lo + m);
+    B.rr.resize(size_t(m));
+    B.X.resize(size_t(R * w));
+    B.W.resize(size_t(R * nc));
+    for (int64_t k = 0; k < m; ++k) {
+      const int64_t q = B.ids[size_t(k)];
+      B.rr[size_t(k)] = g.r[size_t(q)];
+      std::memcpy(B.X.data() + k * w, Hh.x.data() + q * w, size_t(w) * sizeof(real));
+      if (want_d) std::memcpy(B.X.data() + (m + k) * w, Hh.dx.data() + q * w, size_t(w) * sizeof(real));
+    }
+    rex_last_rows(G, Hh.gemm, rex_pk[gi].empty() ? nullptr : rex_pk[gi].back().data(), m, want_d, B.X.data(), w,
+                  B.rr.data(), B.W.data());
+    B.op = this;
+    B.epoch = rex_epoch;
+    B.snd = rex_snd;
+    B.has_d = want_d;
+    B.m = m;
+    B.cur = a - lo;
+    if (want_d) *dv = B.W.data() + (m + B.cur) * nc;
+    return B.W.data() + B.cur * nc;
+  }
+  // eval() of an edge below the cutoff from the blocks
+  void rex_eval_blocked(const Graph& g, int64_t e, int64_t col0, int64_t ncol, real* out, real* dout) const {
+    if (!rex_tiled) {
+      std::fill(out, out + ncol, real(0));
+      if (dout) std::fill(dout, dout + ncol, real(0));
+    }
+    for (size_t gi = 0; gi < groups.size(); ++gi) {
+      const Group& G = groups[gi];
+      const int64_t a = std::max(col0, G.col), b = std::min(col0 + ncol, G.col + G.ncol);
+      if (a >= b) continue;
+      const real* dv = nullptr;
+      const real* v = rex_row(g, e, gi, dout != nullptr, &dv);
+      std::memcpy(out + (a - col0), v + (a - G.col), size_t(b - a) * sizeof(real));
+      if (dout) std::memcpy(dout + (a - col0), dv + (a - G.col), size_t(b - a) * sizeof(real));
+    }
+  }
+  bool has_blocks(const Graph& g) const override { return !use_spline && rex_hrows == g.E; }
+  // the same row in place, for a consumer whose columns lie in one group (the conv)
+  const real* block_row(const Graph& g, int64_t e, int64_t col0, int64_t ncol, bool want_d,
+                        const real** drow) const override {
+    if (use_spline || rex_hrows != g.E || (want_d && !rex_hd) || g.r[size_t(e)] >= cut_rmax) return nullptr;
+    for (size_t gi = 0; gi < groups.size(); ++gi) {
+      const Group& G = groups[gi];
+      if (col0 < G.col || col0 + ncol > G.col + G.ncol) continue;
+      const real* dv = nullptr;
+      const real* v = rex_row(g, e, gi, want_d, &dv);
+      if (want_d) *drow = dv + (col0 - G.col);
+      return v + (col0 - G.col);
+    }
+    return nullptr;
+  }
 
   void forward(Engine& eng, const Graph& g) override {
     rex_rows = -1;
+    rex_hrows = -1;
     static const bool on = [] { const char* v = std::getenv("TM_REX"); return !(v && std::string(v) == "0"); }();
     const int64_t E = g.E;
     if (use_spline || !on || E == 0 || groups.empty()) return;
     const bool need_d = eng.val(eng.r_id).needs_grad;
+    if (rex_blocked()) return rex_forward_hidden(g, need_d);
     const int64_t bytes = (need_d ? 2 : 1) * E * n_out * int64_t(sizeof(real));
-    if (bytes > rex_budget()) {
-      release_workspace();
-      return;
+    if (bytes > rex_budget()) {  // over TM_REX_MB: the blocked path (before #296: the per-edge one)
+      rex_free_weights();
+      return rex_forward_hidden(g, need_d);
     }
     Wm.resize(size_t(E * n_out));
     if (need_d) dWm.resize(size_t(E * n_out));
