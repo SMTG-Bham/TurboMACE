@@ -906,6 +906,36 @@ coefficients per edge.
   0.2-0.6% faster in fp64; conv backward in the one-run profiles within 1-2% either way. Removing the 8-16 KB
   write and re-read per edge saves nothing measurable (not profiled further; presumably the array stays in L1, and
   re-reading the B, C, D planes after the receiver kernels costs as much). Patch: `scratch/2026-11/cpu-wave1/cpu-290-spline-grad/spline_dr.patch`.
+- Tried and not kept (#301, bound only, no engine change): a space-filling-curve node order within each species.
+  `build_graph_host` keeps the input order inside a species, so permuting the input atoms sets the node order.
+  Exclusive Ice Lake node (8360Y), socket 0 pinned, MACE-OMAT-0 medium, graph mode, E + F + virial, cubic SrTiO3
+  rattled 0.02 A, three interleaved rounds with the order of the orders rotated, a fresh process per run (job
+  61719593). Orders: shuffled (random permutation), block (a 3x3x3 cell of 135 atoms shuffled and then repeated:
+  a realistic supercell built from an unordered cell), natural (`unit * (n, n, n)`) and Morton (Z-order key of the
+  wrapped fractional coordinates, 10 bits per axis). Median of the round medians, ms per call:
+
+  | atoms | prec | thr | shuffled | block | natural | Morton | Morton vs natural | shuffled vs Morton |
+  |---:|---|---:|---:|---:|---:|---:|---:|---:|
+  | 10985 | fp32 | 1 | 7633 | 6462 | 6306 | 6361 | +0.9% | +20.0% |
+  | 10985 | fp32 | 16 | 520.9 | 426.7 | 414.4 | 418.2 | +0.9% | +24.6% |
+  | 10985 | fp64 | 1 | 12942 | 11319 | 11271 | 11234 | -0.3% | +15.2% |
+  | 10985 | fp64 | 16 | 902.3 | 759.4 | 752.5 | 747.3 | -0.7% | +20.7% |
+  | 98415 | fp32 | 1 | 73311 | 58765 | 57398 | 57662 | +0.5% | +27.1% |
+  | 98415 | fp32 | 16 | 5056 | 3848 | 3756 | 3740 | -0.4% | +35.2% |
+  | 98415 | fp64 | 1 | 122038 | 101994 | 103997 | 101407 | -2.5% | +20.3% |
+  | 98415 | fp64 | 16 | 8488 | 6785 | 6885 | 6684 | -2.9% | +27.0% |
+
+  The curve order is not 3% faster than the supercell's natural order in any case (best -2.9%, fp64 98415 atoms
+  16 threads), so no curve key was added to the node sort. The block order sits within -1.9% to +3.0% of
+  natural. Shuffled input is 15-35% slower than curve order. Almost all of that is in the conv backward (10985
+  atoms: +24 to +42% against natural), with +3 to +5% in the conv forward; the node ops do not change. A caller
+  whose atoms arrive unordered (for example after a shuffle or a merge of fragments) would gain that much from
+  sorting them along a curve before the call, but only that case gains. The maintainer chose to document this
+  instead of sorting in the engine: see "Order of the atoms in the input" in `docs/performance.md`, which has a
+  tested Morton recipe. Energies of the four orders agree to
+  rounding: fp64 relative 1e-15 and max |dF| 1e-14 eV/A; fp32 relative 1e-9 and max |dF| 6e-6 eV/A.
+  Scripts and tables: `scratch/2026-11/cpu-wave1/cpu-301-node-order/` (`node_order_bench.py`, `bound.sbatch`,
+  `analyse.py`, `bound-61719593-tables.md`; there is no engine patch, since the bound needed none).
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
