@@ -71,6 +71,13 @@ inline bool env_flag_zero(const char* n) {
   return v && v[0] == '0';
 }
 
+// Materialised weights read in place (#291). TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
+// the unused d/dr row of an edge value) as before; bit-identical, the kernels read the same values.
+inline bool conv_inplace() {
+  static const bool v = !env_flag_zero("TM_CONV_INPLACE");
+  return v;
+}
+
 // Per-edge convolution weights: a radial function evaluated on the fly, or a
 // materialised edge value (feature-dependent weights, e.g. the Att block).
 struct WeightSource {
@@ -78,15 +85,49 @@ struct WeightSource {
   Value* V = nullptr;
   int64_t col0, ncol;
   double rcut = std::numeric_limits<double>::infinity();  // edges with r >= rcut have zero weights (skin): skipped
-  WeightSource(Engine& eng, int id, int64_t c0, int64_t nc) : col0(c0), ncol(nc) {
+  // in-place rows (#291): edge e's weights are W0 + e * ws, its d/dr dW0 + e * ws (null: not stored)
+  const real* W0 = nullptr;
+  const real* dW0 = nullptr;
+  int64_t ws = 0;
+  WeightSource(Engine& eng, int id, int64_t c0, int64_t nc, const Graph* g = nullptr) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
     if (v.provider) {
       R = static_cast<const RadialFn*>(v.provider);
       static const bool skip = !env_flag_zero("TM_CONV_SKIP");
       if (skip) rcut = R->cutoff();
     } else V = &v;
+    if (g && conv_inplace()) {
+      if (R) {  // exact radial weights materialised by the radial op's forward
+        const real* d = nullptr;
+        if (const real* w = R->materialised_rows(*g, ws, &d)) {
+          W0 = w + col0;
+          dW0 = d ? d + col0 : nullptr;
+        }
+      } else {
+        W0 = V->data.data() + col0;
+        ws = V->cols;
+      }
+    }
   }
   inline bool active(const Graph& g, int64_t e) const { return g.r[e] < rcut; }
+  // Edge e's weights: a pointer into the materialised rows, or w after evaluating into it (spline, per-edge exact,
+  // TM_CONV_INPLACE=0)
+  inline const real* row(const Graph& g, int64_t e, real* w) const {
+    if (W0) return W0 + e * ws;
+    get(g, e, w, nullptr);
+    return w;
+  }
+  // The same with d/dr for add_grad: *dwp is the d/dr row (radial), or null for an edge value, whose add_grad does
+  // not read it. A radial source without stored d/dr evaluates into w and dw.
+  inline const real* row_d(const Graph& g, int64_t e, real* w, real* dw, const real** dwp) const {
+    if (W0 && (dW0 || !R)) {
+      *dwp = dW0 ? dW0 + e * ws : nullptr;
+      return W0 + e * ws;
+    }
+    get(g, e, w, dw);
+    *dwp = dw;
+    return w;
+  }
   inline void get(const Graph& g, int64_t e, real* w, real* dw) const {
     if (R) {
       R->eval(g, e, col0, ncol, w, dw);
@@ -1110,7 +1151,7 @@ struct ConvOp : Op {
     const int64_t Cn = CC ? CC : C;
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
-    const WeightSource R(eng, in[2], wcol0, wncol);
+    const WeightSource R(eng, in[2], wcol0, wncol, &g);
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
@@ -1135,7 +1176,7 @@ struct ConvOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         TM_PC(FwdProducts);
-        R.get(g, e, w.p, nullptr);
+        const real* const wp = R.row(g, e, w.p);
         TM_PC(FwdSpline);
         const real* Y = Yv.data.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -1144,7 +1185,7 @@ struct ConvOp : Op {
           const auto& Bi = ir_in.b[I.in_block];
           const auto& Bo = ir_out.b[I.out_block];
           const real* hb = H + N * Bi.off + s * I.d1 * Cn;
-          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          const real* __restrict wb = wp + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           pair_T(I, Y, T);
           if (fwd_ins) {
@@ -1207,7 +1248,7 @@ struct ConvOp : Op {
     const int64_t Cn = CC ? CC : C;
     Value& Hv = eng.val(in[0]);
     Value& Yv = eng.val(in[1]);
-    const WeightSource R(eng, in[2], wcol0, wncol);
+    const WeightSource R(eng, in[2], wcol0, wncol, &g);
     const bool gw_set = ovw(2);
     const real* H = Hv.data.data();
     const real* GO = eng.val(out).grad.data();
@@ -1256,7 +1297,8 @@ struct ConvOp : Op {
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         if (!R.active(g, e)) continue;
         TM_PC(Recv);
-        R.get(g, e, w.p, dw.p);
+        const real* dwp = nullptr;
+        const real* const wp = R.row_d(g, e, w.p, dw.p, &dwp);
         if (gw_zero) gw.zero(size_t(wncol));
         TM_PC(Spline);
         const real* Y = Yv.data.data() + e * nY;
@@ -1268,7 +1310,7 @@ struct ConvOp : Op {
           const auto& Bo = ir_out.b[I.out_block];
           const real* hb = H + N * Bi.off + s * I.d1 * Cn;
           const real* gob = GO + N * Bo.off + n * I.d2 * Cn;
-          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          const real* __restrict wb = wp + (I.w_off - wcol0);
           real* __restrict gwb = gw.p + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           real* gt = gT.p + t_off[ii];
@@ -1331,7 +1373,7 @@ struct ConvOp : Op {
             TM_PC(Sender);
           }
         }
-        R.add_grad(e, gw.p, dw.p, gr, gw_set);
+        R.add_grad(e, gw.p, dwp, gr, gw_set);
         TM_PC(Spline);
       }
       if (fuse)
@@ -1369,7 +1411,7 @@ struct ConvOp : Op {
         const int64_t n = g.receiver[e];
         if (!R.active(g, e)) continue;
         TM_PC(Sender);
-        R.get(g, e, w.p, nullptr);
+        const real* const wp = R.row(g, e, w.p);
         TM_PC(Spline);
         const real* Y = Yv.data.data() + e * nY;
         for (size_t ii = 0; ii < ins.size(); ++ii) {
@@ -1377,7 +1419,7 @@ struct ConvOp : Op {
           const auto& Bi = ir_in.b[I.in_block];
           const auto& Bo = ir_out.b[I.out_block];
           const real* gob = GO + N * Bo.off + n * I.d2 * Cn;
-          const real* __restrict wb = w.p + (I.w_off - wcol0);
+          const real* __restrict wb = wp + (I.w_off - wcol0);
           real* T = Tb.p + t_off[ii];
           pair_T(I, Y, T);
           send_instr<CC>(I, T, gob, wb, gacc.p + Bi.off, tmp.p, Cn);

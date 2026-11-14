@@ -896,6 +896,13 @@ coefficients per edge.
   0.2-0.6% faster in fp64; conv backward in the one-run profiles within 1-2% either way. Removing the 8-16 KB
   write and re-read per edge saves nothing measurable (not profiled further; presumably the array stays in L1, and
   re-reading the B, C, D planes after the receiver kernels costs as much). Patch: `scratch/2026-11/cpu-wave1/cpu-290-spline-grad/spline_dr.patch`.
+- Conv reads materialised weights in place (#291, done: `TM_CONV_INPLACE`, CHANGELOG): the attention edge-MLP
+  output and the exact radial weights (`RadialFn::materialised_rows`) are read where they are stored, no per-edge
+  copy or zero-filled d/dr row. Bit-identical (jobs 61719597, 61719842). Exclusive Ice Lake node (job 61719842):
+  attention model -1.2 to -3.0% per call, OMAT-0 `radial="exact"` fp64 -4.2 / -4.3% at 1 thread and about -0.5%
+  at 16; splines unchanged. Open: fp32 `radial="exact"` timings are bimodal per process in the exact radial op's
+  forward (233-303 ms at 320 atoms, one thread; not caused by this change, not investigated); the other consumers
+  of the exact weights (`edge_sum`, `RadialOp::eval_exact`) still copy per edge; 40, 135 and 10985 atoms not timed.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the

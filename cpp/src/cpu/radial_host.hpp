@@ -647,6 +647,14 @@ struct RadialOp : Op, RadialFn {
     if (dout) std::copy(d.begin() + col0, d.begin() + col0 + ncol, dout);
   }
 
+  // the exact weights materialised by forward() (Wm, dWm), read in place by the CPU conv (#291)
+  const real* materialised_rows(const Graph& g, int64_t& stride, const real** drows) const override {
+    if (use_spline || rex_rows != g.E) return nullptr;
+    stride = n_out;
+    *drows = rex_d ? dWm.data() : nullptr;
+    return Wm.data();
+  }
+
   // pair-dependent groups use ordered (sender, receiver) inputs; the distance transforms are symmetric
   bool direction_symmetric() const override { return !pair_dependent; }
   double cutoff() const override { return cut_rmax; }

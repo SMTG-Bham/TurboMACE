@@ -21,6 +21,26 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU conv: materialised weights read in place (#291)
+
+- The convolution's weight source (`WeightSource::row`, `row_d` in `conv_host.hpp`) hands the kernels a pointer
+  into the stored `[E, n]` weights instead of copying each edge's row into scratch: the attention block's edge-MLP
+  output, and the exact radial weights of `radial="exact"` (`RadialFn::materialised_rows`, `RadialOp` in
+  `radial_host.hpp`, with their d/dr rows for dE/dr). The unused zero-filled d/dr row of an edge value is gone.
+  The spline path still evaluates into scratch. `TM_CONV_INPLACE=0` keeps the copy.
+- Bit-identical to the copy path: tests in `test_cpu_exact_radial.py` (exact and spline, four variants) and
+  `test_kernel_attention.py` (`att`, `att_mixed`), fp32 and fp64, default, `base` and `v3` modules (job 61719597).
+- Exclusive Ice Lake 8360Y node, one socket, 320 and 1080 atoms, three interleaved rounds against main (job
+  61719842), change per call against `TM_CONV_INPLACE=0` in the same build:
+  - attention model (128 channels, spline radial): fp32 -3.0% at 1 thread, -1.6 to -1.7% at 16; fp64 -2.3 to
+    -2.4% and -1.2%. Round ranges do not overlap.
+  - MACE-OMAT-0 medium, `radial="exact"`: fp64 -4.2 / -4.3% at 1 thread, -0.5 / -0.6% at 16. fp32 is within the
+    noise of the exact radial op itself, which has two modes per process (its forward varied 233-303 ms at 320
+    atoms in the one-run profiles).
+  - MACE-OMAT-0 medium with splines (control): within 0.8% either way.
+  - conv forward 14-19% less and backward 6-12% less at one thread on the attention and exact cases (one-run
+    profiles), 2-10% at 16 threads. Under 3% of a call at 16 threads: kept as bit-identical (#289 rule).
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.
