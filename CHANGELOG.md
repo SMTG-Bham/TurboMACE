@@ -21,6 +21,32 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Tests: audit and trim of the suite
+
+- Each code path is asserted once, in its designated home (the rule is now in `CONTRIBUTING.md`). Collected
+  tests 4345 -> 2338 (CPU selection 3454 -> 1850, CUDA 831 -> 442).
+- Time of the non-slow suite on the workstation (RTX 4080 SUPER, `.conda/cuda13`, one pytest per folder,
+  `nice` under a 14 GB memory cap; both runs without the multi-process domain-decomposition tests and the CUDA
+  OOM test, which fills the GPU): 59.5 -> 24.5 min. CPU backend 13.7 -> 4.8 min, CUDA backend 17.2 -> 7.4,
+  `test_kernel_conv_fuse.py` 7.9 -> 2.6, md 3.7 -> 1.6, relax 3.2 -> 0.8, parity 3.1 -> 0.1.
+- Parity of every variant with mace-torch is only in `tests/qualification/test_q1_parity.py`: exact mode for
+  all 24 variants, spline mode for the 11 whose radial code differs, CPU fp32 (moved from `test_cpu_fp32.py`)
+  and a gated default-tolerance spline case. `tests/parity/test_parity_mace_torch.py` keeps the CUDA
+  default-tolerance case, batch vs single and the real models; its path-switch tests repeated
+  `tests/backends/cuda`, `tests/domain_decomposition` and `tests/interfaces/test_lammps.py`.
+- A/B tests that need a fresh process run one subprocess per switch value with every model and precision
+  inside it; host-side checks run in one precision; the ISA axis is gone where the default module is v3; the
+  dispersion oracle test runs 79 explicit rows instead of 521; validation tests keep one value per branch.
+- Shortened statistical tests (Monte-Carlo ideal gas, umbrella bootstrap, two constraint statistics) passed on
+  the original and five other seeds with clear margin. On six seeds the LJ Monte-Carlo volume sat 0.5% above
+  CRescale's against a 1% tolerance, so that test keeps its length.
+- `test_cuda_memory.py` now compares checkpointed results with the default path to rounding; the removed
+  parity test asserted bit identity, which fails on main (2.7e-16 in fp64 forces).
+- Failing on main before and after, unrelated to the trim: `test_existing_backends_do_not_import_hip`
+  (`model.py` imports `_hip_backend` at module level), the CUDA `TM_CONV_FUSE=1` asymmetric-list check in
+  `test_kernel_conv_fuse.py` (fp64 forces not bitwise equal to the unfused path) and
+  `test_native_graph_build.py` (`graph_build_test.cpp` lacks `#include <algorithm>` for g++ 15).
+
 ### CPU: thread scaling beyond 16 threads explained (#285)
 
 - Measurement study, no engine change: `bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`.

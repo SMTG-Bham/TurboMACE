@@ -140,7 +140,7 @@ engine changes also need the same-hardware 3% comparison before acceptance.
 ## Large systems on CUDA (#19, branch `cuda-tiling`)
 - [x] Regression tests in `tests/` for tiled runs (tiled vs untiled across variants, determinism: `test_cuda_tiling.py`; NVRTC and
       `TM_JIT=0`, the GPU graph build `TM_DEVICE_GRAPH_EDGES=1` bit identity, `prepare_graph` / `None` edges, int32 image
-      shifts and auto tiling: `test_cuda_owned_graph.py`, W1/W2 close-out; the >2^31-element indexing check is its slow test).
+      shifts: `test_cuda_owned_graph.py`; auto tiling: `test_cuda_memory.py`, W1/W2 close-out; the >2^31-element indexing check is its slow test).
 - [ ] W1/W2 close-out follow-ups (`w1w2-close`, CHANGELOG): done there: fp64 capacity re-measured (13.0M atoms, 6.42 KB/atom peak: target
       6.5 met), pinned buffers allocated at once (10M first call 32.9 -> 30.8 s, second 29.2 -> 27.9 s), host offload buffer by
       register (24.1M first call 119 -> 89.9 s with the 1 GiB tile-growth reserve), counts-only MD graph (10M step 30.83 -> 28.99 s,
@@ -151,7 +151,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
 - [ ] Relaxation and MD above ~10M atoms (`merged-verify` follow-ups): (a) done in #114 (`engine.reserve_external`, the relax
       driver reserves the optimiser's memory, no release at 4.0M fp32 / 2.1M fp64; MD retries a single structure that runs out of
       memory). #122 also covers correctness at 2.16M atoms: counts-only FIRE/L-BFGS relaxation in fp64/fp32 and fp64 NpT
-      against stored edges (`tests/relax/test_relax_large.py`, slow; BFGS only small because its Hessian is dense). Left: L-BFGS's captured step keeps ~130 row vectors of temporaries per step (6.75 GB at 2.16M atoms, beside 40
+      against stored edges (`tests/relax/test_relax_large.py`, slow; it now keeps fp32 L-BFGS and fp64 NpT, the small twin in
+      `test_relax.py` covers the other optimisers and precisions; BFGS only small because its Hessian is dense). Left: L-BFGS's captured step keeps ~130 row vectors of temporaries per step (6.75 GB at 2.16M atoms, beside 40
       vectors of history), which a leaner two-loop recursion could cut; the MD chunk reservation (`TM_MD_RESERVE_STEPS`) starves
       the 15.9M-atom rebuild, so MD near the limit runs one step per sync; (b) the relax
       optimiser step is retried but later steps of `_advance` (cell algebra, constraints) are not; (c) MD at 16M atoms takes about 55 s per step
@@ -1232,7 +1233,7 @@ coefficients per edge.
   - Known simplifications, to revisit if a benchmark points at them: neighbour lists are rebuilt for the whole
     batch
     on a refill (not spliced per system); FIRE 2.0 does not re-evaluate forces after its half step back.
-  - Flaky: `tests/qualification/test_q1_parity.py::test_cpu_against_mace[residual-exact-tols0]` failed once in
+  - Flaky: `tests/qualification/test_q1_parity.py::test_cpu_against_mace[residual-exact]` failed once in
     the full
     CPU suite (forces 2.4e-9 against 1.5e-9) and passes alone at 1 and 4 threads: order or state from an
     earlier test.
