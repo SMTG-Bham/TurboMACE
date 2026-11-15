@@ -798,13 +798,14 @@ coefficients per edge.
   - Consequences for the follow-up issues:
     - #298: local first touch already equals interleave (pages split 55/45 since #297), so first touch alone is
       expected under 3%. The inferred bound for owner-local placement is 5-10% at 10k atoms and above in fp64,
-      and needs a static spatial partition and per-socket tables.
+      and needs a static spatial partition and per-socket tables. Done in #298 (entry below): a NUMA-split conv
+      schedule is kept (2-8% at 10k-100k atoms over two sockets), first touch by owner is not.
     - #300: inferred as supported for 1000 atoms on 64-72 threads (18-29% idle thread time, an inferred gain of up to
       10%); #300 then measured it (36-72 threads, job 61661985) and found -1.0 to +0.3% at 1080 and 10985 atoms, so
       the inference did not hold (no-go, entry below).
     - #301: the bound still has to be measured (these supercells are already in cell order).
     - Docs to add: spread runs below 36 threads over both sockets, and never `--membind` a two-socket run to one
-      node.
+      node. Done in #298: "Running across two sockets" in `docs/performance.md`.
 - Per-call cost at 3-200 atoms (#286, `bench/baselines/cpu-small-systems-2026-11/small-systems.md`, jobs 61650152 and
   61665029, 16 threads, MACE-OMAT-0 medium): conv 55-61% of a 5-40 atom call and it stops scaling past 4-8 threads at
   5 atoms (1.18 ms at 16 threads, 1.09 at 8, 4.20 at 1); linear layers 20-31% (0.25 ms of a 0.56 ms call at 3 atoms);
@@ -1099,6 +1100,36 @@ coefficients per edge.
   rounding: fp64 relative 1e-15 and max |dF| 1e-14 eV/A; fp32 relative 1e-9 and max |dF| 6e-6 eV/A.
   Scripts and tables: `scratch/2026-11/cpu-wave1/cpu-301-node-order/` (`node_order_bench.py`, `bound.sbatch`,
   `analyse.py`, `bound-61719593-tables.md`; there is no engine patch, since the bound needed none).
+- [x] NUMA placement over two sockets (#298, `bench/baselines/cpu-numa-2026-11/numa.md`; exclusive node with 2 x
+  Ice Lake 8360Y, MACE-OMAT-0 medium, SrTiO3 1080-98415 atoms, fp64/fp32, 64-72 threads). Kept: the NUMA-split conv
+  schedule (`TM_CONV_NUMA`, CHANGELOG): 2.4-2.7% at 10985 atoms and 6.1-8.2% at 98415 in fp64, 1.4-3.9% in fp32,
+  bit-identical, one socket unchanged (job 61822804). Quick test first (job 61810041): local first touch = interleave
+  (within 1%); `--membind=0` +8 to +23%; two processes, one per socket with local memory, 10-17% more throughput than
+  one process over both sockets, and 3.4-7.2% more than the same two processes on interleaved memory. Pages under the
+  default: arena and spline tables 50/50 over the nodes, graph and edge geometry (0.8 GB at 98415 atoms) all on node 0.
+  Tried and not kept (patch of the three prototypes and the throwaway page-placement dump `TM_NUMA_MAP`:
+  `scratch/2026-11/cpu-wave1/cpu-298-numa-first-touch/proto-all-split-ft-maphack.patch`):
+  - a static schedule of the conv node loops (each thread one contiguous block, so each socket owns half of the
+    rows; `TM_CONV_SCHED=static` in the prototype, job 61811055): 19-31% slower at 10985 and 98415 atoms, on one
+    socket at 16 and 36 threads as much as on two (conv backward +34-54%). The dynamic schedule's shared sweep over
+    the atoms is worth more than row ownership; interleaved and local memory were equal under it too.
+  - first touch of the arena by the threads of the node that owns each row share (`TM_NUMA_FT=1` in
+    `Engine::plan`, buffers largest first, on top of the split schedule; jobs 61813731, 61815368): it raised the
+    bytes of each buffer's row share on the owner's node from 63-69% to 81-85% (the rest are pages shared by buffers
+    that reuse the same arena range) and changed the call by -0.8% to +1.8% against the split schedule alone
+    (no gain; interleaved memory was as fast). The graph and edge geometry stayed on node 0.
+  - running the loop body as a lambda so that one node and `TM_CONV_NUMA=0` call the old `omp for` (job 61821462):
+    0.7-1.7% slower on one socket, also at one thread; the kept version hands out chunk numbers with
+    `schedule(dynamic, 1)` instead.
+  - not tried: per-socket copies of the spline tables (0.36 GB fp64, 0.24 GB fp32). In the two-process emulation
+    the conv forward pass, which reads the tables most, was only 1.8-2.9% slower on interleaved than on local memory
+    (job 61810041), and it is about a fifth of the call, so table copies are bounded (inferred) at about 1% of a call. What would reopen placement: a profile in
+    which local and interleaved memory differ by more than 3% under the split schedule (other CPUs, more NUMA nodes
+    per socket, larger systems). The rest of the two-process gain (10-17%) is not placement; one process per socket,
+    or a domain decomposition with one domain per socket, gets it.
+  - open from the issue's scope, not measured: the CPU driver's workspace release at every neighbour-list rebuild
+    from 1M atoms (`_driver_graph.py`). Since #297 the arena is not zero-filled, so a rebuild re-faults its pages from
+    the worker threads instead of zeroing them on one thread; the cost per rebuild is not known.
 - Linear layers on every thread (`TM_LIN_TASKS`, A1, CHANGELOG) are done. Tried and not kept there (SrTiO3, OMAT-0 medium, 16 Ice
   Lake cores, jobs 61324518, 61332737, 61339555): beta 0 on each output block's first path instead of zeroing the task's rows (fp32
   results changed at one thread, OpenBLAS rounds a beta-0 SGEMM differently; no speed difference); 8-row chunks (bits change with the
