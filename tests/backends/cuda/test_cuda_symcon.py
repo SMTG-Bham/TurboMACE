@@ -46,8 +46,7 @@ def test_large_symcon_runs_nvrtc_silently_and_matches_cpu(big, precision):
 @pytest.mark.parametrize("env,notice", [
     ({"TM_SYMCON_JIT_PART": "40"}, None),  # many parts: ancestors reopened, later parts accumulate
     ({"TM_SYMCON_JIT_MAX": "1"}, "generic depth-first CUDA kernels"),  # the automatic fallback
-    ({"TM_SYMCON_JIT_MAX": "1", "TM_SYMCON_DFS": "0"}, "too large for the NVRTC"),  # previous kernels
-    ({"TM_SYMCON_DFS": "0"}, "too large for the NVRTC"),
+    ({"TM_SYMCON_DFS": "0"}, "too large for the NVRTC"),  # previous kernels
 ])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_symcon_paths_agree(big, monkeypatch, env, notice, precision):

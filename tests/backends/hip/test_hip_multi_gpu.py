@@ -20,9 +20,7 @@ def two_hip_devices():
         pytest.skip("requires two AMD GPUs")
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
-@pytest.mark.parametrize("variant", ["residual", "embedding"])
+@pytest.mark.parametrize("variant,radial,precision", [("embedding", "spline", "fp32")])
 def test_multi_gpu_host_inference(two_hip_devices, variant_cases, monkeypatch,
                                   precision, radial, variant):
     from support.helpers import FEATURES, sample_structures

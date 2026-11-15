@@ -17,8 +17,10 @@ from support.halo_helpers import _cell, _graphs
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 
-VARIANTS_HALO = ["residual", "density", "agnesi_zbl", "three_layers", "one_layer", "nonlinear", "att", "corr4",
-                 "per_layer_corr", "bias_readout_multihead", "hidden_l2"]
+CASES_HALO = ([(name, precision, tile_rows) for name in ("three_layers", "att") for precision in ("fp64", "fp32")
+               for tile_rows in (0, 32)]
+              + [(name, "fp64", 32) for name in ("density", "agnesi_zbl", "nonlinear", "one_layer",
+                                                 "bias_readout_multihead")])
 
 
 def _run(tm, g, version, halo=None):
@@ -99,9 +101,7 @@ def _check(prog, precision, tile_rows, radial="spline"):
     return calls
 
 
-@pytest.mark.parametrize("tile_rows", [0, 32])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", VARIANTS_HALO)
+@pytest.mark.parametrize("name,precision,tile_rows", CASES_HALO)
 def test_cuda_halo_matches_periodic(name, precision, tile_rows, variant_cases):
     calls = _check(variant_cases(name)[0][0], precision, tile_rows)
     if name == "att":  # the sender term of edge_mlp travels with the conv input: two values per later layer

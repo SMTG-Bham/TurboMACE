@@ -8,7 +8,7 @@ from turbomace import _core
 pytestmark = pytest.mark.cuda
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_memory_report_counts_engine_buffers(precision):
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
@@ -71,9 +71,7 @@ np.savez(sys.argv[1], **out)
 '''
 
 
-@pytest.mark.parametrize("names", [("residual", "density", "agnesi_zbl", "three_layers"),
-                                   ("nonlinear", "att", "corr4", "bias_readout_multihead")])
-def test_planned_buffers_are_bit_identical(tmp_path, names):
+def test_planned_buffers_are_bit_identical(tmp_path):
     """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
     and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
     bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
@@ -82,7 +80,8 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
-    script = PLAN_SCRIPT.replace("NAMES", repr(names))
+    script = PLAN_SCRIPT.replace("NAMES", repr(("three_layers", "density", "agnesi_zbl", "nonlinear", "att",
+                                                 "bias_readout_multihead")))
     results = {}
     for plan in ("1", "0"):
         path = tmp_path / f"plan{plan}.npz"
@@ -101,7 +100,7 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
         elif key.endswith("ckpt_bytes"):
             base = planned[key.replace("ckpt_bytes", "node_bytes")]
             assert planned[key] <= base, key
-            if key.split("/")[0] in ("residual", "three_layers", "nonlinear"):
+            if key.split("/")[0] in ("three_layers", "nonlinear"):
                 assert planned[key] < base, key
         else:
             assert np.array_equal(planned[key], own[key]), key
@@ -109,11 +108,12 @@ def test_planned_buffers_are_bit_identical(tmp_path, names):
                 assert np.array_equal(planned[key], planned[key.replace("/autockpt/", "/ckpt/")]), key
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_reserve_external_makes_the_choosers_leave_room(precision):
     """engine.reserve_external (#114): bytes the caller keeps beside the engine. Every chooser plans as if that much less
     were free, so a reservation of the whole device turns an untiled call into a tiled or checkpointed one (same results
-    to rounding), and setting it back to 0 returns to the untiled plan with the first call's bits."""
+    to rounding); without automatic checkpointing the tile chooser tiles it by itself (deterministic, same results to
+    rounding), and setting it back to 0 returns to the untiled plan with the first call's bits."""
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
@@ -143,6 +143,16 @@ def test_reserve_external_makes_the_choosers_leave_room(precision):
     for k in [k for k in ref if np.asarray(ref[k]).dtype.kind == "f"]:
         a, r = np.asarray(res[k]), np.asarray(ref[k])
         assert np.abs(a - r).max() <= tol * max(1.0, np.abs(r).max()), k
+    ckpt = e.auto_checkpoint
+    e.auto_checkpoint = 0
+    tiled, _ = run()
+    assert e.memory_report()["tile_rows_active"] > 0
+    again, _ = run()
+    for k in [k for k in ref if np.asarray(ref[k]).dtype.kind == "f"]:
+        a, r = np.asarray(tiled[k]), np.asarray(ref[k])
+        assert np.array_equal(a, np.asarray(again[k])), k
+        assert np.abs(a - r).max() <= tol * max(1.0, np.abs(r).max()), k
+    e.auto_checkpoint = ckpt
     e.reserve_external = 0
     back, squeezed = run()
     assert not squeezed

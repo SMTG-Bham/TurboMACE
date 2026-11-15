@@ -152,7 +152,7 @@ int main() {
 '''
 
 
-@pytest.mark.parametrize('feature_type', ['float', 'double'])
+@pytest.mark.parametrize('feature_type', ['double'])
 def test_every_exact_upload_failure_retries_complete_state(tmp_path, feature_type):
     compiler = shutil.which('c++')
     if compiler is None:

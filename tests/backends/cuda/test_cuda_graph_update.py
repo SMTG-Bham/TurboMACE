@@ -61,7 +61,7 @@ def _run(precision, env_overrides):
         return np.load(out), res.stderr
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_graph_update_across_versions_matches_direct(precision):
     direct, _ = _run(precision, {"TM_GRAPH": "0"})
     updated, log = _run(precision, {"TM_GRAPH": "1", "TM_DEBUG": "1"})

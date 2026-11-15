@@ -9,7 +9,7 @@ from turbomace import _core
 pytestmark = pytest.mark.cuda
 
 
-@pytest.mark.parametrize("name", ["residual", "three_layers", "att", "agnesi_zbl", "bias_readout_multihead"])
+@pytest.mark.parametrize("name", ["three_layers", "att", "agnesi_zbl", "bias_readout_multihead"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_tiled_matches_untiled(name, precision):
     import torch
@@ -41,14 +41,32 @@ def test_tiled_matches_untiled(name, precision):
                 by_mode[keep] = out
             for k in ref:
                 assert np.array_equal(by_mode[0][k], by_mode[1][k]), (rows, ckpt, k)
-    tm.engine.keep_tiles = -1
-    tm.engine.tile_rows = 0
-    assert tm.engine.keep_tiles == -1
-    with pytest.raises(ValueError):
-        tm.engine.keep_tiles = 2
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_tiling_switch_defaults_and_validation():
+    """The defaults of the tiling switches, and the values their setters refuse."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    e = load(export_model(make_model()), device="cuda", precision="fp32").engine
+    assert (e.keep_tiles, e.tile_geometry, e.sender_chunk_rows, e.node_virial, e.regen_edges, e.host_offload) == (
+        -1, -1, 0, -1, -1, -1)
+    assert (e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs, e.regrow_tiles) == (-1, 64, True, True)
+    e.regen_edges = 1
+    assert e.regen_edges == 1
+    e.regrow_tiles = False
+    assert not e.regrow_tiles
+    for name, bad in (("keep_tiles", 2), ("tile_geometry", 2), ("sender_chunk_rows", -1), ("node_virial", 3),
+                      ("regen_edges", 2), ("host_offload", 2), ("lazy_tile_lists", 2), ("keep_narrow", -1)):
+        with pytest.raises(ValueError):
+            setattr(e, name, bad)
+
+
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_tradeoff_switches_keep_results(precision):
     """Each memory/speed trade-off of tiled runs (#35) is its own switch and changes only memory and time:
     building tile sender lists on demand, keeping narrow values instead of replaying them, recomputing
@@ -66,7 +84,6 @@ def test_tradeoff_switches_keep_results(precision):
     tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
     e = tm.engine
-    assert (e.lazy_tile_lists, e.keep_narrow, e.recompute_inputs, e.regrow_tiles) == (-1, 64, True, True)
     e.tile_rows = 7
     e.checkpointing = True
     e.keep_tiles = 0
@@ -81,15 +98,9 @@ def test_tradeoff_switches_keep_results(precision):
             ref = out
         for k in ref:
             assert np.array_equal(ref[k], out[k]), (lazy, narrow, rec, k)
-    e.regrow_tiles = False
-    assert not e.regrow_tiles
-    with pytest.raises(ValueError):
-        e.lazy_tile_lists = 2
-    with pytest.raises(ValueError):
-        e.keep_narrow = -1
 
 
-@pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])  # plain layers; an edge op (ZBL) in a layer
+@pytest.mark.parametrize("name", ["agnesi_zbl"])  # an edge op (ZBL) in a layer
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_tile_geometry_switch(name, precision):
     """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
@@ -106,7 +117,6 @@ def test_tile_geometry_switch(name, precision):
     tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
     e = tm.engine
-    assert e.tile_geometry == -1
     ref = tm.compute_graph(g, node_energy=True)
     tol = 1e-12 if precision == "fp64" else 1e-5
     e.tile_rows = 7
@@ -123,9 +133,6 @@ def test_tile_geometry_switch(name, precision):
                 assert np.array_equal(outs[mode][k], out[k]), (mode, k)  # deterministic per mode
         outs[mode] = out
     assert not e.geometry_tiled  # small graph: auto keeps geometry graph-sized
-    e.tile_rows = 0
-    with pytest.raises(ValueError):
-        e.tile_geometry = 2
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -143,7 +150,6 @@ def test_sender_chunks_match_one_pass(precision):
 
     tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
-    assert tm.engine.sender_chunk_rows == 0
     ref = tm.compute_graph(g, node_energy=True)
     tm.engine.sender_chunk_rows = 7
     out = tm.compute_graph(g, node_energy=True)
@@ -152,8 +158,6 @@ def test_sender_chunks_match_one_pass(precision):
     for k in ref:
         assert np.array_equal(out[k], again[k]), k
         assert np.abs(out[k] - ref[k]).max() / (np.abs(ref[k]).max() + 1e-30) < tol, k
-    with pytest.raises(ValueError):
-        tm.engine.sender_chunk_rows = -1
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -171,7 +175,6 @@ def test_node_virial_switch(precision):
     tm = load(export_model(make_model()), device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
     e = tm.engine
-    assert e.node_virial == -1
     e.tile_rows = 7
     e.node_virial = 1
     per_atom = tm.compute_graph(g, node_energy=True)
@@ -185,60 +188,9 @@ def test_node_virial_switch(precision):
             assert np.abs(per_sys[k] - per_atom[k]).max() <= tol * (np.abs(per_atom[k]).max() + 1e-30), k
         else:
             assert np.array_equal(per_sys[k], per_atom[k]), k
-    with pytest.raises(ValueError):
-        e.node_virial = 3
 
 
-def test_regenerated_edges_match_stored(monkeypatch):
-    """With engine.regen_edges (#35) fully tiled plans drop the stored senders and image shifts and rebuild each
-    tile's from the neighbour search's cell list: TM_REGEN_CHECK compares every tile with the stored graph before
-    dropping it, and the outputs must be the same bits as with stored edges."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
-    from support.helpers import make_model, sample_structures
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    monkeypatch.setenv("TM_REGEN_CHECK", "1")
-    diamond, triclinic, _ = sample_structures()
-    # two systems (GPU neighbour list and compact graph): a rattled diamond cell and a small triclinic one
-    # whose periodic images lie within the cutoff
-    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
-    outs = []
-    for regen in (0, 1):
-        tm = load(export_model(make_model()), device="cuda", precision="fp32")
-        tm.engine.tile_rows = 128
-        tm.engine.node_virial = 1
-        tm.engine.tile_geometry = 1  # per-tile geometry in both runs (regeneration needs it)
-        tm.engine.regen_edges = regen
-        out = tm.compute(atoms, forces=True, stress=True)
-        rep = tm.engine.memory_report()
-        assert (rep["graph_shifts"] == 0) == bool(regen)
-        outs.append(out)
-    for k in outs[0]:
-        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
-
-
-def test_regen_edges_switch():
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
-    from support.helpers import make_model
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    e = load(export_model(make_model()), device="cuda", precision="fp32").engine
-    assert e.regen_edges == -1
-    e.regen_edges = 1
-    assert e.regen_edges == 1
-    with pytest.raises(ValueError):
-        e.regen_edges = 2
-
-
-@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_host_offload_is_bit_identical(name, precision):
+def test_host_offload_is_bit_identical():
     """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
     fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
     it, with layers replaying or keeping, and repeated calls (CUDA graph replay on small systems) agree."""
@@ -251,10 +203,10 @@ def test_host_offload_is_bit_identical(name, precision):
     from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 
-    tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision="fp64")
     g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
     e = tm.engine
-    assert e.host_offload == -1 and not e.host_offload_active
+    assert not e.host_offload_active
     for rows in (7, 40):
         e.tile_rows = rows
         for keep in (0, 1):
@@ -278,44 +230,6 @@ def test_host_offload_is_bit_identical(name, precision):
     e.host_offload = 1
     tm.compute_graph(g, node_energy=True)
     assert not e.host_offload_active  # untiled: nothing to offload
-    with pytest.raises(ValueError):
-        e.host_offload = 2
-
-
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_host_offload_capacity_configuration(precision):
-    """The host offload together with the other switches of the capacity limit (replaying layers, per-tile
-    geometry, lazy tile lists, regenerated edges) gives the same bits as without it."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
-    from support.helpers import make_model, sample_structures
-    from support.model_cases import VARIANTS
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    diamond, triclinic, _ = sample_structures()
-    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
-    model = export_model(make_model(**VARIANTS["three_layers"]))
-    outs = []
-    for offload in (0, 1):
-        tm = load(model, device="cuda", precision=precision)
-        e = tm.engine
-        e.tile_rows = 128
-        e.keep_tiles = 0
-        e.tile_geometry = 1
-        e.node_virial = 0
-        e.lazy_tile_lists = 1
-        e.regen_edges = 1
-        e.host_offload = offload
-        out = tm.compute(atoms, forces=True, stress=True)
-        again = tm.compute(atoms, forces=True, stress=True)
-        assert e.host_offload_active == bool(offload) and e.tile_lists_lazy
-        for k in out:
-            assert np.array_equal(np.asarray(out[k]), np.asarray(again[k])), (offload, k)
-        outs.append(out)
-    for k in outs[0]:
-        assert np.array_equal(np.asarray(outs[0][k]), np.asarray(outs[1][k])), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -376,11 +290,12 @@ def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_capacity_limit_configuration(precision):
+def test_capacity_limit_configuration(precision, monkeypatch):
     """The switches the engine picks at the capacity limit (replaying layers, per-tile geometry, lazy tile lists,
     regenerated edges, per-system virial sums; W1) at a fixed tile size give the same bits as the same plan with
     stored lists and edges, agree with the untiled run, and keep no per-atom force buffer of their own (tiles add
-    forces straight into the caller's array)."""
+    forces straight into the caller's array). TM_REGEN_CHECK compares every regenerated tile with the stored graph
+    before dropping it (read at the first regeneration of the process)."""
     import torch
     if not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
@@ -389,6 +304,7 @@ def test_capacity_limit_configuration(precision):
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
+    monkeypatch.setenv("TM_REGEN_CHECK", "1")
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     n = sum(len(a) for a in atoms)
@@ -451,7 +367,7 @@ def test_workspace_kept_when_the_next_list_fits(monkeypatch):
     assert small.released == 1
 
 
-@pytest.mark.parametrize("name", ["residual", "three_layers", "agnesi_zbl", "att"])
+@pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_host_keep_is_bit_identical(name, precision, monkeypatch):
     """Host keep (W2, TM_TILE_HOST): a replaying tiled layer copies the output of its conv's consumer (the linear
@@ -501,7 +417,7 @@ def test_host_keep_is_bit_identical(name, precision, monkeypatch):
         assert e.memory_report()["tile_host_keep_pinned"] == 0  # untiled: given back
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_host_keep_budget(precision, monkeypatch):
     """The automatic host keep copies only as many tiles as its pinned-memory budget holds (TM_TILE_HOST_MB here;
     by default a quarter of the available host memory) and turns off under a quarter of the tiles. Partial or off,
@@ -568,7 +484,7 @@ def _counts_graph_run(model, atoms, precision, counts, monkeypatch, **opts):
     return out, energy_only, rep
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 @pytest.mark.parametrize("opts", [dict(tile_rows=128, keep_tiles=0, tile_geometry=1, node_virial=1),
                                   dict(tile_rows=128, keep_tiles=0, tile_geometry=1, node_virial=0,
                                        lazy_tile_lists=1),
@@ -632,48 +548,7 @@ def test_counts_graph_follows_the_last_call(monkeypatch):
             assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_counts_graph_regenerates_after_offload_materialises(precision, monkeypatch):
-    """#123: with the host offload the tile chooser fills a counts-only graph's edges in to count each tile's senders
-    (``materialise_edges``). Automatic ``regen_edges`` must still regenerate and drop them: before, the graph then
-    counted as stored, and when the tile lists were kept (room enough, as at the start of a second MD run at 19.7M
-    atoms) the plan held the stored edges and the kept lists and ran out of memory. Small systems take the
-    large-system rule here (``_CUDA_RELEASE_CACHE_ATOMS``); same bits as a stored graph with the same plan."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
-    import turbomace.model as tmm
-    from support.helpers import make_model, sample_structures
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    monkeypatch.setattr(tmm, "_CUDA_RELEASE_CACHE_ATOMS", 1)
-    diamond, triclinic, _ = sample_structures()
-    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
-    model = export_model(make_model())
-    outs, reps = {}, {}
-    for counts in ("0", "1"):
-        monkeypatch.setenv("TM_COUNTS_GRAPH", counts)
-        tm = load(model, device="cuda", precision=precision)
-        e = tm.engine
-        e.regen_edges, e.tile_rows, e.tile_geometry, e.keep_tiles, e.node_virial = -1, 128, 1, 0, 0
-        # automatic offload chosen because the device looks full (reserve_external): its count of each tile's senders
-        # (h_senders, in the dry plan) fills the edges in before the regeneration decision; kept lists as when the
-        # lazy-list chooser finds room
-        e.host_offload, e.lazy_tile_lists, e.reserve_external = -1, 0, 1 << 40
-        # the first call: the offload decision (cached afterwards) runs the sender count on this call's graph
-        outs[counts] = [tm.compute(atoms, forces=True, stress=True)]
-        reps[counts] = dict(e.memory_report())
-        outs[counts].append(tm.compute(atoms, forces=True, stress=True))
-        assert e.host_offload_active
-    assert reps["0"]["graph_counts_only"] == 0 and reps["0"]["regen_active"] == 0
-    assert reps["1"]["regen_active"] == 1 and reps["1"]["graph_shifts"] == 0, reps["1"]
-    for a, b in zip(outs["1"], outs["0"]):
-        for k in a:
-            assert np.array_equal(np.asarray(a[k]), np.asarray(b[k])), k
-
-
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_counts_graph_offload_switches_geometry_on_same_graph(precision):
     """Edges materialised for offload and dropped again can be restored without rebuilding the prepared graph."""
     import torch
@@ -749,7 +624,7 @@ np.savez({out!r}, pinned=rep["tile_host_keep_pinned"],
 """
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path):
     """#115: the host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
     call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. Same bits

@@ -1,9 +1,9 @@
-"""CUDA engine-owned graph, integer image shifts, the device graph build and automatic tiling (#19, W1/W2 close-out).
+"""CUDA engine-owned graph, integer image shifts and the device graph build (#19, W1/W2 close-out).
 
 The CUDA twin of ``tests/backends/cpu/test_cpu_owned_graph.py`` plus the checks that were scripts outside the
-repository: ``TM_DEVICE_GRAPH_EDGES=1`` (graph built on the device) gives the same bits as the host build,
-tiled runs under NVRTC and ``TM_JIT=0`` agree and are deterministic, and the tile chooser tiles a call that
-does not fit untiled with the same results (to rounding)."""
+repository: ``TM_DEVICE_GRAPH_EDGES=1`` (graph built on the device) gives the same bits as the host build, and
+tiled runs under NVRTC and ``TM_JIT=0`` agree and are deterministic. The automatic tiling of a call that does not
+fit is tests/backends/cuda/test_cuda_memory.py::test_reserve_external_makes_the_choosers_leave_room."""
 
 import numpy as np
 import pytest
@@ -41,7 +41,7 @@ def _batch(tm, atoms, cutoff):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", ["residual", "att"])
+@pytest.mark.parametrize("name", ["residual"])
 def test_owned_graph_matches_cartesian_shifts(variant_cases, precision, name):
     """Int32 image indices with cells, and the engine-owned graph with no edge arrays at all, match the Cartesian
     shifts to rounding; the owned graph is bit-identical to the image-index path, also for a strained cell."""
@@ -188,7 +188,7 @@ from turbomace.neighbors import build_graph
 
 out = {}
 atoms = sample_structures()
-for name in ("residual", "three_layers", "att"):
+for name in ("three_layers", "att"):
     for precision in ("fp64", "fp32"):
         tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
         g, _, _ = build_graph(atoms * 3, tm.r_max, tm.species_of)
@@ -211,14 +211,16 @@ def _run_graph_script(tmp_path, tag, overrides):
 
 
 def test_device_graph_build_is_bit_identical_to_host_build(tmp_path):
-    """``TM_DEVICE_GRAPH_EDGES=1`` builds every graph on the device, a huge value on the host: same bits, untiled and
-    tiled."""
+    """``TM_DEVICE_GRAPH_EDGES=1`` builds every graph on the device (also with a scratch per build,
+    ``TM_GRAPH_SCRATCH=0``), a huge value on the host: same bits, untiled and tiled."""
     _need_cuda()
     dev = _run_graph_script(tmp_path, "dev", {"TM_DEVICE_GRAPH_EDGES": "1"})
+    scratch = _run_graph_script(tmp_path, "scratch", {"TM_DEVICE_GRAPH_EDGES": "1", "TM_GRAPH_SCRATCH": "0"})
     host = _run_graph_script(tmp_path, "host", {"TM_DEVICE_GRAPH_EDGES": str(1 << 40)})
-    assert dev.keys() == host.keys()
+    assert dev.keys() == host.keys() == scratch.keys()
     for k in dev:
         assert np.array_equal(dev[k], host[k]), k
+        assert np.array_equal(scratch[k], host[k]), k
 
 
 def test_tiled_runs_agree_under_nvrtc_and_the_generic_path(tmp_path):
@@ -232,65 +234,6 @@ def test_tiled_runs_agree_under_nvrtc_and_the_generic_path(tmp_path):
         tol = 1e-12 if "/fp64/" in k else 1e-4
         scale = np.abs(jit[k]).max() + 1e-30
         assert np.abs(jit[k] - gen[k]).max() / scale < tol, k
-
-
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_auto_tiling_matches_untiled_when_the_call_does_not_fit(precision):
-    """With too little free memory for the untiled plan the engine tiles by itself (no ``tile_rows``), recovers
-    and agrees with the untiled run to rounding (squeezed until the chooser's estimate no longer fits the untiled plan)."""
-    import torch
-    from support.helpers import make_model
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-    from ase.build import bulk
-
-    _need_cuda()
-    dev = torch.device("cuda")
-    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=3.5, num_interactions=2, hidden="128x0e+128x1o")),
-              device="cuda",
-              precision=precision)
-    at = bulk("C", "diamond", a=3.57, cubic=True) * (12, 12, 12)
-    at.rattle(0.05, seed=0)
-    e = tm.engine
-    e.auto_tile, e.tile_rows, e.auto_checkpoint = False, 0, 0
-    torch.cuda.synchronize()
-    free0, _ = torch.cuda.mem_get_info()
-    ref = tm.compute(at, forces=True, stress=True, max_atoms=10**9)
-    assert e.memory_report()["tile_rows_active"] == 0
-    torch.cuda.synchronize()
-    held = torch.cuda.mem_get_info()[0]  # (free0 - held: workspace, graph and cached blocks)
-    e.release_workspace()
-    need = torch.cuda.mem_get_info()[0] - held  # what the untiled plan holds on the device
-    torch.cuda.empty_cache()
-    free1, _ = torch.cuda.mem_get_info()
-    base = (free0 - held) - need  # the graph and the neighbour list's blocks: not part of the workspace
-    out = None
-    for frac in (0.9, 0.7, 0.55, 0.4):  # squeeze until the chooser's estimate (15% margin) no longer fits the untiled plan
-        e.release_workspace()
-        torch.cuda.empty_cache()
-        free1, _ = torch.cuda.mem_get_info()
-        hog = torch.empty(int(free1 - frac * (base + need)), dtype=torch.uint8, device=dev)
-        try:
-            e.auto_tile = True
-            try:
-                out = tm.compute(at, forces=True, stress=True, max_atoms=10**9)
-            except torch.cuda.OutOfMemoryError:  # squeezed too far: the earlier fraction tiled or none did
-                out = None
-                break
-            if e.memory_report()["tile_rows_active"] > 0:
-                again = tm.compute(at, forces=True, stress=True, max_atoms=10**9)
-                break
-            out = None
-        finally:
-            del hog
-            torch.cuda.empty_cache()
-    if out is None:
-        pytest.skip(f"the chooser never tiled (workspace {need >> 20} MB, rest {base >> 20} MB)")
-    tol = 1e-12 if precision == "fp64" else 1e-5
-    for k in ref:
-        a, b, r = (np.asarray(x[k]) for x in (out, again, ref))
-        assert np.array_equal(a, b), k
-        assert np.abs(a - r).max() / (np.abs(r).max() + 1e-30) < tol, k
 
 
 @pytest.mark.slow

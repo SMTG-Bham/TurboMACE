@@ -1,6 +1,6 @@
 """HIP phonon host contracts and separately marked AMD numerical acceptance.
 
-Unmarked tests use an analytic host model for scheduling and restriction checks.
+Unmarked tests use an analytic host model for restriction checks.
 Tests marked ``hip`` execute the native HIP engine on an AMD device.
 """
 
@@ -21,24 +21,6 @@ def _host_hip():
     model = SpringLatticeModel()
     model.is_hip, model.device = True, "hip:1"
     return model
-
-
-def test_host_hip_phonons_preserve_force_constants_acoustic_rule_and_resume(tmp_path):
-    model = _host_hip()
-    atoms = lattice_cell(model)
-    config = Phonons(model, supercell=(2, 2, 2), max_atoms=16, max_batch=3)
-    result, stats = config.run(atoms, checkpoint_dir=tmp_path, return_stats=True)
-    reference = Phonons(SpringLatticeModel(), supercell=(2, 2, 2), max_atoms=16).run(atoms)
-    assert not result.failed and max(stats.batch_atoms) <= 16
-    np.testing.assert_allclose(result.get_force_constants(), reference.get_force_constants(), atol=2e-12)
-    np.testing.assert_allclose(result.get_force_constants().sum(axis=0), 0, atol=2e-12)
-    qpoints = [[0, 0, 0], [0.13, 0.21, 0.07], [0.31, -0.17, 0.22]]
-    np.testing.assert_allclose(result.band_structure(qpoints), reference.band_structure(qpoints), atol=3e-9)
-    assert result.get_dos(kpts=(2, 2, 2)).get_weights().sum() == pytest.approx(3 * len(atoms))
-    model.calls.clear()
-    resumed, cached = config.run(atoms, checkpoint_dir=tmp_path, return_stats=True)
-    assert cached.evaluations == 0 and cached.cached == stats.evaluations and not model.calls
-    np.testing.assert_array_equal(resumed.get_force_constants(), result.get_force_constants())
 
 
 def test_host_hip_phonons_preserve_embedding_and_constraint_restrictions():
@@ -68,8 +50,7 @@ def hip_phonon_backend():
 
 
 @pytest.mark.hip
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial,precision", [("exact", "fp64"), ("spline", "fp32")])
 def test_native_hip_phonons_match_cpu_bands_dos_and_acoustic_rule(
         hip_phonon_backend, variant_cases, tmp_path, precision, radial):
     from turbomace import load

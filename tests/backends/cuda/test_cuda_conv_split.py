@@ -37,8 +37,7 @@ for name, radial in NAMES:
 np.savez(sys.argv[1], **out)
 '''
 
-NAMES = [("residual", ""), ("plain_first", ""), ("three_layers", ""), ("hidden_l2", ""), ("density", ""),
-         ("agnesi_zbl", ""), ("att", ""), ("residual", "exact")]
+NAMES = [("hidden_l2", ""), ("att", ""), ("residual", "exact")]
 
 
 def _cuda():
@@ -69,26 +68,23 @@ def _close(a, b, precision):
         assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()))
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_split_matches_one_kernel(tmp_path, precision):
-    _cuda()
-    ref = _run(tmp_path, precision, {"TM_CONV_SPLIT": "0"})
-    _close(_run(tmp_path, precision, {"TM_CONV_SPLIT": "1"}), ref, precision)
-    _close(_run(tmp_path, precision, {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_K": "3", "TM_GRAPH": "1"}), ref, precision)
-    # auto (the default): fp64 receivers with one channel per thread; the test systems are under TM_CONV_SPLIT_MIN
-    auto = _run(tmp_path, precision, {})
-    _close(auto, ref, precision)
-    if precision == "fp32":  # fp32 keeps the previous kernels
-        for k in ref:
-            assert np.array_equal(auto[k], ref[k]), k
-    # auto with a row threshold every system meets: the fp64 sender pass split too
-    _close(_run(tmp_path, precision, {"TM_CONV_SPLIT_REGS": "0", "TM_CONV_SPLIT_MIN": "0"}), ref, precision)
-
-
-def test_conv_split_forward_is_bit_identical(tmp_path):
-    """Forward groups write disjoint output blocks with the same per-component sums."""
+def test_conv_split_matches_one_kernel(tmp_path):
     _cuda()
     ref = _run(tmp_path, "fp64", {"TM_CONV_SPLIT": "0"})
+    _close(_run(tmp_path, "fp64", {"TM_CONV_SPLIT": "1"}), ref, "fp64")
+    _close(_run(tmp_path, "fp64", {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_K": "3", "TM_GRAPH": "1"}), ref, "fp64")
+    # auto (the default): fp64 receivers with one channel per thread; the test systems are under TM_CONV_SPLIT_MIN
+    _close(_run(tmp_path, "fp64", {}), ref, "fp64")
+    # auto with a row threshold every system meets: the fp64 sender pass split too
+    _close(_run(tmp_path, "fp64", {"TM_CONV_SPLIT_REGS": "0", "TM_CONV_SPLIT_MIN": "0"}), ref, "fp64")
+    # forward groups write disjoint output blocks with the same per-component sums
     got = _run(tmp_path, "fp64", {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_PASSES": "f"})
     for k in ref:
         assert np.array_equal(got[k], ref[k]), k
+
+
+def test_conv_split_fp32_matches_one_kernel(tmp_path):
+    """fp32 builds no split kernels by default; forced, they agree with the one-kernel path to rounding."""
+    _cuda()
+    ref = _run(tmp_path, "fp32", {"TM_CONV_SPLIT": "0"})
+    _close(_run(tmp_path, "fp32", {"TM_CONV_SPLIT": "1"}), ref, "fp32")

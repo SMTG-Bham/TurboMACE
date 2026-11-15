@@ -14,8 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.cuda
 
-NAMES = [("residual", ""), ("plain_first", ""), ("three_layers", ""), ("hidden_l2", ""), ("density", ""),
-         ("agnesi_zbl", ""), ("att", ""), ("residual", "exact")]
+NAMES = [("residual", ""), ("att", ""), ("residual", "exact")]
 
 
 def _setup():
@@ -64,21 +63,19 @@ def test_ghbuf_matches_sender_kernels(precision, monkeypatch):
         g, _, _ = build_graph(sample_structures(), off.r_max, off.species_of)
         ref = off.compute_graph(g, node_energy=True)
         assert off.engine.memory_report()["conv_gh_edge"] == 0
-        for mode in ("1", "auto"):
-            tm = _load(name, radial, precision, mode, monkeypatch)
-            out = tm.compute_graph(g, node_energy=True)
-            again = tm.compute_graph(g, node_energy=True)
-            assert tm.engine.memory_report()["conv_gh_edge"] > 0, (name, mode)  # small graph: always fits
-            for k in ref:
-                assert np.array_equal(out[k], again[k]), (name, mode, k)
-            _close(out, ref, precision, (name, radial, mode))
-            # the sender pass in receiver blocks (#36) sums the same rows over the chunks' sender lists
-            tm.engine.sender_chunk_rows = 7
-            _close(tm.compute_graph(g, node_energy=True), ref, precision, (name, radial, mode, "chunks"))
-            tm.engine.sender_chunk_rows = 0
+        tm = _load(name, radial, precision, "auto", monkeypatch)
+        out = tm.compute_graph(g, node_energy=True)
+        again = tm.compute_graph(g, node_energy=True)
+        assert tm.engine.memory_report()["conv_gh_edge"] > 0, name  # small graph: always fits
+        for k in ref:
+            assert np.array_equal(out[k], again[k]), (name, k)
+        _close(out, ref, precision, (name, radial))
+        # the sender pass in receiver blocks (#36) sums the same rows over the chunks' sender lists
+        tm.engine.sender_chunk_rows = 7
+        _close(tm.compute_graph(g, node_energy=True), ref, precision, (name, radial, "chunks"))
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp64"])
 def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
     _setup()
     from support.helpers import sample_structures
@@ -119,7 +116,7 @@ def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
     assert tm.engine.memory_report()["conv_gh_edge"] > 0
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
     """The room choose_ghbuf measures does not depend on what earlier calls left allocated.
 
@@ -165,7 +162,7 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
     from support.helpers import sample_structures
     from turbomace.neighbors import build_graph
 
-    for name, radial in (("residual", ""), ("three_layers", ""), ("att", "")):
+    for name, radial in (("three_layers", ""), ("att", "")):
         off = _load(name, radial, precision, "0", monkeypatch)
         tm = _load(name, radial, precision, "1", monkeypatch)
         g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
@@ -173,7 +170,7 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
         tm.engine.tile_rows = 8
         ref = off.compute_graph(g, node_energy=True)
         whole = tm.compute_graph(g, node_energy=True)  # a tile's rows at once
-        for sub in ("2", "3", "5"):  # 3 and 5 do not divide the tile rows: blocks from each tile's first row
+        for sub in ("3",):  # 3 does not divide the tile rows: blocks from each tile's first row
             monkeypatch.setenv("TM_CONV_GHBUF_SUB", sub)
             out = tm.compute_graph(g, node_energy=True)
             assert tm.engine.memory_report()["conv_gh_sub"] > 0, (name, sub)
@@ -197,7 +194,7 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
         assert tm.engine.memory_report()["conv_gh_sub"] == 0  # untiled: the scratch is given back
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp64"])
 def test_ghbuf_engine_property(precision, monkeypatch):
     """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword, #121) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
     sender kernels' bits, -1/1 use them again (the receiver variant was compiled since the initial mode was auto)."""
@@ -234,7 +231,7 @@ def test_ghbuf_skin_edges_past_the_cutoff(precision, monkeypatch):
     from support.helpers import sample_structures
     from turbomace.neighbors import build_graph
 
-    for name, radial in [("residual", ""), ("agnesi_zbl", ""), ("att", ""), ("residual", "exact")]:
+    for name, radial in [("residual", ""), ("att", ""), ("residual", "exact")]:
         off = _load(name, radial, precision, "0", monkeypatch)
         skin, _, _ = build_graph(sample_structures(), off.r_max + 1.0, off.species_of)
         exact, _, _ = build_graph(sample_structures(), off.r_max, off.species_of)

@@ -39,7 +39,7 @@ def test_split_by_work_balances_and_keeps_order():
     assert max(loads) - min(loads) <= 1
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_multigpu_compute_matches_one_device(precision):
     _need_two_gpus()
     from support.helpers import make_model

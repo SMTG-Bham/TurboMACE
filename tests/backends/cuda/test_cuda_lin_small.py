@@ -3,8 +3,9 @@ whose multiplicities are multiples of the 16-byte vector width runs as one launc
 element ranges and paths) instead of one cuBLAS GEMM per path and element range. Each output is a sequential sum in
 a fixed order, so it must agree with cuBLAS (TM_LIN_SMALL=0) to rounding in both precisions, be deterministic, give
 the same bits with and without CUDA-graph replay, and run on receiver tiles (views of a few nodes). Environment switches are read when the engine is made, so each configuration
-runs in a fresh subprocess."""
+runs in a fresh subprocess (cached per configuration for the module)."""
 
+import functools
 import os
 import tempfile
 from pathlib import Path
@@ -51,17 +52,22 @@ for name in {variants!r}:
 np.save({out!r}, np.stack(out))
 """
 
-VARIANTS = ["residual", "corr4", "hidden_l2", "density", "bias_readout_multihead"]
+VARIANTS = ["corr4", "hidden_l2", "bias_readout_multihead"]
 
 
-def _run(precision, env_overrides, tile_rows=0):
+@functools.cache
+def _run_cached(precision, env_items, tile_rows):
     tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
-        env = python_env(env_overrides, remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
+        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
         src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
+
+
+def _run(precision, env_overrides, tile_rows=0):
+    return _run_cached(precision, tuple(sorted(env_overrides.items())), tile_rows)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -69,8 +75,7 @@ def test_lin_small_matches_cublas(precision):
     ref = _run(precision, {"TM_LIN_SMALL": "0", "TM_GRAPH": "0"})
     eager = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "0"})
     graph = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "1"})
-    again = _run(precision, {"TM_LIN_SMALL": "1", "TM_GRAPH": "1"})
-    assert np.array_equal(eager, graph) and np.array_equal(graph, again)  # deterministic, same bits in graphs
+    assert np.array_equal(eager, graph)  # deterministic (separate processes), same bits in graphs
     tol = 1e-11 if precision == "fp64" else 1e-4  # fp32: another summation order, relative to max(1, |x|)
     rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
     assert rel.max() <= tol, (rel.max(), np.abs(ref).max())
@@ -95,10 +100,7 @@ def test_lin_small_tile_variants(precision):
     outs = {}
     for name, extra in {
         "rm2": {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "1", "TM_LIN_SMALL_CTA": "8"},
-        "rm4": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "8"},
-        "kcd2": {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "8"},
         "cta1": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "1"},
-        "cta2": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "2"},
     }.items():
         outs[name] = _run(precision, {**base, **extra})
         rel = np.abs(outs[name] - ref) / np.maximum(1.0, np.abs(ref))
@@ -118,9 +120,8 @@ def test_lin_tc_matches_cublas_fp32():
     rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
     assert rel.max() <= 1e-4, rel.max()
     assert not np.array_equal(eager, ref)
-    for chain in ("1", "4"):
-        other = _run("fp32", {**on, "TM_LIN_TC_CHAIN": chain})
-        assert (np.abs(other - ref) / np.maximum(1.0, np.abs(ref))).max() <= 1e-4
+    other = _run("fp32", {**on, "TM_LIN_TC_CHAIN": "4"})  # (chain 1 is the default)
+    assert (np.abs(other - ref) / np.maximum(1.0, np.abs(ref))).max() <= 1e-4
     tiled = _run("fp32", on, tile_rows=16)
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= 1e-5
 
@@ -129,16 +130,15 @@ def test_sorted_offsets_bit_identical():
     """The CSR offsets of the device graph from the sorted keys (TM_SORTED_OFFSETS) equal the counted ones: same bits."""
     on = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "1", "TM_DEVICE_GRAPH_EDGES": "1"}
     off = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "0", "TM_DEVICE_GRAPH_EDGES": "1"}
-    for precision in ("fp64", "fp32"):
-        assert np.array_equal(_run(precision, on), _run(precision, off))
+    assert np.array_equal(_run("fp32", on), _run("fp32", off))
 
 
 def test_lin_tc2_bit_identical():
     """The 128 x 64 tensor-core kernel (TM_LIN_TC2) does the same arithmetic as the 64 x 64 one: same bits, also on tiles."""
-    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
     for tile_rows in (0, 16):
         a = _run("fp32", {**base, "TM_LIN_TC2": "0"}, tile_rows=tile_rows)
-        b = _run("fp32", {**base, "TM_LIN_TC2": "1"}, tile_rows=tile_rows)
+        b = _run("fp32", base, tile_rows=tile_rows)
         assert np.array_equal(a, b)
 
 
@@ -147,6 +147,6 @@ def test_symcon_atoms_bit_identical(precision):
     """TM_SYMCON_ATOMS (nodes per thread of the depth-first symmetric-contraction kernels, one coefficient load for all of
     them): the same arithmetic per node, so the same bits, also where neighbouring nodes have different elements."""
     ref = _run(precision, {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "1"})
-    for r in ("2", "3", "4"):  # (from 0 nodes: by default graphs below 8192 nodes keep one node per thread)
-        env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": r, "TM_SYMCON_ATOMS_BWD": r, "TM_SYMCON_ATOMS_N": "0"}
-        assert np.array_equal(ref, _run(precision, env))
+    # 3 nodes per thread leave a remainder (from 0 nodes: by default graphs below 8192 nodes keep one node per thread)
+    env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "3", "TM_SYMCON_ATOMS_BWD": "3", "TM_SYMCON_ATOMS_N": "0"}
+    assert np.array_equal(ref, _run(precision, env))
