@@ -99,8 +99,8 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 | `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the library the LAMMPS plugin links ({doc}`../guide/lammps`) |
 
 On x86-64 Linux the CPU code is built for several instruction sets (baseline, AVX2 and AVX-512),
-and the fastest one your CPU supports is chosen at import time, so a portable build is not much
-slower than a native one.
+and the best one your CPU supports is chosen at import time; {doc}`../performance` gives the time of each module
+on the Xeons measured.
 
 ## Conda development environment
 

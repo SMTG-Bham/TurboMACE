@@ -95,7 +95,7 @@ python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda -
 ```
 
 mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
-still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+still include warm-up, so use `--repeat 20` or more.
 For an A/B of an engine change pass `--no-mace` and alternate the two builds.
 
 The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
@@ -170,9 +170,9 @@ output allocation and device completion. The e2e and ASE scopes also include hos
 No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
 
 The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
-124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. Its largest host-RSS
-increase is 11.687% (+286.234 MiB), paired with an 11.09x first-call improvement; GPU owned peaks match.
-Retain that tradeoff and the phased old-before-new cold schedule when citing these results.
+124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. The report gives the
+host-RSS and first-call figures and the phased old-before-new cold schedule; MI210 speed figures are not quoted
+here until they are measured again (#366).
 
 For HIP host-table changes, compare fresh-process `first_call_seconds` as well as
 `setup_seconds`, warmed wall time, atom-steps/s and peak RSS. The first call includes
@@ -206,8 +206,8 @@ peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a
 then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
 recovery require a separately controlled memory-pressure run. The
 [MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
-pressure4 and profile8 passes. Opt-in replay costs 10.881–13.104%; arena savings of 36.066% yield
-only 3.518–3.535% total-owned savings in exact mode and 27.554–28.238% in spline mode. Its typed-OOM
+pressure4 and profile8 passes. The report gives the replay
+cost and the memory saved. Its typed-OOM
 qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
 
 For the experimental resident cluster (#207/#217/#234/#233), retain one frozen qualified host baseline

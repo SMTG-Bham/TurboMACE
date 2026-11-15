@@ -100,10 +100,8 @@ record (halo exchange, convolutions, graph rebuilds) when the run ends.
 
 On the CPU the convolutions' backward pass handles the two directions of a bond together when both
 atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
-(`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). Before, one ghost atom sent
-the whole rank to the slower two-pass path. On SrTiO3 with MACE-OMAT-0 medium (1080 and 10,985 atoms,
-Ice Lake, 16 cores, fp32 and fp64) a step takes 4.9-6.8% less time on 2 ranks of 8 threads, 5.5-7.4%
-less on 1 rank of 16 threads and 3.0-5.6% less on 4 ranks of 4 threads.
+(`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). What this gained when it was
+made is recorded in `CHANGELOG.md` (#293).
 
 On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom
 (`TM_CONV_GHBUF` in [configuration](../reference/configuration.md)). It is the fastest path, and `ghbuf auto`

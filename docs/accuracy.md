@@ -276,11 +276,11 @@ the first ps discarded; errors are correlation-aware standard errors over the wa
 
 | Run | K_cv per H (D) atom (meV) | K_cv per O atom (meV) | g_OO first peak (A, height) | g_OH intermolecular (A, height) | g_HH (A, height) | bead-steps/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 | 4,195 |
-| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 | 8,790 |
-| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 | 9,181 |
-| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 | 8,522 |
-| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 | 8,849 |
+| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 |  |
+| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 |  |
+| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 |  |
+| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 |  |
+| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 |  |
 
 - **Kinetic energies.** Deep inelastic neutron scattering gives 143 +- 3 meV per proton at 300 K and 1 bar (Pantalei
   et al., Phys. Rev. Lett. 100, 177801 (2008), Table I). PIMD with q-TIP4P/F gives 14.28 kJ/mol (148 meV) per H and
@@ -295,9 +295,9 @@ the first ps discarded; errors are correlation-aware standard errors over the wa
 - **Isotope effect.** D2O is more structured than H2O (O-O peak 2.66 against 2.61, H-bond peak 1.20 against 1.13), D
   has 26% less kinetic energy than H, and O gains 4 meV in D2O (a heavier partner gives O a larger share of the
   stretch and bend zero-point motion).
-- **Cost and i-PI.** P = 32 runs 8,790 bead-steps/s (0.84 M atom-steps/s, fp64), so K_H to 0.1 meV takes about 10
-  GPU-minutes. i-PI on the same box and GPU with `turbomace-ipi` clients reaches 92 bead evaluations/s with one GPU
-  client, 160 with four, and 85 with four CPU clients: about 55 times fewer than the batched driver (#145).
+- **Cost and i-PI.** The throughput of these runs (bead-steps/s, and the i-PI rates with `turbomace-ipi` clients,
+  #145) was measured on a cluster that cannot be reached for the other figures of these pages; it is left out until
+  it is measured again (#368). The raw records stay in `bench/baselines/pimd-water-2026-11/`.
 
 The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
 executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with

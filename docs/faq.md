@@ -76,9 +76,9 @@ HIP spline tables are built on host OpenMP threads, including with a GNU C++
 compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
 `TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
 
-The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records cold setup improvements
-and a passing fresh 124-case warm 3% gate. The largest measured host-RSS increase is 11.687%, paired
-with an 11.09x shorter first call; reserve host memory as well as CPU cores for parallel setup.
+The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
+3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
+the MI210 are left out until they are measured again (#366).
 
 ### fp64 or fp32?
 
