@@ -977,6 +977,9 @@ void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
+// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
+// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)
+bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
