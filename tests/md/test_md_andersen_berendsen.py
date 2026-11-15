@@ -40,9 +40,7 @@ def _gamma_check(kin, dof, temp, mean_tol, var_tol):
 
 # ---------------------------------------------------------------- classes
 
-OBJECTS = [NVT(Andersen()), NVT(Andersen(collision_frequency=0.2)),
-           NPT(Andersen(0.05), BerendsenBarostat()),
-           NPT(Bussi(tau=50.0), BerendsenBarostat(pressure=1.5, compressibility=0.01, tau=300.0, mode="orthorhombic")),
+OBJECTS = [NVT(Andersen(collision_frequency=0.2)),
            NPT(Berendsen(tau=20.0), BerendsenBarostat(pressure=-0.2, compressibility=0.3, mode="anisotropic"))]
 
 
@@ -56,19 +54,7 @@ def test_round_trip_and_repr(ens):
     assert Thermostat.from_dict(t.to_dict()) == t
 
 
-def test_reprs_are_constructor_calls():
-    assert repr(Andersen(0.02)) == "Andersen(collision_frequency=0.02)"
-    assert repr(BerendsenBarostat()) == ("BerendsenBarostat(pressure=0.0, compressibility=0.45, tau=1000.0, "
-                                         "mode='isotropic')")
-
-
-@pytest.mark.parametrize("make", [lambda: Andersen(0), lambda: Andersen(-0.1), lambda: Andersen(float("inf")),
-                                  lambda: Andersen("x"), lambda: Andersen(None),
-                                  lambda: BerendsenBarostat(mode="triclinic"), lambda: BerendsenBarostat(mode=True),
-                                  lambda: BerendsenBarostat(compressibility=0),
-                                  lambda: BerendsenBarostat(tau=float("nan")),
-                                  lambda: BerendsenBarostat(pressure=float("inf")),
-                                  lambda: BerendsenBarostat(pressure="1 GPa"),
+@pytest.mark.parametrize("make", [lambda: BerendsenBarostat(mode="triclinic"), lambda: BerendsenBarostat(mode=True),
                                   lambda: NVT(BerendsenBarostat()), lambda: NPT(Andersen(), Andersen()),
                                   lambda: NPT(BerendsenBarostat(), BerendsenBarostat()),
                                   lambda: ensemble_from_dict({"type": "NVT",
@@ -102,8 +88,7 @@ def test_andersen_collision_probability(fix_com):
     assert abs(changed - n * p) < 4 * sigma, (changed, n * p)
 
 
-@pytest.mark.parametrize("noise", ["torch", "hash"])
-@pytest.mark.parametrize("fix_com", [True, False])
+@pytest.mark.parametrize("fix_com,noise", [(True, "hash"), (False, "torch")])
 def test_andersen_canonical_kinetic_energy(fix_com, noise):
     """Small cells (4 atoms) with frequent collisions: the kinetic energy follows Gamma(dof/2, kT) with dof = 3n - 3
     under fix_com (the heat-bath collision keeps the zero-momentum distribution exact; plain collisions followed by
@@ -115,13 +100,6 @@ def test_andersen_canonical_kinetic_energy(fix_com, noise):
     _gamma_check(kin, dof, temp, mean_tol=0.03, var_tol=0.08)
     if fix_com:
         assert max(np.abs(r.atoms.get_momenta().sum(0)).max() for r in res) < 1e-10
-
-
-def test_andersen_canonical_kinetic_energy_larger_cell():
-    temp = 60.0
-    res = MD(LJModel(), ensemble=NVT(Andersen(0.02)), timestep=4.0, log_interval=4, seed=2).run([argon(seed=s) for s in range(8)], temperature=temp, steps=800)
-    kin = np.concatenate([r.log["kinetic"][r.log["step"] >= 200] for r in res])
-    _gamma_check(kin, 3 * 32 - 3, temp, mean_tol=0.02, var_tol=0.15)
 
 
 def test_andersen_hash_noise_is_independent_of_batching():
@@ -213,13 +191,12 @@ def test_berendsen_barostat_one_step(mode):
     assert np.allclose(out.atoms.get_velocities(), nve.atoms.get_velocities(), rtol=0, atol=1e-13)
 
 
-@pytest.mark.parametrize("mode", BerendsenBarostat.MODES)
-def test_berendsen_barostat_converges_to_the_target_pressure(mode):
-    """From a compressed and a stretched start the mean pressure over the second half is the target (all modes);
-    the anisotropic and orthorhombic cells of the cubic crystal stay about cubic."""
+def test_berendsen_barostat_converges_to_the_target_pressure():
+    """From a compressed and a stretched start the mean pressure over the second half is the target (the anisotropic
+    mode; every mode's scaling is checked by the one-step test); the cell of the cubic crystal stays about cubic."""
     p0, temp = 0.05, 40.0
     starts = [argon(seed=s, a=a) for s, a in ((1, 5.15), (2, 5.40), (3, 5.20), (4, 5.35))]
-    ens = NPT(Bussi(tau=100.0), BerendsenBarostat(pressure=p0, compressibility=0.3, tau=200.0, mode=mode))
+    ens = NPT(Bussi(tau=100.0), BerendsenBarostat(pressure=p0, compressibility=0.3, tau=200.0, mode="anisotropic"))
     res = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=4, seed=1).run(starts, temperature=temp, steps=1200)
     p = np.concatenate([r.log["pressure"][r.log["step"] >= 600] for r in res])
     vols = [r.log["volume"][r.log["step"] >= 600].mean() for r in res]

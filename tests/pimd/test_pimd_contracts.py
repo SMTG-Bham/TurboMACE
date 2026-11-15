@@ -26,7 +26,7 @@ def test_units_agree_with_ase():
     assert units.eV_to_kJmol == pytest.approx(96.4853, rel=1e-6)
 
 
-@pytest.mark.parametrize("P", [1, 2, 3, 4, 7, 8, 32])
+@pytest.mark.parametrize("P", [1, 4, 7])
 def test_normal_mode_transform(P):
     """C is orthonormal, Q_0 = sqrt(P) centroid, and the springs are diagonal with omega_k = 2 omega_P sin(pi k/P)."""
     C = transform(P)
@@ -195,17 +195,16 @@ def test_bead_forces_match_independent_evaluation(synthetic):
         np.testing.assert_allclose(F.numpy()[:, b0:b1], F0[:, a0:a1], rtol=1e-10, atol=1e-9)
 
 
-@pytest.mark.parametrize("disp", ["d3", "d4"])
-def test_bead_forces_with_dispersion(synthetic, disp):
-    """A dispersion-corrected model gets each bead system's cell, periodicity and (D4) total charge: batched beads
+def test_bead_forces_with_dispersion(synthetic):
+    """A dispersion-corrected model (D4) gets each bead system's cell, periodicity and total charge: batched beads
     match each bead evaluated alone, and a short run stays finite."""
     from turbomace import Dispersion, load
     from turbomace.pimd import pimd
 
     cut = {"cn": 6, "disp2": 8, "disp3": 6}
-    tm = load(synthetic, dispersion=Dispersion(model=disp, method="pbe", atm=False, cutoff=cut, skin=0.0))
+    tm = load(synthetic, dispersion=Dispersion(model="d4", method="pbe", atm=False, cutoff=cut, skin=0.0))
     structures = _structures()
-    structures[1].info["total_charge"] = 1.0 if disp == "d4" else 0.0
+    structures[1].info["total_charge"] = 1.0
     state = state_from(structures, P=2)
     _displace(state, 0.04, 9)
     from turbomace._batching import _dispersion_charges
@@ -279,9 +278,8 @@ def test_polar_models_and_partial_pbc_are_rejected():
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("max_atoms", [None, 50])
-def test_bead_forces_cuda_tiled_match_cpu(synthetic, max_atoms):
-    """CUDA (untiled and with receiver tiles) agrees with the CPU engine bead by bead."""
+def test_bead_forces_cuda_tiled_match_cpu(synthetic):
+    """CUDA (untiled and with receiver tiles, in microbatches) agrees with the CPU engine bead by bead."""
     import turbomace._core as core
     from turbomace import load
 
@@ -296,7 +294,7 @@ def test_bead_forces_cuda_tiled_match_cpu(synthetic, max_atoms):
         tm.engine.tile_rows = tile
         gstate = state_from(structures, P=4, device="cuda")
         gstate.q.copy_(state.q)
-        E, F, _ = BeadForces(tm, gstate, max_atoms=max_atoms)(gstate)
+        E, F, _ = BeadForces(tm, gstate, max_atoms=50)(gstate)
         scale = max(1.0, float(np.abs(E0.numpy()).max()))
         np.testing.assert_allclose(E.cpu().numpy(), E0.numpy(), rtol=1e-9, atol=1e-9 * scale)
         np.testing.assert_allclose(F.cpu().numpy(), F0.numpy(), rtol=1e-8, atol=1e-8)

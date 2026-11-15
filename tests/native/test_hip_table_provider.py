@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("provider", ["libsci_gnu_mp", "libopenblas", "libscipy_openblas", "static"])
+@pytest.mark.parametrize("provider", ["libsci_gnu_mp", "libscipy_openblas", "static"])
 def test_hip_table_provider_detection(tmp_path, provider):
     compiler = shutil.which("g++")
     if sys.platform != "linux" or compiler is None:

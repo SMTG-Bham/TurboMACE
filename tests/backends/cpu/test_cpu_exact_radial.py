@@ -1,9 +1,9 @@
 """CPU exact radial MLP: the last layer per block of edges (#296), the weights materialised by batched GEMMs
 (#23 follow-up, TM_REX_BLOCK=0), and the batched spline-table build.
 
-The switches (TM_REX, TM_REX_BLOCK, TM_REX_ROWS, TM_REX_KERNEL, TM_REX_MB, TM_TABLE_BATCH, TM_TABLE_LEVEL,
-TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each variant runs in its own subprocess and the results
-are compared here: the batched paths reorder floating-point sums only.
+The switches (TM_REX, TM_REX_BLOCK, TM_REX_ROWS, TM_REX_KERNEL, TM_REX_MB, TM_CONV_INPLACE, TM_TABLE_BATCH,
+TM_TABLE_LEVEL, TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each setting runs in its own subprocess (every model and precision of that setting in one process, each model exported once
+for the module) and the results are compared here: the batched paths reorder floating-point sums only.
 """
 import json
 from pathlib import Path
@@ -19,28 +19,66 @@ CHILD = r"""
 import json, sys, warnings
 import numpy as np
 sys.path.insert(0, %(tests)r)
-from support.helpers import make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.helpers import sample_structures
 from turbomace import load
-from turbomace.export.mace_export import export_model
 warnings.simplefilter("ignore")
-kw = dict(VARIANTS[%(variant)r]); zs = kw.get("zs", (1, 6, 8))
-prog = export_model(make_model(**kw))
-tm = load(prog, radial=%(radial)r, precision=%(precision)r)
-out = []
-for at in sample_structures(zs):
-    r = tm.compute(at, forces=True, stress=True)
-    out.append({"e": float(np.sum(r["energy"])), "f": np.asarray(r["forces"]).tolist(),
-                "s": np.asarray(r["stress"]).tolist()})
-print("RESULT" + json.dumps(out))
+results = {}
+for name, path, radial, precision in json.loads(sys.argv[1]):
+    tm = load(path, radial=radial, precision=precision)
+    out = []
+    for at in sample_structures():
+        r = tm.compute(at, forces=True, stress=True)
+        out.append({"e": float(np.sum(r["energy"])), "f": np.asarray(r["forces"]).tolist(),
+                    "s": np.asarray(r["stress"]).tolist()})
+    results[f"{name}/{radial}/{precision}"] = out
+print("RESULT" + json.dumps(results))
 """
 
+EXACT = ["density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed", "chebyshev_basis", "gaussian_basis"]
+TABLES = ["residual", "agnesi_zbl", "soft_transform", "nonlinear"]
+SWITCHED = ["residual", "agnesi_zbl"]
+INPLACE = ["residual", "density", "nonlinear_mixed", "att_mixed"]
+EXACT_JOBS = [(v, "exact", p) for v in EXACT for p in ("fp64", "fp32")]
+INPLACE_EXACT = [(v, "exact", p) for v in INPLACE for p in ("fp64", "fp32")]
+INPLACE_JOBS = INPLACE_EXACT + [(v, "spline", p) for v in INPLACE for p in ("fp64", "fp32")]
+# each setting: the (variant, radial, precision) runs whose results the tests below compare
+SETTINGS = {
+    "default": ({}, list(dict.fromkeys(EXACT_JOBS + [(v, "spline", "fp64") for v in TABLES] + INPLACE_JOBS))),
+    "per_edge": ({"TM_REX": "0"}, EXACT_JOBS),
+    "materialised": ({"TM_REX_BLOCK": "0"}, list(dict.fromkeys(EXACT_JOBS + INPLACE_EXACT))),
+    "inplace_copy": ({"TM_CONV_INPLACE": "0"}, INPLACE_JOBS),
+    "materialised_inplace_copy": ({"TM_REX_BLOCK": "0", "TM_CONV_INPLACE": "0"}, INPLACE_EXACT),
+    "per_distance": ({"TM_TABLE_BATCH": "0"}, [(v, "spline", "fp64") for v in TABLES]),
+    "serial_search": ({"TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0", "TM_TABLE_SIMD": "0"},
+                      [(v, "spline", "fp64") for v in SWITCHED]),
+}
 
-def run(variant, radial, precision, env):
-    code = CHILD % {"tests": str(ROOT / "tests"), "variant": variant, "radial": radial, "precision": precision}
-    p = run_python(code, env=python_env(env))
-    line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
-    return json.loads(line[6:])
+
+@pytest.fixture(scope="module")
+def results(tmp_path_factory):
+    """``get(setting)``: the results of one setting, computed once per module."""
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("exact-radial")
+    paths = {}
+    for name in dict.fromkeys(EXACT + TABLES + INPLACE):
+        paths[name] = str(directory / f"{name}.tmace")
+        export_model(make_model(**VARIANTS[name])).save(paths[name])
+    cache = {}
+
+    def get(setting):
+        if setting not in cache:
+            env, jobs = SETTINGS[setting]
+            code = CHILD % {"tests": str(ROOT / "tests")}
+            p = run_python(code, json.dumps([(v, paths[v], radial, prec) for v, radial, prec in jobs]),
+                           env=python_env(env))
+            line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
+            cache[setting] = json.loads(line[6:])
+        return cache[setting]
+
+    return get
 
 
 def close(a, b, tol_e, tol_f):
@@ -50,18 +88,19 @@ def close(a, b, tol_e, tol_f):
         assert np.allclose(x["s"], y["s"], rtol=0, atol=tol_f * max(1.0, np.abs(y["s"]).max()))
 
 
-@pytest.mark.parametrize("variant", ["density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed",
-                                     "chebyshev_basis", "gaussian_basis"])
+@pytest.mark.parametrize("variant", EXACT)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_materialised_exact_matches_per_edge(variant, precision):
+def test_materialised_exact_matches_per_edge(results, variant, precision):
     """The blocked last layer (default, #296) and the materialised weights (TM_REX_BLOCK=0) against the per-edge
     evaluation (TM_REX=0)."""
     # fp32: the batched MLP runs in float (as CUDA fp32), the per-edge path in float64 rounded to float; the
     # fp32 contract against mace-torch is 2e-5 eV/atom and 2e-4 eV/A (these are whole-structure energies)
     tol = (1e-11, 1e-10) if precision == "fp64" else (2e-5, 2e-4)
-    ref = run(variant, "exact", precision, {"TM_REX": "0"})
-    close(run(variant, "exact", precision, {}), ref, *tol)
-    close(run(variant, "exact", precision, {"TM_REX_BLOCK": "0"}), ref, *tol)
+    key = f"{variant}/exact/{precision}"
+    ref = results("per_edge")[key]
+    close(results("default")[key], ref, *tol)
+    close(results("materialised")[key], ref, *tol)
+
 
 
 # The blocked path (#296). Each model is exported once; every switch setting gets one fresh process that runs all
@@ -167,27 +206,29 @@ def test_blocked_exact_against_materialised(tmp_path, block_programs, precision,
     same_bits(run_block(tmp_path, block_programs, precision, over), got, "over the budget")
 
 
-@pytest.mark.parametrize("variant", ["residual", "density", "nonlinear_mixed", "att_mixed"])
+@pytest.mark.parametrize("variant", INPLACE)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_reads_materialised_weights_in_place(variant, precision):
+def test_conv_reads_materialised_weights_in_place(results, variant, precision):
     """The conv reads the exact weights where they are (#291; TM_CONV_INPLACE=0 copies each edge's row into
     scratch): the materialised arrays (TM_REX_BLOCK=0) or, by default, the thread's block of the last layer (#296).
     The same values, so bit-identical; the spline path keeps its copy."""
-    for radial, env in (("exact", {}), ("exact", {"TM_REX_BLOCK": "0"}), ("spline", {})):
-        assert run(variant, radial, precision, env) == run(variant, radial, precision,
-                                                           {**env, "TM_CONV_INPLACE": "0"}), (radial, env)
+    for radial, base, copy in (("exact", "default", "inplace_copy"),
+                               ("exact", "materialised", "materialised_inplace_copy"),
+                               ("spline", "default", "inplace_copy")):
+        key = f"{variant}/{radial}/{precision}"
+        assert results(base)[key] == results(copy)[key], (radial, base)
 
 
-@pytest.mark.parametrize("variant", ["residual", "agnesi_zbl", "soft_transform", "nonlinear"])
-def test_batched_table_build_matches_per_distance(variant):
+@pytest.mark.parametrize("variant", TABLES)
+def test_batched_table_build_matches_per_distance(results, variant):
     """Spline tables built from batched GEMMs against the per-distance build (TM_TABLE_BATCH=0)."""
-    ref = run(variant, "spline", "fp64", {"TM_TABLE_BATCH": "0"})
-    close(run(variant, "spline", "fp64", {}), ref, 1e-10, 1e-8)
+    key = f"{variant}/spline/fp64"
+    close(results("default")[key], results("per_distance")[key], 1e-10, 1e-8)
 
 
-@pytest.mark.parametrize("variant", ["residual", "agnesi_zbl"])
-def test_table_search_and_alloc_switches_bit_identical(variant):
+@pytest.mark.parametrize("variant", SWITCHED)
+def test_table_search_and_alloc_switches_bit_identical(results, variant):
     """Level-synchronous interval search (TM_TABLE_LEVEL) and the uninitialised table fill (TM_TABLE_PAR) change
     only the task order: the same evaluations and maxima, so bit-identical tables and results."""
-    ref = run(variant, "spline", "fp64", {"TM_TABLE_LEVEL": "0", "TM_TABLE_PAR": "0", "TM_TABLE_SIMD": "0"})
-    assert run(variant, "spline", "fp64", {}) == ref
+    key = f"{variant}/spline/fp64"
+    assert results("default")[key] == results("serial_search")[key]

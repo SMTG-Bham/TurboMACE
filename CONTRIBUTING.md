@@ -36,7 +36,17 @@ files imported by other tests.
 
 Reuse identical reference calculations across parameter cases, while retaining
 all candidate configurations, scan points, trajectory lengths and accuracy
-criteria. The `slow` marker includes extended dynamics qualification as well as
+criteria.
+
+Each code path is asserted once, in its designated home: parity of every
+architecture variant with mace-torch in `tests/qualification/test_q1_parity.py`
+(exact mode for every variant, spline mode for the variants whose radial code
+differs), one test per behaviour contract and per fallback notice, and one
+minimal A/B case per environment switch. Parametrize only over values that
+select different code: not every model and precision for a check made on the
+host, and not every invalid value of one validation branch. A/B tests that need
+a fresh process run one subprocess per switch value and compute every model and
+precision inside it. Statistical tests keep a clear margin over several seeds. The `slow` marker includes extended dynamics qualification as well as
 tests needing foundation models; run those explicitly for full qualification. They find
 the checkpoints through environment variables and skip with the variable to set when it is
 missing: `TM_OMAT_TMACE` (MACE-OMAT-0 medium `.tmace`, `tests.support.helpers.omat_checkpoint`),

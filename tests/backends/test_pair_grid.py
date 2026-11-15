@@ -17,7 +17,6 @@ from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)]
-PRECISIONS = ["fp64", "fp32"]
 
 
 def _need(device):
@@ -28,20 +27,27 @@ def _need(device):
             pytest.skip("needs CUDA build and device")
 
 
-@pytest.fixture(scope="module", params=["agnesi_zbl", "soft_transform"])
+KW = {"agnesi_zbl": dict(distance_transform="Agnesi", pair_repulsion=True),
+      "soft_transform": dict(distance_transform="Soft")}
+
+
+@pytest.fixture(scope="module", params=list(KW))
 def program(request):
-    kw = {"agnesi_zbl": dict(distance_transform="Agnesi", pair_repulsion=True),
-          "soft_transform": dict(distance_transform="Soft")}[request.param]
-    return export_model(make_model(**kw))
+    return export_model(make_model(**KW[request.param]))
 
 
-def _run(program, device, precision, monkeypatch, env, budget=None, radial="spline"):
+@pytest.fixture(scope="module")
+def agnesi():
+    return export_model(make_model(**KW["agnesi_zbl"]))
+
+
+def _run(program, device, monkeypatch, env, budget=None, radial="spline"):
     for k in ("TM_PAIR_GRID", "TM_GRID_STEPS", "TM_PAIR_SEGS", "TM_ZBL_SKIP"):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("TM_DEBUG", "1")
-    m = load(program, device=device, precision=precision, radial=radial, spline_mem_budget=budget)
+    m = load(program, device=device, radial=radial, spline_mem_budget=budget)
     out = m.compute(sample_structures(), forces=True, stress=True)
     return m, out
 
@@ -59,19 +65,18 @@ def _table_mb(text):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("precision", PRECISIONS)
-def test_pair_grids_are_smaller_and_accurate(program, device, precision, monkeypatch, capfd):
+def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd):
     _need(device)
-    _, shared = _run(program, device, precision, monkeypatch, {"TM_PAIR_GRID": "0"})
+    _, shared = _run(program, device, monkeypatch, {"TM_PAIR_GRID": "0"})
     mb_shared = _table_mb(capfd.readouterr().err)
-    _, pair = _run(program, device, precision, monkeypatch, {})
+    _, pair = _run(program, device, monkeypatch, {})
     err = capfd.readouterr().err
     mb_pair = _table_mb(err)
     assert "per-pair grids" in err
     assert mb_pair < 0.8 * mb_shared, (mb_pair, mb_shared)
-    _, exact = _run(program, device, precision, monkeypatch, {}, radial="exact")
+    _, exact = _run(program, device, monkeypatch, {}, radial="exact")
     capfd.readouterr()
-    tol_e, tol_f = (2e-6, 2e-5) if precision == "fp64" else (2e-5, 2e-4)
+    tol_e, tol_f = 2e-6, 2e-5
     n = np.array([len(a) for a in sample_structures()])
     for ref in (exact, shared):
         _close(pair["energy"] / n, ref["energy"] / n, tol_e)
@@ -79,25 +84,24 @@ def test_pair_grids_are_smaller_and_accurate(program, device, precision, monkeyp
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_pair_grids_fit_a_budget_the_shared_grid_does_not(program, device, monkeypatch, capfd):
+def test_pair_grids_fit_a_budget_the_shared_grid_does_not(agnesi, device, monkeypatch, capfd):
     _need(device)
-    _run(program, device, "fp64", monkeypatch, {"TM_PAIR_GRID": "0"}, budget=1 << 34)
+    _run(agnesi, device, monkeypatch, {"TM_PAIR_GRID": "0"}, budget=1 << 34)
     mb_shared = _table_mb(capfd.readouterr().err)
-    _run(program, device, "fp64", monkeypatch, {}, budget=1 << 34)
+    _run(agnesi, device, monkeypatch, {}, budget=1 << 34)
     mb_pair = _table_mb(capfd.readouterr().err)
     budget = int(0.5 * (mb_shared + mb_pair) * 1048576)
-    m, _ = _run(program, device, "fp64", monkeypatch, {}, budget=budget)
+    m, _ = _run(agnesi, device, monkeypatch, {}, budget=budget)
     assert not any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
-    m, _ = _run(program, device, "fp64", monkeypatch, {"TM_PAIR_GRID": "0"}, budget=budget)
+    m, _ = _run(agnesi, device, monkeypatch, {"TM_PAIR_GRID": "0"}, budget=budget)
     assert any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("segs", ["32", "64"])
-def test_pair_grid_segment_counts_agree(program, device, segs, monkeypatch, capfd):
+def test_pair_grid_segment_counts_agree(agnesi, device, monkeypatch, capfd):
     _need(device)
-    _, a = _run(program, device, "fp64", monkeypatch, {"TM_PAIR_SEGS": segs, "TM_GRID_STEPS": "0"})
-    _, b = _run(program, device, "fp64", monkeypatch, {})
+    _, a = _run(agnesi, device, monkeypatch, {"TM_PAIR_SEGS": "32", "TM_GRID_STEPS": "0"})
+    _, b = _run(agnesi, device, monkeypatch, {})
     capfd.readouterr()
     n = np.array([len(x) for x in sample_structures()])
     _close(a["energy"] / n, b["energy"] / n, 2e-6)
@@ -105,12 +109,10 @@ def test_pair_grid_segment_counts_agree(program, device, segs, monkeypatch, capf
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("precision", PRECISIONS)
-def test_zbl_skip_is_bit_identical(device, precision, monkeypatch):
+def test_zbl_skip_is_bit_identical(agnesi, device, monkeypatch):
     _need(device)
-    prog = export_model(make_model(distance_transform="Agnesi", pair_repulsion=True))
-    _, a = _run(prog, device, precision, monkeypatch, {"TM_ZBL_SKIP": "0"})
-    _, b = _run(prog, device, precision, monkeypatch, {})
+    _, a = _run(agnesi, device, monkeypatch, {"TM_ZBL_SKIP": "0"})
+    _, b = _run(agnesi, device, monkeypatch, {})
     for k in ("energy", "forces", "stress"):
         x = np.concatenate([np.ravel(v) for v in a[k]]) if isinstance(a[k], list) else np.ravel(a[k])
         y = np.concatenate([np.ravel(v) for v in b[k]]) if isinstance(b[k], list) else np.ravel(b[k])
@@ -118,21 +120,19 @@ def test_zbl_skip_is_bit_identical(device, precision, monkeypatch):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("precision", PRECISIONS)
-@pytest.mark.parametrize("transform", ["Agnesi", "Soft"])
-def test_pairs_with_equal_radii_share_a_table(device, precision, transform, monkeypatch, capfd):
+def test_pairs_with_equal_radii_share_a_table(device, monkeypatch, capfd):
     """Zr and Hf have the same covalent radius (1.75 A): O-Zr/O-Hf and Zr-Zr/Zr-Hf/Hf-Hf share tables
     (TM_PAIR_DEDUP), 3 tables instead of 6, and the results are bit-identical."""
     _need(device)
     zs = (8, 40, 72)
-    prog = export_model(make_model(zs=zs, distance_transform=transform, pair_repulsion=True))
+    prog = export_model(make_model(zs=zs, distance_transform="Agnesi", pair_repulsion=True))
     outs, counts = [], []
     for env in ({"TM_PAIR_DEDUP": "0"}, {}):
         monkeypatch.delenv("TM_PAIR_DEDUP", raising=False)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         monkeypatch.setenv("TM_DEBUG", "1")
-        m = load(prog, device=device, precision=precision)
+        m = load(prog, device=device)
         outs.append(m.compute(sample_structures(zs=zs), forces=True, stress=True))
         found = re.findall(r"radial: (\d+) pair tables", capfd.readouterr().err)
         assert found

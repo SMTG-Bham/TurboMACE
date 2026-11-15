@@ -12,11 +12,10 @@ from turbomace.md import MD, NVE, NVT, Langevin
 from turbomace.relax import FIRE, NoCell, Relaxation
 
 
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.02))])
-def test_md_configuration_starts_independent_runs(ensemble):
+def test_md_configuration_starts_independent_runs():
     atoms = argon_cluster()
     original = atoms.positions.copy()
-    simulation = MD(LJModel(), ensemble=ensemble, seed=37, log_interval=2, trajectory_interval=2)
+    simulation = MD(LJModel(), ensemble=NVT(Langevin(0.02)), seed=37, log_interval=2, trajectory_interval=2)
     first, stats = simulation.run(atoms, steps=4, return_stats=True)
     first.log[0]["energy"] = 123.0
     second, next_stats = simulation.run(atoms, steps=4, return_stats=True)
@@ -84,8 +83,7 @@ def test_reused_configuration_clears_engine_reservation_after_success_and_error(
     np.testing.assert_array_equal(first.atoms.positions, repeated.atoms.positions)
 
 
-@pytest.mark.parametrize("kind", [MD, Relaxation])
-def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
+def test_configuration_resolves_path_once_and_is_read_only(monkeypatch):
     calls = []
 
     def resolve(path):
@@ -93,7 +91,7 @@ def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
         return LJModel()
 
     monkeypatch.setattr("turbomace.model.as_model", resolve)
-    config = kind("potential.tmace", **({"cell": NoCell()} if kind is Relaxation else {"ensemble": NVE()}))
+    config = MD("potential.tmace", ensemble=NVE())
     assert calls == [] and config.model == "potential.tmace"
     with pytest.raises(AttributeError, match="read-only"):
         config.skin = 1.0

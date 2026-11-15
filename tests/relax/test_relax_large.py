@@ -2,15 +2,14 @@
 at 2.1M atoms and relaxation at 1.1M atoms had been compared with stored edges, never fp64, FIRE or a relaxation
 above 2.1M atoms). From 2^21 atoms the drivers pick the counts-only graph themselves (``TM_MD_REGEN`` unset): no
 edge arrays, the engine regenerates every tile's edges from the search's cell list. At a fixed tile size that must
-follow the stored-edge list (``TM_MD_REGEN=0``) bit for bit, rebuilds included. The small-system twins with every
-optimiser are in ``test_relax.py`` / ``tests/md/test_md.py``. BFGS keeps a dense (3N)^2 Hessian, so it is tested
-there only. Needs an 80 GB GPU; a few minutes per case on an A100."""
+follow the stored-edge list (``TM_MD_REGEN=0``) bit for bit, rebuilds included. The small-system twins are in
+``test_relax.py`` / ``tests/md/test_md.py``. Needs an 80 GB GPU; a few minutes per case on an A100."""
 
 import numpy as np
 import pytest
 import torch
 
-from turbomace.relax import FIRE, LBFGS, ExpCell, Relaxation
+from turbomace.relax import LBFGS, ExpCell, Relaxation
 
 LARGE = 1 << 21
 
@@ -49,8 +48,7 @@ def _engine(tm):
     return e
 
 
-@pytest.mark.parametrize("precision,optimizer", [("fp64", "fire"), ("fp32", "lbfgs"), ("fp64", "lbfgs")])
-def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch, precision, optimizer):
+def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch):
     from turbomace import load
 
     _needs_memory()
@@ -62,12 +60,10 @@ def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch, preci
             monkeypatch.delenv("TM_MD_REGEN", raising=False)
         else:
             monkeypatch.setenv("TM_MD_REGEN", mode)
-        tm = load(program, device="cuda", precision=precision)
+        tm = load(program, device="cuda", precision="fp32")
         e = _engine(tm)
-        opt = {"fire": FIRE, "lbfgs": LBFGS}[optimizer]()
-        res[mode], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.02).run(
-            [a], fmax=1e-9, steps=30 if optimizer == "fire" else 8,
-            return_stats=True)  # FIRE starts with small steps: rebuilds come later
+        res[mode], st = Relaxation(tm, optimizer=LBFGS(), cell=ExpCell(), skin=0.02).run(
+            [a], fmax=1e-9, steps=8, return_stats=True)
         assert st.rebuilds > 1, mode
         assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
         del tm, e

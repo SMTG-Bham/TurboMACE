@@ -16,9 +16,8 @@ from turbomace.lowering import lower
 from turbomace.neighbors import batched_neighbor_list
 
 
-def _engine(program, precision):
-    cls = _isa.cpu.Engine if precision == "fp64" else _isa.cpu.EngineF32
-    eng, _ = lower(program, engine_cls=cls)
+def _engine(program):
+    eng, _ = lower(program, engine_cls=_isa.cpu.Engine)
     return eng
 
 
@@ -37,18 +36,17 @@ def _copy(reverse, cols, send, recv):  # every peer's rows are images of own row
     recv[:] = send
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_parallel_passes_bit_identical(variant_cases, precision, monkeypatch):
+def test_parallel_passes_bit_identical(variant_cases, monkeypatch):
     from turbomace.model import TurboMACE
 
     prog, _ = variant_cases("residual")[0]
-    tm = TurboMACE(prog, device="cpu", precision=precision)
+    tm = TurboMACE(prog, device="cpu")
     periodic, dom = _graphs(_cell(), tm.r_max, tm.species_of)
     res = {}
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_PARALLEL_GRAPH", mode)
-        out = _run(_engine(prog, precision), periodic)
-        eng = _engine(prog, precision)
+        out = _run(_engine(prog), periodic)
+        eng = _engine(prog)
         eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 7, _copy)
         out += _run(eng, dom)
         res[mode] = out
@@ -61,24 +59,23 @@ def test_parallel_passes_bit_identical(variant_cases, precision, monkeypatch):
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_PARALLEL_GRAPH", mode)
         with pytest.raises(RuntimeError, match="^geometry: nonfinite position for atom 5$"):
-            _run(_engine(prog, precision), bad)
+            _run(_engine(prog), bad)
     bad = dict(periodic)
     bad["sender"] = periodic["sender"].copy()
     bad["sender"][[7, 11]] = periodic["N"] + 3
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_PARALLEL_GRAPH", mode)
         with pytest.raises(RuntimeError, match="^sender index out of range for edge 7$"):
-            _run(_engine(prog, precision), bad)
+            _run(_engine(prog), bad)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_parallel_passes_owned_graph(variant_cases, precision, monkeypatch):
+def test_parallel_passes_owned_graph(variant_cases, monkeypatch):
     (prog, _), *_ = variant_cases("residual")
     atoms = sample_structures()
     res = {}
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_PARALLEL_GRAPH", mode)
-        tm = load(prog, precision=precision)
+        tm = load(prog)
         pos = torch.as_tensor(np.concatenate([a.positions for a in atoms]))
         cell = torch.as_tensor(np.stack([np.asarray(a.cell) for a in atoms])).contiguous()
         pbc = torch.as_tensor(np.stack([a.pbc for a in atoms]))

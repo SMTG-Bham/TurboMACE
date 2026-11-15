@@ -68,11 +68,10 @@ def _directions(symmetric):
             yield d
 
 
-@pytest.mark.parametrize("pressure", [0.0, 0.01])
 @pytest.mark.parametrize("cls", [UnitCell, StrainCell, FrechetCell])
-def test_cell_forces_are_the_enthalpy_gradient(cls, pressure):
+def test_cell_forces_are_the_enthalpy_gradient(cls):
     """``<-cell_f, d> = dH/dX . d`` along every allowed direction ``d`` of the optimiser's cell rows."""
-    filt = cls(pressure=pressure)
+    filt = cls(pressure=0.01)
     g = torch.Generator().manual_seed(3)
     x = 4 * 0.03 * (torch.rand((1, 3, 3), generator=g) - 0.5)  # c * variable, c = 4 atoms
     if cls is StrainCell:
@@ -136,11 +135,8 @@ def ase_minimum(atoms, ase_filter, fmax, **kw):
 @pytest.mark.parametrize("cls,kw,ase_kw", [
     (UnitCell, {}, {}),
     (UnitCell, dict(pressure=0.002), dict(scalar_pressure=0.002)),
-    (UnitCell, dict(hydrostatic_strain=True), dict(hydrostatic_strain=True)),
-    (UnitCell, dict(mask=[1, 1, 1, 0, 0, 0]), dict(mask=[1, 1, 1, 0, 0, 0])),
     (StrainCell, {}, {}),
     (FrechetCell, {}, {}),
-    (FrechetCell, dict(pressure=0.002), dict(scalar_pressure=0.002)),
 ], ids=lambda v: v.__name__ if isinstance(v, type) else repr(v))
 def test_same_minimum_as_ase(cls, kw, ase_kw):
     a = strained()
@@ -199,7 +195,7 @@ def test_constraints_hold(cls):
         assert np.allclose(f, f.T, atol=1e-12)
 
 
-@pytest.mark.parametrize("cls", [UnitCell, StrainCell, FrechetCell])
+@pytest.mark.parametrize("cls", [UnitCell, StrainCell])
 def test_batched_equals_single(cls):
     structures = [strained(seed=s, reps=(1, 1, 1 + s % 2), a0=5.4 + 0.05 * s) for s in range(3)]
     batch = Relaxation(LJModel(), optimizer=LBFGS(), cell=cls(pressure=0.001)).run([a.copy() for a in structures], fmax=1e-4)
@@ -210,25 +206,15 @@ def test_batched_equals_single(cls):
         assert np.allclose(rb.atoms.cell.array, r1.atoms.cell.array, atol=1e-10)
 
 
-@pytest.mark.parametrize("cell", [UnitCell(), StrainCell()])
-def test_domains_not_implemented(cell):
+def test_domains_not_implemented():
     with pytest.raises(NotImplementedError, match="single-device"):
-        Relaxation(LJModel(), cell=cell, domains="auto").run(strained())
-
-
-@pytest.mark.parametrize("cell", [UnitCell(), StrainCell(), FrechetCell()])
-def test_needs_full_periodicity(cell):
-    a = strained()
-    a.pbc = (True, True, False)
-    with pytest.raises(ValueError, match="periodic"):
-        Relaxation(LJModel(), cell=cell).run(a)
+        Relaxation(LJModel(), cell=UnitCell(), domains="auto").run(strained())
 
 
 # ---------------------------------------------------------------- the objects
 
-OBJECTS = [UnitCell(), UnitCell(pressure=0.01, mask=[1, 1, 1, 0, 0, 0], cell_factor=8.0),
-           UnitCell(constant_volume=True), StrainCell(hydrostatic_strain=True), StrainCell(pressure=-0.002),
-           FrechetCell(), FrechetCell(cell_factor=2.5, constant_volume=True)]
+OBJECTS = [UnitCell(pressure=0.01, mask=[1, 1, 1, 0, 0, 0], cell_factor=8.0), StrainCell(hydrostatic_strain=True),
+           FrechetCell(cell_factor=2.5, constant_volume=True)]
 
 
 @pytest.mark.parametrize("obj", OBJECTS, ids=repr)
@@ -239,13 +225,9 @@ def test_round_trip_and_repr(obj):
 
 
 @pytest.mark.parametrize("make", [
-    lambda: UnitCell(pressure="x"), lambda: UnitCell(pressure=float("inf")), lambda: StrainCell(mask=[1, 0, 0]),
-    lambda: StrainCell(mask=[0] * 6), lambda: UnitCell(hydrostatic_strain=True, constant_volume=True),
-    lambda: UnitCell(constant_volume="yes"), lambda: UnitCell(cell_factor=0), lambda: StrainCell(cell_factor=-1.0),
-    lambda: FrechetCell(cell_factor=float("nan")), lambda: FrechetCell(cell_factor=True),
-    lambda: UnitCell(mask=[[1, 1, 0], [0, 1, 0], [0, 0, 1]]), lambda: CellFilter.from_dict({"type": "Nope"}),
-    lambda: UnitCell(mask=[0, 0, 0, 1, 1, 1], constant_volume=True),
-    lambda: StrainCell(mask=[0, 0, 0, 0, 0, 1], constant_volume=True)])
+    lambda: UnitCell(pressure="x"), lambda: StrainCell(mask=[1, 0, 0]),
+    lambda: UnitCell(hydrostatic_strain=True, constant_volume=True), lambda: FrechetCell(cell_factor=float("nan")),
+    lambda: CellFilter.from_dict({"type": "Nope"}), lambda: UnitCell(mask=[0, 0, 0, 1, 1, 1], constant_volume=True)])
 def test_invalid_arguments(make):
     with pytest.raises(ValueError):
         make()

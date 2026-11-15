@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")]
 
 
-@pytest.fixture(scope="module", params=["fp64", "fp32"])
+@pytest.fixture(scope="module", params=["fp32"])
 def model(request):
     from support.helpers import make_model
     from turbomace import load

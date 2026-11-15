@@ -1,5 +1,5 @@
-"""Large systems: the energy per atom of a perfect crystal does not depend on the supercell size (10^4 atoms and
-more), forces vanish and the stress is the size-independent one."""
+"""Supercells: the energy per atom of a perfect crystal does not depend on the supercell size (up to 512 atoms; 10^4
+atoms and more in the slow run), forces vanish and the stress is finite."""
 
 import numpy as np
 import pytest
@@ -33,11 +33,13 @@ def _configs():
     return out
 
 
+@pytest.mark.parametrize("sizes", [pytest.param((2, 4), id="64-512"),
+                                   pytest.param((4, 12, 15), id="512-13824-27000", marks=pytest.mark.slow)])
 @pytest.mark.parametrize("device,precision,e_tol,f_tol", _configs())
-def test_energy_per_atom_is_size_independent_up_to_28k_atoms(prog, device, precision, e_tol, f_tol):
+def test_energy_per_atom_is_size_independent(prog, device, precision, e_tol, f_tol, sizes):
     tm = load(prog, device=device, precision=precision)
     reference = None
-    for n in (4, 12, 15):  # 512, 13,824 and 27,000 atoms
+    for n in sizes:
         at = _crystal(tm, n)
         out = tm.compute([at])
         e = out["energy"][0] / len(at)

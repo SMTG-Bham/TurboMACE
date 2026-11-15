@@ -16,12 +16,7 @@ def program():
     return export_model(make_model())
 
 
-@pytest.fixture(params=[
-    "Engine",
-    "EngineF32",
-    pytest.param("CudaEngine", marks=pytest.mark.cuda),
-    pytest.param("CudaEngineF32", marks=pytest.mark.cuda),
-])
+@pytest.fixture(params=["Engine", pytest.param("CudaEngine", marks=pytest.mark.cuda)])
 def native_engine(request):
     if request.param.startswith("Cuda"):
         import torch
@@ -31,23 +26,22 @@ def native_engine(request):
     return getattr(_core, request.param)(3, 1, 0, 4.5)
 
 
-@pytest.mark.parametrize("tol", [0.0, -1.0, float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("tol", [0.0, float("nan")])
 def test_rejects_invalid_spline_tolerance(native_engine, tol):
     with pytest.raises(ValueError, match="spline_tol must be finite and positive"):
         native_engine.set_options(True, tol, BUDGET)
 
 
-@pytest.mark.parametrize("rmin", [float("nan"), float("inf"), -float("inf"), 0.0, -0.4])
+@pytest.mark.parametrize("rmin", [float("nan"), -0.4])
 def test_rejects_invalid_spline_rmin(native_engine, rmin):
     with pytest.raises(ValueError, match="spline_rmin must be finite and positive"):
         native_engine.set_options(True, 1e-7, BUDGET, rmin)
 
 
-@pytest.mark.parametrize("rmin", [4.5, 10.0])
-def test_rejects_spline_rmin_not_below_the_cutoff(native_engine, rmin):
+def test_rejects_spline_rmin_not_below_the_cutoff(native_engine):
     # the engine fixture has r_max = 4.5: the accuracy range [rmin, r_max) would be empty
     with pytest.raises(ValueError, match="spline_rmin must be below the model cutoff"):
-        native_engine.set_options(True, 1e-7, BUDGET, rmin)
+        native_engine.set_options(True, 1e-7, BUDGET, 4.5)
     native_engine.set_options(True, 1e-7, BUDGET, 0.5)  # a valid value is accepted
 
 
@@ -94,18 +88,6 @@ def test_cpu_option_changes_reprepare_and_reset_error(program):
     assert tm.spline_error == fresh_spline.spline_error
 
 
-def test_cpu_zero_budget_falls_back_to_exact_and_resets_error(program):
-    structures = sample_structures()
-    tm = load(program)
-    tm.compute(structures)
-    assert tm.spline_error > 0
-
-    tm.engine.set_options(True, 1e-7, 0)
-    expected = load(program, radial="exact").compute(structures)
-    assert_same_result(tm.compute(structures), expected)
-    assert tm.spline_error == 0
-
-
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_reprepare_resets_error(program, precision):
@@ -137,19 +119,10 @@ def test_spline_budget_defaults_per_device():
     assert 512 << 20 <= b <= 4 << 30
 
 
-def test_load_passes_spline_budget():
-    import pytest
-    from support.helpers import make_model
-    from turbomace import TurboMACEWarning, load
-    from turbomace.export.mace_export import export_model
-
-    prog = export_model(make_model())
-    assert load(prog).spline_mem_budget == 2 << 30
-    tm = load(prog, spline_mem_budget=1)  # tables cannot fit: the CPU falls back to the exact MLP, with a warning
-    assert tm.spline_mem_budget == 1
-    from support.helpers import sample_structures
-    with pytest.warns(TurboMACEWarning, match="spline memory budget"):
-        tm.compute(sample_structures()[0])
+def test_load_passes_spline_budget(program):
+    """The fallback over the budget is tests/backends/test_fallback_warnings.py."""
+    assert load(program).spline_mem_budget == 2 << 30
+    assert load(program, spline_mem_budget=1).spline_mem_budget == 1
     for bad in (-1, 1.5, True, "1"):
         with pytest.raises(ValueError, match="spline_mem_budget"):
-            load(prog, spline_mem_budget=bad)
+            load(program, spline_mem_budget=bad)

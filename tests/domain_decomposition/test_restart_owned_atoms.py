@@ -4,7 +4,8 @@ Between neighbour-list rebuilds an owned atom may sit up to half a skin outside 
 on the same grid reads only the rank's own saved part, and it used to keep only the rows whose position lies in the
 rank's domain, so such an atom was dropped (no other rank reads that part): a resumed water run over two ranks lost
 one of its 375 atoms and the final gather failed with a device-side assert. Checked directly on the CPU (save and
-load per rank, no communication) and through a resumed ``MD(..., domains=)`` run against the unbroken one.
+load per rank, no communication); the resumed ``MD(..., domains=)`` run against the unbroken one is in
+test_md_ramp_domains.py.
 """
 
 import os
@@ -68,58 +69,6 @@ def _water(n=5, spacing=3.1, seed=0):
                 w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
                 out += w
     return out
-
-
-def _cfg():
-    from turbomace.md import NVT, Langevin
-
-    return dict(ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=10, seed=1, skin=0.4, noise="hash")
-
-
-def _worker(rank, size, port, model_path, out_dir):
-    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
-                      MASTER_PORT=str(port))
-    import torch.distributed as dist
-
-    from turbomace import load
-    from turbomace.domain_decomposition import init_from_slurm
-    from turbomace.md import MD
-
-    _, _, dev = init_from_slurm("gloo")
-    tm = load(model_path, device=dev, precision="fp64")
-    ck = os.path.join(out_dir, "ck")
-    MD(tm, domains="auto", **_cfg()).run(_water(), temperature=300.0, steps=15, checkpoint_dir=ck,
-                                         checkpoint_interval=10)
-    r = MD(tm, domains="auto", **_cfg()).run(_water(), temperature=300.0, steps=30, checkpoint_dir=ck,
-                                             checkpoint_interval=10)
-    assert not r.failed
-    if rank == 0:
-        np.savez(os.path.join(out_dir, "resumed.npz"), x=r.atoms.positions, v=r.atoms.get_velocities(),
-                 step=r.log["step"])
-    dist.destroy_process_group()
-
-
-@pytest.mark.cuda
-def test_resumed_run_over_domains_keeps_every_atom(tmp_path):
-    import torch.multiprocessing as mp
-
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
-    from support.helpers import make_model
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-    from turbomace.md import MD
-
-    path = str(tmp_path / "model.tmace")
-    export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)).save(path)
-    mp.start_processes(_worker, args=(2, _free_port(), path, str(tmp_path)), nprocs=2, start_method="spawn")
-    got = np.load(tmp_path / "resumed.npz")
-    tm = load(path, device="cuda:0", precision="fp64")
-    ref = MD(tm, **_cfg()).run(_water(), temperature=300.0, steps=30)
-    assert list(got["step"]) == [20, 30]
-    assert got["x"].shape == ref.atoms.positions.shape
-    assert np.abs(got["x"] - ref.atoms.positions).max() < 1e-8
-    assert np.abs(got["v"] - ref.atoms.get_velocities()).max() < 1e-8
 
 
 SKIN = 0.4

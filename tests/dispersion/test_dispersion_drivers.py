@@ -50,8 +50,7 @@ def structures(kind):
     return [crystal(0), crystal(1, charge=1.0 if kind == "d4" else None), crystal(2), sample_structures()[2]]
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("max_atoms", [None, 70])
+@pytest.mark.parametrize("kind,max_atoms", [("d3", None), ("d4", 70)])
 def test_gpu_compute_includes_dispersion(program, kind, max_atoms):
     tm, base = models(program, kind)
     batch = structures(kind)
@@ -68,8 +67,7 @@ def test_gpu_compute_includes_dispersion(program, kind, max_atoms):
     assert np.abs(actual["energy"] - without["energy"]).min() > 1e-3  # the correction is present
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("relax_cell", [False, True])
+@pytest.mark.parametrize("kind,relax_cell", [("d3", False), ("d4", True)])
 def test_relax_uses_dispersion(program, kind, relax_cell):
     from turbomace.relax import ExpCell, NoCell, Relaxation
 
@@ -87,15 +85,14 @@ def test_relax_uses_dispersion(program, kind, relax_cell):
         assert abs(r.energy - base.compute(r.atoms)["energy"]) > 1e-3
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_md_nve_matches_ase_with_dispersion(program, kind):
+def test_md_nve_matches_ase_with_dispersion(program):
     from ase import units
     from ase.md.verlet import VelocityVerlet
     from turbomace.ase import TurboMACECalculator
     from turbomace.md import NVE, MD
 
-    tm, base = models(program, kind)
-    batch = structures(kind)[:3]
+    tm, base = models(program, "d4")
+    batch = structures("d4")[:3]
     for s, at in enumerate(batch):
         MaxwellBoltzmannDistribution(at, temperature_K=300, rng=np.random.default_rng(s))
         Stationary(at)

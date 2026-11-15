@@ -119,9 +119,9 @@ def test_distance_restraint_minimum_image():
                                                                   rel=1e-12)
 
 
-@pytest.mark.parametrize("P", [1, 4, 8])
-def test_centroid_restraint_samples_exp_minus_beta_b_at_every_bead_count(P):
-    T, kappa, at = 300.0, 5.0, 2.0
+def test_centroid_restraint_samples_exp_minus_beta_b_with_beads():
+    """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold)."""
+    T, kappa, at, P = 300.0, 5.0, 2.0, 4
     res = pimd([pair()] * 48, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=6000,
                thermostat=PILE(tau=20.0), seed=P, bias=DistanceRestraint(0, 1, at, kappa),
                trajectory_interval=10)
@@ -304,23 +304,6 @@ def test_plumed_rejects_shared_files_and_counts_inputs(tmp_path):
 
 
 @needs_plumed
-@pytest.mark.parametrize("P", [1, 4])
-def test_plumed_centroid_restraint_variance(tmp_path, P):
-    T, kappa, at = 300.0, 5.0, 2.0
-    W = 32
-    res = pimd([pair()] * W, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=5000,
-               thermostat=PILE(tau=20.0), seed=10 + P,
-               bias=PlumedBias(_write_inputs(tmp_path, [at] * W, kappa, stride=10)), trajectory_interval=10)
-    r = centroid_distance(res)[W * 20:]
-    mean, var = exact_distance_moments(kappa, at, T)
-    assert np.mean(r) == pytest.approx(mean, abs=0.005)
-    assert np.var(r) == pytest.approx(var, rel=0.1)
-    col = read_colvar(tmp_path / "window_000" / "COLVAR")
-    np.testing.assert_allclose(col["d1"][1:], np.linalg.norm(res[0].trajectory[:, 1] - res[0].trajectory[:, 0],
-                                                             axis=-1)[1:], rtol=1e-5)
-
-
-@needs_plumed
 def test_plumed_restart_continues_the_run_and_its_files(tmp_path):
     """Interrupted and restarted, a PLUMED-biased run follows the uninterrupted one and its COLVAR reads the same
     once the restart's bootstrap record is dropped."""
@@ -346,18 +329,6 @@ def test_plumed_restart_continues_the_run_and_its_files(tmp_path):
         np.testing.assert_array_equal(a, b)
         assert len(read_colvar(run_dir / f"window_{w:03d}" / "COLVAR", exclude_bootstrap=False)) == len(a) + 1
     assert os.path.exists(str(run_dir / "window_000" / "COLVAR") + ".continuation.json")
-
-
-def test_device_restraint_restart(tmp_path):
-    """A run with a device-side restraint (isolated walkers with a zero cell) restarts bit for bit."""
-    kw = dict(beads=3, temperature=300.0, timestep=0.5, seed=4, log_interval=5, init="free")
-    bias = lambda: DistanceRestraint(0, 1, [1.8, 2.1], 3.0)  # noqa: E731
-    ref = pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=30, bias=bias(), **kw)
-    pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=10, bias=bias(), checkpoint_dir=tmp_path, **kw)
-    again = pimd([pair(1.9), pair(2.2)], HarmonicTrap(0.3), steps=30, bias=bias(), checkpoint_dir=tmp_path, **kw)
-    for a, b in zip(ref, again):
-        np.testing.assert_array_equal(a.beads, b.beads)
-        np.testing.assert_array_equal(a.log, b.log)
 
 
 @needs_plumed

@@ -61,17 +61,6 @@ def test_cuda_tf32_switch():
                 assert d < 1e-2, (k, d)
 
 
-def test_cuda_spline_budget_notice_names_the_option():
-    """Over the spline budget CUDA falls back to the exact MLP (#23) with a notice that says how much the tables
-    need and how to raise the budget (#21)."""
-    from turbomace import TurboMACEWarning
-
-    tm = load(export_model(make_model()), device="cuda", spline_mem_budget=1)
-    with pytest.warns(TurboMACEWarning, match=r"need .* MB.*exact radial MLP.*set_options"):
-        tm.compute(sample_structures()[0])
-    assert load(export_model(make_model()), device="cuda").spline_mem_budget >= 512 << 20
-
-
 def test_cuda_torchsim():
     from torch_sim.models.interface import validate_model_outputs
     from turbomace.torchsim import TorchSimModel
@@ -81,7 +70,7 @@ def test_cuda_torchsim():
     validate_model_outputs(TorchSimModel(gpu), torch.device("cuda"), torch.float64)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp64"])
 def test_cuda_atomic_energy_output_modes(precision, variant_cases):
     """Run in a fresh process with TM_GRAPH=1 to force capture and replay."""
     from turbomace.neighbors import build_graph
@@ -110,9 +99,9 @@ def test_cuda_atomic_energy_output_modes(precision, variant_cases):
 
 def test_cuda_generic_convolution_fallback():
     """Keep generic kernels qualified even when JIT kernels are the default: the parity test (fp64 against the
-    CPU engine, fp32 against mace-torch) of corr4, residual and att with TM_JIT=0 in a fresh process."""
+    CPU engine, fp32 against mace-torch) of corr4 with TM_JIT=0 in a fresh process."""
     test_file = Path(__file__).resolve().parents[2] / "qualification" / "test_q1_parity.py"
-    cases = [f"test_cuda_fp64_against_cpu_and_fp32_against_mace[{n}]" for n in ("corr4", "residual", "att")]
+    cases = ["test_cuda_fp64_against_cpu_and_fp32_against_mace[corr4]"]
     env = os.environ.copy()
     env.update(TM_JIT="0", TM_GRAPH="0")
     env.pop("TM_PROFILE", None)
@@ -142,12 +131,11 @@ def _mixed_structures(seed=0):
     return out + [slab]
 
 
-@pytest.mark.parametrize("variant", ["default", "embedding"])
-def test_cuda_compute_matches_host_graph(variant, variant_cases):
+def test_cuda_compute_matches_host_graph(variant_cases):
     """compute() on CUDA (GPU neighbour list, chunks) gives the outputs of the host-graph path."""
     from turbomace.neighbors import build_graph
 
-    (prog, _), = variant_cases("residual" if variant == "default" else variant)
+    (prog, _), = variant_cases("embedding")
     gpu = load(prog, device="cuda", spline_tol=1e-10)
     structures = (_mixed_structures(0) + _mixed_structures(1) + _mixed_structures(2))[::-1]
     assert sum(len(a) for a in structures) >= 128  # enough atoms for the GPU path (below 128, the host list)
@@ -162,7 +150,7 @@ def test_cuda_compute_matches_host_graph(variant, variant_cases):
         for k in expected:
             assert got[k].shape == expected[k].shape, k
             tol = 1e-9 * max(1.0, np.abs(expected[k]).max())
-            assert np.abs(got[k] - expected[k]).max() < tol, (variant, max_atoms, k)
+            assert np.abs(got[k] - expected[k]).max() < tol, (max_atoms, k)
     assert not np.any(got["stress"][[i for i, a in enumerate(structures) if not a.pbc.all()]])
     one = gpu.compute(structures[0], node_energy=True)
     assert np.ndim(one["energy"]) == 0 and one["stress"].shape == (3, 3)

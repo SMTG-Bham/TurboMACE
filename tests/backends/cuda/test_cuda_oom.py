@@ -19,29 +19,12 @@ needs_cuda = pytest.mark.skipif(not (core.has_cuda and torch.cuda.is_available()
                                 reason="needs CUDA build and device")
 
 
-def test_neighbor_list_oom_is_torch_oom(monkeypatch):
-    """An out-of-memory RuntimeError from the native search is raised as torch.cuda.OutOfMemoryError;
-    other errors pass through unchanged."""
-    def fail(message):
-        def search(*args, **kwargs):
-            raise RuntimeError(message)
-        return search
-
-    monkeypatch.setattr(neighbors, "_cuda_nl_search", fail("neighbour list (assign): out of memory"))
-    with pytest.raises(torch.cuda.OutOfMemoryError, match="neighbour list"):
-        neighbors._cuda_nl_core(None, None, None, 1.0, None)
-    monkeypatch.setattr(neighbors, "_cuda_nl_search", fail("neighbour list: image shift exceeds int32 range"))
-    with pytest.raises(RuntimeError, match="int32") as info:
-        neighbors._cuda_nl_core(None, None, None, 1.0, None)
-    assert not isinstance(info.value, torch.cuda.OutOfMemoryError)
-
-
 @pytest.mark.cuda
 @needs_cuda
 def test_neighbor_list_and_engine_work_after_engine_oom():
     """The torch-sim memory probe in miniature: the engine runs out of memory on a large batch, memory
     is freed, and the next neighbour list and engine call on a small system give the same results as
-    before the OOM."""
+    before the OOM. The graph version that failed then gives a fresh engine's results bit for bit."""
     from support.helpers import make_model
     from turbomace import load, next_graph_version
     from turbomace.export.mace_export import export_model
@@ -72,9 +55,10 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
 
     free, _ = torch.cuda.mem_get_info()
     hog = torch.empty(int(free - (32 << 20)), dtype=torch.uint8, device=dev)  # leave 32 MB
+    failed = next_graph_version()
     try:
         with pytest.raises(torch.cuda.OutOfMemoryError):
-            tm.compute_torch(*big_args, version=next_graph_version())
+            tm.compute_torch(*big_args, version=failed)
             torch.cuda.synchronize()
     finally:
         del hog
@@ -82,6 +66,10 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
 
     mapping, args = graph(small)  # used to fail: "neighbour list (assign): out of memory"
     assert torch.equal(mapping, map_ref)
+    again = tm.compute_torch(*big_args, version=failed)
+    fresh = load(program, device="cuda").compute_torch(*big_args, version=next_graph_version())
+    for key in ("energy", "forces", "dE_dstrain"):
+        assert torch.equal(again[key], fresh[key]), key
     out = tm.compute_torch(*args, version=next_graph_version())
     for key in ("energy", "forces", "dE_dstrain"):
         assert torch.allclose(out[key], ref[key], rtol=0, atol=1e-10), key

@@ -35,12 +35,15 @@ def injected_oom(monkeypatch):
     return inject
 
 
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NVT(Bussi()), NVT(GJF()),
-                                     NPT(Langevin(), CRescale())],
-                         ids=["nve", "langevin", "bussi", "gjf", "npt"])
-@pytest.mark.parametrize("noise", ["torch", "hash"])
-@pytest.mark.parametrize("at_call", [1, 6])
-@pytest.mark.parametrize("sync", [1, 4])
+ENSEMBLES = {"nve": NVE(), "langevin": NVT(Langevin()), "bussi": NVT(Bussi()), "gjf": NVT(GJF()),
+             "npt": NPT(Langevin(), CRescale())}
+
+
+@pytest.mark.parametrize("ensemble,noise,at_call,sync", [
+    pytest.param(ENSEMBLES[name], noise, at_call, sync, id=f"{name}-{noise}-{at_call}-{sync}")
+    for name, noise, at_call, sync in (("nve", "torch", 1, 1), ("langevin", "torch", 6, 1), ("langevin", "hash", 6, 4),
+                                       ("bussi", "torch", 6, 4), ("gjf", "torch", 6, 1), ("gjf", "hash", 1, 4),
+                                       ("npt", "torch", 6, 1), ("npt", "hash", 6, 4), ("npt", "torch", 1, 4))])
 def test_oom_retry_preserves_the_trajectory(monkeypatch, injected_oom, ensemble, noise, at_call, sync):
     monkeypatch.setenv("TM_MD_SYNC", str(sync))
     a = thermal_argon((1, 1, 1))
@@ -72,15 +75,14 @@ def test_second_oom_at_the_same_step_stops(monkeypatch, injected_oom, at_call):
     assert got[0].failed and stats.oom_retries == 2
 
 
-@pytest.mark.parametrize("noise", ["torch", "hash"])
 @pytest.mark.parametrize("at_call", [3, 4, 39, 40],
                          ids=["first-trial", "first-accepted-forces", "adapted-trial", "adapted-accepted-forces"])
-def test_montecarlo_oom_retry_preserves_the_whole_step(injected_oom, noise, at_call):
+def test_montecarlo_oom_retry_preserves_the_whole_step(injected_oom, at_call):
     # Tiny moves are accepted: initial forces, then forces/trial/accepted-forces per step. Calls 39/40 follow
     # the first adaptation window, so the retry must retain component state as well as the random stream.
     model = LJModel()
     ensemble = NPT(Langevin(), MonteCarloBarostat(interval=1, max_dv=1e-8))
-    sim = MD(model, ensemble=ensemble, noise=noise, seed=2, log_interval=5, trajectory_interval=1)
+    sim = MD(model, ensemble=ensemble, noise="torch", seed=2, log_interval=5, trajectory_interval=1)
     atoms = thermal_argon((1, 1, 1))
     ref = sim.run(atoms, steps=20)
     injected_oom(model, at_call)

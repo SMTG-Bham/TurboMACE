@@ -9,37 +9,34 @@ import pytest
 
 from support.process_helpers import python_env, run_python
 
-from support.helpers import mace_oracle, make_model, sample_structures
-from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
 
 ATT = ["att", "att_mixed"]
 
 
 def _export(name, pair, monkeypatch):
     monkeypatch.setenv("TM_ATT_PAIR", "1" if pair else "0")
-    model = make_model(**VARIANTS[name])
-    return model, export_model(model)
+    return export_model(make_model(**VARIANTS[name]))
 
 
-@pytest.mark.parametrize("name", ATT)
-def test_att_first_layer_is_pair_radial(name, monkeypatch):
+def test_att_first_layer_is_pair_radial(monkeypatch):
     """The first attention layer reads only the species embedding: its weights become columns of the shared
-    radial op with element-pair inputs, the second keeps edge_mlp; the exact engine matches the edge_mlp export
-    and mace-torch."""
-    model, prog = _export(name, True, monkeypatch)
-    _, prog_old = _export(name, False, monkeypatch)
+    radial op with element-pair inputs, the second keeps edge_mlp; the exact engine matches the edge_mlp export."""
+    prog = _export("att", True, monkeypatch)
+    prog_old = _export("att", False, monkeypatch)
     kinds = [op.op for op in prog.ops]
     kinds_old = [op.op for op in prog_old.ops]
     assert kinds.count("edge_mlp") == 1 and kinds_old.count("edge_mlp") == 2
     assert "radial" in kinds and "radial" not in kinds_old
-    o = mace_oracle(model, sample_structures())
-    a = engine_on_oracle_graph(load(prog, radial="exact"), o)
-    b = engine_on_oracle_graph(load(prog_old, radial="exact"), o)
-    for k in ("energy", "forces", "stress"):
+    a, b = load(prog, radial="exact"), load(prog_old, radial="exact")
+    g, _, _ = build_graph(sample_structures(), a.r_max, a.species_of)
+    a, b = a.compute_graph(g), b.compute_graph(g)
+    for k in ("energy", "forces", "dE_dstrain"):
         assert np.abs(a[k] - b[k]).max() < 1e-10 * max(1.0, np.abs(b[k]).max()), k
-    check(o, a, 1e-10, 1e-9, 1e-9)
 
 
 def test_att_pair_needs_bare_embedding(monkeypatch):
@@ -55,41 +52,54 @@ def test_att_pair_needs_bare_embedding(monkeypatch):
 _SCRIPT = r"""
 import sys, numpy as np
 sys.path.insert(0, {tests!r})
-from support.helpers import mace_oracle, make_model, sample_structures
-from support.model_cases import VARIANTS, engine_on_oracle_graph
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
-model = make_model(**VARIANTS[{name!r}])
-o = mace_oracle(model, sample_structures())
-tm = load(export_model(model), device={device!r}, precision={precision!r}, spline_tol=1e-10,
-          spline_mem_budget=1536 << 20)
-r = engine_on_oracle_graph(tm, o)
-np.savez({out!r}, energy=r["energy"], forces=r["forces"], stress=r["stress"])
+from turbomace.neighbors import build_graph
+out = {{}}
+for name in {names!r}:
+    prog = export_model(make_model(**VARIANTS[name]))
+    for precision in ("fp64", "fp32"):
+        tm = load(prog, device={device!r}, precision=precision)
+        g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+        r = tm.compute_graph(g)
+        for k in ("energy", "forces", "dE_dstrain"):
+            out[f"{{name}}/{{precision}}/{{k}}"] = r[k]
+np.savez({out!r}, **out)
 """
+_RUNS = {}
 
 
-def _run(tmp_path, name, device, precision, lean, extra=None):
-    tag = "_".join(f"{k}{v}" for k, v in (extra or {}).items())
-    out = tmp_path / f"{name}_{device}_{precision}_{int(lean)}{tag}.npz"
-    env = python_env()
-    env["TM_ATT_MLP"] = "1" if lean else "0"
-    env["TM_ATT_PAIR"] = "0"  # both edge_mlp layers, so both paths run twice
-    env.update(extra or {})
-    env.pop("TM_PROFILE", None)
-    tests = str(Path(__file__).resolve().parents[1])
-    src = _SCRIPT.format(tests=tests, name=name, device=device, precision=precision, out=str(out))
-    run_python(src, env=env)
-    return dict(np.load(out))
+def _run(tmp_path, device, env_extra):
+    """Both attention variants in both precisions, one fresh process per setting (shared by the tests below)."""
+    key = (device, tuple(sorted(env_extra.items())))
+    if key not in _RUNS:
+        tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+        out = tmp_path / f"{device}_{tag}.npz"
+        env = python_env(dict(env_extra, TM_ATT_PAIR="0"),  # both edge_mlp layers, so both paths run twice
+                         remove=("TM_PROFILE", "TM_ATT_MLP", "TM_ATT_OVW", "TM_CONV_INPLACE"))
+        tests = str(Path(__file__).resolve().parents[1])
+        run_python(_SCRIPT.format(tests=tests, names=ATT, device=device, out=str(out)), env=env)
+        _RUNS[key] = dict(np.load(out))
+    return _RUNS[key]
 
 
 def _lean_matches_original(tmp_path, name, device, precision):
-    a = _run(tmp_path, name, device, precision, True)
-    b = _run(tmp_path, name, device, precision, False)
+    a = _run(tmp_path, device, {})
+    b = _run(tmp_path, device, {"TM_ATT_MLP": "0"})
     # apply_cutoff=True: the same operations in the same order; mixed: the cutoff scales the last hidden layer
     # instead of the output (rounding level)
     rel = (1e-12 if name == "att" else 1e-10) if precision == "fp64" else 1e-5
-    for k in ("energy", "forces", "stress"):
-        assert np.abs(a[k] - b[k]).max() <= rel * max(1.0, np.abs(b[k]).max()), (k, np.abs(a[k] - b[k]).max())
+    for k in ("energy", "forces", "dE_dstrain"):
+        key = f"{name}/{precision}/{k}"
+        assert np.abs(a[key] - b[key]).max() <= rel * max(1.0, np.abs(b[key]).max()), (k, np.abs(a[key] - b[key]).max())
+
+
+def _same_bits(a, b, precision):
+    for k in ("energy", "forces", "dE_dstrain"):
+        key = f"att_mixed/{precision}/{k}"
+        assert np.array_equal(a[key], b[key]), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -119,10 +129,9 @@ def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
     import turbomace._core as core
     if not (core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
-    a = _run(tmp_path, "att_mixed", "cuda", precision, True, {"TM_ATT_OVW": "1", "TM_JIT": jit, "TM_GRAPH": "0"})
-    b = _run(tmp_path, "att_mixed", "cuda", precision, True, {"TM_ATT_OVW": "0", "TM_JIT": jit, "TM_GRAPH": "0"})
-    for k in ("energy", "forces", "stress"):
-        assert np.array_equal(a[k], b[k]), k
+    a = _run(tmp_path, "cuda", {"TM_JIT": jit, "TM_GRAPH": "0"})
+    b = _run(tmp_path, "cuda", {"TM_ATT_OVW": "0", "TM_JIT": jit, "TM_GRAPH": "0"})
+    _same_bits(a, b, precision)
 
 
 _THREAD_SCRIPT = r"""
@@ -181,7 +190,7 @@ def _run_threads(tmp_path, cases, precision, env_extra):
     return dict(np.load(out))
 
 
-def _same_bits(runs, ref, keys):
+def _same_runs(runs, ref, keys):
     for key in keys:
         assert runs[key].keys() == runs[ref].keys()
         for k in runs[ref]:
@@ -203,12 +212,12 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
         for t in ("1", "4", "16"):
             runs[lean, t] = _run_threads(tmp_path, att_programs, precision,
                                          dict(base_env, TM_ATT_MLP=lean, OMP_NUM_THREADS=t))
-        _same_bits(runs, (lean, "1"), [(lean, "4"), (lean, "16")])
+        _same_runs(runs, (lean, "1"), [(lean, "4"), (lean, "16")])
     other = "blas" if isa in ("auto", "v3") else "kernel"
     for t in ("1", "16"):
         runs[other, t] = _run_threads(tmp_path, att_programs, precision,
                                       dict(base_env, TM_ATT_GEMM=other, OMP_NUM_THREADS=t))
-    _same_bits(runs, (other, "1"), [(other, "16")])
+    _same_runs(runs, (other, "1"), [(other, "16")])
     old = _run_threads(tmp_path, att_programs, precision, dict(base_env, TM_ATT_GEMM="0", OMP_NUM_THREADS="4"))
     rel = 1e-12 if precision == "fp64" else 1e-5
     # the kernel in the baseline module has no FMA and rounds every product on its own (why it is not the default
@@ -224,18 +233,14 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
 def test_att_conv_weight_gradient_overwrite_cpu(tmp_path, precision):
     """CPU: the Att conv's receiver pass stores dE/dR into an unzeroed gradient (TM_ATT_OVW=0: zero and add),
     bit-identical."""
-    a = _run(tmp_path, "att_mixed", "cpu", precision, True, {"TM_ATT_OVW": "1"})
-    b = _run(tmp_path, "att_mixed", "cpu", precision, True, {"TM_ATT_OVW": "0"})
-    for k in ("energy", "forces", "stress"):
-        assert np.array_equal(a[k], b[k]), k
+    _same_bits(_run(tmp_path, "cpu", {}), _run(tmp_path, "cpu", {"TM_ATT_OVW": "0"}), precision)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", ATT)
-def test_att_conv_weights_in_place_cpu(tmp_path, name, precision):
+def test_att_conv_weights_in_place_cpu(tmp_path, precision):
     """CPU: the Att conv reads the edge MLP's weights in place (#291; TM_CONV_INPLACE=0 copies each edge's row and
     zero-fills an unused d/dr row), bit-identical."""
-    a = _run(tmp_path, name, "cpu", precision, True, {"TM_CONV_INPLACE": "1"})
-    b = _run(tmp_path, name, "cpu", precision, True, {"TM_CONV_INPLACE": "0"})
-    for k in ("energy", "forces", "stress"):
-        assert np.array_equal(a[k], b[k]), k
+    a, b = _run(tmp_path, "cpu", {}), _run(tmp_path, "cpu", {"TM_CONV_INPLACE": "0"})
+    for key in a:
+        if f"/{precision}/" in key:
+            assert np.array_equal(a[key], b[key]), key

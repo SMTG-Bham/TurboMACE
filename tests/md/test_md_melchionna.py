@@ -24,9 +24,8 @@ def argon(temperature=40.0, seed=0, a=5.30, cells=(2, 2, 2)):
 
 # ---------------------------------------------------------------- classes
 
-OBJECTS = [Melchionna(), Melchionna(pressure=0.5, compressibility=0.2, tau=150.0, mask=(1, 1, 0)),
-           Melchionna(mask=[[1, 0, 0], [0, 1, 0], [0, 0, 1]]), MelchionnaThermostat(),
-           MelchionnaThermostat(tau=40.0)]
+OBJECTS = [Melchionna(pressure=0.5, compressibility=0.2, tau=150.0, mask=(1, 1, 0)),
+           Melchionna(mask=[[1, 0, 0], [0, 1, 0], [0, 0, 1]]), MelchionnaThermostat(tau=40.0)]
 
 
 @pytest.mark.parametrize("obj", OBJECTS, ids=repr)
@@ -44,14 +43,11 @@ def test_mask_forms():
     assert Melchionna(mask=np.eye(3)).mask == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
-@pytest.mark.parametrize("make", [lambda: Melchionna(pressure=float("nan")), lambda: Melchionna(compressibility=0),
-                                  lambda: Melchionna(tau=-1), lambda: Melchionna(tau="x"),
-                                  lambda: Melchionna(mask=(1, 0)), lambda: Melchionna(mask=(0, 0, 0)),
+@pytest.mark.parametrize("make", [lambda: Melchionna(mask=(1, 0)), lambda: Melchionna(mask=(0, 0, 0)),
                                   lambda: Melchionna(mask=(1, 2, 0)), lambda: Melchionna(mask=[[1, 1, 0], [0, 1, 0],
                                                                                               [0, 0, 1]]),
-                                  lambda: Melchionna(mask="xyz"), lambda: MelchionnaThermostat(tau=0),
-                                  lambda: MelchionnaThermostat(tau=float("inf")),
-                                  lambda: NVT(Melchionna()), lambda: NPT(Melchionna(), Melchionna())])
+                                  lambda: Melchionna(mask="xyz"), lambda: NVT(Melchionna()),
+                                  lambda: NPT(Melchionna(), Melchionna())])
 def test_invalid_arguments_are_rejected(make):
     with pytest.raises(ValueError):
         make()

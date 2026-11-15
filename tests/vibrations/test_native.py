@@ -54,10 +54,10 @@ def test_native_phonon_bands_and_dos_match_serial_ase(variant_cases, tmp_path):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_vibrations_match_serial_across_native_neighbor_paths(
-        cuda_device, variant_cases, tmp_path, precision):
+def test_cuda_vibrations_match_serial_across_native_neighbor_paths(cuda_device, variant_cases, tmp_path):
     from support.helpers import sample_structures
+
+    precision = "fp32"
 
     program, _ = variant_cases("one_layer")[0]
     model = load(program, device="cuda", precision=precision, radial="exact")
@@ -67,29 +67,26 @@ def test_cuda_vibrations_match_serial_across_native_neighbor_paths(
                                 checkpoint_dir=tmp_path / precision)
     serial = Vibrations(model, max_batch=1).run(atoms, indices=[0, 1])
     assert max(stats.batch_atoms) >= 128
-    tolerance = 2e-7 if precision == "fp64" else 5e-4
     np.testing.assert_allclose(batched.to_ase().get_hessian_2d(), serial.to_ase().get_hessian_2d(),
-                               atol=tolerance, rtol=tolerance)
+                               atol=5e-4, rtol=5e-4)
     assert not batched.failed and not serial.failed
-    if precision == "fp32":
-        # Tensor-core precision changes are force-model changes, even when the
-        # Python model and source program are otherwise identical.
-        model.engine.tf32 = True
-        with pytest.raises(ValueError, match="checkpoint|manifest|match"):
-            config.run(atoms, indices=[0, 1], checkpoint_dir=tmp_path / precision)
+    # Tensor-core precision changes are force-model changes, even when the
+    # Python model and source program are otherwise identical.
+    model.engine.tf32 = True
+    with pytest.raises(ValueError, match="checkpoint|manifest|match"):
+        config.run(atoms, indices=[0, 1], checkpoint_dir=tmp_path / precision)
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_phonons_match_serial_across_native_neighbor_paths(cuda_device, variant_cases, precision):
+def test_cuda_phonons_match_serial_across_native_neighbor_paths(cuda_device, variant_cases):
     program, _ = variant_cases("one_layer")[0]
-    model = load(program, device="cuda", precision=precision, radial="exact")
+    model = load(program, device="cuda", precision="fp64", radial="exact")
     atoms = Atoms("C2", positions=[[0, 0, 0], [1.8, 1.8, 1.8]], cell=[3.6] * 3, pbc=True)
     options = dict(supercell=(3, 3, 2))  # 36 atoms per image; four images activate GPU neighbours.
     batched, stats = Phonons(model, max_batch=4, **options).run(atoms, return_stats=True)
     serial = Phonons(model, max_batch=1, **options).run(atoms)
     assert max(stats.batch_atoms) >= 128
-    tolerance = 2e-7 if precision == "fp64" else 5e-4
+    tolerance = 2e-7
     np.testing.assert_allclose(batched.get_force_constants(), serial.get_force_constants(),
                                atol=tolerance, rtol=tolerance)
     qpoints = [[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]]
@@ -97,4 +94,4 @@ def test_cuda_phonons_match_serial_across_native_neighbor_paths(cuda_device, var
     # Signed squares compare the dynamical eigenvalues without magnifying
     # harmless rounding of a near-zero acoustic mode through a square root.
     np.testing.assert_allclose(np.sign(actual) * actual**2, np.sign(expected) * expected**2,
-                               atol=1e-10 if precision == "fp64" else 1e-6, rtol=tolerance)
+                               atol=1e-10, rtol=tolerance)

@@ -37,9 +37,10 @@ def _run(eng, g, version):
     return energy, forces, virial, node_e
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "one_layer", "nonlinear",
-                                  "att", "corr4", "per_layer_corr", "bias_readout_multihead", "hidden_l2"])
+# density: edge_sum and node_div; agnesi_zbl: zbl; nonlinear: nl_gate; att: edge_mlp's sender term; one_layer: no
+# exchange at all
+@pytest.mark.parametrize("name,precision", [("density", "fp64"), ("agnesi_zbl", "fp64"), ("nonlinear", "fp64"),
+                                            ("att", "fp64"), ("one_layer", "fp64"), ("att", "fp32")])
 def test_cpu_halo_matches_periodic(name, precision, variant_cases):
     from turbomace.model import TurboMACE
 

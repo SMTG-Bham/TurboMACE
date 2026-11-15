@@ -24,22 +24,16 @@ def test_validate_model_outputs(models):
     validate_model_outputs(TorchSimModel(tm), torch.device("cpu"), torch.float64)
 
 
-@pytest.mark.parametrize("skin", [-0.1, float("nan"), float("inf"), float("-inf")])
-def test_invalid_skin_is_rejected(models, skin):
+def test_invalid_skin_is_rejected(models):
     _, tm = models
     with pytest.raises(ValueError, match="skin must be finite and non-negative"):
-        TorchSimModel(tm, skin=skin)
+        TorchSimModel(tm, skin=float("nan"))
 
 
-@pytest.mark.parametrize("zbl", [False, True])
-def test_matches_mace_torchsim_with_skin(models, zbl):
+def test_matches_mace_torchsim_with_skin(models):
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
     model, tm = models
-    if zbl:
-        model = make_model(zs=(1, 6, 8, 12, 14, 26), pair_repulsion=True,
-                           distance_transform="Agnesi", r_max=3.0)
-        tm = load(export_model(model), radial="exact")
     atoms = sample_structures(zs=(1, 6, 8))[:2]
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
     ours = TorchSimModel(tm, skin=0.6)
@@ -57,8 +51,7 @@ def test_matches_mace_torchsim_with_skin(models, zbl):
     assert rebuilds < 6  # the skin was actually reused
 
 
-@pytest.mark.parametrize("inplace", [False, True])
-def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
+def test_cell_compression_rebuilds_initially_empty_graph(models):
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -67,10 +60,7 @@ def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
     previous_version = cached._cache["version"]
     assert cached._cache["sender"].numel() == 0
 
-    if inplace:
-        state.cell.mul_(0.5)
-    else:
-        state.cell = state.cell * 0.5
+    state.cell.mul_(0.5)
     actual = cached(state)
     assert cached._cache["version"] != previous_version
     assert cached._cache["sender"].numel() > 0
@@ -79,8 +69,7 @@ def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
         torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
 
 
-@pytest.mark.parametrize("inplace", [False, True])
-def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models, inplace):
+def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models):
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[3, 3, 3], pbc=False)
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -91,10 +80,7 @@ def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models, inplace):
     for flags in ([True, False, False], [False, True, False], [True] * 3, [False] * 3):
         pbc = torch.tensor(flags, device=state.pbc.device)
         previous_version = cached._cache["version"]
-        if inplace:
-            state.pbc.copy_(pbc)
-        else:
-            state.pbc = pbc
+        state.pbc.copy_(pbc)
         actual = cached(state)
         assert cached._cache["version"] != previous_version
         if all(flags) or not any(flags):
@@ -187,8 +173,7 @@ def test_pair_pulled_into_the_cutoff_by_cell_shrinkage_alone_forces_a_rebuild(mo
     assert rebuilt_at is not None and rebuilt_at < crossing  # rebuilt before the pair entered r_max
 
 
-@pytest.mark.parametrize("how", ["data", "numpy"])
-def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models, how):
+def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models):
     """A write through .data or a numpy view does not change tensor._version (#2)."""
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
@@ -197,10 +182,7 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models,
     cached(state)
     version = cached._cache["version"]
     counter = state.cell._version
-    if how == "data":
-        state.cell.data.mul_(0.5)
-    else:
-        state.cell.numpy()[...] *= 0.5
+    state.cell.numpy()[...] *= 0.5
     assert state.cell._version == counter  # the write really is invisible to the counter
     actual = cached(state)
     assert cached._cache["version"] != version

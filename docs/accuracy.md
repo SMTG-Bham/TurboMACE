@@ -179,7 +179,7 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   {doc}`guide/multi-gpu` and {doc}`guide/large-systems` change only the summation order: about 1e-15
   relative in fp64 and 1e-6 in fp32.
 - **CUDA counts-only graph transitions.** `test_counts_graph_offload_switches_geometry_on_same_graph`
-  in `tests/backends/cuda/test_cuda_tiling.py` checks fp64/fp32 synthetic models through geometry modes
+  in `tests/backends/cuda/test_cuda_tiling.py` checks an fp32 synthetic model through geometry modes
   `1 -> 0 -> 1 -> 0` with one prepared graph version. After offload planning materialises edges, subsequent
   calls drop and restore them; energies, forces and virials must match stored-edge runs bit for bit in each
   matching geometry mode. This checks the graph lifecycle on small systems, not production-scale capacity.
