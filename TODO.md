@@ -945,8 +945,23 @@ coefficients per edge.
   faster than `TM_CONV_FWD=0` in the same build; conv forward 11-17% less, backward unchanged. Open: the spline
   evaluation is now a larger share of the forward (not split in this job; a `TURBOMACE_PROFILE_CONV` build would
   tell), and blocks of more than 10 pairs or 512-bit vectors in the `v4` build were not tried.
-- Edge-tiled conv forward kernel (#316, prototype outside the engine, **go**; `archive/cpu-conv-tiles/`, README
-  there; nothing in the engine changed). A stand-alone benchmark of MACE-OMAT-0 medium's second conv layer on the
+- Edge-tiled conv forward kernel (#316, **done in the engine**: `TM_CONV_TILE`, `forward_tiled` / `tile_instr` in
+  `conv_host.hpp`, CHANGELOG). Bit-identical to `fwd_block` (`test_cpu_conv_tile_bit_identical`, every ISA build,
+  both precisions, 1/4/16 threads, periodic and halo lists). Per call against main (job 61814599, exclusive Ice
+  Lake): v4 fp32 -8.5 to -11.3%, fp64 -5.0 to -7.1% (40-10985 atoms, 1 and 16 threads); 36 threads -4.5 to -8.3%; v3
+  -3.5 to -7.0%; base fp32 -3.8 to -4.1%, base fp64 +6.0 to +6.8% (so off by default there). Conv forward 1.3x (fp64)
+  and 1.6x (fp32), close to the prototype's 1.37x and 1.60x. Open: (a) base fp64: the fallback conversion of the
+  packed rows' floats (`__builtin_convertvector`; SSE2 has `_mm_cvtps_pd`, not tried) may be what makes it slower;
+  (b) `TM_CONV_TILE=2` (one term at a time, rounding-level) is 0.1-1.4% faster per call, under the bar, left opt-in for
+  the maintainer; (c) `max_ell` 4 models (l = 4 output blocks, 9 components) and channel counts that are not two whole
+  vectors keep the per-edge kernel: kernels for D = 9 and a tail chunk were not written; (d) blocked exact radial rows
+  are copied into the tile's scratch (a block pointer dies at a block change); cutting tiles at block ends would save
+  the copy (exact radial gains only 0.5-1.0% in fp64); (e) the backward pass (design in the archive README) is the
+  larger part of the conv. Tried and not kept: `__builtin_convertvector` for the packed rows' C and D in v3/v4 (17%
+  slower per call in v3 fp64, jobs 61810971, 61812179; replaced by `_mm256_cvtps_pd`, no patch needed: the change is
+  one line in `tile_f2d`).
+  The prototype outside the engine (`archive/cpu-conv-tiles/`, README there): a stand-alone
+  benchmark of MACE-OMAT-0 medium's second conv layer on the
   real 1080-atom SrTiO3 edge list with its spline rows: the present per-edge kernel (copied from main c6f5b6b)
   against kernels that keep an instruction's accumulator rows in registers across a tile of 4-16 edges of the
   node and evaluate the spline cubic in the kernel (no weight scratch). Exclusive Ice Lake 8360Y node, one socket

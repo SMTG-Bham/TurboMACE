@@ -683,3 +683,92 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
         for k in ("energy", "forces", "dE_dstrain"):
             a, b = res["def"][f"{name}/skin1.5/{k}"], res["def"][f"{name}/skin0.0/{k}"]
             assert np.abs(a - b).max() <= tol * max(1.0, float(np.abs(b).max())), (name, k)
+
+
+# The edge-tiled forward kernel (#316, TM_CONV_TILE) on the lists of PART_SCRIPT (a domain halo, a periodic list, a
+# thinned one with a duplicated edge, moved atoms). residual, three_layers, agnesi_zbl (per-pair grids), hidden_l2_c16
+# (l = 2 features: the run-time pattern kernels): spline rows read by the kernel; att: materialised weights in place;
+# exact: blocked exact rows copied into the tile's scratch; hidden_l2 (8 channels: tiled in fp64, not a multiple of two
+# fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path.
+TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "lmax4", "exact")] + [
+    ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {})] + [
+    (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
+TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
+                 "TM_CONV_SKIP", "TM_DEBUG")
+
+
+@pytest.fixture(scope="module")
+def tile_programs(tmp_path_factory):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    directory = tmp_path_factory.mktemp("tile-programs")
+    cases = []
+    for name, model_kw, load_kw in TILE_CASES:
+        path = directory / f"{name}.tmace"
+        export_model(make_model(**model_kw)).save(str(path))
+        cases.append((name, str(path), load_kw))
+    return cases
+
+
+def _run_tile(tmp_path, cases, precision, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"tile_{precision}_{tag}.npz"
+    env = python_env()
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + TILE_SWITCHES:
+        env.pop(k, None)
+    env.update(env_extra)
+    result = run_python(PART_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    log = "\n".join(line for line in result.stderr.splitlines() if line.startswith("conv tile:"))
+    return dict(np.load(path)), log
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
+    """TM_CONV_TILE (#316): the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
+    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0), and so does the
+    build's default.
+    - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
+      both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
+    - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
+      exact radial rows copied into scratch, l = 2 features (run-time pattern kernels), three layers, per-pair grids.
+    - At 4 threads also: 3 edges per tile (TM_CONV_TILE_EDGES; tiles that cross the exact radial blocks), the double
+      table (TM_SPLINE_PACK=0, fp64: read by the kernel), materialised exact weights (TM_REX_BLOCK=0) and
+      every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
+    - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
+      under TM_DEBUG, and the tiled paths ran.
+    - TM_CONV_TILE=2 (one term at a time) agrees to rounding."""
+    run = lambda **kw: _run_tile(tmp_path, tile_programs, precision, dict(kw, TM_ISA=isa, TM_DEBUG="1"))  # noqa: E731
+    same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
+
+    def check(got, ref, what):
+        assert got.keys() == ref.keys()
+        for k in ref:
+            assert same(got[k], ref[k]), (what, k, float(np.abs(got[k] - ref[k]).max()))
+
+    for threads in ("1", "4", "16"):
+        ref, ref_log = run(OMP_NUM_THREADS=threads, TM_CONV_TILE="0")
+        got, log = run(OMP_NUM_THREADS=threads, TM_CONV_TILE="1")
+        check(got, ref, f"t{threads}")
+        assert "conv tile:" in ref_log and "tiled" not in ref_log
+        for path in ("tiled, spline rows in the kernel", "tiled, weights in place",
+                     "tiled, weights evaluated or copied into scratch", "per-edge path: a block with l > 3",
+                     "per-edge path: channels not a multiple of two vectors"):
+            assert path in log, (path, log)
+        default, _ = run(OMP_NUM_THREADS=threads)
+        check(default, ref, f"default t{threads}")
+    extras = [dict(TM_CONV_TILE_EDGES="3"), dict(TM_REX_BLOCK="0"), dict(TM_CONV_SKIP="0")]
+    if precision == "fp64":
+        extras.append(dict(TM_SPLINE_PACK="0"))
+    for extra in extras:
+        ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0", **{k: v for k, v in extra.items() if k != "TM_CONV_TILE_EDGES"})
+        got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", **extra)
+        check(got, ref, extra)
+        if "TM_CONV_TILE_EDGES" not in extra:  # every weight source through scratch or in place
+            assert "tiled" in log, (extra, log)
+    ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
+    fused, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="2")
+    assert "tiled, spline rows in the kernel" in log, log
+    _close(fused, ref, precision)
+    assert any(not np.array_equal(fused[k], ref[k]) for k in ref)  # the other summation order ran
