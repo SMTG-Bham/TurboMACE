@@ -62,6 +62,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   schedule (19-31% slower at 10985 and 98415 atoms, also on one socket) and first touch of the arena by the owning node's threads (no gain).
   Write-up, scripts and tables: `bench/baselines/cpu-numa-2026-11/`. Docs: "Running across two sockets" in
   `docs/performance.md`.
+
 ### CPU: edge-tiled convolution forward kernel (#316)
 
 - The forward pass of the CPU convolution (`ConvOp::forward_tiled`, `tile_instr` in `cpp/src/cpu/conv_host.hpp`) runs
