@@ -29,6 +29,40 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### CPU: the convolution's node loops keep each socket on its own atoms (#298)
+
+- Over two sockets, the conv's dynamic schedule handed the chunks of rows to the threads of both sockets in turn, so
+  both walked the same atoms at the same time and their neighbour rows sat in both sockets' caches. The node loops
+  (forward, receiver and sender passes, `TM_CONV_LOOP` in `cpp/src/cpu/conv_numa.hpp`) now cut the rows into one
+  contiguous share per NUMA node, in proportion to the node's threads; each thread takes chunks of its own node's
+  share first and then helps with the others'. The chunks are still handed out by an OpenMP `schedule(dynamic, 1)`
+  loop over chunk numbers, so on one NUMA node the loop is the old one. `TM_CONV_NUMA=0` restores the old schedule
+  everywhere; `TM_CONV_NUMA=2` forces two shares by thread number (tests).
+- Bit-identical: energy, forces, virial and per-atom energies have the same bytes with `TM_CONV_NUMA=0`, the default
+  and `=2` (MACE-OMAT-0 medium, 1080-98415 atoms, 1, 16 and 72 threads, fp64 and fp32, job 61822804;
+  `tests/backends/cpu/test_cpu_conv_numa.py`).
+- Exclusive node, 2 x Ice Lake 8360Y (36 cores each), MACE-OMAT-0 medium, SrTiO3, graph mode, median of 3
+  interleaved rounds against main 5e70d9d7 (job 61822804):
+
+  | prec | atoms | 72 threads | 64 threads |
+  | --- | ---: | ---: | ---: |
+  | fp64 | 1080 | +0.0% | -0.2% |
+  | fp64 | 10985 | -2.4% | -2.7% |
+  | fp64 | 98415 | -6.1% | -8.2% |
+  | fp32 | 1080 | +1.4% (ranges overlap) | +0.3% |
+  | fp32 | 10985 | -1.4% | -1.7% |
+  | fp32 | 98415 | -2.6% | -3.9% |
+
+  One socket (1, 16 and 36 threads, 40-98415 atoms): -0.6% to +0.6%, inside the spread of the baseline timed twice
+  (-0.9% to +0.6%).
+- Measured first (#298 quick test, job 61810041): local first touch and `--interleave=all` are equal within 1%;
+  binding all memory to one node costs 8-23% at 72 threads; two processes, one per socket with local memory, compute
+  10-17% more structures per second than one process over both sockets, and with the same split of the work
+  interleaved memory costs them 3.4-7.2% against local memory. Tried and not kept (see `TODO.md`): a static
+  schedule (19-31% slower at 10985 and 98415 atoms, also on one socket) and first touch of the arena by the owning node's threads (no gain).
+  Write-up, scripts and tables: `bench/baselines/cpu-numa-2026-11/`. Docs: "Running across two sockets" in
+  `docs/performance.md`.
+
 ### CPU: attention models no longer depend on the thread count (#281)
 
 - Cause: the `edge_mlp` op (`cpp/src/cpu/edge_mlp.cpp`) ran its GEMMs through `blas::gemm_rows`, which cuts the

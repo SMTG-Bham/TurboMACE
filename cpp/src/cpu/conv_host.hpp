@@ -21,6 +21,7 @@
 #include <vector>
 #endif
 
+#include "conv_numa.hpp"
 #include "ops_common.hpp"
 #include "simd.hpp"
 
@@ -175,11 +176,8 @@ struct WeightSource {
 // 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
 // for 16 threads); large graphs keep 4, since one node per grab was 1-3.5% slower on a 10k-atom water box
 // (MACE-OFF23, 16 threads; not in every run). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
-#ifdef TURBOMACE_OPENMP
-#define TM_CONV_FOR(c) TM_PRAGMA(omp parallel for schedule(dynamic, c))
-#else
-#define TM_CONV_FOR(c)
-#endif
+// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp, #298): over several NUMA nodes each node's threads
+// take the chunks of their own node's share of the rows first.
 inline int conv_chunk(int64_t n_nodes) {
   static const int forced = [] {
     const char* v = std::getenv("TM_CONV_CHUNK");
@@ -1361,8 +1359,7 @@ struct ConvOp : Op {
     const int32_t* const fbi = fb_pid.data();
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
-    TM_CONV_FOR(chunk)
-    for (int64_t n = 0; n < N; ++n) {
+    TM_CONV_LOOP(n, N, chunk) {
       TM_PC_BEGIN;
       thread_local ScratchBuf acc, w, hw, Tb;
       acc.resize(size_t(odim));
@@ -1436,6 +1433,7 @@ struct ConvOp : Op {
       }
       TM_PC(FwdProducts);
     }
+    TM_CONV_LOOP_END(n)
     TM_PC_REGION_END(true);
   }
 
@@ -1481,8 +1479,7 @@ struct ConvOp : Op {
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
-    TM_CONV_FOR(chunk)
-    for (int64_t n = 0; n < N; ++n) {
+    TM_CONV_LOOP(n, N, chunk) {
       TM_PC_BEGIN;
       thread_local ScratchBuf w, dw, gw, Tb, gT, Tr, gacc, tmp;
       w.resize(size_t(wncol));
@@ -1592,6 +1589,7 @@ struct ConvOp : Op {
         }
       TM_PC(Sender);
     }
+    TM_CONV_LOOP_END(n)
     TM_PC_REGION_END(false);
     if (fuse && !resid) return;
 
@@ -1609,8 +1607,7 @@ struct ConvOp : Op {
     const int64_t* const sptr = resid ? part->ptr.data() : g.send_ptr.data();
     const int64_t* const sedg = resid ? part->edges.data() : g.send_edges.data();
     TM_PC_REGION_BEGIN;
-    TM_CONV_FOR(chunk)
-    for (int64_t k = 0; k < n_send; ++k) {
+    TM_CONV_LOOP(k, n_send, chunk) {
       TM_PC_BEGIN;
       const int64_t s = snd ? snd[k] : k;
       thread_local ScratchBuf w, gacc, Tb, tmp;
@@ -1650,6 +1647,7 @@ struct ConvOp : Op {
       }
       TM_PC(Sender);
     }
+    TM_CONV_LOOP_END(k)
     TM_PC_REGION_END(false);
   }
 };

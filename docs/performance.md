@@ -264,8 +264,8 @@ atoms 8 threads is faster (5 atoms: 8% in fp64, 21% in fp32). The wait-policy ro
 `GOMP_SPINCOUNT`: leave both unset. Of a 40-atom ASE step in fp64 (4.7 ms) the Python and neighbour-list side is about
 0.5 ms (ASE's `check_state` 0.17 ms). On a two-socket node, 36 threads run 9-18% faster spread over both sockets
 (18 + 18) than on one full socket, which runs at its power limit; do not bind the memory of a two-socket run to one node
-(up to +23% at 98415 atoms). Efficiency at 72 threads is 52-67% of one thread's rate
-(`bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`, #285).
+(up to +23% at 98415 atoms; see "Running across two sockets" below). Efficiency at 72 threads is 52-67% of one
+thread's rate (`bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`, #285).
 
 On the CPU the convolution reads materialised edge weights where they are stored (#291, `TM_CONV_INPLACE=0` copies
 them per edge as before): the attention block's edge-MLP output and, with `radial="exact"`, the exact radial weights.
@@ -362,6 +362,52 @@ edge of the call or tile (12 bytes per edge in fp32, 20 in fp64) before the forw
 backward passes, which then read them. MACE-OMAT-0 and MPA-0 medium calls are 4-5% faster from 10k atoms to 1M
 (fp32 and fp64, tiled runs included), 2-4% at 1000 atoms; MACE-OFF23 small 2-4% at 10k atoms. Results are
 bit-identical.
+
+## Running across two sockets
+
+A server with two processor sockets has two **NUMA nodes**: each socket has its own memory, and a core reads
+memory attached to the other socket more slowly than its own. Linux places each page of memory on the node of the
+thread that writes it first (**first touch**), unless `numactl` sets another policy.
+
+Measured on the CPU engine (#298; MACE-OMAT-0 medium, SrTiO3 at 1080, 10985 and 98415 atoms, energy, forces and
+stress, fp64 and fp32, an exclusive node with two Ice Lake 8360Y sockets of 36 cores, jobs 61810041 and 61822804;
+details in `bench/baselines/cpu-numa-2026-11/numa.md`):
+
+- **Do not bind the memory of a two-socket run to one node.** With `numactl --membind=0` and 72 threads a call
+  takes 8-23% longer (fp64 16% at 10985 atoms, 23% at 98415).
+- The default (local first touch) and `numactl --interleave=all` give the same time, within 1% (one noisy case 4%).
+  The engine's working memory is first written by its worker threads, so it is already spread about evenly over
+  both nodes.
+- Since #298 the convolution, the largest part of a call, gives each NUMA node's threads their own contiguous part
+  of the atoms first (`TM_CONV_NUMA`, {doc}`reference/configuration`). With 72 and 64 threads over both sockets a
+  call is 2.4-2.7% faster at 10985 atoms and 6.1-8.2% at 98415 in fp64, 1.4-1.7% and 2.6-3.9% in fp32; 1080 atoms
+  is unchanged. The results are the same bits. On one socket nothing changes.
+- Placing each part of the working memory on the node whose threads use it was tried and gave nothing measurable on
+  top of that (it is not in the engine).
+- Two separate processes, one per socket, each with 36 threads on its own node's cores and memory, compute
+  10-17% more structures per second than one process with 72 threads over both sockets (10985 and 98415 atoms;
+  each call takes longer, since it has half the cores). For many independent structures, such as a screening
+  run, one process per socket is the faster layout.
+
+Example settings for one process over both sockets of a 2 x 36-core node:
+
+```bash
+export OMP_NUM_THREADS=72 OMP_PLACES=cores OMP_PROC_BIND=close
+python run.py                        # memory: default local first touch
+numactl --interleave=all python run.py   # equivalent
+```
+
+and for one process per socket:
+
+```bash
+export OMP_NUM_THREADS=36 OMP_PLACES=cores OMP_PROC_BIND=close
+numactl --cpunodebind=0 --membind=0 python run.py part0 &
+numactl --cpunodebind=1 --membind=1 python run.py part1 &
+wait
+```
+
+With fewer threads than cores, spread them over both sockets (36 threads as 18 + 18 were 9-18% faster than one
+full socket in #285, which runs at its power limit), for example with `OMP_PROC_BIND=spread`.
 
 ## Order of the atoms in the input
 
