@@ -679,8 +679,12 @@ inline FwdFn fwd_block_fn(int nh, int np) {
 #endif
 #if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
 constexpr int kConvTileDefault = 1;  // v3 and v4 builds
+#elif defined(__x86_64__)
+// base build (a 32-byte vector is two SSE registers): on in fp32 (3.7-4.1% faster per call), off in fp64 (6-7%
+// slower; job 61814599)
+constexpr int kConvTileDefault = sizeof(real) == 4 ? 1 : 0;
 #else
-constexpr int kConvTileDefault = 0;  // base build (a 32-byte vector is two SSE registers) and other targets
+constexpr int kConvTileDefault = 0;  // other targets: not measured
 #endif
 inline int conv_tile_mode() {
   static const int v = [] {

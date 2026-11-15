@@ -729,7 +729,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
     """TM_CONV_TILE (#316): the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
     forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0), and so does the
     build's default.
-    - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose default is off),
+    - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
       exact radial rows copied into scratch, l = 2 features (run-time pattern kernels), three layers, per-pair grids.

@@ -259,6 +259,23 @@ backward work in the engine.
   the same products into FMAs in both kernels and has to be a test in the engine, per ISA build.
 - Thread scaling past 16 threads was only sampled at 36.
 
+## In the engine (added after the engine change, 15 November 2026)
+
+The forward design above is in the engine as `TM_CONV_TILE` (`ConvOp::forward_tiled`, `tile_instr` in
+`cpp/src/cpu/conv_host.hpp`; CHANGELOG #316). Where it differs from the design:
+
+- The default is the bit-identical (`:order`) kernel, `TM_CONV_TILE=1`; the faster order is `TM_CONV_TILE=2`, opt-in
+  (0.1-1.4% of a call in the engine).
+- The fp64 spline path reads the packed rows of #294 (double A, B; float C, D) and converts C and D with one
+  `vcvtps2pd` from memory. `__builtin_convertvector` there cost 17% per call in the v3 build.
+- Patterns: the dense kernel of every shape up to 7 x 7, the three sparse kernels above, and a run-time pattern kernel
+  per shape for every other pattern (same sums, so also bit-identical). l = 4 blocks, channel counts that are not two
+  whole vectors and two instructions on one output block keep `fwd_block`.
+- Materialised weights are read in place; blocked exact radial rows are copied into the tile's scratch.
+- The base build keeps `fwd_block` by default in fp64 only (in fp32 the tiles were 4% faster there).
+- Measured in the engine (job 61814599): conv forward 1.3x (fp64) and 1.6x (fp32) at 1080 atoms, 16 threads; per call
+  -5.0 to -7.1% (fp64) and -8.5 to -11.3% (fp32) against main.
+
 ## Jobs
 
 | Job | What |
