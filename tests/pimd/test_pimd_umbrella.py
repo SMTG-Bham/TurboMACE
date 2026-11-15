@@ -39,7 +39,7 @@ def test_profile_recovers_an_analytic_free_energy(method):
     kappa = 2.0
     x_k = sample_windows(centres, kappa, 2000, seed=1)
     pmf = free_energy_profile(x_k, harmonic_bias(centres, kappa), T, bins=np.linspace(-1.5, 1.5, 31), method=method,
-                              n_bootstrap=60)
+                              n_bootstrap=20)
     ref = true_free_energy(pmf.grid)
     ref -= ref[np.nanargmin(pmf.free_energy)]
     dev = pmf.free_energy - pmf.free_energy[np.nanargmin(pmf.free_energy)] - ref

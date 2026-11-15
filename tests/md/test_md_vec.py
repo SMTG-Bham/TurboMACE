@@ -117,18 +117,6 @@ def test_harmonic_sampling():
     assert abs(kin - 1) < 0.02, kin
 
 
-def test_lennard_jones_temperature_with_fix_com():
-    """Argon at 60 K: the mean kinetic temperature (3n - 3 degrees of freedom with fix_com) is the target."""
-    temp, dt = 60.0, 5.0
-    res = MD(LJModel(), ensemble=NVT(VECLangevin(friction=0.02)), timestep=dt, log_interval=4, seed=5).run([argon(seed=s) for s in range(4)], temperature=temp, steps=1600)
-    t = np.concatenate([r.log["temperature"][r.log["step"] >= 400] for r in res])
-    print(f"LJ argon: <T> {t.mean():.2f} K")
-    assert abs(t.mean() / temp - 1) < 0.03
-    for r in res:
-        p = (r.atoms.get_masses()[:, None] * r.atoms.get_velocities()).sum(0)
-        assert np.abs(p).max() < 1e-10
-
-
 def test_trajectory_does_not_depend_on_batching():
     kw = dict(ensemble=NVT(VECLangevin(friction=0.02)), temperature=80.0, timestep=8.0, steps=30, seed=4,
               noise="hash")

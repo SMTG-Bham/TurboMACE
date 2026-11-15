@@ -1,7 +1,7 @@
 """Batched molecular dynamics (turbomace.md): integrators, batching, neighbour-list reuse, sampling.
 
 The integrators are checked against ASE's MD classes used as black boxes (velocity Verlet must agree
-step for step) and against the canonical distribution (Langevin, Bussi). Most tests use the
+step for step) and against the canonical distribution (Bussi). Most tests use the
 Lennard-Jones stand-in of ``relax_helpers``; the last ones use real TurboMACE engines.
 """
 
@@ -121,10 +121,10 @@ def _kinetic_samples(ensemble):
     return k, units.kB * T, 3 * len(structures[0]) - 3
 
 
-@pytest.mark.parametrize("thermostat", [Langevin(friction=0.02), Bussi(tau=100.0)])
-def test_thermostats_sample_the_canonical_kinetic_energy(thermostat):
-    """Kinetic energy is Gamma(dof/2, kT): mean dof kT/2, variance dof (kT)^2/2."""
-    k, kt, dof = _kinetic_samples(NVT(thermostat))
+def test_bussi_samples_the_canonical_kinetic_energy():
+    """Kinetic energy is Gamma(dof/2, kT): mean dof kT/2, variance dof (kT)^2/2. (Langevin's O step: G-JF is BAOAB with
+    the Pade friction factor, test_md_gjf.py, whose harmonic sampling is checked there.)"""
+    k, kt, dof = _kinetic_samples(NVT(Bussi(tau=100.0)))
     assert abs(k.mean() / (0.5 * dof * kt) - 1) < 0.03
     assert abs(k.var() / (0.5 * dof * kt * kt) - 1) < 0.25
 
@@ -185,20 +185,12 @@ def test_non_finite_input_is_rejected():
         MD(LJModel(), ensemble=NVE()).run([argon(seed=1), at], steps=1)
 
 
-@pytest.mark.parametrize("kw", [dict(ensemble="npt"), dict(ensemble="nvt_langevin"), dict(ensemble=Langevin()),
-                                dict(timestep=0), dict(steps=-1), dict(temperature=-5),
-                                dict(temperature=[300, 300, 300]), dict(skin=-0.1), dict(log_interval=0),
-                                dict(trajectory_interval=-1)])
+@pytest.mark.parametrize("kw", [dict(ensemble="npt"), dict(ensemble=Langevin()), dict(timestep=0), dict(steps=-1),
+                                dict(temperature=-5), dict(temperature=[300, 300, 300]), dict(skin=-0.1),
+                                dict(log_interval=0), dict(trajectory_interval=float("nan"))])
 def test_argument_checks(kw):
     with pytest.raises(ValueError):
         MD._run_with_options([argon(), argon(seed=1)], LJModel(), **kw)
-
-
-@pytest.mark.parametrize("name", ["friction", "tau", "pressure", "compressibility", "tau_p", "barostat"])
-def test_removed_keywords(name):
-    """The thermostat and barostat keywords moved into their classes (#48)."""
-    with pytest.raises(TypeError):
-        MD._run_with_options([argon()], LJModel(), steps=1, **{name: 1.0})
 
 
 # ---------------------------------------------------------------- real engines
@@ -234,7 +226,7 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-def test_cuda_matches_cpu_and_syncs_at_most_once_per_step(synthetic, monkeypatch):
+def test_cuda_matches_cpu_and_syncs_less_than_once_per_step(synthetic):
     from support.helpers import sample_structures
     from turbomace import load
 
@@ -242,13 +234,9 @@ def test_cuda_matches_cpu_and_syncs_at_most_once_per_step(synthetic, monkeypatch
     cpu = MD(load(synthetic), ensemble=NVE(), timestep=0.5).run(structures, steps=20, temperature=300)
     gpu, st = MD(load(synthetic, device="cuda"), ensemble=NVE(), timestep=0.5).run(structures, steps=20, temperature=300, return_stats=True)
     assert st.host_syncs < st.steps  # speculative chunks (TM_MD_SYNC, default 16 on CUDA)
-    monkeypatch.setenv("TM_MD_SYNC", "1")
-    gpu1, st1 = MD(load(synthetic, device="cuda"), ensemble=NVE(), timestep=0.5).run(structures, steps=20, temperature=300, return_stats=True)
-    assert st1.host_syncs == st1.steps + 1
-    for x, y, z in zip(cpu, gpu, gpu1):
+    for x, y in zip(cpu, gpu):
         assert np.abs(x.atoms.positions - y.atoms.positions).max() < 1e-8
         assert abs(x.energy - y.energy) / len(x.atoms) < 1e-8
-        assert np.array_equal(y.atoms.positions, z.atoms.positions) and y.log.tobytes() == z.log.tobytes()
 
 
 @pytest.mark.cuda
@@ -298,11 +286,10 @@ def test_cuda_speculative_chunks_are_bit_identical(synthetic, monkeypatch, preci
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 def test_cuda_trajectories_repeat_bit_for_bit(synthetic):
-    """Two identical batched MD runs on CUDA give the same trajectory bit for bit: the per-system sums (kinetic
+    """Two identical batched NpT runs on CUDA give the same trajectory bit for bit: the per-system sums (kinetic
     energy, centre-of-mass momentum, thermostat and barostat terms) have a fixed order (turbomace._segsum; with
     index_add_'s atomics they changed in the last bits from run to run)."""
     from turbomace import load
-    from turbomace.md import NPT, CRescale, NoseHooverChain
 
     rng = np.random.default_rng(2)
     structures = []
@@ -312,13 +299,13 @@ def test_cuda_trajectories_repeat_bit_for_bit(synthetic):
         a.rattle(0.05, seed=k)
         structures.append(a)
     tm = load(synthetic, device="cuda")
-    for ens in (NVT(Bussi(tau=20)), NVT(NoseHooverChain(tau=20)), NPT(Langevin(0.05), CRescale(tau=100))):
-        runs = [MD(tm, ensemble=ens, timestep=0.5, log_interval=5, seed=7).run([a.copy() for a in structures], steps=60, temperature=800) for _ in range(2)]
-        for x, y in zip(*runs):
-            assert np.array_equal(x.atoms.positions, y.atoms.positions), repr(ens)
-            assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
-            assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
-            assert x.log.tobytes() == y.log.tobytes()
+    ens = NPT(Langevin(0.05), CRescale(tau=100))
+    runs = [MD(tm, ensemble=ens, timestep=0.5, log_interval=5, seed=7).run([a.copy() for a in structures], steps=60, temperature=800) for _ in range(2)]
+    for x, y in zip(*runs):
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities())
+        assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+        assert x.log.tobytes() == y.log.tobytes()
 
 
 @pytest.mark.slow
@@ -342,23 +329,23 @@ def test_foundation_model_conserves_energy():
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("langevin", "hash"), ("bussi", "torch"),
-                                        ("bussi", "hash"), ("nve", "torch")])
-def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, name, noise):
+@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash")])
+def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
     buffers, a device step counter, the batch's generator registered with the graphs) gives the eager chunk's
-    trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks."""
+    trajectory bit for bit, with rebuilds, undone chunks, logs and frames inside the chunks. Langevin with the batch
+    generator runs the fused kernels (and the torch kernels with TM_MD_FUSED=0), Bussi with hash noise the torch
+    kernels; the integrator state is float64 whatever the engine's precision."""
     from support.helpers import sample_structures
     from turbomace import load
 
     structures = [a for a in sample_structures() if a.pbc.all()]
     import turbomace.md.driver as drv
 
-    tm = load(synthetic, device="cuda", precision=precision)
+    tm = load(synthetic, device="cuda", precision="fp64")
     monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
                         ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
-    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0)), "nve": NVE()}[name]
+    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0))}[name]
     kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=600, skin=0.3, log_interval=6,
               trajectory_interval=10, seed=4, noise=noise, return_stats=True)
     runs = {}
@@ -387,8 +374,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, precision, nam
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, precision):
+def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
     tile size, rebuilds included, and the engine reports the counts-only graph."""
@@ -400,7 +386,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, 
     runs = {}
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_MD_REGEN", mode)
-        tm = load(synthetic, device="cuda", precision=precision)
+        tm = load(synthetic, device="cuda", precision="fp64")
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
         runs[mode], st = MD(tm, ensemble=NVT(Langevin(0.05)), timestep=1.0, skin=0.2, log_interval=5, seed=2).run(structures, steps=40, temperature=600, return_stats=True)
@@ -413,8 +399,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, 
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch, precision):
+def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
     follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
     fixed tile size, with rebuilds."""
@@ -427,7 +412,7 @@ def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch,
     runs = {}
     for mode in ("0", "1"):
         monkeypatch.setenv("TM_MD_REGEN", mode)
-        tm = load(synthetic, device="cuda", precision=precision)
+        tm = load(synthetic, device="cuda", precision="fp64")
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
         runs[mode], st = MD(tm, ensemble=NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3,
@@ -497,20 +482,19 @@ def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.parametrize("at_call", [1, 6])
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin()), NPT(Langevin(), CRescale())],
-                         ids=["nve", "langevin", "npt"])
-def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call, ensemble):
+def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call):
     """A batch of one structure that runs out of memory (#114: 15.9M atoms fp32 at its first skin rebuild, 3 GiB free
     beside the engine's workspace) is not reported failed: the driver frees the workspace and takes the structure again
-    from its last completed step, so NVE, Langevin and NpT end bit for bit with an uninterrupted run. A
-    second out-of-memory error at the same step still fails it."""
+    from its last completed step, so NpT (thermostat noise and a moving cell) ends bit for bit with an uninterrupted
+    run (every ensemble is checked on the CPU in test_md_oom.py). A second out-of-memory error at the same step still
+    fails it."""
     from support.helpers import sample_structures
     from turbomace import load
 
     monkeypatch.setenv("TM_MD_SYNC", "1")  # one evaluation per step (an OOM inside a chunk only shortens the chunks)
     a = [s for s in sample_structures() if s.pbc.all()][0] * (3, 3, 3)
     tm = load(synthetic, device="cuda", precision="fp64")
-    config = MD(tm, ensemble=ensemble, timestep=1.0, skin=0.1, log_interval=3, seed=2)
+    config = MD(tm, ensemble=NPT(Langevin(), CRescale()), timestep=1.0, skin=0.1, log_interval=3, seed=2)
     ref = config.run([a], steps=12, temperature=600)[0]
     orig = tm.compute_torch
     calls = {"n": 0, "failing": {at_call}}

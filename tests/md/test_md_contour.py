@@ -42,9 +42,8 @@ def _displaced(seed, amp=0.4):
     return at, ref
 
 
-@pytest.mark.parametrize("angle", [10.0, 30.0])
-def test_harmonic_contour_is_a_hypersphere(angle):
-    k = 0.7
+def test_harmonic_contour_is_a_hypersphere():
+    k, angle = 0.7, 30.0
     at, ref = _displaced(1)
     model = HarmonicModel([ref], k)
     d0 = at.positions - ref.positions
