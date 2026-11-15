@@ -104,6 +104,10 @@ def test_planned_buffers_are_bit_identical(tmp_path):
                 assert planned[key] < base, key
         else:
             assert np.array_equal(planned[key], own[key]), key
+            if "/ckpt/" in key:  # the replayed ops sum in another order: the default path's results to rounding
+                ref = planned[key.replace("/ckpt/", "/")]
+                tol = 1e-13 if "/fp64/" in key else 1e-5
+                assert np.allclose(planned[key], ref, rtol=0, atol=tol * max(1.0, np.abs(ref).max())), key
             if "/autockpt/" in key:  # automatic checkpointing (W1) gives the checkpointed results
                 assert np.array_equal(planned[key], planned[key.replace("/autockpt/", "/ckpt/")]), key
 
