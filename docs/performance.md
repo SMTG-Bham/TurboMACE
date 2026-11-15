@@ -279,6 +279,23 @@ keeps every edge's weights as before). On MACE-OMAT-0 medium (SrTiO3, exclusive 
 at 10985 atoms is 3.3 GB instead of 23.7 GB in fp64 and 1.9 GB instead of 12.1 GB in fp32. There is no memory budget
 and no slower per-edge fallback any more. Results change at rounding level and do not depend on the thread count.
 
+The CPU convolution's forward pass works on tiles of a node's edges (#316, `TM_CONV_TILE=0` for the per-edge kernel):
+the output rows of an instruction stay in registers across 8 (fp64) or 16 (fp32) edges, and the spline weights are
+evaluated from the table row inside the kernel. Results are bit-identical. MACE-OMAT-0 medium on SrTiO3, exclusive Ice
+Lake node (job 61814599), per call against main:
+
+| build, threads | fp32 | fp64 |
+|---|---|---|
+| default (v4), 1 and 16 threads, 40-10985 atoms | -8.5 to -11.3% | -5.0 to -7.1% |
+| default (v4), 36 threads, 320-10985 atoms | -5.7 to -8.3% | -4.5 to -5.4% |
+| v3, 16 threads, 320-10985 atoms | -6.5 to -7.0% | -3.5 to -4.3% |
+| base, 16 threads, 320-1080 atoms (kernel forced on) | -3.8 to -4.1% | +6.0 to +6.8% (off by default) |
+
+At 1080 atoms the conv forward goes from 22.9 to 18.8% of a 16-thread fp64 call (15.7 -> 12.2 ms) and from 23.9 to
+16.4% in fp32 (9.9 -> 6.2 ms). Other models, 16 threads, 320-1080 atoms: 16 channels -12 to -13% (fp64) and -19%
+(fp32), l = 2 features at 64 channels -3% and -9%, `radial="exact"` -0.5 to -1.0% and -3%, an attention model -0.3%
+and -1.5 to -2.0%; a `max_ell` 4 model keeps the per-edge kernel (no change).
+
 Subnormal weights (CPU). Some trained models hold weights so small that they are subnormal numbers (below 2.2e-308
 in fp64, 1.18e-38 in fp32), and on x86 CPUs arithmetic whose result is subnormal runs far slower. MACE-MPA-0 medium
 has 3217 of them in fp64. The CPU engine sets such weights to zero when it loads a model (default since 14 Nov 2026),

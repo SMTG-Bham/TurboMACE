@@ -62,6 +62,44 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   schedule (19-31% slower at 10985 and 98415 atoms, also on one socket) and first touch of the arena by the owning node's threads (no gain).
   Write-up, scripts and tables: `bench/baselines/cpu-numa-2026-11/`. Docs: "Running across two sockets" in
   `docs/performance.md`.
+### CPU: edge-tiled convolution forward kernel (#316)
+
+- The forward pass of the CPU convolution (`ConvOp::forward_tiled`, `tile_instr` in `cpp/src/cpu/conv_host.hpp`) runs
+  on tiles of a node's edges below the cutoff, 8 in fp64 and 16 in fp32 (`TM_CONV_TILE_EDGES`). Per instruction and
+  channel chunk of two vectors the instruction's output rows stay in registers across the tile instead of being loaded
+  and stored once per edge; on the spline path each edge's weights are evaluated from its table row inside the kernel
+  (`RadialFn::spline_layout` and `spline_row`; the packed fp64 rows of #294, the double table under `TM_SPLINE_PACK=0`,
+  the float table in fp32); the tile's pair coefficients are formed for all its edges at once. Materialised weights
+  (attention, `TM_REX_BLOCK=0`) are read in place; blocked exact radial rows (#296) are copied into the tile's scratch,
+  since a pointer into a thread's block is valid only until the block changes. Kernels: the dense pattern of every
+  shape up to 7 x 7 components, the three sparse patterns of MACE-OMAT-0 medium (l 1 x l 0/1/2 -> l 1/2/3), and a
+  kernel per shape that takes any other pattern at run time.
+- Bit-identical (`TM_CONV_TILE=1`): an output row with 2 or 3 pairs adds their sum, formed first, as `fwd_block` does,
+  and every other row one term at a time, so energy, forces, virial and per-atom energies are the same bytes as
+  `TM_CONV_TILE=0` (`test_cpu_conv_tile_bit_identical`: base, v3 and v4 builds, fp32 and fp64, 1, 4 and 16 threads,
+  spline, exact radial and attention models, a periodic list, a domain halo, a thinned list and moved atoms; also 3
+  edges per tile, the double table, materialised exact weights and `TM_CONV_SKIP=0`). The timing job's result hashes
+  agree with main in every case.
+- Falls back to the per-edge kernel: an op with an l > 3 block (`max_ell` 4), two paths into one output block, or a
+  channel count that is not a multiple of 8 (fp64) or 16 (fp32); `TM_CONV_FWD=0` and `TM_CONV_SIMD=0`. `TM_DEBUG=1`
+  prints each conv op's path.
+- Default per build, from the timing: on in the v3 and v4 builds and in the base build in fp32; off in the base build
+  in fp64, where it was 6.0-6.8% slower per call.
+- MACE-OMAT-0 medium on SrTiO3, exclusive Ice Lake node, socket 0, three interleaved rounds against main 5e70d9d7
+  (job 61814599), per call: v4 fp32 -8.5 to -11.3% and fp64 -5.0 to -7.1% at 40, 320, 1080 and 10985 atoms on 1 and 16
+  threads; 36 threads -5.7 to -8.3% and -4.5 to -5.4%; v3 (16 threads) -6.5 to -7.0% and -3.5 to -4.3%; base (forced
+  on) -3.8 to -4.1% and +6.0 to +6.8%. Conv forward at 1080 atoms, 16 threads: fp64 15.7 -> 12.2 ms (22.9% -> 18.8% of
+  the call), fp32 9.9 -> 6.2 ms (23.9% -> 16.4%); one thread 244.5 -> 187.8 ms and 150.7 -> 93.9 ms. Synthetic and
+  other models (16 threads, 320-1080 atoms): 16 channels -12.1 to -12.9% (fp64) and -19.0 to -19.1% (fp32), l = 2
+  features at 64 channels -3.0 to -3.2% and -8.6 to -9.3%, `radial="exact"` -0.5 to -1.0% and -2.8 to -3.1%, an
+  attention model at 128 channels -0.3% and -1.5 to -2.0%; `max_ell` 4 at 64 channels keeps the per-edge kernel
+  (within 0.4%).
+- `TM_CONV_TILE=2` adds one term at a time everywhere (rounding-level; not the default): 0.1-1.4% faster per call than
+  `TM_CONV_TILE=1` in the same job (conv forward at 1080 atoms 12.2 -> 11.7 ms fp64, 6.2 -> 6.0 ms fp32), under the 3%
+  bar.
+- Tried and not kept: GCC's `__builtin_convertvector` for the float C and D of the packed fp64 rows. It made the
+  fp64 kernel 17% slower per call than main in the v3 build and halved its gain in v4 (jobs 61810971, 61812179); one
+  `vcvtps2pd` from memory (`_mm256_cvtps_pd`) replaced it.
 
 ### CPU: attention models no longer depend on the thread count (#281)
 
