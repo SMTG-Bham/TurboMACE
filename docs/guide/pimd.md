@@ -616,12 +616,9 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
   | --- | --- |
   | i-PI + 1 `turbomace-ipi` client on the GPU | 513 |
   | i-PI + 4 clients on the GPU | 400 |
-  | i-PI + 1 client on the CPU | 674 |
-  | i-PI + 4 clients on the CPU (1 thread each) | 1,283 |
   | `turbomace.pimd` on the GPU, 1 / 8 / 64 walkers | 28,869 / 183,741 / 575,118 |
-  | `turbomace.pimd` on the CPU (8 threads), 1 / 64 walkers | 6,730 / 14,468 |
 
-  Use the client for what only i-PI does, with a few CPU clients for small systems; use `turbomace.pimd` otherwise.
+  Use the client for what only i-PI does; use `turbomace.pimd` otherwise.
 - **Agreement:** i-PI at P = 32 served by four clients matches `turbomace.pimd` on the potential and the
   centroid-virial kinetic energy of a water molecule (`tests/pimd/test_pimd_ipi.py`, `slow`, with `TM_IPI` and
   `TM_PIMD_MODEL`).

@@ -1,5 +1,37 @@
 # Changelog
 
+Unreleased (#318): every CPU figure in the README and `docs/` comes from a run of the present engine (main 30d33575;
+main at e8e33df8 has the same CPU engine sources) archived under `bench/baselines/`, or is gone.
+
+- `bench/baselines/icelake-cpu-controlled-2026-11-15/`: the #283 procedure (`scripts/cluster/cpu_gate.slurm`,
+  `BASE=CAND`, three interleaved rounds, exclusive Ice Lake 8360Y node, one socket pinned) on a clean worktree: the
+  SrTiO3 matrix on MACE-OMAT-0 medium under the default module, `TM_ISA=v3` and `TM_ISA=base` (job 61846955), the
+  same cases with `radial="exact"` and the synthetic gate matrix (job 61846956). Against the #283 baseline of the
+  roadmap's start (engine 39fc387, same configuration, harness, procedure and node type) a call is 1.41-1.63x as fast
+  in fp64 and 1.30-1.46x in fp32 (40-10985 atoms, 1 and 16 threads).
+- `bench/baselines/icelake-cpu-advice-2026-11-15/`: the measurements behind the advice in the docs, repeated with
+  their archived harnesses: small structures and the OpenMP wait policy (#286 harness, job 61846959), thread scaling
+  (#285, job 61846960), two sockets (#298, job 61846961), the LAMMPS CPU pair style (#312, job 61846962), host D3/D4
+  dispersion (#317, job 61846963) and the order of the atoms (#301, job 61847093).
+- `python -m bench.report` reads several CPU sets (`--cpu-set`, repeatable; absent sets give no figures and a
+  sentence that they follow), a comparison with other codes (`--codes-set`), the settings set (`--advice-set`) and
+  CPU relaxation runs (`--cpu-relax`, replacing the CPU rows of the A100 relax/MD set; absent: no CPU rows). It writes
+  `docs/_generated/cpu.md` (CPU types, time per call, ISA modules, first call, exact radial, against #283),
+  `docs/_generated/cpu_codes.md`, `docs/_generated/cpu_dispersion.md` and a CPU table in the README block; `--check`
+  covers all of them (`tests/bench/test_report_cpu.py`).
+- Docs: the per-change records of what one change gained (#291, #294, #296, #316, #298, #301, subnormal weights,
+  the CUDA kernel and MD/relax driver changes, the switch rows of `docs/reference/configuration.md`) are removed from
+  `docs/`; they are in this changelog and the sets' own write-ups. Figures not yet recorded here: `TM_CONV_GHBUF`
+  9-17% faster per call on MACE-OMAT-0 medium from 135 atoms to 1M in fp32 (to 400k in fp64; 1M atoms fp64 5.25 ->
+  4.47 s; 2M atoms fp32 13%), `TM_SPLINE_PLANES` 2-3.5% per fp64 call from 1000 to 1M atoms (A100-80), #296's peak
+  memory at 10985 atoms 3.3 GB instead of 23.7 GB in fp64 and 1.9 GB instead of 12.1 GB in fp32.
+- Removed claims without a source on the present engine: the CPU comparison with Symmetrix-XL and mace-torch of 4
+  November ("1.7x", "1.1-2.1x", "1.06-1.22x", "75x"; the comparison is being measured again with Symmetrix-XL 0.1.2),
+  the M1 Max rows (#354), the MI210 speed figures (#366), the RTX 4080 SUPER workstation's polar and PIMD
+  figures and the polar table's "16 desktop cores" rows (#367), the PIMD water throughput of the
+  ASU Phoenix A100 (#368), the i-PI CPU rates, the PDB conversion rate, and the i7-12700 WSL2 gate reports from
+  `docs/` (the reports stay under `bench/baselines/`). `bench/baselines/icelake-cpu.json` (a shared-node record) is
+  removed. The Sapphire and Emerald Rapids sets and the 8480CL batched-relax rows are being measured and follow.
 Unreleased (#355): the CUDA exact radial weight upload (`upload_exact`) marks itself complete only after every upload that can fail, as the HIP translation already did; after a failed upload (out of memory) the next call uploaded nothing and ran with incomplete weights, now it retries. The HIP translation no longer calls `tc_gemm`, the 3xTF32 GEMM of #113 whose definition it removes with the NVIDIA linear kernels: its exact radial GEMMs take hipBLAS, the path `TM_REX_TC=0` selects on CUDA, and the declaration is removed so that a remaining call fails to compile. CUDA results are unchanged. Tests: the fault-injection harness runs the CUDA and HIP functions in fp32 and fp64 with a negative control, and the transpilation tests fail when generated HIP code references a CUDA function the HIP build does not define (the polar entry points of #355 are listed as known).
 
 Unreleased (#113): with `radial="exact"` in fp32 on CUDA, the radial network's GEMMs run on the 3xTF32 tensor-core kernel of the linear layers (`k_lin_tc2`) instead of cuBLAS fp32. MACE-OMAT-0 medium on an A100 80 GB (job 61829124, two rounds): 98,415 atoms 698 -> 636 ms per call (-8.9%), 1,080 atoms 8.0 -> 7.3 ms (-8.8%). The energy error against the fp64 engine goes from 0.9e-6 to 1.3e-6 eV/atom at 98k atoms; the fp32 parity tests against mace-torch pass unchanged. fp64 and the spline path are unchanged. `TM_REX_TC=0` restores cuBLAS (A/B).
@@ -514,7 +546,18 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   bytes of the last call; `bench/dispersion_cpu.py` records it with the peak memory.
 - SrTiO3, one Ice Lake socket: D3 + ATM and D4 + ATM 4.2-4.7x faster at 40-320 atoms and 3.5-4.1x at 2560
   atoms (320 atoms D4 + ATM on one core 23.2 -> 5.2 s; job 61737099); D4 without ATM at 2560 atoms 9-18%
-  faster; D3 and small D4 unchanged; MACE without dispersion unchanged. Tables in `docs/guide/dispersion.md`.
+  faster; D3 and small D4 unchanged; MACE without dispersion unchanged. Milliseconds per warm call, before (main) / after
+  (SrTiO3, default cutoffs, `bench/dispersion_cpu.py`; moved here from `docs/guide/dispersion.md` in #318):
+
+  | atoms | threads | D3 | D3 + ATM | D4 | D4 + ATM |
+  | ---: | ---: | --- | --- | --- | --- |
+  | 40 | 1 | 16.6 / 16.6 | 2764 / 630 | 17.6 / 17.5 | 2897 / 624 |
+  | 40 | 16 | 5.1 / 5.1 | 284 / 67 | 4.4 / 4.6 | 295 / 67 |
+  | 320 | 1 | 132 / 132 | 22126 / 5092 | 302 / 302 | 23152 / 5242 |
+  | 320 | 16 | 11.7 / 11.8 | 1504 / 344 | 24.4 / 24.1 | 1560 / 358 |
+  | 2560 | 1 | 1062 / 1059 | 178778 / 43886 | 13975 / 12737 | 196748 / 56321 |
+  | 2560 | 16 | 66.7 / 66.7 | 11239 / 2783 | 972 / 825 | 12559 / 3592 |
+
 
 ### CPU: thread scaling beyond 16 threads explained (#285)
 

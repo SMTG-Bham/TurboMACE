@@ -1,0 +1,44 @@
+{
+  "title": "Controlled Ice Lake CPU baseline after the CPU roadmap (#318): the #283 procedure repeated on main 30d33575, with the SrTiO3 matrix under the three ISA modules and with radial=\"exact\"",
+  "date": "2026-11-15",
+  "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "same_engine": "main at e8e33df8 has the same CPU engine sources: git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty",
+  "jobs": "jobs 61846955 (SrTiO3, three modules; node bear-pg0203u20a) and 61846956 (synthetic matrix and radial=\"exact\"; node bear-pg0203u17b), clean worktree of main 30d33575 (reports: dirty false)",
+  "cpu_name": "Xeon Platinum 8360Y (Ice Lake)",
+  "cpu_short": "Ice Lake",
+  "hardware": "2 sockets x 36 cores, no SMT, BlueBEAR icelake-shared; exclusive node, socket 0 pinned (`numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores OMP_PROC_BIND=close`)",
+  "model": "MACE-OMAT-0 medium (`omat.tmace`, sha256 3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776) on cubic SrTiO3 supercells of 40-10985 atoms",
+  "scope": "energy, forces and stress on a prebuilt graph (`bench.suite` scope `graph`)",
+  "method": "`scripts/cluster/cpu_gate.slurm` with `BASE=CAND` (the #283 procedure: 3 interleaved rounds, a fresh process per case, build and round, one socket pinned); each time is the median of the three round medians of the base side (`base.json`).",
+  "software": "BEAR 2024a (GCC 13.3, OpenBLAS 0.3.27 OpenMP build, Python 3.12.3, PyTorch 2.7.1), CPU-only build",
+  "runs": {
+    "srtio3-omat-v4": {"module": "v4", "isa_env": "TM_ISA unset (the automatic choice, v4)", "config": "cpu-real with SKIP=sweep and --model omat.tmace (20 cases)", "job": 61846955},
+    "srtio3-omat-v3": {"module": "v3", "isa_env": "TM_ISA=v3", "config": "as srtio3-omat-v4", "job": 61846955},
+    "srtio3-omat-base": {"module": "base", "isa_env": "TM_ISA=base", "config": "as srtio3-omat-v4", "job": 61846955},
+    "srtio3-omat-exact": {"module": "v4", "isa_env": "TM_ISA unset", "config": "scripts/cpu-real-exact.json of icelake-cpu-advice-2026-11-15: the SrTiO3 cases at 320, 1080 and 10985 atoms with radial=\"exact\" (12 cases)", "job": 61846956},
+    "synthetic": {"module": "v4", "isa_env": "TM_ISA unset", "config": "cpu + cpu-fp32 + cpu-16t + cpu-sweep + cpu-large (53 cases, synthetic models): the gate reference for CPU changes on this main", "job": 61846956}
+  },
+  "table_run": "srtio3-omat-v4",
+  "exact_run": "srtio3-omat-exact",
+  "modules": [["srtio3-omat-v4", "v4"], ["srtio3-omat-v3", "v3"], ["srtio3-omat-base", "base"]],
+  "noisy_spread": 0.03,
+  "reference": {
+    "report": "bench/baselines/icelake-cpu-controlled-2026-11/srtio3-omat/base.json",
+    "label": "the #283 baseline of the roadmap's start (engine 39fc387 = main 43d2fdf plus the #283/#284/#313 harness, 13 Nov 2026, job 61622341, node bear-pg0105u15b)",
+    "short": "the #283 baseline (39fc387)"
+  },
+  "earlier_runs": "An earlier measurement of this set on a worktree with uncommitted documentation changes (jobs 61834336 and 61841206, the first on bear-pg0203u28b, a node later found about 30% slow on two-socket runs) is superseded by the clean runs above; its outputs stay in the project's scratch folder.",
+  "files": {
+    "<run>/base.json": "bench.suite report of the base side: the reference report (round medians in timing.round_medians_seconds; round 1's per-op profile; first_call_seconds)",
+    "<run>/compare.json": "bench.suite compare of base and candidate (same binary: the node's noise)",
+    "<run>/table.md": "pass/fail table of the gate",
+    "<run>/gate.json": "verdict, inconclusive and spread-flagged cases",
+    "<run>/environment.txt": "node, CPU and revisions",
+    "<run>/runs.jsonl": "one line per worker run with its environment warnings"
+  },
+  "known_limits": [
+    "a few runs report under one core used by other processes on the exclusive node (system activity, as in #283): see runs.jsonl",
+    "the harness (runner_sha256 da46869f...) is the one of the #283 set, so the comparison with it measures the engine",
+    "paths in the files are replaced by <project>, <worktree>, <bear-apps>, <home>, <user> and <account>"
+  ]
+}

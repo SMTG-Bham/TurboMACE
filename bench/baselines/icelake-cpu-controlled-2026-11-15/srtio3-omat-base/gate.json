@@ -1,0 +1,14 @@
+{
+  "base_commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "cand_commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "controlled": false,
+  "incomparable": [],
+  "inconclusive": [],
+  "regressions": [],
+  "rounds": 3,
+  "same_build": true,
+  "spread_flagged_cases": [],
+  "status": "pass",
+  "threshold_fraction": 0.03,
+  "too_noisy_cases": []
+}
