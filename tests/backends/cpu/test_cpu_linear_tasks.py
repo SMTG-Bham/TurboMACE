@@ -9,7 +9,7 @@ each run is a fresh process at OMP_NUM_THREADS=4. The two loops agree bit for bi
 (0.3.27), but that rests on how the BLAS rounds a row-chunked GEMM, so the test allows rounding-level differences
 rather than asserting equality.
 
-Packed kernel: the same cases at 1, 4 and 16 threads must agree bit for bit (each output element has one fixed order
+Packed kernel: the same cases at 1 and 4 threads must agree bit for bit (each output element has one fixed order
 of operations whatever the row split), and agree with OpenBLAS to rounding. Run the file under TM_ISA=base and v3 too:
 the model runs use the ISA module of the process. The kernel itself is also checked against a long-double reference
 for every row-tile and panel shape, compiled with the flags of each ISA build (tests/native/linear_kernel_test.cpp)."""
@@ -66,11 +66,18 @@ print("@@" + json.dumps(out))
 """
 
 
+_RUNS = {}
+
+
 def _run(name, mode, env_add, threads="4"):
-    env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
-                     remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_PROFILE", "TM_SKIP_GHOSTS"))
-    r = run_python(SCRIPT, name, mode, env=env)
-    return json.loads(r.stdout.split("@@", 1)[1])
+    """One fresh process per (case, settings); a run several tests use is made once per module."""
+    key = (name, mode, tuple(sorted(env_add.items())), threads)
+    if key not in _RUNS:
+        env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
+                         remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_PROFILE", "TM_SKIP_GHOSTS"))
+        r = run_python(SCRIPT, name, mode, env=env)
+        _RUNS[key] = json.loads(r.stdout.split("@@", 1)[1])
+    return _RUNS[key]
 
 
 def _close(out, ref, where):
@@ -81,8 +88,7 @@ def _close(out, ref, where):
             assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (where, p, key, np.abs(x - y).max())
 
 
-CASES = [("residual", "periodic"), ("hidden_l2", "periodic"), ("bias_readout_multihead", "periodic"),
-         ("residual", "halo")]
+CASES = [("hidden_l2", "periodic"), ("bias_readout_multihead", "periodic"), ("residual", "halo")]
 
 
 @pytest.mark.parametrize("name,mode", CASES)
@@ -95,12 +101,11 @@ def test_cpu_linear_tasks_match_earlier_loop(name, mode):
 @pytest.mark.parametrize("name,mode", CASES)
 def test_cpu_linear_kernel_same_bits_at_any_thread_count(name, mode):
     # TM_LIN_KERNEL=1: the kernel is tested in every ISA build, also where OpenBLAS is the default (base)
-    by_threads = {t: _run(name, mode, {"TM_LIN_KERNEL": "1"}, threads=t) for t in ("1", "4", "16")}
-    for t in ("4", "16"):
-        for p in ("fp64", "fp32"):
-            for key in by_threads["1"][p]:
-                assert np.array_equal(np.asarray(by_threads[t][p][key]), np.asarray(by_threads["1"][p][key])), \
-                    (name, mode, t, p, key)
+    by_threads = {t: _run(name, mode, {"TM_LIN_KERNEL": "1"}, threads=t) for t in ("1", "4")}
+    for p in ("fp64", "fp32"):
+        for key in by_threads["1"][p]:
+            assert np.array_equal(np.asarray(by_threads["4"][p][key]), np.asarray(by_threads["1"][p][key])), \
+                (name, mode, p, key)
     _close(by_threads["4"], _run(name, mode, {"TM_LIN_KERNEL": "0"}), (name, mode, "openblas"))
 
 

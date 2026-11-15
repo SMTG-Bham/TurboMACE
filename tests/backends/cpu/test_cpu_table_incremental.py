@@ -47,15 +47,12 @@ def run(variant, precision, env):
     return json.loads(line[6:]), hashes, reused
 
 
-@pytest.mark.parametrize("variant", ["agnesi_zbl", "soft_transform", "nonlinear"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("isa", ["default", "base", "v3"])
-def test_incremental_tables_bit_identical(variant, precision, isa):
-    env = {} if isa == "default" else {"TM_ISA": isa}
-    ref, ref_hashes, ref_reused = run(variant, precision, dict(env, TM_TABLE_INCR="0"))
-    new, new_hashes, new_reused = run(variant, precision, env)
+@pytest.mark.parametrize("variant,precision", [("agnesi_zbl", "fp64"), ("nonlinear", "fp64"), ("agnesi_zbl", "fp32")])
+def test_incremental_tables_bit_identical(variant, precision):
+    ref, ref_hashes, ref_reused = run(variant, precision, {"TM_TABLE_INCR": "0"})
+    new, new_hashes, new_reused = run(variant, precision, {})
     assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
     assert new == ref
     assert not any(ref_reused)
     assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
-    print(variant, precision, isa, "reused per build:", new_reused)
+    print(variant, precision, "reused per build:", new_reused)

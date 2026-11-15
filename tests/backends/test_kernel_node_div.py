@@ -39,15 +39,17 @@ np.savez(sys.argv[1], **out)
 
 def _run(tmp_path, device):
     results = {}
-    for flag in ("2", "1", "0"):
+    for flag in ("2", "1", "0") if device == "cuda" else ("2", "0"):  # the CPU reads only TM_NODE_DIV=0
         path = tmp_path / f"nd{flag}.npz"
         env = python_env({"TM_NODE_DIV": flag})
         run_python(SCRIPT, path, device, cwd=ROOT, env=env, timeout=1800)
         results[flag] = dict(np.load(path))
     new, old = results["2"], results["0"]
-    assert new.keys() == old.keys() == results["1"].keys() and new
-    for key in new:
-        assert np.array_equal(new[key], results["1"][key]), key
+    assert new.keys() == old.keys() and new
+    if "1" in results:
+        assert new.keys() == results["1"].keys()
+        for key in new:
+            assert np.array_equal(new[key], results["1"][key]), key
     for key in new:
         a, b = new[key], old[key]
         if "energy" in key and device == "cpu":

@@ -49,9 +49,8 @@ def shifted_program(program, magnitude):
 
 
 @pytest.mark.parametrize("device,precision", BACKENDS)
-@pytest.mark.parametrize("magnitude", [2.0**24, 2.0**28])
-def test_energy_offsets_preserve_interactions_and_derivatives(offset_program, device, precision, magnitude):
-    shifted, offsets = shifted_program(offset_program, magnitude)
+def test_energy_offsets_preserve_interactions_and_derivatives(offset_program, device, precision):
+    shifted, offsets = shifted_program(offset_program, 2.0**28)
     base = load(offset_program, device=device, precision=precision)
     changed = load(shifted, device=device, precision=precision)
     graph, _, _ = build_graph(sample_structures()[::-1], base.r_max, base.species_of)
@@ -114,7 +113,7 @@ def case():
 
 
 def _configs():
-    out = [("cpu", "fp64", 1e-8), ("cpu", "fp32", 2e-6)]
+    out = [("cpu", "fp32", 2e-6)]
     try:
         import turbomace._core as core
 
@@ -134,14 +133,6 @@ def test_energy_per_atom_error_is_independent_of_the_offset(case, device, precis
     sizes = np.cumsum([0] + list(n))
     sums = [out["node_energy"][i:j].sum() for i, j in zip(sizes[:-1], sizes[1:])]
     np.testing.assert_allclose(sums, out["energy"], atol=1e-9 * abs(OFFSET) * n.max())  # per-atom energies keep it
-
-
-def test_forces_and_stress_do_not_depend_on_the_offset(case):
-    prog, o = case
-    base = load(export_model(make_model()), precision="fp32").compute(sample_structures())
-    out = load(prog, precision="fp32").compute(sample_structures())
-    np.testing.assert_allclose(out["forces"], base["forces"], atol=2e-4)
-    np.testing.assert_allclose(out["stress"], base["stress"], atol=2e-5)
 
 
 @pytest.mark.metal

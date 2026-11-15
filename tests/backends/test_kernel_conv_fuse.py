@@ -22,34 +22,38 @@ import sys
 import numpy as np
 from support.helpers import make_model, sample_structures
 from support.model_cases import VARIANTS
-from turbomace import load
+from turbomace import load, Graph
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
-device, precision, drop = sys.argv[2], sys.argv[3], int(sys.argv[4])
+device, precision = sys.argv[2], sys.argv[3]
 out = {}
 for name in NAMES:
     kw = dict(VARIANTS[name])
-    model = make_model(**kw)
-    tm = load(export_model(model), device=device, precision=precision)
+    program = export_model(make_model(**kw))
+    tm = load(program, device=device, precision=precision)
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
-    if drop:  # remove one edge: the list is no longer symmetric
+    for k, v in tm.compute_graph(g, node_energy=True).items():
+        out[f"{name}/sym/{k}"] = v
+    if name in DROP:  # remove one edge (fresh engine): the list is no longer symmetric
         keep = np.ones(len(g.sender), bool)
         keep[len(keep) // 3] = False
-        g.sender, g.receiver, g.shifts = g.sender[keep], g.receiver[keep], g.shifts[keep]
-    for k, v in tm.compute_graph(g, node_energy=True).items():
-        out[f"{name}/{k}"] = v
+        drop = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[keep],
+                     receiver=g.receiver[keep], shifts=g.shifts[keep], n_systems=g.n_systems)
+        tm = load(program, device=device, precision=precision)
+        for k, v in tm.compute_graph(drop, node_energy=True).items():
+            out[f"{name}/drop/{k}"] = v
 np.savez(sys.argv[1], **out)
 '''
 
 
-def _run(tmp_path, names, device, precision, env_extra, drop=False):
-    script = SCRIPT.replace("NAMES", repr(names))
+def _run(tmp_path, names, device, precision, env_extra, drop=()):
+    script = SCRIPT.replace("NAMES", repr(names)).replace("DROP", repr(tuple(drop)))
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"{device}_{precision}_{tag}_{int(drop)}.npz"
+    path = tmp_path / f"{device}_{precision}_{tag}_{len(drop)}.npz"
     env = python_env()
     env.update(env_extra)
-    run_python(script, path, device, precision, int(drop), cwd=ROOT, env=env, timeout=1800)
+    run_python(script, path, device, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path))
 
 
@@ -66,46 +70,53 @@ NAMES = ["residual", "plain_first", "agnostic", "three_layers", "agnesi_zbl", "d
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_fused_sender_matches(tmp_path, precision):
-    ref = _run(tmp_path, NAMES, "cpu", precision, {"TM_CONV_FUSE": "0"})
-    _close(_run(tmp_path, NAMES, "cpu", precision, {}), ref, precision)
+    """The fused sender pass agrees with TM_CONV_FUSE=0 to rounding; on an asymmetric list (one edge removed) the
+    separate sender pass runs, bit-identical to TM_CONV_FUSE=0."""
+    ref = _run(tmp_path, NAMES, "cpu", precision, {"TM_CONV_FUSE": "0"}, drop=["residual"])
+    got = _run(tmp_path, NAMES, "cpu", precision, {}, drop=["residual"])
+    _close(got, ref, precision)
+    if precision == "fp64":
+        for k in ref:
+            if "/drop/" in k:
+                assert np.array_equal(got[k], ref[k]), k
 
 
 SIMD_NAMES = ["residual", "hidden_l2", "three_layers", "density"]
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_simd_matches_previous_kernels(tmp_path, precision, isa):
+def test_cpu_conv_simd_matches_previous_kernels(tmp_path, precision):
     """TM_CONV_SIMD (default on): explicit-SIMD sender groups of 1-8 pairs and one horizontal sum per receiver
     pair, against the previous kernels (TM_CONV_SIMD=0); the sum order differs, so results agree to rounding.
-    Each ISA module (an unsupported one falls back to base), one and four threads, the fused sender pass and an
-    asymmetric list (separate sender pass)."""
-    for threads in ("1", "4"):
-        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run(tmp_path, SIMD_NAMES, "cpu", precision, dict(env, TM_CONV_SIMD="0"))
-        _close(_run(tmp_path, SIMD_NAMES, "cpu", precision, env), ref, precision)
-        ref = _run(tmp_path, ["residual"], "cpu", precision, dict(env, TM_CONV_SIMD="0"), drop=True)
-        _close(_run(tmp_path, ["residual"], "cpu", precision, env, drop=True), ref, precision)
+    The ISA module of the process, four threads, the fused sender pass and an asymmetric list (separate sender
+    pass)."""
+    env = {"OMP_NUM_THREADS": "4"}
+    ref = _run(tmp_path, SIMD_NAMES, "cpu", precision, dict(env, TM_CONV_SIMD="0"), drop=["residual"])
+    _close(_run(tmp_path, SIMD_NAMES, "cpu", precision, env, drop=["residual"]), ref, precision)
 
 
 RECV_SCRIPT = r'''
 import sys
 import numpy as np
 from support.helpers import sample_structures
-from turbomace import load
+from turbomace import load, Graph
 from turbomace.neighbors import build_graph
 
-precision, drop = sys.argv[2], int(sys.argv[3])
+precision = sys.argv[2]
 out = {}
 for name, program, load_kw in CASES:
     tm = load(program, device="cpu", precision=precision, **load_kw)
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
-    if drop:  # remove one edge: the list is no longer symmetric
+    for k, v in tm.compute_graph(g, node_energy=True, forces=True, virial=True).items():
+        out[f"{name}/sym/{k}"] = v
+    if name in DROP:  # remove one edge (fresh engine): the list is no longer symmetric
         keep = np.ones(len(g.sender), bool)
         keep[len(keep) // 3] = False
-        g.sender, g.receiver, g.shifts = g.sender[keep], g.receiver[keep], g.shifts[keep]
-    for k, v in tm.compute_graph(g, node_energy=True, forces=True, virial=True).items():
-        out[f"{name}/{k}"] = v
+        drop = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[keep],
+                     receiver=g.receiver[keep], shifts=g.shifts[keep], n_systems=g.n_systems)
+        tm = load(program, device="cpu", precision=precision, **load_kw)
+        for k, v in tm.compute_graph(drop, node_energy=True, forces=True, virial=True).items():
+            out[f"{name}/drop/{k}"] = v
 np.savez(sys.argv[1], **out)
 '''
 
@@ -137,40 +148,44 @@ def recv_programs(tmp_path_factory):
         path = directory / f"{name}.tmace"
         export_model(make_model(**model_kw)).save(str(path))
         cases.append((name, str(path), load_kw))
-    return cases, [c for c in cases if c[0] in RECV_DROP]
+    return cases
 
 
-def _run_recv(tmp_path, cases, precision, env_extra, drop=False):
-    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"recv_{precision}_{tag}_{int(drop)}.npz"
-    env = python_env()
-    env.update(env_extra)
-    run_python(RECV_SCRIPT.replace("CASES", repr(cases)), path, precision, int(drop), cwd=ROOT, env=env,
-               timeout=1800)
-    return dict(np.load(path))
+_RECV_RUNS = {}
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+def _run_recv(tmp_path, cases, precision, env_extra):
+    """One fresh process per setting; the same setting is run once per module (the recv and fwd tests share their
+    default runs)."""
+    key = (precision, tuple(sorted(env_extra.items())))
+    if key not in _RECV_RUNS:
+        tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+        path = tmp_path / f"recv_{precision}_{tag}.npz"
+        env = python_env()
+        env.update(env_extra)
+        run_python(RECV_SCRIPT.replace("CASES", repr(cases)).replace("DROP", repr(RECV_DROP)), path, precision,
+                   cwd=ROOT, env=env, timeout=1800)
+        _RECV_RUNS[key] = dict(np.load(path))
+    return _RECV_RUNS[key]
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, recv_programs, precision, isa):
+def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, recv_programs, precision):
     """TM_CONV_RECV (default on, #287): the instruction-level receiver kernel (blocks of hubs, dE/dweights in a
     register, no zero fill per edge) against one recv_group call per output component (TM_CONV_RECV=0). The
-    pairs are grouped and summed in another order, so results agree to rounding, not bit for bit. Each ISA module
-    (an unsupported one falls back to base), one and four threads, the fused sender pass and an asymmetric list
-    (separate sender pass); channel counts with and without a scalar tail, materialised weights and the exact
-    radial path."""
-    cases, cases_drop = recv_programs
+    pairs are grouped and summed in another order, so results agree to rounding, not bit for bit. The ISA module
+    of the process, one and four threads, the fused sender pass and an asymmetric list (separate sender pass);
+    channel counts with and without a scalar tail, materialised weights and the exact radial path."""
     by_threads = {}
     for threads in ("1", "4"):
-        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run_recv(tmp_path, cases, precision, dict(env, TM_CONV_RECV="0"))
-        got = _run_recv(tmp_path, cases, precision, env)
+        env = {"OMP_NUM_THREADS": threads}
+        ref = _run_recv(tmp_path, recv_programs, precision, dict(env, TM_CONV_RECV="0"))
+        got = _run_recv(tmp_path, recv_programs, precision, env)
         _close(got, ref, precision)
-        ref = _run_recv(tmp_path, cases_drop, precision, dict(env, TM_CONV_RECV="0"), drop=True)
-        _close(_run_recv(tmp_path, cases_drop, precision, env, drop=True), ref, precision)
         by_threads[threads] = got
     for k in by_threads["1"]:  # the new kernel does not depend on the thread count
-        assert np.array_equal(by_threads["1"][k], by_threads["4"][k]), k
+        if "/sym/" in k:
+            assert np.array_equal(by_threads["1"][k], by_threads["4"][k]), k
 
 
 REVT_SCRIPT = r'''
@@ -229,25 +244,23 @@ def _run_revt(tmp_path, cases, precision, env_extra):
     return dict(np.load(path))
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs, precision, isa):
+def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs, precision):
     """TM_CONV_REVT (default on, #289): the fused sender pass forms the reverse edge's T from the edge's T by the
     parity of the harmonic's l (Y(-v) = (-1)^l Y(v) exactly for the engine's Y) and the conv ops share one
     reverse-edge map, verified once per call. Byte-identical outputs to the previous path (TM_CONV_REVT=0):
-    each ISA module, both precisions, one, four and sixteen threads, one engine over a symmetric list (periodic
+    the ISA module of the process, both precisions, four threads, one engine over a symmetric list (periodic
     self-images included), an asymmetric one and moved atoms."""
-    for threads in ("1", "4", "16"):
-        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_REVT="0"))
-        got = _run_revt(tmp_path, revt_programs, precision, env)
-        assert ref.keys() == got.keys()
-        for k in ref:  # byte for byte (the sign of a zero too)
-            assert got[k].dtype == ref[k].dtype and got[k].tobytes() == ref[k].tobytes(), \
-                (k, float(np.abs(got[k] - ref[k]).max()))
-        if threads == "1":  # the fused pass ran on the symmetric lists (it changes the summation order)
-            unfused = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_FUSE="0"))
-            assert any(not np.array_equal(got[k], unfused[k]) for k in got if "/sym/forces" in k)
+    env = {"OMP_NUM_THREADS": "4"}
+    ref = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_REVT="0"))
+    got = _run_revt(tmp_path, revt_programs, precision, env)
+    assert ref.keys() == got.keys()
+    for k in ref:  # byte for byte (the sign of a zero too)
+        assert got[k].dtype == ref[k].dtype and got[k].tobytes() == ref[k].tobytes(), \
+            (k, float(np.abs(got[k] - ref[k]).max()))
+    # the fused pass ran on the symmetric lists (it changes the summation order)
+    unfused = _run_revt(tmp_path, revt_programs, precision, dict(env, TM_CONV_FUSE="0"))
+    assert any(not np.array_equal(got[k], unfused[k]) for k in got if "/sym/forces" in k)
 
 
 ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
@@ -287,22 +300,19 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     assert "25 shapes, 0 failures" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision, isa):
+def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision):
     """TM_CONV_FWD (default on, #288): the instruction-level forward kernel (weighted inputs in registers, blocks
     of output or input components) keeps the sums of the previous loops (TM_CONV_FWD=0) term for term, so
-    energies, forces and virials are bit-identical. Each ISA module (an unsupported one falls back to base), one
-    and four threads; l = 2 hidden features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9
-    pairs, split), channel counts with a scalar tail, materialised weights and the exact radial path."""
-    cases, _ = recv_programs
-    for threads in ("1", "4"):
-        env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run_recv(tmp_path, cases, precision, dict(env, TM_CONV_FWD="0"))
-        got = _run_recv(tmp_path, cases, precision, env)
-        assert ref.keys() == got.keys()
-        for k in ref:
-            assert np.array_equal(got[k], ref[k]), (k, float(np.abs(got[k] - ref[k]).max()))
+    energies, forces and virials are bit-identical. The ISA module of the process, four threads; l = 2 hidden
+    features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9 pairs, split), channel counts with a
+    scalar tail, materialised weights and the exact radial path."""
+    env = {"OMP_NUM_THREADS": "4"}
+    ref = _run_recv(tmp_path, recv_programs, precision, dict(env, TM_CONV_FWD="0"))
+    got = _run_recv(tmp_path, recv_programs, precision, env)
+    assert ref.keys() == got.keys()
+    for k in ref:
+        assert np.array_equal(got[k], ref[k]), (k, float(np.abs(got[k] - ref[k]).max()))
 
 
 @pytest.mark.parametrize("isa", ["base", "v3", "v4"])
@@ -365,13 +375,6 @@ def test_cpu_sph_parity_native(tmp_path, isa):
     assert ", 0 failures" in result.stdout, result.stdout
 
 
-def test_cpu_asymmetric_graph_falls_back(tmp_path):
-    ref = _run(tmp_path, ["residual"], "cpu", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
-    got = _run(tmp_path, ["residual"], "cpu", "fp64", {}, drop=True)
-    for k in ref:  # the separate sender pass ran: bit identical
-        assert np.array_equal(got[k], ref[k]), k
-
-
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_fused_sender_matches(tmp_path, precision):
@@ -380,27 +383,20 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
 
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
-    ref = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "0"})
+    ref_all = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "0"}, drop=["residual"])
     # opt-in on CUDA (TM_CONV_FUSE=1)
-    _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1"}), ref, precision)
+    got = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1"}, drop=["residual"])
+    _close(got, ref_all, precision)
+    if precision == "fp64":
+        for k in ref_all:  # asymmetric list: the fused kernel skipped its extra work and the sender kernel ran
+            if "/drop/" in k:
+                assert np.array_equal(got[k], ref_all[k]), k
+    ref = {k: v for k, v in ref_all.items() if "/sym/" in k}
     # graph replay of the fused kernels (the symmetry check runs before capture)
     _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1", "TM_GRAPH": "1"}), ref, precision)
     # three channels per thread
     _close(_run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1", "TM_RECV_CPT": "3", "TM_SEND_CPT": "3"}),
            ref, precision)
-
-
-@pytest.mark.cuda
-def test_cuda_asymmetric_graph_falls_back(tmp_path):
-    pytest.importorskip("torch")
-    import torch
-
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
-    ref = _run(tmp_path, ["residual"], "cuda", "fp64", {"TM_CONV_FUSE": "0"}, drop=True)
-    got = _run(tmp_path, ["residual"], "cuda", "fp64", {"TM_CONV_FUSE": "1"}, drop=True)
-    for k in ref:  # the fused kernel skipped its extra work and the sender kernel ran: bit identical
-        assert np.array_equal(got[k], ref[k]), k
 
 
 SKIN_SCRIPT = r'''

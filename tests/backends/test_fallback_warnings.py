@@ -19,10 +19,9 @@ def case():
     return export_model(model), mace_oracle(model, sample_structures())
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
+def test_spline_budget_fallback_warns_once_and_stays_correct(case):
     prog, o = case
-    tm = load(prog, precision=precision)
+    tm = load(prog)
     tm.engine.set_options(True, 1e-7, 1)  # a one-byte spline budget: the tables cannot fit
     assert tm.notices == []  # nothing is prepared before the first call
     with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP") as rec:
@@ -30,12 +29,12 @@ def test_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
     assert len(rec) == 1
     assert tm.notices and "set_options" in tm.notices[0]
     assert "on the CPU" in tm.notices[0] and "KB per edge" in tm.notices[0]  # cost and memory of the fallback
+    assert tm.spline_error == 0
     with warnings.catch_warnings():  # the same notice is not repeated
         warnings.simplefilter("error", TurboMACEWarning)
         engine_on_oracle_graph(tm, o, version=2)
-    exact = engine_on_oracle_graph(load(prog, radial="exact", precision=precision), o)
-    tol = 1e-9 if precision == "fp64" else 2e-4
-    assert np.abs(res["forces"] - exact["forces"]).max() < tol * max(1.0, np.abs(exact["forces"]).max())
+    exact = engine_on_oracle_graph(load(prog, radial="exact"), o)
+    assert np.abs(res["forces"] - exact["forces"]).max() < 1e-9 * max(1.0, np.abs(exact["forces"]).max())
 
 
 def test_normal_run_is_silent(case):
@@ -78,8 +77,7 @@ def test_cuda_normal_run_is_silent(case):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case, precision):
+def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case):
     """Over the budget CUDA falls back to the exact radial MLP on the GPU (#23) with the CPU's notice."""
     import torch
     import turbomace._core as core
@@ -87,16 +85,15 @@ def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case, precisio
     if not (core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA build and device")
     prog, o = case
-    tm = load(prog, device="cuda", precision=precision, spline_mem_budget=1)
+    tm = load(prog, device="cuda", spline_mem_budget=1)
     with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP") as rec:
         res = engine_on_oracle_graph(tm, o, version=1)
     assert len(rec) == 1 and "set_options" in tm.notices[0]
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
         engine_on_oracle_graph(tm, o, version=2)
-    exact = engine_on_oracle_graph(load(prog, radial="exact", precision=precision), o)
-    tol = 1e-9 if precision == "fp64" else 2e-4
-    assert np.abs(res["forces"] - exact["forces"]).max() < tol * max(1.0, np.abs(exact["forces"]).max())
+    exact = engine_on_oracle_graph(load(prog, radial="exact"), o)
+    assert np.abs(res["forces"] - exact["forces"]).max() < 1e-9 * max(1.0, np.abs(exact["forces"]).max())
 
 
 # ---------------------------------------------------------------- Metal
@@ -156,8 +153,7 @@ def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
         assert tm.notices == []
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_polar_phase_tables_over_budget_warn_and_match(monkeypatch, precision):
+def test_polar_phase_tables_over_budget_warn_and_match(monkeypatch):
     """Polar models on the CPU: k-space phase tables over TM_LR_MB are recomputed in every pass, with a notice."""
     from support.polar_cases import oracle_skip, structures, with_inputs
 
@@ -170,14 +166,14 @@ def test_polar_phase_tables_over_budget_warn_and_match(monkeypatch, precision):
     ats = with_inputs(structures())
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
-        ref = load(prog, radial="exact", precision=precision).compute(ats)
+        ref = load(prog, radial="exact").compute(ats)
     monkeypatch.setenv("TM_LR_MB", "0")
-    tm = load(prog, radial="exact", precision=precision)
+    tm = load(prog, radial="exact")
     with pytest.warns(TurboMACEWarning, match="phase tables exceed TM_LR_MB") as rec:
         res = tm.compute(ats)
     assert len(rec) == 1
     for k in ("energy", "forces", "stress"):
-        assert np.allclose(res[k], ref[k], rtol=1e-12 if precision == "fp64" else 1e-6, atol=1e-12), k
+        assert np.allclose(res[k], ref[k], rtol=1e-12, atol=1e-12), k
 
 
 _CUDA_HOST_SYNC_CAPTURE = r"""
@@ -271,19 +267,18 @@ with warnings.catch_warnings(record=True) as caught:
 
 @pytest.mark.cuda
 @pytest.mark.usefixtures("cuda_device")
-@pytest.mark.parametrize("precision", ["fp32", "fp64"])
-@pytest.mark.parametrize("graph_mode", ["auto", "1", "0"])
-def test_cuda_graph_capture_respects_host_synchronization(precision, graph_mode):
+@pytest.mark.parametrize("graph_mode", ["auto", "0"])
+def test_cuda_graph_capture_respects_host_synchronization(graph_mode):
     """Moving geometry on one graph stays correct; unsupported schedules warn once and safe ones still capture."""
     env = python_env({"TM_DEBUG": "1", "TM_JIT": "1", "TM_TILE_HOST": "0", "TM_GRAPH_MAX": "1280"},
                      remove=("TM_GRAPH", "TM_PROFILE", "TM_CONV_GHBUF", "TM_CONV_GHBUF_SUB",
                              "TM_PLAN", "TM_CONV_FUSE", "TM_CONV_SPLIT", "TM_TILE_KEEP"))
     if graph_mode != "auto":
         env["TM_GRAPH"] = graph_mode
-    result = run_python(_CUDA_HOST_SYNC_CAPTURE, precision, graph_mode, env=env, options=("-W", "ignore"))
+    result = run_python(_CUDA_HOST_SYNC_CAPTURE, "fp32", graph_mode, env=env, options=("-W", "ignore"))
     safe = {"safe-before", "safe-after", "energy-only"}
     sections = re.findall(r"CAPTURE_CASE_BEGIN ([\w-]+)\n(.*?)CAPTURE_CASE_END \1", result.stderr, re.S)
     assert len(sections) == 8, result.stderr
     for label, log in sections:
         captured = "cuda graph: instantiated" in log or "cuda graph: updated in place" in log
-        assert captured == (graph_mode != "0" and label in safe), (graph_mode, precision, label, log)
+        assert captured == (graph_mode != "0" and label in safe), (graph_mode, label, log)

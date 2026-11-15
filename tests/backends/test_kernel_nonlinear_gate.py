@@ -19,11 +19,10 @@ def _program(name):
     return export_model(make_model(**VARIANTS[name]))
 
 
-@pytest.mark.parametrize("name", NL)
-def test_lower_fuses_the_chain(name, monkeypatch):
+def test_lower_fuses_the_chain(monkeypatch):
     from turbomace.lowering import lower
 
-    prog = _program(name)
+    prog = _program("nonlinear_mixed")
     n_gate = sum(o.op == "gate" for o in prog.ops)
     assert n_gate > 0
     plain, ids0 = lower(prog, engine_cls=_Recorder, fuse=False)

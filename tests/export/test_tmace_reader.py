@@ -40,15 +40,10 @@ def _compare(path):
 
 
 @pytest.mark.parametrize("name", sorted(VARIANTS))
-def test_native_reader_matches_lower(tmp_path, name):
-    from support.helpers import make_model
-    from turbomace.export.mace_export import export_model
-
-    kw = VARIANTS[name]
-    model = make_model(**kw)
-    for head in kw.get("heads") or [None]:
-        path = str(tmp_path / f"{name}_{head}.tmace")
-        export_model(model, head=head).save(path)
+def test_native_reader_matches_lower(tmp_path, name, variant_cases):
+    for i, (prog, _) in enumerate(variant_cases(name)):  # every head; the exports are shared with the parity tests
+        path = str(tmp_path / f"{name}_{i}.tmace")
+        prog.save(path)
         _compare(path)
 
 
