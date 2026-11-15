@@ -895,6 +895,10 @@ struct CRadial : COp {
     ws.wstride = w;
     return ws;
   }
+  // the MLP's GEMMs: fp32 on the 3xTF32 tensor-core kernel (tc_gemm, TM_REX_TC; #113), else cuBLAS
+  static void rgemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
+    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(false, false, m, n, k, 1.0, A, k, B, n, 0.0, C, ldc);
+  }
   static bool values_on() {
     static const bool on = [] { const char* v = std::getenv("TM_REX_VALUES"); return !(v && std::string(v) == "0"); }();
     return on;
@@ -935,11 +939,11 @@ struct CRadial : COp {
           const int wo = int(G.layers[j].n_out);
           const Layer& L = G.layers[j];
           if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride ld)
-            E.gemm(false, false, n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, Wo + G.col, ld);
-            if (der) E.gemm(false, false, n, wo, w, 1.0, x + n * w, w, dg[g].layers[j].W.p, wo, 0.0, dWo + G.col, ld);
+            rgemm(E, n, wo, w, x, dg[g].layers[j].W.p, Wo + G.col, ld);
+            if (der) rgemm(E, n, wo, w, x + n * w, dg[g].layers[j].W.p, dWo + G.col, ld);
             break;
           }
-          E.gemm(false, false, der ? 2 * n : n, wo, w, 1.0, x, w, dg[g].layers[j].W.p, wo, 0.0, z, wo);
+          rgemm(E, der ? 2 * n : n, wo, w, x, dg[g].layers[j].W.p, z, wo);
           RexFold F;
           if (dir && j + 2 == nl) {  // input of the last layer
             F.r = r;
