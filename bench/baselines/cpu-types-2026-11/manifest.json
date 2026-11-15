@@ -1,0 +1,31 @@
+{
+  "title": "CPU engine on CPU types other than Ice Lake (#315): the #283 SrTiO3 matrix on MACE-OMAT-0 medium for ISA builds and switches, one set per CPU type",
+  "date": "2026-11-14",
+  "issue": 315,
+  "engine_revision": "c6f5b6b94196014eda742e852bba27e6cbd002f0 (main; worktree clean at every job)",
+  "model": {"file": "omat.tmace at the project root (MACE-OMAT-0 medium)", "sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"},
+  "harness": "scratch/2026-11/supervisor/cpu_case_bench.py (graph mode: energy, forces and virial on a prebuilt graph; repeats 50/20/10/4 at 40/320/1080/10985 atoms) driven by scripts/cpu_matrix.sbatch",
+  "method": "exclusive node, socket 0 pinned (numactl --cpunodebind=0 --membind=0, OMP_PLACES=cores OMP_PROC_BIND=close, OPENBLAS_NUM_THREADS=1); 3 rounds, a fresh process per variant, precision, thread count and round, variant order rotated per round; tables give the median of the round medians",
+  "variants": {
+    "v4": "TM_ISA=v4 (the automatic choice on all three types)",
+    "v3": "TM_ISA=v3", "base": "TM_ISA=base",
+    "v4lin0": "TM_ISA=v4 TM_LIN_KERNEL=0",
+    "v4chk": "TM_ISA=v4 TM_SYMCON_CHUNK=32 (fp64) / 16 (fp32)",
+    "v4s64": "_core_v4 rebuilt with -DTM_SIMD_BYTES=64 (scripts/w512cc.sh, W512_SIMD=1)",
+    "v4w512": "_core_v4 rebuilt with -mprefer-vector-width=512 -DTM_SIMD_BYTES=64 (W512_PREFER=1 W512_SIMD=1)"
+  },
+  "software": "BEAR 2024a tree of each node type (scripts/env_node.sh): GCC 13.3.0, CMake 3.31.8, OpenBLAS 0.3.27 (GCC-13.3.0), Python 3.12.3, SciPy-bundle 2024.05 (NumPy 1.26.4); torch 2.14.1, mace-torch 0.3.16, ase 3.29.0 and nanobind 3.1.0 from wt/.venv-deps-2026-11. CMake Release build, TURBOMACE_CUDA=OFF, TURBOMACE_LAMMPS_LIB=OFF, default ISA flags (-march=x86-64-v3/v4 -mprefer-vector-width=256)",
+  "sets": {
+    "icelake-8360y": {"cpu": "Intel Xeon Platinum 8360Y (Ice Lake), 2 x 36 cores, no SMT", "partition": "icelake-shared", "tree": "EL8-ice", "timing_job": 61720039, "timing_node": "bear-pg0207u04b", "tests_job": 61720434, "tests_node": "bear-pg0104u13a"},
+    "sapphire-rapids-8480cl": {"cpu": "Intel Xeon Platinum 8480CL (Sapphire Rapids), 2 x 56 cores, no SMT", "partition": "sapphire-shared", "tree": "EL8-spr", "timing_job": 61730658, "timing_node": "bear-pg0202u25a", "tests_job": 61720432, "tests_node": "bear-pg0202u04b"},
+    "emerald-rapids-8570": {"cpu": "Intel Xeon Platinum 8570 (Emerald Rapids), 2 x 56 cores, no SMT", "partition": "emerald-shared", "tree": "EL8-emr (software under EL8-spr)", "timing_job": 61720038, "timing_node": "bear-pg0201u19b", "tests_job": 61720433, "tests_node": "bear-pg0201u07b"}
+  },
+  "files_per_set": {
+    "summary.md": "tables made by scripts/summarize.py from timing.jsonl",
+    "timing.jsonl": "every RESULT line of the timing rounds, with its provenance (host, job, isa, threads, environment)",
+    "timing-log.txt": "whole job log: node, CPU flags, governor, THP, loaded software, builds, zmm counts, correctness comparison of the variants, every round, summary, per-op profiles of v4/v3/base/v4lin0 at 1080 atoms",
+    "tests-log.txt": "the prep job on a shared node of the same type: builds, correctness comparison, targeted tests"
+  },
+  "discovery_jobs": {"61719346": "scontrol show partition, sacctmgr show assoc (bbshort, Sapphire Rapids node)", "61719455": "sapphire-shared probe", "61719559": "emerald-shared probe", "61719595": "software tree on sapphire-shared", "61719598": "software tree on emerald-shared", "61719883": "environment of job shells (BB_APPS_BASE)"},
+  "not_measured": ["AMD Zen 2/3/4/5: genoa-* partitions refused for this account", "AVX2-only x86", "aarch64 servers (Graviton, Ampere)", "Apple Silicon CPU"]
+}

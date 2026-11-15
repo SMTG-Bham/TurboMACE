@@ -1,0 +1,791 @@
+##### provenance
+host bear-pg0201u19b partition emerald-shared job 61720038 mode time Sat 14 Nov 00:48:22 GMT 2026
+worktree /rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-315-other-cpus commit c6f5b6b94196014eda742e852bba27e6cbd002f0
+CPU(s):                               112
+Model name:                           INTEL(R) XEON(R) PLATINUM 8570
+Thread(s) per core:                   1
+Core(s) per socket:                   56
+Socket(s):                            2
+CPU(s) scaling MHz:                   75%
+CPU max MHz:                          4000.0000
+CPU min MHz:                          800.0000
+L1d cache:                            5.3 MiB (112 instances)
+L2 cache:                             224 MiB (112 instances)
+L3 cache:                             600 MiB (2 instances)
+NUMA node(s):                         2
+NUMA node0 CPU(s):                    0-55
+NUMA node1 CPU(s):                    56-111
+flags: fma avx2 avx512f avx512bw avx512vl avx_vnni avx512_bf16 avx512_fp16 amx_tile 
+governor performance  THP [always] madvise never
+load average 29.37 70.60 82.04  cpus in job 112  nproc 112
+ 1) bear-apps/2024a/live  2) GCCcore/13.3.0  3) zlib/1.3.1-GCCcore-13.3.0  4) binutils/2.42-GCCcore-13.3.0  5) GCC/13.3.0  6) ncurses/6.5-GCCcore-13.3.0  7) bzip2/1.0.8-GCCcore-13.3.0  8) OpenSSL/3  9) cURL/8.7.1-GCCcore-13.3.0  10) XZ/5.4.5-GCCcore-13.3.0  11) libarchive/3.7.4-GCCcore-13.3.0  12) CMake/3.31.8-GCCcore-13.3.0  13) OpenBLAS/0.3.27-GCC-13.3.0  14) libreadline/8.2-GCCcore-13.3.0  15) Tcl/8.6.14-GCCcore-13.3.0  16) SQLite/3.45.3-GCCcore-13.3.0  17) libffi/3.4.5-GCCcore-13.3.0  18) Python/3.12.3-GCCcore-13.3.0  19) cffi/1.16.0-GCCcore-13.3.0  20) cryptography/42.0.8-GCCcore-13.3.0  21) virtualenv/20.26.2-GCCcore-13.3.0  22) Python-bundle-PyPI/2024.06-GCCcore-13.3.0  23) FlexiBLAS/3.4.4-GCC-13.3.0  24) FFTW/3.3.10-GCC-13.3.0  25) gfbf/2024a  26) SciPy-bundle/2024.05-gfbf-2024a  27) GMP/6.3.0-GCCcore-13.3.0  28) MPFR/4.2.1-GCCcore-13.3.0  29) MPC/1.3.1-GCCcore-13.3.0  30) gmpy2/2.2.0-GCCcore-13.3.0  31) sympy/1.13.3-gfbf-2024a  32) networkx/3.4.2-gfbf-2024a  33) libyaml/0.2.5-GCCcore-13.3.0  34) PyYAML/6.0.2-GCCcore-13.3.0  35) libpng/1.6.43-GCCcore-13.3.0  36) Brotli/1.1.1-GCCcore-13.3.0  37) freetype/2.13.2-GCCcore-13.3.0  38) expat/2.6.2-GCCcore-13.3.0  39) util-linux/2.40-GCCcore-13.3.0  40) fontconfig/2.15.0-GCCcore-13.3.0  41) xorg-macros/1.20.1-GCCcore-13.3.0  42) libpciaccess/0.18.1-GCCcore-13.3.0  43) X11/20240607-GCCcore-13.3.0  44) Tk/8.6.14-GCCcore-13.3.0  45) Tkinter/3.12.3-GCCcore-13.3.0  46) NASM/2.16.03-GCCcore-13.3.0  47) libjpeg-turbo/3.0.1-GCCcore-13.3.0  48) jbigkit/2.1-GCCcore-13.3.0  49) gzip/1.13-GCCcore-13.3.0  50) lz4/1.9.4-GCCcore-13.3.0  51) zstd/1.5.6-GCCcore-13.3.0  52) libdeflate/1.20-GCCcore-13.3.0  53) LibTIFF/4.6.0-GCCcore-13.3.0  54) giflib/5.2.1-GCCcore-13.3.0  55) libwebp/1.4.0-GCCcore-13.3.0  56) OpenJPEG/2.5.2-GCCcore-13.3.0  57) LittleCMS/2.16-GCCcore-13.3.0  58) Pillow-SIMD/10.4.0-GCCcore-13.3.0  59) Qhull/2020.2-GCCcore-13.3.0  60) matplotlib/3.9.2-gfbf-2024a 
+gcc gcc (GCC) 13.3.0  cmake cmake version 3.31.8  python /rds/bear-apps/2024a/EL8-spr/software/Python/3.12.3-GCCcore-13.3.0/bin/python3
+OpenBLAS /rds/bear-apps/2024a/EL8-spr/software/OpenBLAS/0.3.27-GCC-13.3.0
+available: 2 nodes (0-1)
+node 0 cpus: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55
+node 0 size: 257697 MB
+node 0 free: 248290 MB
+##### builds 00:48:25
+build ok in 2 s (/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-315-other-cpus/build/cpu-emr); warnings 0
+build-w512 ok in 2 s (/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-315-other-cpus/build/cpu-emr-w512); warnings 0
+build-s64 ok in 1 s (/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-315-other-cpus/build/cpu-emr-s64); warnings 0
+zmm instructions in _core_v4 of build: 3269
+zmm instructions in _core_v4 of build-w512: 64562
+zmm instructions in _core_v4 of build-s64: 48942
+##### automatic choice 00:48:35
+auto selects v4 /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so
+numpy 1.26.4 ase 3.29.0
+##### correctness of the variants (320 atoms, one thread each; reference v4) 00:48:38
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4-fp64.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v3-fp64.npz isa=v3 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/base-fp64.npz isa=base module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core.cpython-312-x86_64-linux-gnu.so E=-2554.411316834584
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4lin0-fp64.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4w512-fp64.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4s64-fp64.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4chk-fp64.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411316834585
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4-fp32.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411315296477
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v3-fp32.npz isa=v3 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v3.cpython-312-x86_64-linux-gnu.so E=-2554.411315296477
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/base-fp32.npz isa=base module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core.cpython-312-x86_64-linux-gnu.so E=-2554.411293901946
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4lin0-fp32.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411302017113
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4w512-fp32.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411315296477
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4s64-fp32.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411315296477
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+DUMP /rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/dumps/v4chk-fp32.npz isa=v4 module=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_core_v4.cpython-312-x86_64-linux-gnu.so E=-2554.411315296477
+CMP fp64 base-fp64      vs v4: dE 9.095e-13 eV  dF 5.042e-13 eV/A  dW 6.168e-12 eV  
+CMP fp64 v3-fp64        vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp64 v4-fp64        vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp64 v4chk-fp64     vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp64 v4lin0-fp64    vs v4: dE 0.000e+00 eV  dF 4.052e-15 eV/A  dW 1.137e-13 eV  
+CMP fp64 v4s64-fp64     vs v4: dE 0.000e+00 eV  dF 4.441e-16 eV/A  dW 2.842e-14 eV  
+CMP fp64 v4w512-fp64    vs v4: dE 0.000e+00 eV  dF 4.441e-16 eV/A  dW 2.842e-14 eV  
+CMP fp32 base-fp32      vs v4: dE 2.139e-05 eV  dF 3.355e-06 eV/A  dW 1.968e-05 eV  
+CMP fp32 v3-fp32        vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp32 v4-fp32        vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp32 v4chk-fp32     vs v4: dE 0.000e+00 eV  dF 0.000e+00 eV/A  dW 0.000e+00 eV  bit-identical
+CMP fp32 v4lin0-fp32    vs v4: dE 1.328e-05 eV  dF 3.128e-06 eV/A  dW 1.817e-05 eV  
+CMP fp32 v4s64-fp32     vs v4: dE 0.000e+00 eV  dF 1.198e-08 eV/A  dW 8.204e-08 eV  
+CMP fp32 v4w512-fp32    vs v4: dE 0.000e+00 eV  dF 5.518e-07 eV/A  dW 5.503e-06 eV  
+##### timing: 3 interleaved rounds (variant order rotated per round) 00:49:00
+R 1 v4      v4   fp64     40 t1  med     33.151 spr   1.4% E -7.9850998966
+R 1 v4      v4   fp64    320 t1  med    281.899 spr   1.1% E -7.9825353651
+R 1 v4      v4   fp64   1080 t1  med    951.039 spr   0.1% E -7.9821499205
+R 1 v4      v4   fp64  10985 t1  med  10218.129 spr   0.0% E -7.9824884919
+R 1 v3      v3   fp64     40 t1  med     36.029 spr   0.9% E -7.9850998966
+R 1 v3      v3   fp64    320 t1  med    308.124 spr   0.2% E -7.9825353651
+R 1 v3      v3   fp64   1080 t1  med   1041.315 spr   0.0% E -7.9821499205
+R 1 v3      v3   fp64  10985 t1  med  11122.408 spr   0.0% E -7.9824884919
+R 1 base    base fp64     40 t1  med     59.381 spr   6.8% E -7.9850998966
+R 1 base    base fp64    320 t1  med    485.583 spr   0.1% E -7.9825353651
+R 1 base    base fp64   1080 t1  med   1638.529 spr   0.1% E -7.9821499205
+R 1 base    base fp64  10985 t1  med  17371.640 spr   0.1% E -7.9824884919
+R 1 v4lin0  v4   fp64     40 t1  med     34.180 spr   1.3% E -7.9850998966
+R 1 v4lin0  v4   fp64    320 t1  med    287.192 spr   0.2% E -7.9825353651
+R 1 v4lin0  v4   fp64   1080 t1  med    967.574 spr   0.1% E -7.9821499205
+R 1 v4lin0  v4   fp64  10985 t1  med  10387.101 spr   0.0% E -7.9824884919
+R 1 v4w512  v4   fp64     40 t1  med     30.521 spr   1.4% E -7.9850998966
+R 1 v4w512  v4   fp64    320 t1  med    266.829 spr   0.5% E -7.9825353651
+R 1 v4w512  v4   fp64   1080 t1  med    900.727 spr   0.2% E -7.9821499205
+R 1 v4w512  v4   fp64  10985 t1  med   9665.782 spr   0.1% E -7.9824884919
+R 1 v4s64   v4   fp64     40 t1  med     31.404 spr   2.6% E -7.9850998966
+R 1 v4s64   v4   fp64    320 t1  med    273.391 spr   0.3% E -7.9825353651
+R 1 v4s64   v4   fp64   1080 t1  med    923.080 spr   0.2% E -7.9821499205
+R 1 v4s64   v4   fp64  10985 t1  med   9923.831 spr   0.1% E -7.9824884919
+R 1 v4chk   v4   fp64     40 t1  med     33.338 spr   1.1% E -7.9850998966
+R 1 v4chk   v4   fp64    320 t1  med    283.539 spr   0.2% E -7.9825353651
+R 1 v4chk   v4   fp64   1080 t1  med    957.259 spr   0.3% E -7.9821499205
+R 1 v4chk   v4   fp64  10985 t1  med  10266.125 spr   0.0% E -7.9824884919
+R 1 v4      v4   fp64     40 t16 med      2.800 spr   1.8% E -7.9850998966
+R 1 v4      v4   fp64    320 t16 med     18.574 spr   2.5% E -7.9825353651
+R 1 v4      v4   fp64   1080 t16 med     60.388 spr   0.3% E -7.9821499205
+R 1 v4      v4   fp64  10985 t16 med    626.211 spr   0.1% E -7.9824884919
+R 1 v3      v3   fp64     40 t16 med      2.992 spr   1.4% E -7.9850998966
+R 1 v3      v3   fp64    320 t16 med     20.247 spr   0.5% E -7.9825353651
+R 1 v3      v3   fp64   1080 t16 med     66.207 spr   0.5% E -7.9821499205
+R 1 v3      v3   fp64  10985 t16 med    685.321 spr   0.0% E -7.9824884919
+R 1 base    base fp64     40 t16 med      4.919 spr   5.7% E -7.9850998966
+R 1 base    base fp64    320 t16 med     32.216 spr   0.4% E -7.9825353651
+R 1 base    base fp64   1080 t16 med    106.075 spr   0.2% E -7.9821499205
+R 1 base    base fp64  10985 t16 med   1068.089 spr   0.0% E -7.9824884919
+R 1 v4lin0  v4   fp64     40 t16 med      3.102 spr   3.0% E -7.9850998966
+R 1 v4lin0  v4   fp64    320 t16 med     19.480 spr   0.4% E -7.9825353651
+R 1 v4lin0  v4   fp64   1080 t16 med     61.868 spr   0.2% E -7.9821499205
+R 1 v4lin0  v4   fp64  10985 t16 med    632.419 spr   0.0% E -7.9824884919
+R 1 v4w512  v4   fp64     40 t16 med      2.639 spr   2.7% E -7.9850998966
+R 1 v4w512  v4   fp64    320 t16 med     17.458 spr   0.9% E -7.9825353651
+R 1 v4w512  v4   fp64   1080 t16 med     56.083 spr   0.4% E -7.9821499205
+R 1 v4w512  v4   fp64  10985 t16 med    584.325 spr   0.1% E -7.9824884919
+R 1 v4s64   v4   fp64     40 t16 med      2.625 spr   3.3% E -7.9850998966
+R 1 v4s64   v4   fp64    320 t16 med     17.469 spr   0.6% E -7.9825353651
+R 1 v4s64   v4   fp64   1080 t16 med     56.561 spr   0.6% E -7.9821499205
+R 1 v4s64   v4   fp64  10985 t16 med    588.246 spr   0.1% E -7.9824884919
+R 1 v4chk   v4   fp64     40 t16 med      2.811 spr   9.5% E -7.9850998966
+R 1 v4chk   v4   fp64    320 t16 med     18.590 spr   0.7% E -7.9825353651
+R 1 v4chk   v4   fp64   1080 t16 med     60.360 spr   0.3% E -7.9821499205
+R 1 v4chk   v4   fp64  10985 t16 med    625.517 spr   0.0% E -7.9824884919
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4      v4   fp32     40 t1  med     18.162 spr   1.6% E -7.9850996701
+R 1 v4      v4   fp32    320 t1  med    154.856 spr   1.2% E -7.9825353603
+R 1 v4      v4   fp32   1080 t1  med    521.340 spr   0.1% E -7.9821498619
+R 1 v4      v4   fp32  10985 t1  med   5437.205 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v3      v3   fp32     40 t1  med     19.411 spr   0.6% E -7.9850996701
+R 1 v3      v3   fp32    320 t1  med    166.832 spr   0.6% E -7.9825353603
+R 1 v3      v3   fp32   1080 t1  med    563.567 spr   0.2% E -7.9821498619
+R 1 v3      v3   fp32  10985 t1  med   5876.171 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 base    base fp32     40 t1  med     30.693 spr   1.4% E -7.9850996240
+R 1 base    base fp32    320 t1  med    255.647 spr   0.4% E -7.9825352992
+R 1 base    base fp32   1080 t1  med    860.181 spr   0.4% E -7.9821498567
+R 1 base    base fp32  10985 t1  med   8946.261 spr   0.1% E -7.9824884616
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4lin0  v4   fp32     40 t1  med     18.636 spr   2.0% E -7.9850996332
+R 1 v4lin0  v4   fp32    320 t1  med    156.675 spr   0.3% E -7.9825353177
+R 1 v4lin0  v4   fp32   1080 t1  med    527.076 spr   0.1% E -7.9821498936
+R 1 v4lin0  v4   fp32  10985 t1  med   5494.076 spr   0.0% E -7.9824884669
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4w512  v4   fp32     40 t1  med     22.916 spr   1.7% E -7.9850996701
+R 1 v4w512  v4   fp32    320 t1  med    190.678 spr   0.4% E -7.9825353603
+R 1 v4w512  v4   fp32   1080 t1  med    642.749 spr   0.5% E -7.9821498619
+R 1 v4w512  v4   fp32  10985 t1  med   6653.727 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4s64   v4   fp32     40 t1  med     20.998 spr   1.8% E -7.9850996701
+R 1 v4s64   v4   fp32    320 t1  med    176.459 spr   0.2% E -7.9825353603
+R 1 v4s64   v4   fp32   1080 t1  med    594.205 spr   0.3% E -7.9821498619
+R 1 v4s64   v4   fp32  10985 t1  med   6167.352 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4chk   v4   fp32     40 t1  med     18.733 spr   1.9% E -7.9850996701
+R 1 v4chk   v4   fp32    320 t1  med    158.562 spr   0.3% E -7.9825353603
+R 1 v4chk   v4   fp32   1080 t1  med    534.538 spr   0.1% E -7.9821498619
+R 1 v4chk   v4   fp32  10985 t1  med   5572.711 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4      v4   fp32     40 t16 med      1.724 spr   1.8% E -7.9850996701
+R 1 v4      v4   fp32    320 t16 med     10.912 spr   0.7% E -7.9825353603
+R 1 v4      v4   fp32   1080 t16 med     34.606 spr   0.3% E -7.9821498619
+R 1 v4      v4   fp32  10985 t16 med    343.212 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v3      v3   fp32     40 t16 med      1.841 spr   2.1% E -7.9850996701
+R 1 v3      v3   fp32    320 t16 med     11.685 spr   2.1% E -7.9825353603
+R 1 v3      v3   fp32   1080 t16 med     37.314 spr   0.3% E -7.9821498619
+R 1 v3      v3   fp32  10985 t16 med    372.318 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 base    base fp32     40 t16 med      2.790 spr   1.5% E -7.9850996240
+R 1 base    base fp32    320 t16 med     17.799 spr   0.7% E -7.9825352992
+R 1 base    base fp32   1080 t16 med     57.313 spr   0.2% E -7.9821498567
+R 1 base    base fp32  10985 t16 med    561.938 spr   1.6% E -7.9824884649
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4lin0  v4   fp32     40 t16 med      1.931 spr   3.8% E -7.9850996332
+R 1 v4lin0  v4   fp32    320 t16 med     11.553 spr   0.7% E -7.9825353177
+R 1 v4lin0  v4   fp32   1080 t16 med     35.852 spr   0.6% E -7.9821498888
+R 1 v4lin0  v4   fp32  10985 t16 med    349.198 spr   0.1% E -7.9824884630
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4w512  v4   fp32     40 t16 med      2.128 spr   2.7% E -7.9850996701
+R 1 v4w512  v4   fp32    320 t16 med     13.348 spr   0.6% E -7.9825353603
+R 1 v4w512  v4   fp32   1080 t16 med     42.584 spr   0.3% E -7.9821498619
+R 1 v4w512  v4   fp32  10985 t16 med    420.498 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4s64   v4   fp32     40 t16 med      1.951 spr   3.7% E -7.9850996701
+R 1 v4s64   v4   fp32    320 t16 med     12.358 spr   0.6% E -7.9825353603
+R 1 v4s64   v4   fp32   1080 t16 med     39.413 spr   0.2% E -7.9821498619
+R 1 v4s64   v4   fp32  10985 t16 med    391.739 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 1 v4chk   v4   fp32     40 t16 med      1.780 spr   2.5% E -7.9850996701
+R 1 v4chk   v4   fp32    320 t16 med     11.258 spr   0.8% E -7.9825353603
+R 1 v4chk   v4   fp32   1080 t16 med     35.737 spr   0.4% E -7.9821498619
+R 1 v4chk   v4   fp32  10985 t16 med    352.957 spr   2.1% E -7.9824884637
+R 2 v3      v3   fp64     40 t1  med     36.020 spr   0.8% E -7.9850998966
+R 2 v3      v3   fp64    320 t1  med    308.835 spr   0.2% E -7.9825353651
+R 2 v3      v3   fp64   1080 t1  med   1044.077 spr   0.1% E -7.9821499205
+R 2 v3      v3   fp64  10985 t1  med  11133.507 spr   0.0% E -7.9824884919
+R 2 base    base fp64     40 t1  med     59.271 spr   0.6% E -7.9850998966
+R 2 base    base fp64    320 t1  med    485.383 spr   0.2% E -7.9825353651
+R 2 base    base fp64   1080 t1  med   1637.063 spr   0.1% E -7.9821499205
+R 2 base    base fp64  10985 t1  med  17352.139 spr   0.0% E -7.9824884919
+R 2 v4lin0  v4   fp64     40 t1  med     34.147 spr   1.2% E -7.9850998966
+R 2 v4lin0  v4   fp64    320 t1  med    286.880 spr   0.2% E -7.9825353651
+R 2 v4lin0  v4   fp64   1080 t1  med    967.586 spr   0.1% E -7.9821499205
+R 2 v4lin0  v4   fp64  10985 t1  med  10378.023 spr   0.0% E -7.9824884919
+R 2 v4w512  v4   fp64     40 t1  med     30.525 spr   1.3% E -7.9850998966
+R 2 v4w512  v4   fp64    320 t1  med    266.785 spr   0.3% E -7.9825353651
+R 2 v4w512  v4   fp64   1080 t1  med    900.983 spr   1.1% E -7.9821499205
+R 2 v4w512  v4   fp64  10985 t1  med   9673.294 spr   0.0% E -7.9824884919
+R 2 v4s64   v4   fp64     40 t1  med     31.340 spr   3.1% E -7.9850998966
+R 2 v4s64   v4   fp64    320 t1  med    272.028 spr   0.7% E -7.9825353651
+R 2 v4s64   v4   fp64   1080 t1  med    918.892 spr   0.2% E -7.9821499205
+R 2 v4s64   v4   fp64  10985 t1  med   9878.473 spr   0.0% E -7.9824884919
+R 2 v4chk   v4   fp64     40 t1  med     33.226 spr   1.2% E -7.9850998966
+R 2 v4chk   v4   fp64    320 t1  med    283.087 spr   0.2% E -7.9825353651
+R 2 v4chk   v4   fp64   1080 t1  med    955.760 spr   0.1% E -7.9821499205
+R 2 v4chk   v4   fp64  10985 t1  med  10242.778 spr   0.0% E -7.9824884919
+R 2 v4      v4   fp64     40 t1  med     33.261 spr   1.2% E -7.9850998966
+R 2 v4      v4   fp64    320 t1  med    282.598 spr   1.7% E -7.9825353651
+R 2 v4      v4   fp64   1080 t1  med    953.844 spr   0.0% E -7.9821499205
+R 2 v4      v4   fp64  10985 t1  med  10255.945 spr   0.0% E -7.9824884919
+R 2 v3      v3   fp64     40 t16 med      2.984 spr   1.8% E -7.9850998966
+R 2 v3      v3   fp64    320 t16 med     20.172 spr   0.7% E -7.9825353651
+R 2 v3      v3   fp64   1080 t16 med     66.063 spr   0.1% E -7.9821499205
+R 2 v3      v3   fp64  10985 t16 med    683.205 spr   0.1% E -7.9824884919
+R 2 base    base fp64     40 t16 med      4.926 spr   1.6% E -7.9850998966
+R 2 base    base fp64    320 t16 med     32.276 spr   1.0% E -7.9825353651
+R 2 base    base fp64   1080 t16 med    106.065 spr   0.2% E -7.9821499205
+R 2 base    base fp64  10985 t16 med   1068.681 spr   0.1% E -7.9824884919
+R 2 v4lin0  v4   fp64     40 t16 med      3.111 spr   6.6% E -7.9850998966
+R 2 v4lin0  v4   fp64    320 t16 med     19.542 spr   0.8% E -7.9825353651
+R 2 v4lin0  v4   fp64   1080 t16 med     62.301 spr   0.4% E -7.9821499205
+R 2 v4lin0  v4   fp64  10985 t16 med    634.974 spr   0.1% E -7.9824884919
+R 2 v4w512  v4   fp64     40 t16 med      2.642 spr   3.6% E -7.9850998966
+R 2 v4w512  v4   fp64    320 t16 med     17.370 spr   0.4% E -7.9825353651
+R 2 v4w512  v4   fp64   1080 t16 med     55.973 spr   0.3% E -7.9821499205
+R 2 v4w512  v4   fp64  10985 t16 med    583.564 spr   0.1% E -7.9824884919
+R 2 v4s64   v4   fp64     40 t16 med      2.650 spr   2.9% E -7.9850998966
+R 2 v4s64   v4   fp64    320 t16 med     17.490 spr   0.7% E -7.9825353651
+R 2 v4s64   v4   fp64   1080 t16 med     56.574 spr   0.4% E -7.9821499205
+R 2 v4s64   v4   fp64  10985 t16 med    588.478 spr   0.1% E -7.9824884919
+R 2 v4chk   v4   fp64     40 t16 med      2.809 spr   2.4% E -7.9850998966
+R 2 v4chk   v4   fp64    320 t16 med     18.672 spr   0.6% E -7.9825353651
+R 2 v4chk   v4   fp64   1080 t16 med     60.500 spr   0.2% E -7.9821499205
+R 2 v4chk   v4   fp64  10985 t16 med    627.912 spr   0.1% E -7.9824884919
+R 2 v4      v4   fp64     40 t16 med      2.813 spr   1.9% E -7.9850998966
+R 2 v4      v4   fp64    320 t16 med     18.650 spr   0.6% E -7.9825353651
+R 2 v4      v4   fp64   1080 t16 med     60.362 spr   0.3% E -7.9821499205
+R 2 v4      v4   fp64  10985 t16 med    625.434 spr   0.3% E -7.9824884919
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v3      v3   fp32     40 t1  med     19.555 spr   1.8% E -7.9850996701
+R 2 v3      v3   fp32    320 t1  med    167.208 spr   0.5% E -7.9825353603
+R 2 v3      v3   fp32   1080 t1  med    564.241 spr   0.2% E -7.9821498619
+R 2 v3      v3   fp32  10985 t1  med   5899.436 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 base    base fp32     40 t1  med     30.829 spr   1.8% E -7.9850996240
+R 2 base    base fp32    320 t1  med    255.431 spr   0.3% E -7.9825352992
+R 2 base    base fp32   1080 t1  med    861.584 spr   0.3% E -7.9821498567
+R 2 base    base fp32  10985 t1  med   8978.116 spr   0.1% E -7.9824884616
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4lin0  v4   fp32     40 t1  med     18.634 spr   1.9% E -7.9850996332
+R 2 v4lin0  v4   fp32    320 t1  med    156.620 spr   0.3% E -7.9825353177
+R 2 v4lin0  v4   fp32   1080 t1  med    527.368 spr   0.1% E -7.9821498936
+R 2 v4lin0  v4   fp32  10985 t1  med   5508.186 spr   0.1% E -7.9824884669
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4w512  v4   fp32     40 t1  med     23.097 spr   1.4% E -7.9850996701
+R 2 v4w512  v4   fp32    320 t1  med    191.177 spr   0.3% E -7.9825353603
+R 2 v4w512  v4   fp32   1080 t1  med    643.933 spr   0.1% E -7.9821498619
+R 2 v4w512  v4   fp32  10985 t1  med   6710.567 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4s64   v4   fp32     40 t1  med     21.069 spr   1.8% E -7.9850996701
+R 2 v4s64   v4   fp32    320 t1  med    176.582 spr   0.3% E -7.9825353603
+R 2 v4s64   v4   fp32   1080 t1  med    593.713 spr   0.1% E -7.9821498619
+R 2 v4s64   v4   fp32  10985 t1  med   6186.577 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4chk   v4   fp32     40 t1  med     18.856 spr   2.0% E -7.9850996701
+R 2 v4chk   v4   fp32    320 t1  med    159.071 spr   0.3% E -7.9825353603
+R 2 v4chk   v4   fp32   1080 t1  med    536.243 spr   0.2% E -7.9821498619
+R 2 v4chk   v4   fp32  10985 t1  med   5607.383 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4      v4   fp32     40 t1  med     18.273 spr   1.7% E -7.9850996701
+R 2 v4      v4   fp32    320 t1  med    155.225 spr   0.3% E -7.9825353603
+R 2 v4      v4   fp32   1080 t1  med    523.384 spr   0.1% E -7.9821498619
+R 2 v4      v4   fp32  10985 t1  med   5466.308 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v3      v3   fp32     40 t16 med      1.829 spr   2.4% E -7.9850996701
+R 2 v3      v3   fp32    320 t16 med     11.622 spr   0.5% E -7.9825353603
+R 2 v3      v3   fp32   1080 t16 med     37.337 spr   0.4% E -7.9821498619
+R 2 v3      v3   fp32  10985 t16 med    372.268 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 base    base fp32     40 t16 med      2.801 spr   2.0% E -7.9850996240
+R 2 base    base fp32    320 t16 med     17.797 spr   1.8% E -7.9825352992
+R 2 base    base fp32   1080 t16 med     57.331 spr   0.3% E -7.9821498567
+R 2 base    base fp32  10985 t16 med    562.428 spr   0.1% E -7.9824884649
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4lin0  v4   fp32     40 t16 med      1.910 spr  26.3% E -7.9850996332
+R 2 v4lin0  v4   fp32    320 t16 med     11.481 spr   0.7% E -7.9825353177
+R 2 v4lin0  v4   fp32   1080 t16 med     35.788 spr   0.3% E -7.9821498888
+R 2 v4lin0  v4   fp32  10985 t16 med    349.224 spr   0.1% E -7.9824884630
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4w512  v4   fp32     40 t16 med      2.144 spr   2.0% E -7.9850996701
+R 2 v4w512  v4   fp32    320 t16 med     13.452 spr   0.6% E -7.9825353603
+R 2 v4w512  v4   fp32   1080 t16 med     42.663 spr   0.4% E -7.9821498619
+R 2 v4w512  v4   fp32  10985 t16 med    421.976 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4s64   v4   fp32     40 t16 med      1.965 spr  25.1% E -7.9850996701
+R 2 v4s64   v4   fp32    320 t16 med     12.368 spr   0.4% E -7.9825353603
+R 2 v4s64   v4   fp32   1080 t16 med     39.307 spr   0.3% E -7.9821498619
+R 2 v4s64   v4   fp32  10985 t16 med    389.541 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4chk   v4   fp32     40 t16 med      1.788 spr  20.0% E -7.9850996701
+R 2 v4chk   v4   fp32    320 t16 med     11.263 spr   0.9% E -7.9825353603
+R 2 v4chk   v4   fp32   1080 t16 med     35.722 spr   0.4% E -7.9821498619
+R 2 v4chk   v4   fp32  10985 t16 med    353.249 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 2 v4      v4   fp32     40 t16 med      1.753 spr   1.5% E -7.9850996701
+R 2 v4      v4   fp32    320 t16 med     10.998 spr   1.5% E -7.9825353603
+R 2 v4      v4   fp32   1080 t16 med     34.968 spr   0.3% E -7.9821498619
+R 2 v4      v4   fp32  10985 t16 med    346.559 spr   0.1% E -7.9824884637
+R 3 base    base fp64     40 t1  med     59.208 spr   0.7% E -7.9850998966
+R 3 base    base fp64    320 t1  med    484.663 spr   0.2% E -7.9825353651
+R 3 base    base fp64   1080 t1  med   1634.357 spr   0.0% E -7.9821499205
+R 3 base    base fp64  10985 t1  med  17331.987 spr   0.1% E -7.9824884919
+R 3 v4lin0  v4   fp64     40 t1  med     34.186 spr   1.0% E -7.9850998966
+R 3 v4lin0  v4   fp64    320 t1  med    286.487 spr   0.2% E -7.9825353651
+R 3 v4lin0  v4   fp64   1080 t1  med    966.298 spr   0.2% E -7.9821499205
+R 3 v4lin0  v4   fp64  10985 t1  med  10374.829 spr   0.1% E -7.9824884919
+R 3 v4w512  v4   fp64     40 t1  med     30.314 spr   1.2% E -7.9850998966
+R 3 v4w512  v4   fp64    320 t1  med    265.637 spr   0.4% E -7.9825353651
+R 3 v4w512  v4   fp64   1080 t1  med    896.831 spr   0.2% E -7.9821499205
+R 3 v4w512  v4   fp64  10985 t1  med   9625.055 spr   0.1% E -7.9824884919
+R 3 v4s64   v4   fp64     40 t1  med     31.404 spr   1.8% E -7.9850998966
+R 3 v4s64   v4   fp64    320 t1  med    271.812 spr   0.4% E -7.9825353651
+R 3 v4s64   v4   fp64   1080 t1  med    918.224 spr   0.3% E -7.9821499205
+R 3 v4s64   v4   fp64  10985 t1  med   9862.945 spr   0.1% E -7.9824884919
+R 3 v4chk   v4   fp64     40 t1  med     33.228 spr   5.1% E -7.9850998966
+R 3 v4chk   v4   fp64    320 t1  med    282.790 spr   0.2% E -7.9825353651
+R 3 v4chk   v4   fp64   1080 t1  med    954.756 spr   0.1% E -7.9821499205
+R 3 v4chk   v4   fp64  10985 t1  med  10238.178 spr   0.0% E -7.9824884919
+R 3 v4      v4   fp64     40 t1  med     33.334 spr   1.2% E -7.9850998966
+R 3 v4      v4   fp64    320 t1  med    283.180 spr   0.2% E -7.9825353651
+R 3 v4      v4   fp64   1080 t1  med    954.926 spr   0.1% E -7.9821499205
+R 3 v4      v4   fp64  10985 t1  med  10266.845 spr   0.0% E -7.9824884919
+R 3 v3      v3   fp64     40 t1  med     36.024 spr   0.9% E -7.9850998966
+R 3 v3      v3   fp64    320 t1  med    308.653 spr   1.0% E -7.9825353651
+R 3 v3      v3   fp64   1080 t1  med   1042.523 spr   0.1% E -7.9821499205
+R 3 v3      v3   fp64  10985 t1  med  11129.128 spr   0.0% E -7.9824884919
+R 3 base    base fp64     40 t16 med      4.921 spr   1.3% E -7.9850998966
+R 3 base    base fp64    320 t16 med     32.247 spr   0.4% E -7.9825353651
+R 3 base    base fp64   1080 t16 med    106.078 spr   0.2% E -7.9821499205
+R 3 base    base fp64  10985 t16 med   1067.842 spr   0.1% E -7.9824884919
+R 3 v4lin0  v4   fp64     40 t16 med      3.109 spr   3.6% E -7.9850998966
+R 3 v4lin0  v4   fp64    320 t16 med     19.412 spr   0.5% E -7.9825353651
+R 3 v4lin0  v4   fp64   1080 t16 med     62.062 spr   0.3% E -7.9821499205
+R 3 v4lin0  v4   fp64  10985 t16 med    633.303 spr   0.1% E -7.9824884919
+R 3 v4w512  v4   fp64     40 t16 med      2.617 spr   3.1% E -7.9850998966
+R 3 v4w512  v4   fp64    320 t16 med     17.307 spr   0.5% E -7.9825353651
+R 3 v4w512  v4   fp64   1080 t16 med     56.028 spr   0.3% E -7.9821499205
+R 3 v4w512  v4   fp64  10985 t16 med    584.465 spr   0.1% E -7.9824884919
+R 3 v4s64   v4   fp64     40 t16 med      2.646 spr   2.9% E -7.9850998966
+R 3 v4s64   v4   fp64    320 t16 med     17.383 spr   0.7% E -7.9825353651
+R 3 v4s64   v4   fp64   1080 t16 med     56.393 spr   0.3% E -7.9821499205
+R 3 v4s64   v4   fp64  10985 t16 med    587.673 spr   0.0% E -7.9824884919
+R 3 v4chk   v4   fp64     40 t16 med      2.811 spr   1.8% E -7.9850998966
+R 3 v4chk   v4   fp64    320 t16 med     18.593 spr   0.5% E -7.9825353651
+R 3 v4chk   v4   fp64   1080 t16 med     60.344 spr   0.2% E -7.9821499205
+R 3 v4chk   v4   fp64  10985 t16 med    624.938 spr   0.1% E -7.9824884919
+R 3 v4      v4   fp64     40 t16 med      2.820 spr   3.9% E -7.9850998966
+R 3 v4      v4   fp64    320 t16 med     18.645 spr   0.7% E -7.9825353651
+R 3 v4      v4   fp64   1080 t16 med     60.575 spr   0.3% E -7.9821499205
+R 3 v4      v4   fp64  10985 t16 med    627.837 spr   0.0% E -7.9824884919
+R 3 v3      v3   fp64     40 t16 med      2.986 spr   1.6% E -7.9850998966
+R 3 v3      v3   fp64    320 t16 med     20.186 spr   0.6% E -7.9825353651
+R 3 v3      v3   fp64   1080 t16 med     66.113 spr   0.3% E -7.9821499205
+R 3 v3      v3   fp64  10985 t16 med    683.390 spr   0.1% E -7.9824884919
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 base    base fp32     40 t1  med     30.923 spr   1.4% E -7.9850996240
+R 3 base    base fp32    320 t1  med    255.921 spr   0.3% E -7.9825352992
+R 3 base    base fp32   1080 t1  med    862.563 spr   0.2% E -7.9821498567
+R 3 base    base fp32  10985 t1  med   8985.802 spr   0.2% E -7.9824884616
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4lin0  v4   fp32     40 t1  med     18.543 spr   1.9% E -7.9850996332
+R 3 v4lin0  v4   fp32    320 t1  med    156.047 spr   0.4% E -7.9825353177
+R 3 v4lin0  v4   fp32   1080 t1  med    525.416 spr   0.1% E -7.9821498936
+R 3 v4lin0  v4   fp32  10985 t1  med   5492.021 spr   0.0% E -7.9824884669
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4w512  v4   fp32     40 t1  med     22.894 spr   1.3% E -7.9850996701
+R 3 v4w512  v4   fp32    320 t1  med    190.610 spr   0.3% E -7.9825353603
+R 3 v4w512  v4   fp32   1080 t1  med    642.336 spr   0.1% E -7.9821498619
+R 3 v4w512  v4   fp32  10985 t1  med   6661.961 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4s64   v4   fp32     40 t1  med     21.197 spr   1.4% E -7.9850996701
+R 3 v4s64   v4   fp32    320 t1  med    176.972 spr   0.3% E -7.9825353603
+R 3 v4s64   v4   fp32   1080 t1  med    596.388 spr   0.2% E -7.9821498619
+R 3 v4s64   v4   fp32  10985 t1  med   6210.732 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4chk   v4   fp32     40 t1  med     18.872 spr   2.1% E -7.9850996701
+R 3 v4chk   v4   fp32    320 t1  med    158.765 spr   0.3% E -7.9825353603
+R 3 v4chk   v4   fp32   1080 t1  med    535.033 spr   0.1% E -7.9821498619
+R 3 v4chk   v4   fp32  10985 t1  med   5591.670 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4      v4   fp32     40 t1  med     18.080 spr   1.5% E -7.9850996701
+R 3 v4      v4   fp32    320 t1  med    155.174 spr   0.3% E -7.9825353603
+R 3 v4      v4   fp32   1080 t1  med    522.757 spr   0.1% E -7.9821498619
+R 3 v4      v4   fp32  10985 t1  med   5445.365 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v3      v3   fp32     40 t1  med     19.481 spr  39.6% E -7.9850996701
+R 3 v3      v3   fp32    320 t1  med    166.751 spr   0.5% E -7.9825353603
+R 3 v3      v3   fp32   1080 t1  med    562.230 spr   0.2% E -7.9821498619
+R 3 v3      v3   fp32  10985 t1  med   5861.165 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 base    base fp32     40 t16 med      2.791 spr   1.8% E -7.9850996240
+R 3 base    base fp32    320 t16 med     17.775 spr   1.2% E -7.9825352992
+R 3 base    base fp32   1080 t16 med     57.485 spr   0.3% E -7.9821498567
+R 3 base    base fp32  10985 t16 med    561.715 spr   0.0% E -7.9824884649
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4lin0  v4   fp32     40 t16 med      1.906 spr  13.6% E -7.9850996332
+R 3 v4lin0  v4   fp32    320 t16 med     11.478 spr   0.7% E -7.9825353177
+R 3 v4lin0  v4   fp32   1080 t16 med     35.720 spr   0.3% E -7.9821498888
+R 3 v4lin0  v4   fp32  10985 t16 med    348.056 spr   0.1% E -7.9824884630
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-w512/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4w512  v4   fp32     40 t16 med      2.121 spr   3.1% E -7.9850996701
+R 3 v4w512  v4   fp32    320 t16 med     13.410 spr   0.5% E -7.9825353603
+R 3 v4w512  v4   fp32   1080 t16 med     42.528 spr   0.1% E -7.9821498619
+R 3 v4w512  v4   fp32  10985 t16 med    420.406 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-s64/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4s64   v4   fp32     40 t16 med      1.963 spr  17.5% E -7.9850996701
+R 3 v4s64   v4   fp32    320 t16 med     12.422 spr   0.6% E -7.9825353603
+R 3 v4s64   v4   fp32   1080 t16 med     39.442 spr   0.3% E -7.9821498619
+R 3 v4s64   v4   fp32  10985 t16 med    390.416 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4chk   v4   fp32     40 t16 med      1.775 spr  19.4% E -7.9850996701
+R 3 v4chk   v4   fp32    320 t16 med     11.257 spr   1.1% E -7.9825353603
+R 3 v4chk   v4   fp32   1080 t16 med     35.702 spr   0.4% E -7.9821498619
+R 3 v4chk   v4   fp32  10985 t16 med    353.125 spr   0.0% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v4      v4   fp32     40 t16 med      1.747 spr   2.3% E -7.9850996701
+R 3 v4      v4   fp32    320 t16 med     10.973 spr   1.6% E -7.9825353603
+R 3 v4      v4   fp32   1080 t16 med     34.663 spr   0.5% E -7.9821498619
+R 3 v4      v4   fp32  10985 t16 med    343.779 spr   0.1% E -7.9824884637
+/rds/projects/s/scanlodo-sse-workflows/TurboMACE/scratch/2026-11/cpu-wave1/cpu-315-other-cpus/run-emr-time-61720038/stage-main/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+R 3 v3      v3   fp32     40 t16 med      1.832 spr   2.6% E -7.9850996701
+R 3 v3      v3   fp32    320 t16 med     11.644 spr   0.6% E -7.9825353603
+R 3 v3      v3   fp32   1080 t16 med     37.450 spr   0.7% E -7.9821498619
+R 3 v3      v3   fp32  10985 t16 med    373.294 spr   0.1% E -7.9824884637
+##### summary: median of the round medians (ms), round range, ratio to v4 01:46:29
+S fp32     40 t1  v4           18.162 [18.080-18.273] x 1.000 n3
+S fp32     40 t1  v3           19.481 [19.411-19.555] x 1.073 n3
+S fp32     40 t1  base         30.829 [30.693-30.923] x 1.697 n3
+S fp32     40 t1  v4lin0       18.634 [18.543-18.636] x 1.026 n3
+S fp32     40 t1  v4w512       22.916 [22.894-23.097] x 1.262 n3
+S fp32     40 t1  v4s64        21.069 [20.998-21.197] x 1.160 n3
+S fp32     40 t1  v4chk        18.856 [18.733-18.872] x 1.038 n3
+S fp32     40 t16 v4            1.747 [1.724-1.753] x 1.000 n3
+S fp32     40 t16 v3            1.832 [1.829-1.841] x 1.049 n3
+S fp32     40 t16 base          2.791 [2.790-2.801] x 1.597 n3
+S fp32     40 t16 v4lin0        1.910 [1.906-1.931] x 1.093 n3
+S fp32     40 t16 v4w512        2.128 [2.121-2.144] x 1.218 n3
+S fp32     40 t16 v4s64         1.963 [1.951-1.965] x 1.124 n3
+S fp32     40 t16 v4chk         1.780 [1.775-1.788] x 1.019 n3
+S fp32    320 t1  v4          155.174 [154.856-155.225] x 1.000 n3
+S fp32    320 t1  v3          166.832 [166.751-167.208] x 1.075 n3
+S fp32    320 t1  base        255.647 [255.431-255.921] x 1.647 n3
+S fp32    320 t1  v4lin0      156.620 [156.047-156.675] x 1.009 n3
+S fp32    320 t1  v4w512      190.678 [190.610-191.177] x 1.229 n3
+S fp32    320 t1  v4s64       176.582 [176.459-176.972] x 1.138 n3
+S fp32    320 t1  v4chk       158.765 [158.562-159.071] x 1.023 n3
+S fp32    320 t16 v4           10.973 [10.912-10.998] x 1.000 n3
+S fp32    320 t16 v3           11.644 [11.622-11.685] x 1.061 n3
+S fp32    320 t16 base         17.797 [17.775-17.799] x 1.622 n3
+S fp32    320 t16 v4lin0       11.481 [11.478-11.553] x 1.046 n3
+S fp32    320 t16 v4w512       13.410 [13.348-13.452] x 1.222 n3
+S fp32    320 t16 v4s64        12.368 [12.358-12.422] x 1.127 n3
+S fp32    320 t16 v4chk        11.258 [11.257-11.263] x 1.026 n3
+S fp32   1080 t1  v4          522.757 [521.340-523.384] x 1.000 n3
+S fp32   1080 t1  v3          563.567 [562.230-564.241] x 1.078 n3
+S fp32   1080 t1  base        861.584 [860.181-862.563] x 1.648 n3
+S fp32   1080 t1  v4lin0      527.076 [525.416-527.368] x 1.008 n3
+S fp32   1080 t1  v4w512      642.749 [642.336-643.933] x 1.230 n3
+S fp32   1080 t1  v4s64       594.205 [593.713-596.388] x 1.137 n3
+S fp32   1080 t1  v4chk       535.033 [534.538-536.243] x 1.023 n3
+S fp32   1080 t16 v4           34.663 [34.606-34.968] x 1.000 n3
+S fp32   1080 t16 v3           37.337 [37.314-37.450] x 1.077 n3
+S fp32   1080 t16 base         57.331 [57.313-57.485] x 1.654 n3
+S fp32   1080 t16 v4lin0       35.788 [35.720-35.852] x 1.032 n3
+S fp32   1080 t16 v4w512       42.584 [42.528-42.663] x 1.228 n3
+S fp32   1080 t16 v4s64        39.413 [39.307-39.442] x 1.137 n3
+S fp32   1080 t16 v4chk        35.722 [35.702-35.737] x 1.031 n3
+S fp32  10985 t1  v4         5445.365 [5437.205-5466.308] x 1.000 n3
+S fp32  10985 t1  v3         5876.171 [5861.165-5899.436] x 1.079 n3
+S fp32  10985 t1  base       8978.116 [8946.261-8985.802] x 1.649 n3
+S fp32  10985 t1  v4lin0     5494.076 [5492.021-5508.186] x 1.009 n3
+S fp32  10985 t1  v4w512     6661.961 [6653.727-6710.567] x 1.223 n3
+S fp32  10985 t1  v4s64      6186.577 [6167.352-6210.732] x 1.136 n3
+S fp32  10985 t1  v4chk      5591.670 [5572.711-5607.383] x 1.027 n3
+S fp32  10985 t16 v4          343.779 [343.212-346.559] x 1.000 n3
+S fp32  10985 t16 v3          372.318 [372.268-373.294] x 1.083 n3
+S fp32  10985 t16 base        561.938 [561.715-562.428] x 1.635 n3
+S fp32  10985 t16 v4lin0      349.198 [348.056-349.224] x 1.016 n3
+S fp32  10985 t16 v4w512      420.498 [420.406-421.976] x 1.223 n3
+S fp32  10985 t16 v4s64       390.416 [389.541-391.739] x 1.136 n3
+S fp32  10985 t16 v4chk       353.125 [352.957-353.249] x 1.027 n3
+S fp64     40 t1  v4           33.261 [33.151-33.334] x 1.000 n3
+S fp64     40 t1  v3           36.024 [36.020-36.029] x 1.083 n3
+S fp64     40 t1  base         59.271 [59.208-59.381] x 1.782 n3
+S fp64     40 t1  v4lin0       34.180 [34.147-34.186] x 1.028 n3
+S fp64     40 t1  v4w512       30.521 [30.314-30.525] x 0.918 n3
+S fp64     40 t1  v4s64        31.404 [31.340-31.404] x 0.944 n3
+S fp64     40 t1  v4chk        33.228 [33.226-33.338] x 0.999 n3
+S fp64     40 t16 v4            2.813 [2.800-2.820] x 1.000 n3
+S fp64     40 t16 v3            2.986 [2.984-2.992] x 1.061 n3
+S fp64     40 t16 base          4.921 [4.919-4.926] x 1.749 n3
+S fp64     40 t16 v4lin0        3.109 [3.102-3.111] x 1.105 n3
+S fp64     40 t16 v4w512        2.639 [2.617-2.642] x 0.938 n3
+S fp64     40 t16 v4s64         2.646 [2.625-2.650] x 0.940 n3
+S fp64     40 t16 v4chk         2.811 [2.809-2.811] x 0.999 n3
+S fp64    320 t1  v4          282.598 [281.899-283.180] x 1.000 n3
+S fp64    320 t1  v3          308.653 [308.124-308.835] x 1.092 n3
+S fp64    320 t1  base        485.383 [484.663-485.583] x 1.718 n3
+S fp64    320 t1  v4lin0      286.880 [286.487-287.192] x 1.015 n3
+S fp64    320 t1  v4w512      266.785 [265.637-266.829] x 0.944 n3
+S fp64    320 t1  v4s64       272.028 [271.812-273.391] x 0.963 n3
+S fp64    320 t1  v4chk       283.087 [282.790-283.539] x 1.002 n3
+S fp64    320 t16 v4           18.645 [18.574-18.650] x 1.000 n3
+S fp64    320 t16 v3           20.186 [20.172-20.247] x 1.083 n3
+S fp64    320 t16 base         32.247 [32.216-32.276] x 1.730 n3
+S fp64    320 t16 v4lin0       19.480 [19.412-19.542] x 1.045 n3
+S fp64    320 t16 v4w512       17.370 [17.307-17.458] x 0.932 n3
+S fp64    320 t16 v4s64        17.469 [17.383-17.490] x 0.937 n3
+S fp64    320 t16 v4chk        18.593 [18.590-18.672] x 0.997 n3
+S fp64   1080 t1  v4          953.844 [951.039-954.926] x 1.000 n3
+S fp64   1080 t1  v3         1042.523 [1041.315-1044.077] x 1.093 n3
+S fp64   1080 t1  base       1637.063 [1634.357-1638.529] x 1.716 n3
+S fp64   1080 t1  v4lin0      967.574 [966.298-967.586] x 1.014 n3
+S fp64   1080 t1  v4w512      900.727 [896.831-900.983] x 0.944 n3
+S fp64   1080 t1  v4s64       918.892 [918.224-923.080] x 0.963 n3
+S fp64   1080 t1  v4chk       955.760 [954.756-957.259] x 1.002 n3
+S fp64   1080 t16 v4           60.388 [60.362-60.575] x 1.000 n3
+S fp64   1080 t16 v3           66.113 [66.063-66.207] x 1.095 n3
+S fp64   1080 t16 base        106.075 [106.065-106.078] x 1.757 n3
+S fp64   1080 t16 v4lin0       62.062 [61.868-62.301] x 1.028 n3
+S fp64   1080 t16 v4w512       56.028 [55.973-56.083] x 0.928 n3
+S fp64   1080 t16 v4s64        56.561 [56.393-56.574] x 0.937 n3
+S fp64   1080 t16 v4chk        60.360 [60.344-60.500] x 1.000 n3
+S fp64  10985 t1  v4        10255.945 [10218.129-10266.845] x 1.000 n3
+S fp64  10985 t1  v3        11129.128 [11122.408-11133.507] x 1.085 n3
+S fp64  10985 t1  base      17352.139 [17331.987-17371.640] x 1.692 n3
+S fp64  10985 t1  v4lin0    10378.023 [10374.829-10387.101] x 1.012 n3
+S fp64  10985 t1  v4w512     9665.782 [9625.055-9673.294] x 0.942 n3
+S fp64  10985 t1  v4s64      9878.473 [9862.945-9923.831] x 0.963 n3
+S fp64  10985 t1  v4chk     10242.778 [10238.178-10266.125] x 0.999 n3
+S fp64  10985 t16 v4          626.211 [625.434-627.837] x 1.000 n3
+S fp64  10985 t16 v3          683.390 [683.205-685.321] x 1.091 n3
+S fp64  10985 t16 base       1068.089 [1067.842-1068.681] x 1.706 n3
+S fp64  10985 t16 v4lin0      633.303 [632.419-634.974] x 1.011 n3
+S fp64  10985 t16 v4w512      584.325 [583.564-584.465] x 0.933 n3
+S fp64  10985 t16 v4s64       588.246 [587.673-588.478] x 0.939 n3
+S fp64  10985 t16 v4chk       625.517 [624.938-627.912] x 0.999 n3
+##### per-op profiles, one run each, 1080 atoms 01:46:29
+# SrTiO3-1080-fp64-graph-t1: wall 955.739 ms, ops 948.286 ms, 48 ops/call
+#   bwd conv               547.298 ms  57.3%
+#   fwd conv               256.131 ms  26.8%
+#   bwd symcon              38.733 ms   4.1%
+#   fwd linear              29.880 ms   3.1%
+#   bwd linear              29.361 ms   3.1%
+#   fwd symcon              21.526 ms   2.3%
+#   fwd elem_linear          7.762 ms   0.8%
+#   bwd elem_linear          7.718 ms   0.8%
+#   bwd node_div             3.929 ms   0.4%
+#   fwd node_div             2.592 ms   0.3%
+#   fwd edge_sum             1.703 ms   0.2%
+#   fwd zbl                  0.871 ms   0.1%
+#   outside ops              7.452 ms   0.8%
+# SrTiO3-1080-fp64-graph-t1: wall 1044.902 ms, ops 1037.079 ms, 48 ops/call
+#   bwd conv               552.522 ms  52.9%
+#   fwd conv               258.365 ms  24.7%
+#   fwd linear              56.778 ms   5.4%
+#   bwd linear              55.541 ms   5.3%
+#   bwd symcon              50.609 ms   4.8%
+#   fwd symcon              24.198 ms   2.3%
+#   fwd elem_linear         14.575 ms   1.4%
+#   bwd elem_linear         14.467 ms   1.4%
+#   bwd node_div             4.023 ms   0.4%
+#   fwd node_div             2.627 ms   0.3%
+#   fwd edge_sum             1.688 ms   0.2%
+#   fwd zbl                  0.843 ms   0.1%
+#   outside ops              7.823 ms   0.7%
+# SrTiO3-1080-fp64-graph-t1: wall 1640.429 ms, ops 1632.882 ms, 48 ops/call
+#   bwd conv               976.541 ms  59.5%
+#   fwd conv               410.700 ms  25.0%
+#   bwd symcon             109.130 ms   6.7%
+#   fwd symcon              41.339 ms   2.5%
+#   bwd linear              33.848 ms   2.1%
+#   fwd linear              33.601 ms   2.0%
+#   bwd elem_linear          8.926 ms   0.5%
+#   fwd elem_linear          8.886 ms   0.5%
+#   bwd node_div             3.849 ms   0.2%
+#   fwd node_div             2.598 ms   0.2%
+#   fwd edge_sum             1.720 ms   0.1%
+#   fwd zbl                  0.846 ms   0.1%
+#   outside ops              7.547 ms   0.5%
+# SrTiO3-1080-fp64-graph-t1: wall 965.599 ms, ops 958.150 ms, 48 ops/call
+#   bwd conv               546.133 ms  56.6%
+#   fwd conv               255.016 ms  26.4%
+#   bwd symcon              40.779 ms   4.2%
+#   bwd linear              33.930 ms   3.5%
+#   fwd linear              33.633 ms   3.5%
+#   fwd symcon              20.903 ms   2.2%
+#   bwd elem_linear          8.938 ms   0.9%
+#   fwd elem_linear          8.909 ms   0.9%
+#   bwd node_div             3.956 ms   0.4%
+#   fwd node_div             2.585 ms   0.3%
+#   fwd edge_sum             1.740 ms   0.2%
+#   fwd zbl                  0.872 ms   0.1%
+#   outside ops              7.449 ms   0.8%
+# SrTiO3-1080-fp64-graph-t16: wall 60.802 ms, ops 59.687 ms, 48 ops/call
+#   bwd conv                32.958 ms  54.2%
+#   fwd conv                15.064 ms  24.8%
+#   bwd symcon               3.063 ms   5.0%
+#   fwd linear               2.417 ms   4.0%
+#   bwd linear               2.369 ms   3.9%
+#   fwd symcon               1.639 ms   2.7%
+#   bwd elem_linear          0.741 ms   1.2%
+#   fwd elem_linear          0.625 ms   1.0%
+#   bwd node_div             0.322 ms   0.5%
+#   fwd node_div             0.212 ms   0.3%
+#   fwd edge_sum             0.142 ms   0.2%
+#   fwd zbl                  0.072 ms   0.1%
+#   outside ops              1.115 ms   1.8%
+# SrTiO3-1080-fp64-graph-t16: wall 66.645 ms, ops 65.475 ms, 48 ops/call
+#   bwd conv                33.266 ms  49.9%
+#   fwd conv                15.226 ms  22.8%
+#   fwd linear               4.210 ms   6.3%
+#   bwd linear               4.069 ms   6.1%
+#   bwd symcon               3.699 ms   5.5%
+#   fwd symcon               1.913 ms   2.9%
+#   fwd elem_linear          1.127 ms   1.7%
+#   bwd elem_linear          1.120 ms   1.7%
+#   bwd node_div             0.317 ms   0.5%
+#   fwd node_div             0.209 ms   0.3%
+#   fwd edge_sum             0.132 ms   0.2%
+#   fwd zbl                  0.070 ms   0.1%
+#   outside ops              1.170 ms   1.8%
+# SrTiO3-1080-fp64-graph-t16: wall 106.505 ms, ops 105.434 ms, 48 ops/call
+#   bwd conv                60.901 ms  57.2%
+#   fwd conv                24.529 ms  23.0%
+#   bwd symcon               8.248 ms   7.7%
+#   fwd symcon               3.170 ms   3.0%
+#   fwd linear               3.004 ms   2.8%
+#   bwd linear               2.927 ms   2.7%
+#   bwd elem_linear          1.008 ms   0.9%
+#   fwd elem_linear          0.753 ms   0.7%
+#   bwd node_div             0.335 ms   0.3%
+#   fwd node_div             0.216 ms   0.2%
+#   fwd edge_sum             0.142 ms   0.1%
+#   fwd zbl                  0.070 ms   0.1%
+#   outside ops              1.071 ms   1.0%
+# SrTiO3-1080-fp64-graph-t16: wall 62.301 ms, ops 61.222 ms, 48 ops/call
+#   bwd conv                32.983 ms  52.9%
+#   fwd conv                15.067 ms  24.2%
+#   fwd linear               2.991 ms   4.8%
+#   bwd symcon               2.984 ms   4.8%
+#   bwd linear               2.922 ms   4.7%
+#   fwd symcon               1.603 ms   2.6%
+#   bwd elem_linear          1.083 ms   1.7%
+#   fwd elem_linear          0.760 ms   1.2%
+#   bwd node_div             0.329 ms   0.5%
+#   fwd node_div             0.213 ms   0.3%
+#   fwd edge_sum             0.142 ms   0.2%
+#   fwd zbl                  0.072 ms   0.1%
+#   outside ops              1.079 ms   1.7%
+# SrTiO3-1080-fp32-graph-t1: wall 521.912 ms, ops 515.590 ms, 48 ops/call
+#   bwd conv               308.524 ms  59.1%
+#   fwd conv               133.358 ms  25.6%
+#   bwd symcon              19.401 ms   3.7%
+#   fwd linear              15.091 ms   2.9%
+#   bwd linear              14.792 ms   2.8%
+#   fwd symcon              10.319 ms   2.0%
+#   fwd elem_linear          3.883 ms   0.7%
+#   bwd elem_linear          3.872 ms   0.7%
+#   bwd node_div             1.994 ms   0.4%
+#   fwd edge_sum             1.757 ms   0.3%
+#   fwd node_div             1.294 ms   0.2%
+#   fwd zbl                  0.843 ms   0.2%
+#   outside ops              6.322 ms   1.2%
+# SrTiO3-1080-fp32-graph-t1: wall 562.887 ms, ops 556.283 ms, 48 ops/call
+#   bwd conv               307.109 ms  54.6%
+#   fwd conv               134.800 ms  23.9%
+#   fwd linear              28.296 ms   5.0%
+#   bwd linear              28.086 ms   5.0%
+#   bwd symcon              23.867 ms   4.2%
+#   fwd symcon              13.046 ms   2.3%
+#   fwd elem_linear          7.329 ms   1.3%
+#   bwd elem_linear          7.325 ms   1.3%
+#   bwd node_div             1.995 ms   0.4%
+#   fwd edge_sum             1.716 ms   0.3%
+#   fwd node_div             1.325 ms   0.2%
+#   fwd zbl                  0.871 ms   0.2%
+#   outside ops              6.605 ms   1.2%
+# SrTiO3-1080-fp32-graph-t1: wall 862.842 ms, ops 855.420 ms, 48 ops/call
+#   bwd conv               525.341 ms  60.9%
+#   fwd conv               206.518 ms  23.9%
+#   bwd symcon              54.126 ms   6.3%
+#   fwd symcon              20.294 ms   2.4%
+#   bwd linear              16.900 ms   2.0%
+#   fwd linear              16.829 ms   2.0%
+#   bwd elem_linear          4.500 ms   0.5%
+#   fwd elem_linear          4.464 ms   0.5%
+#   bwd node_div             1.917 ms   0.2%
+#   fwd edge_sum             1.708 ms   0.2%
+#   fwd node_div             1.294 ms   0.1%
+#   fwd zbl                  0.847 ms   0.1%
+#   outside ops              7.421 ms   0.9%
+# SrTiO3-1080-fp32-graph-t1: wall 529.145 ms, ops 522.732 ms, 48 ops/call
+#   bwd conv               308.139 ms  58.2%
+#   fwd conv               134.697 ms  25.5%
+#   bwd symcon              20.366 ms   3.8%
+#   bwd linear              16.894 ms   3.2%
+#   fwd linear              16.765 ms   3.2%
+#   fwd symcon              10.610 ms   2.0%
+#   bwd elem_linear          4.489 ms   0.8%
+#   fwd elem_linear          4.463 ms   0.8%
+#   bwd node_div             1.971 ms   0.4%
+#   fwd edge_sum             1.746 ms   0.3%
+#   fwd node_div             1.291 ms   0.2%
+#   fwd zbl                  0.873 ms   0.2%
+#   outside ops              6.413 ms   1.2%
+# SrTiO3-1080-fp32-graph-t16: wall 34.972 ms, ops 34.010 ms, 48 ops/call
+#   bwd conv                19.418 ms  55.5%
+#   fwd conv                 8.497 ms  24.3%
+#   bwd symcon               1.474 ms   4.2%
+#   fwd linear               1.270 ms   3.6%
+#   bwd linear               1.260 ms   3.6%
+#   fwd symcon               0.813 ms   2.3%
+#   bwd elem_linear          0.381 ms   1.1%
+#   fwd elem_linear          0.330 ms   0.9%
+#   bwd node_div             0.170 ms   0.5%
+#   fwd edge_sum             0.139 ms   0.4%
+#   fwd node_div             0.105 ms   0.3%
+#   fwd zbl                  0.070 ms   0.2%
+#   outside ops              0.962 ms   2.8%
+# SrTiO3-1080-fp32-graph-t16: wall 37.623 ms, ops 36.668 ms, 48 ops/call
+#   bwd conv                19.280 ms  51.2%
+#   fwd conv                 8.588 ms  22.8%
+#   fwd linear               2.159 ms   5.7%
+#   bwd linear               2.105 ms   5.6%
+#   bwd symcon               1.810 ms   4.8%
+#   fwd symcon               0.968 ms   2.6%
+#   bwd elem_linear          0.598 ms   1.6%
+#   fwd elem_linear          0.592 ms   1.6%
+#   bwd node_div             0.165 ms   0.4%
+#   fwd edge_sum             0.135 ms   0.4%
+#   fwd node_div             0.105 ms   0.3%
+#   fwd zbl                  0.070 ms   0.2%
+#   outside ops              0.955 ms   2.5%
+# SrTiO3-1080-fp32-graph-t16: wall 57.628 ms, ops 56.633 ms, 48 ops/call
+#   bwd conv                32.912 ms  57.1%
+#   fwd conv                13.132 ms  22.8%
+#   bwd symcon               4.104 ms   7.1%
+#   bwd linear               1.676 ms   2.9%
+#   fwd linear               1.651 ms   2.9%
+#   fwd symcon               1.560 ms   2.7%
+#   bwd elem_linear          0.604 ms   1.0%
+#   fwd elem_linear          0.409 ms   0.7%
+#   bwd node_div             0.180 ms   0.3%
+#   fwd edge_sum             0.142 ms   0.2%
+#   fwd node_div             0.104 ms   0.2%
+#   fwd zbl                  0.071 ms   0.1%
+#   outside ops              0.995 ms   1.7%
+# SrTiO3-1080-fp32-graph-t16: wall 36.040 ms, ops 35.106 ms, 48 ops/call
+#   bwd conv                19.389 ms  53.8%
+#   fwd conv                 8.548 ms  23.7%
+#   bwd linear               1.667 ms   4.6%
+#   fwd linear               1.623 ms   4.5%
+#   bwd symcon               1.479 ms   4.1%
+#   fwd symcon               0.842 ms   2.3%
+#   bwd elem_linear          0.588 ms   1.6%
+#   fwd elem_linear          0.422 ms   1.2%
+#   bwd node_div             0.171 ms   0.5%
+#   fwd edge_sum             0.145 ms   0.4%
+#   fwd node_div             0.106 ms   0.3%
+#   fwd zbl                  0.070 ms   0.2%
+#   outside ops              0.934 ms   2.6%
+DONE Sat 14 Nov 01:48:58 GMT 2026

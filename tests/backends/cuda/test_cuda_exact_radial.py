@@ -104,11 +104,13 @@ np.savez({out!r}, **out)
 
 
 @pytest.mark.parametrize("env,names", [("TM_REX_CHUNK=7", ("att", "no_apply_cutoff")),
-                                       ("TM_REX_DIRECT=0", ("no_apply_cutoff", "density"))])
+                                       ("TM_REX_DIRECT=0", ("no_apply_cutoff", "density")),
+                                       ("TM_REX_TC=0", ("residual", "att", "agnesi_zbl"))])
 def test_cuda_exact_chunked_forward_matches(env, names, tmp_path, variant_cases):
     """The exact MLP runs in chunks of edges through one shared scratch (#23): tiny chunks (TM_REX_CHUNK, read
     once per process, so in a subprocess) give the single-chunk result. The last layer writing straight into the
-    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0)."""
+    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0).
+    The fp32 MLP GEMMs on the 3xTF32 tensor-core kernel (#113) match cuBLAS (TM_REX_TC=0); fp64 is unaffected."""
     import os
     import subprocess
     import sys

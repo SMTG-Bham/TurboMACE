@@ -139,12 +139,13 @@ struct LinearOp : Op {
     v.kind = Kind::NodeFeat;
     v.ir = ir_out;
   }
-  // Task-parallel path (TM_LIN_TASKS, default on, more than one thread). One task = rows [r0, r1) of one written block (output block in
+  // Task-parallel path (OpenBLAS: TM_LIN_FIXED, else TM_LIN_TASKS with more than one thread; the kernel). One task = rows [r0, r1) of one written block (output block in
   // the forward pass, input block of dE/dx in the backward) within one element range: it runs every path into that
   // block in path order (forward: on its zeroed rows; backward: beta 0 on the first path when the gradient may be
   // overwritten, as before), then the bias. Each row is owned by one task and the split depends only on the
-  // row layout and the thread count, so results repeat bit for bit at a fixed thread count. All tasks of an op run in one dynamically
-  // scheduled region, so small row counts (40-320 atoms, per-element ranges) use every thread and the output
+  // row layout (OpenBLAS, TM_LIN_FIXED) or on the row layout and the thread count (packed kernel, whose bits do not
+  // depend on the split; OpenBLAS with TM_LIN_FIXED=0, which then repeats bit for bit only at a fixed thread count).
+  // All tasks of an op run in one dynamically scheduled region, so small row counts (40-320 atoms, per-element ranges) use every thread and the output
   // is not zero-filled on one thread first. The task lists are kept until N, NA, elem_ptr or the thread count change.
   struct LinTask {
     int blk, e;
@@ -159,6 +160,17 @@ struct LinearOp : Op {
   TaskList tl_[2];  // [0] backward, [1] forward
   static bool tasks_on() {
     static const bool on = [] { const char* v = std::getenv("TM_LIN_TASKS"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  // OpenBLAS path (TM_LIN_FIXED, default on): the tasks are cut as for kSplitThreads threads whatever the thread
+  // count, run at every thread count (one thread too), and with more than one thread always inside a parallel
+  // region, where OpenBLAS stays single-threaded. Every row is then computed by the same GEMM call at any thread
+  // count: OpenBLAS rounds a row differently depending on the call it is in, so the per-thread split (TM_LIN_FIXED=0:
+  // tasks cut per thread count, one gemm_rows call per path at one thread) changed the last bits with the thread
+  // count. The packed kernel's results never depend on the split; its tasks still follow the thread count.
+  static constexpr int kSplitThreads = 8;  // 8 and 16 measured (job 61776447): 8 costs less at one thread
+  static bool fixed_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_LIN_FIXED"); return !(v && std::string(v) == "0"); }();
     return on;
   }
   const std::vector<LinTask>& tasks(const Graph& g, bool fwd) {
@@ -207,6 +219,7 @@ struct LinearOp : Op {
     // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster.
     // Packed kernel: any split gives the same bits, so chunks of one row tile and up, cut at whole tiles.
     const int64_t kMinRows = kern_ ? lin::kMR : 16, q = kern_ ? lin::kMR : 1;
+    if (!kern_ && fixed_on()) nt = kSplitThreads;  // the cut must not depend on the thread count
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
       const int64_t rows = G.b - G.a;
@@ -217,9 +230,11 @@ struct LinearOp : Op {
     }
   }
   template <class F>
-  static void for_tasks(int64_t n, const F& f) {  // plain loop when one thread or one task (no region)
+  // plain loop when one thread, or one task unless `region` (a BLAS call must not run outside a region: OpenBLAS
+  // would start threads of its own)
+  static void for_tasks(int64_t n, const F& f, bool region = false) {
 #ifdef TURBOMACE_OPENMP
-    if (n > 1 && tm_max_threads() > 1) {
+    if ((n > 1 || (region && n > 0)) && tm_max_threads() > 1) {
 #pragma omp parallel for schedule(dynamic, 1)
       for (int64_t i = 0; i < n; ++i) f(i);
       return;
@@ -250,7 +265,7 @@ struct LinearOp : Op {
           for (int u = 0; u < Bo.mul; ++u) yr[u] += bv[u];
         }
       }
-    });
+    }, fixed_on());
   }
   void run_tasks_bwd(const std::vector<LinTask>& tasks_, const real* gy, real* gx, int64_t N, bool overwrite) {
     for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
@@ -265,7 +280,7 @@ struct LinearOp : Op {
                    overwrite && first ? 0.0 : 1.0, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul);
         first = false;
       }
-    });
+    }, fixed_on());
   }
   static void blas_serial() {  // OpenBLAS single-threaded: gemm_rows sets this on first use (as radial_host.hpp)
     static const bool once = [] {
@@ -305,13 +320,14 @@ struct LinearOp : Op {
       lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul, !overwrite);
     });
   }
-  // OpenBLAS, one thread: the per-path loop below (the same GEMM calls, nothing to split)
+  // OpenBLAS: the fixed task split (TM_LIN_FIXED); with TM_LIN_FIXED=0, at one thread or TM_LIN_TASKS=0 the per-path
+  // loop below
   void forward(Engine& eng, const Graph& g) override {
     if (kern_) {
       pack_used(g, true);
       return kernel_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N);
     }
-    if (!tasks_on() || tm_max_threads() == 1) return forward_rows(eng, g);
+    if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return forward_rows(eng, g);
     blas_serial();
     run_tasks_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N, g.NA);
   }
@@ -322,7 +338,7 @@ struct LinearOp : Op {
       pack_used(g, false);
       return kernel_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
     }
-    if (!tasks_on() || tm_max_threads() == 1) return backward_rows(eng, g);
+    if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return backward_rows(eng, g);
     blas_serial();
     run_tasks_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
   }

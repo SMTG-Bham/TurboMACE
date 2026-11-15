@@ -14,7 +14,7 @@ import pytest
 from support.process_helpers import python_env, run_python
 
 import turbomace._core as core
-from support.helpers import (assert_spline_tables_used, load_spline_for_accuracy,
+from support.helpers import (assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy,
                      make_model, mace_oracle, sample_structures)
 from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import load
@@ -125,7 +125,9 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
     for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
-        a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
+        with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table (#294)
+            a = engine_on_oracle_graph(cpu, o)
+        b = engine_on_oracle_graph(gpu, o)
         assert_spline_tables_used(cpu)
         assert_spline_tables_used(gpu)
         tag = f"{name}{'/' + str(head) if head else ''}"

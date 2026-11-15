@@ -12,7 +12,7 @@ import turbomace._core as core
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
     not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
 
-from support.helpers import make_model, sample_structures  # noqa: E402
+from support.helpers import gpu_spline_table, make_model, sample_structures  # noqa: E402
 from turbomace import TurboMACEWarning, load  # noqa: E402
 from turbomace.export.mace_export import export_model  # noqa: E402
 
@@ -22,7 +22,8 @@ def big():
     """Correlation 4 on 16 input components (max_ell 3): 2652 walk nodes and 2091 coefficient entries in the
     first layer (968 stored monomials), formerly beyond the NVRTC limits (160 stored monomials, 4000 in total)."""
     prog = export_model(make_model(hidden="4x0e+4x1o", max_ell=3, correlation=4))
-    ref = {p: load(prog, precision=p).compute(sample_structures()) for p in ("fp64", "fp32")}
+    with gpu_spline_table():  # fp64 CPU reference on the GPU's double spline table (#294), compared at 1e-10
+        ref = {p: load(prog, precision=p).compute(sample_structures()) for p in ("fp64", "fp32")}
     return prog, ref
 
 

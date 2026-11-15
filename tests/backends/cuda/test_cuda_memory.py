@@ -164,3 +164,42 @@ def test_reserve_external_makes_the_choosers_leave_room(precision):
         assert np.array_equal(np.asarray(back[k]), np.asarray(ref[k])), k
     with pytest.raises(ValueError):
         e.reserve_external = -1
+
+
+def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
+    """compute() on large systems returns torch's cache before staging its inputs (#115).
+
+    The previous call's outputs stay in torch's cache; staging the next call's inputs into those blocks left a block
+    partly in use, so the empty_cache() after the neighbour list could not return it and every later call ran with a
+    forces-sized block less (0.57 GiB at 25.4M atoms: the second call at the capacity limit ran out of memory). At
+    2.1M atoms the cache torch held when the engine started grew from the first call to the second; it must not.
+    """
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from ase.build import bulk
+
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    tm = load(export_model(make_model()), device="cuda", precision="fp32")
+    at = bulk("C", "diamond", a=3.57, cubic=True) * (64, 64, 64)  # 2,097,152 atoms: from 2^20 (large-system path)
+    rng = np.random.default_rng(0)
+    at.set_atomic_numbers(rng.choice([1, 6, 8], size=len(at)))
+    at.rattle(0.02, seed=1)
+    cached = []
+    orig = tm.compute_torch
+
+    def spy(*args, **kwargs):
+        torch.cuda.synchronize()
+        cached.append(torch.cuda.memory_reserved() - torch.cuda.memory_allocated())
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(tm, "compute_torch", spy)
+    for i in range(3):
+        if i:
+            at.positions += 0.002 * rng.normal(size=at.positions.shape)
+        tm.compute(at, forces=True, stress=True)
+    assert len(cached) == 3
+    assert cached[1] <= cached[0] and cached[2] <= cached[0], cached

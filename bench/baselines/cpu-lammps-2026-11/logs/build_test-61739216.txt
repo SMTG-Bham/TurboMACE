@@ -1,0 +1,16 @@
+host bear-pg0104u06a job 61739216 Sat 14 Nov 09:00:45 GMT 2026 W=/rds/projects/s/scanlodo-sse-workflows/TurboMACE/wt/cpu-312-lammps-cpu 485dfdb2
+ M cpp/bindings/lammps_cpu.cpp
+ M cpp/include/turbomace/engine.hpp
+ M cpp/src/common/engine.cpp
+ M tests/backends/cpu/test_cpu_halo.py
+?? tests/support/halo_digest.py
+##### build ok in 15 s; warnings: 0
+##### pytest [TM_ISA=base] tests/backends/cpu/test_cpu_halo.py   09:01:01
+...............................                                          [100%]
+31 passed in 137.48s (0:02:17)
+##### exit 0
+##### pytest [] tests/backends/cpu/test_cpu_halo.py::test_cpu_halo_switches_byte_identical   09:03:20
+........                                                                 [100%]
+8 passed in 113.30s (0:01:53)
+##### exit 0
+DONE rc=0 Sat 14 Nov 09:05:15 GMT 2026
