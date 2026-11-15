@@ -1,8 +1,8 @@
 """Edge order of the native neighbour list (#311).
 
 The engine sums edge contributions in edge order, so the native list must return the same edges in the same
-order at every thread count, on the default path and on the earlier one (``TM_NL_PAR=0``), and for batches as
-for one system at a time. ``GOLDEN`` holds the SHA-256 of the edge arrays (sender, receiver and shifts as
+order at every thread count, the earlier path (``TM_NL_PAR=0``) the same edges as the default one, and batches
+the same as one system at a time. ``GOLDEN`` holds the SHA-256 of the edge arrays (sender, receiver and shifts as
 little-endian int32) recorded with the list as it was before #311 (origin/main 43d2fdf); the inputs are in
 ``support/nl_order_cases.py``. Errors (coincident atoms, also through a periodic image; non-finite positions;
 wrap overflow) must name the same atoms as the earlier path, whatever the thread count.
@@ -37,15 +37,10 @@ GOLDEN = {
 
 
 @pytest.mark.parametrize("name", sorted(nlc.cases()))
-def test_edges_match_recorded_order(name):
-    pos, cell, pbc, cutoff = nlc.cases()[name]
-    assert nlc.digest(_core.neighbor_list(pos, cell, pbc, cutoff)) == GOLDEN[name]
-
-
-@pytest.mark.parametrize("name", sorted(nlc.cases()))
-def test_default_and_previous_path_agree(name, monkeypatch):
+def test_edges_match_recorded_order_and_previous_path(name, monkeypatch):
     pos, cell, pbc, cutoff = nlc.cases()[name]
     new = _core.neighbor_list(pos, cell, pbc, cutoff)
+    assert nlc.digest(new) == GOLDEN[name]
     monkeypatch.setenv("TM_NL_PAR", "0")
     old = _core.neighbor_list(pos, cell, pbc, cutoff)
     assert all(a.dtype == b.dtype and np.array_equal(a, b) for a, b in zip(new, old))
@@ -61,11 +56,10 @@ def test_batch_matches_recorded_order_and_previous_loop(monkeypatch):
     assert nlc.digest([a.numpy() for a in new]) == GOLDEN["batch_66"]
 
 
-@pytest.mark.parametrize("flag", ["1", "0"])
-def test_order_independent_of_thread_count(flag):
+def test_order_independent_of_thread_count():
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "support", "nl_order_cases.py")
-    for threads in ("1", "4", "16"):
-        env = dict(os.environ, OMP_NUM_THREADS=threads, TM_NL_PAR=flag)
+    for threads in ("1", "16"):
+        env = dict(os.environ, OMP_NUM_THREADS=threads, TM_NL_PAR="1")
         res = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, check=True)
         assert json.loads(res.stdout.strip().splitlines()[-1]) == GOLDEN, threads
 

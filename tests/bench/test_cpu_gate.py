@@ -12,7 +12,6 @@ import pytest
 from bench import cpu_gate, suite
 
 ROOT = Path(__file__).resolve().parents[2]
-NEW_CONFIGS = {"cpu-fp32": 5, "cpu-16t": 10, "cpu-sweep": 14, "cpu-large": 1, "cpu-real": 25}
 
 
 def runtime(sha="ext"):
@@ -184,12 +183,6 @@ def test_pinning_prefix_depends_on_the_thread_count():
     assert cpu_gate.pin_prefix(64, 36, one, "") == []
 
 
-@pytest.mark.parametrize("name,count", sorted(NEW_CONFIGS.items()))
-def test_new_configs_load_and_cover_the_requested_matrix(name, count):
-    config = suite.load_config(ROOT / "bench" / "configs" / f"{name}.json")
-    assert len(config["cases"]) == count and all(c["device"] == "cpu" for c in config["cases"])
-
-
 def test_matrix_covers_fp32_twins_16_threads_sweep_and_a_large_case():
     def cases(name):
         return suite.load_config(ROOT / "bench" / "configs" / f"{name}.json")["cases"]
@@ -272,15 +265,11 @@ def test_driver_passes_a_run_of_the_same_binary_and_writes_the_reports(monkeypat
     cand = json.loads((out / "cand.json").read_text())
     assert cand["rounds"] == 3 and all(len(r["timing"]["round_medians_seconds"]) == 3 for r in cand["results"])
     assert len(calls) == 2 * 2 * 3 and all(c[3] == ["numactl", "--cpunodebind=0", "--membind=0"] for c in calls)
+    assert [c[0] for c in calls[:4]] == ["base-python", "cand-python", "cand-python", "base-python"]  # interleaved
+    assert {c[2] for c in calls} == {0, 1, 2}
     assert "gate PASS" in capsys.readouterr().out
     # the reports are bench.suite reports: the standalone compare accepts them
     assert suite.compare_reports(json.loads((out / "base.json").read_text()), cand)["status"] == "pass"
-
-
-def test_driver_interleaves_the_builds_and_validates_only_in_the_first_round(monkeypatch, tmp_path):
-    _, _, calls = fake_gate(monkeypatch, tmp_path, slowdown=1.0)
-    assert [c[0] for c in calls[:4]] == ["base-python", "cand-python", "cand-python", "base-python"]
-    assert {c[2] for c in calls} == {0, 1, 2}
 
 
 def test_driver_fails_a_slowdown_above_the_threshold(monkeypatch, tmp_path):

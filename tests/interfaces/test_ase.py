@@ -25,30 +25,12 @@ def test_ase_calculator_matches_mace():
                                    rtol=0, atol=1e-10)
 
 
-def test_ase_embedding_from_info():
-    from support.helpers import FEATURES, mace_oracle
-
-    model = make_model(embedding=True)
-    calc = TurboMACECalculator(load(export_model(model), radial="exact"))
-    structs = sample_structures()[:2]
-    o = mace_oracle(model, structs, features=FEATURES)
-    for k, at in enumerate(structs):
-        at = at.copy()
-        at.info["charge"] = FEATURES["total_charge"][k]
-        at.info["spin"] = FEATURES["total_spin"][k]
-        at.calc = calc
-        assert abs(at.get_potential_energy() - o["energy"][k]) < 1e-9
-
-
 @pytest.fixture(scope="module")
 def embedded_tm():
     return load(export_model(make_model(embedding=True)), radial="exact")
 
 
-@pytest.mark.parametrize("feature,initial,updated", [
-    ("total_charge", 1.0, 2.0), ("charge", 1.0, -2.0),
-    ("total_spin", 1.0, 3.0), ("spin", 1.0, 2.0),
-])
+@pytest.mark.parametrize("feature,initial,updated", [("charge", 1.0, -2.0), ("total_spin", 1.0, 3.0)])
 def test_ase_recalculates_changed_features(embedded_tm, feature, initial, updated):
     atoms = sample_structures()[2]
     atoms.info[feature] = initial

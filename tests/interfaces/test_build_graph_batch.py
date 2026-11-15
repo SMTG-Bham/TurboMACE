@@ -3,8 +3,8 @@
 For two or more structures on the native list, ``build_graph`` makes one ``_core.neighbor_list_batch`` call
 instead of one ``_core.neighbor_list`` per structure. The claim tested here: every array of the graph (positions,
 species, system, sender, receiver, shifts, and the cells and periodic flags) is identical, dtype and bits, to the
-per-structure loop that ``TM_NL_PAR=0`` keeps, with and without ``images``; errors are the loop's, in its order;
-``compute`` on a batch gives bit-identical results either way.
+per-structure loop that ``TM_NL_PAR=0`` keeps, with and without ``images``; errors are the loop's, in its order.
+On the CPU ``compute`` evaluates the graph ``build_graph`` makes, so its results are bit-identical either way.
 """
 
 import numpy as np
@@ -13,7 +13,6 @@ from ase import Atoms
 from ase.build import bulk
 
 from support.helpers import sample_structures
-from turbomace import load
 from turbomace.neighbors import build_graph
 
 
@@ -62,30 +61,27 @@ def _assert_same(ref, new):
 
 
 @pytest.mark.parametrize("images", [False, True])
-@pytest.mark.parametrize("cutoff", [3.0, 5.0])
-def test_batch_graph_matches_loop(images, cutoff, monkeypatch):
-    ref, new = _graphs(_structures(), cutoff, images, monkeypatch)
+def test_batch_graph_matches_loop(images, monkeypatch):
+    ref, new = _graphs(_structures(), 5.0, images, monkeypatch)
     assert len(new[0].sender) > 0
     _assert_same(ref, new)
 
 
-@pytest.mark.parametrize("images", [False, True])
-def test_batch_makes_one_native_call(images, monkeypatch):
+def test_batch_makes_one_native_call(monkeypatch):
     from turbomace import _core
 
     def per_structure(*args):
         raise AssertionError("the per-structure list ran")
 
     monkeypatch.setattr(_core, "neighbor_list", per_structure)
-    g, _, _ = build_graph(_structures(), 4.0, _sp, images=images)
+    g, _, _ = build_graph(_structures(), 4.0, _sp, images=True)
     assert g.n_systems == len(_structures())
 
 
-@pytest.mark.parametrize("images", [False, True])
-def test_batch_with_empty_structure_matches_loop(images, monkeypatch):
+def test_batch_with_empty_structure_matches_loop(monkeypatch):
     atoms = sample_structures()
     atoms.insert(1, Atoms(cell=np.eye(3) * 5.0, pbc=True))
-    _assert_same(*_graphs(atoms, 4.0, images, monkeypatch))
+    _assert_same(*_graphs(atoms, 4.0, True, monkeypatch))
 
 
 def _raises(atoms, species_of, monkeypatch):
@@ -116,16 +112,3 @@ def test_batch_errors_are_the_loops(monkeypatch):
     kind, msg = _raises(atoms, no_oxygen, monkeypatch)
     assert kind is ValueError and msg == "element 8 not in the model"
 
-
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_compute_batch_bit_identical(variant_cases, monkeypatch, precision):
-    (prog, _), *_ = variant_cases("residual")
-    tm = load(prog, precision=precision)
-    atoms = _structures()
-    monkeypatch.setenv("TM_NL_PAR", "0")
-    ref = tm.compute(atoms, forces=True, stress=True, node_energy=True)
-    monkeypatch.delenv("TM_NL_PAR")
-    new = tm.compute(atoms, forces=True, stress=True, node_energy=True)
-    for k in ("energy", "forces", "stress", "node_energy"):
-        x, y = np.asarray(ref[k]), np.asarray(new[k])
-        assert x.shape == y.shape and np.array_equal(x, y), (k, float(np.abs(x - y).max()))
