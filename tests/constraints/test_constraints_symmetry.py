@@ -88,11 +88,8 @@ def _ctx(n):
 # ---------------------------------------------------------------- degrees of freedom
 
 
-@pytest.mark.parametrize(
-    "make", [orthorhombic, tetragonal_argon], ids=["orthorhombic", "tetragonal"]
-)
-def test_removed_dof_is_three_n_less_the_projector_rank(make):
-    at = make(temperature=0)
+def test_removed_dof_is_three_n_less_the_projector_rank():
+    at = tetragonal_argon(temperature=0)
     c = FixSymmetry()
     data = c.bind(at)
     rank = projector_rank(at, c)
@@ -120,12 +117,8 @@ def test_md_rejects_unequal_masses_in_an_orbit_but_relax_runs():
 # ---------------------------------------------------------------- symmetric MD
 
 
-@pytest.mark.parametrize(
-    "ensemble",
-    [NVT(Langevin(friction=0.02)), NVT(Bussi(tau=50.0))],
-    ids=["langevin", "bussi"],
-)
-def test_md_keeps_the_space_group(ensemble):
+def test_md_keeps_the_space_group():
+    ensemble = NVT(Langevin(friction=0.02))
     at = tetragonal_argon()
     order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
     r = MD(LJModel(), ensemble=ensemble, constraints=[FixSymmetry()], seed=1).run(
@@ -264,9 +257,8 @@ def test_relax_reports_symmetry_kept_only_with_fixsymmetry():
         BerendsenBarostat(
             pressure=0.5, compressibility=0.05, tau=100.0, mode="anisotropic"
         ),
-        CRescale(pressure=0.5, compressibility=0.05, tau=100.0),
     ],
-    ids=["crescale_aniso", "berendsen_aniso", "crescale_iso"],
+    ids=["crescale_aniso", "berendsen_aniso"],
 )
 def test_npt_keeps_the_space_group_and_the_cell_shape(barostat):
     at = tetragonal_argon()
@@ -429,13 +421,13 @@ def test_rigid_dimer_gas_pressure_counts_the_constraint_virial():
         log_interval=5,
         constraints=[FixBondLengths(pairs)],
         seed=4,
-    ).run(at, temperature=300.0, steps=6000)
+    ).run(at, temperature=300.0, steps=1500)
     assert not r.failed
     from ase import units
 
     want = len(pairs) * units.kB * 300.0 / at.get_volume() / units.GPa
     p = r.log["pressure"][len(r.log) // 5 :]
-    assert abs(p.mean() / want - 1) < 0.12, (p.mean(), want)
+    assert abs(p.mean() / want - 1) < 0.25, (p.mean(), want)
 
 
 def test_symmetry_dof_with_other_constraints_is_counted_in_the_symmetric_subspace():

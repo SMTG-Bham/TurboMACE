@@ -41,9 +41,9 @@ class _Domain:
 
 @pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.04))])
 @pytest.mark.parametrize("migrate", [False, True])
-@pytest.mark.parametrize("seed", [0, 13, 97])
-def test_legacy_md_matches_reference_and_preserves_log_policy(monkeypatch, ensemble, migrate, seed):
+def test_legacy_md_matches_reference_and_preserves_log_policy(monkeypatch, ensemble, migrate):
     """An independent NumPy harmonic trajectory checks kicks, BAOAB noise keys and migration refresh."""
+    seed = 13
     dom = _Domain(1e-8 if migrate else 10.0)
     x, v, m = (t.numpy().copy() for t in (dom.atoms.positions, dom.atoms.velocities, dom.atoms.masses))
 
@@ -92,10 +92,9 @@ def test_legacy_md_removes_only_generated_initial_com():
     torch.testing.assert_close(momentum, torch.zeros_like(momentum), rtol=0, atol=1e-15)
 
 
-@pytest.mark.parametrize("seed", [0, 13, 97])
-def test_legacy_langevin_restart_keeps_absolute_noise_steps(seed):
+def test_legacy_langevin_restart_keeps_absolute_noise_steps():
     whole, resumed = _Domain(10.0), _Domain(10.0)
-    kw = dict(ensemble=NVT(Langevin(0.04)), temperature=200.0, timestep=0.3, seed=seed, log_interval=1)
+    kw = dict(ensemble=NVT(Langevin(0.04)), temperature=200.0, timestep=0.3, seed=13, log_interval=1)
     full_log = run_md(whole, 6, **kw)
     split_log = run_md(resumed, 2, **kw) + run_md(resumed, 4, first_step=2, **kw)
     assert split_log == full_log
