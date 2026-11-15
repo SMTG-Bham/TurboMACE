@@ -1,4 +1,4 @@
-gate 61841206 2026-11-15T13:21:48Z host bear-pg0105u14b rounds 3
+gate 61846955 2026-11-15T16:00:06Z host bear-pg0203u20a rounds 3
 base <worktree> 30d33575f758190d8166d8a9f2c703e52ad14c8f
 cand <worktree> 30d33575f758190d8166d8a9f2c703e52ad14c8f
 Thread(s) per core:  1

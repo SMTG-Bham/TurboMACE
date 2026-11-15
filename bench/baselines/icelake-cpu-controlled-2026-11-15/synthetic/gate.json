@@ -4,8 +4,7 @@
   "controlled": false,
   "incomparable": [],
   "inconclusive": [
-    "e2e-64",
-    "graph-molecule"
+    "vesin-neighbors-512"
   ],
   "regressions": [],
   "rounds": 3,
@@ -13,21 +12,21 @@
   "spread_flagged_cases": [
     "density-64",
     "e2e-64",
-    "graph-1000-spline",
-    "graph-64-spline",
+    "graph-1000-spline-fp32",
     "graph-8-batch8",
-    "graph-8-exact",
+    "graph-8-spline",
     "graph-molecule",
+    "graph-triclinic",
     "native-neighbors-512",
-    "sweep-1000-t1-fp64",
+    "sweep-1000-t4-fp64",
     "sweep-1000-t64-fp32",
-    "sweep-1000-t64-fp64",
-    "vesin-neighbors-512"
+    "three-layers-64",
+    "vesin-neighbors-512",
+    "zbl-64"
   ],
   "status": "inconclusive",
   "threshold_fraction": 0.03,
   "too_noisy_cases": [
-    "e2e-64",
-    "graph-molecule"
+    "vesin-neighbors-512"
   ]
 }

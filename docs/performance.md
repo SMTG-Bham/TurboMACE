@@ -70,8 +70,8 @@ reach; they are left out until the polar benchmark is measured again on the pres
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
-model. For MACE-OMAT-0 medium this takes about 0.45 s on 16 CPU cores (SrTiO3, 40 atoms, one Ice Lake socket,
-OpenBLAS; #314 in `CHANGELOG.md`) and about 1.4 s on CUDA (fp32, A100,
+model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores (SrTiO3, 40 atoms, one Ice Lake socket;
+the "First call" table of "CPU engine" below) and about 1.4 s on CUDA (fp32, A100,
 empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
 table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
 are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
@@ -79,7 +79,7 @@ instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel
 from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
 calls waits for that compile (about 9 s) when it exits. The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
-takes about 5.9 s for MACE-OMAT-0 medium with three elements (the same #314 measurement).
+takes about 6 s for MACE-OMAT-0 medium with three elements (same table).
 
 **Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
 
@@ -163,7 +163,7 @@ that the cluster of the other figures cannot reach; its figures are left out unt
 | `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
-| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and a large spin count are within about 1% of it (5-1080 atoms, 1-16 Ice Lake cores, #300 and #286); `passive` and `GOMP_SPINCOUNT=0` are slower: +14 to +62% at 5-40 atoms on 16 threads (#286), +9 to +20% at 1080 atoms on 64-72 threads (#285), 0 to +3.5% at 10985 atoms | `active` keeps idle threads spinning, which slows other work sharing the cores |
+| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and `GOMP_SPINCOUNT=100000000` are within 1% of it (5-200 atoms, 4 and 16 threads, one Ice Lake socket, job 61846959); `passive` and `GOMP_SPINCOUNT=0` are slower: +16 to +81% at 5-40 atoms and +5 to +10% at 135-200 atoms on 16 threads (job 61846959), +13 to +29% at 1080 atoms and +2 to +3% at 10985 atoms on 64-72 threads over two sockets (job 61846960) | `active` keeps idle threads spinning, which slows other work sharing the cores |
 | CPU module | automatic; the time of each module is in "CPU engine" (ISA modules) | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small structures on the CPU (MACE-OMAT-0 medium on SrTiO3, ZnO, H2O and C6H6, one Ice Lake socket, 3-200 atoms,
@@ -171,10 +171,11 @@ main 30d33575, job 61846959; tables in `bench/baselines/icelake-cpu-advice-2026-
 is the fastest of 1, 2, 4, 8 and 16 from 5 atoms of SrTiO3 on (tied with 8 at 5 atoms in fp32); the 3- and 4-atom
 cells (H2O, wurtzite ZnO) are 2-11% faster on 8 threads. The wait-policy row above covers `OMP_WAIT_POLICY` and
 `GOMP_SPINCOUNT`: leave both unset. Of a 40-atom ASE step in fp64 on 16 threads (3.8 ms) the Python and
-neighbour-list side is about 0.4 ms (ASE's `check_state` 0.17 ms). On a two-socket node, 36 threads run 9-18% faster spread over both sockets
-(18 + 18) than on one full socket, which runs at its power limit; do not bind the memory of a two-socket run to one node
-(up to +23% at 98415 atoms; see "Running across two sockets" below). Efficiency at 72 threads is 52-67% of one
-thread's rate (`bench/baselines/cpu-thread-scaling-2026-11/thread-scaling.md`, #285).
+neighbour-list side is about 0.4 ms (ASE's `check_state` 0.17 ms). On a two-socket node, 36 threads run 15-21% faster spread over both
+sockets (18 + 18) than on one full socket, which runs at its power limit (1080-98415 atoms, job 61846960); do not
+bind the memory of a two-socket run to one node (see "Running across two sockets" below). At 72 threads over both
+sockets a 1080- or 10985-atom call runs at 50-64% of the efficiency of one thread (job 61846960; tables in
+`bench/baselines/icelake-cpu-advice-2026-11-15/threads/`).
 
 **Subnormal weights (CPU).** Some trained models hold weights so small that they are subnormal numbers (below
 2.2e-308 in fp64, 1.18e-38 in fp32), and on x86 CPUs arithmetic whose result is subnormal runs far slower; MACE-MPA-0
@@ -239,8 +240,8 @@ numactl --cpunodebind=1 --membind=1 python run.py part1 &
 wait
 ```
 
-With fewer threads than cores, spread them over both sockets (36 threads as 18 + 18 were 9-18% faster than one
-full socket in #285, which runs at its power limit), for example with `OMP_PROC_BIND=spread`.
+With fewer threads than cores, spread them over both sockets (36 threads as 18 + 18 were 15-21% faster than one
+full socket, which runs at its power limit; job 61846960), for example with `OMP_PROC_BIND=spread`.
 
 ## Order of the atoms in the input
 
@@ -249,13 +250,13 @@ close in space are also close in the list of atoms: their indices are close. The
 near each other in memory, so the engine finds their data in the cache instead of fetching it from main memory.
 The order does not change the results beyond rounding.
 
-Measured on the CPU engine (#301; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64, 1 and 16
-threads, one Ice Lake 8360Y socket, job 61719593):
+Measured on the present engine (main 30d33575; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64,
+1 and 16 threads, one Ice Lake 8360Y socket, three rotated rounds, job 61847093; tables in
+`bench/baselines/icelake-cpu-advice-2026-11-15/order/`):
 
-- Atoms in random order are 15-35% slower per call than the same atoms in spatial order. Almost all of the
-  difference is in the backward pass of the convolution.
-- A supercell in lattice order is already within 3% of the best order measured. Re-sorting it gains nothing
-  worth having.
+- Atoms in random order are 17-40% slower per call than the same atoms in spatial (Morton) order.
+- A supercell in lattice order is already within 4% of the Morton order (Morton 0.5-3.9% faster at 98415 atoms,
+  within 1% at 10985). Re-sorting it gains little.
 - Not measured: fewer atoms, other structures (molecules, liquids, surfaces), other models, more than 16
   threads or two sockets, other CPUs, and the GPU backends.
 
@@ -263,7 +264,7 @@ Input that is usually ordered already:
 
 - a supercell made by repeating a cell, for example ASE's `atoms * (n, n, n)` or `atoms.repeat((n, n, n))`.
   The same holds when the repeated cell itself is unordered: a shuffled 135-atom cell repeated to 10985 or
-  98415 atoms was within 3% of the best order.
+  98415 atoms was within 2.5% of the lattice order.
 
 Input that is often not ordered:
 

@@ -696,12 +696,15 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
 `docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in
 `docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
-The CPU engine tables come from a second set (`--cpu-set`, default
-`bench/baselines/icelake-cpu-controlled-2026-11-15/`): one directory per run of `scripts/cluster/cpu_gate.slurm` with
-its `base.json`, and a `manifest.json` that names the runs, the ISA module of each (`modules`), the run of the main
-table (`table_run`), and an optional `reference` report of an earlier set to compare with. They become
-`docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine on Ice Lake") and the CPU table at the end
-of the README block. `--check` fails if the committed tables do not match the archives.
+The CPU engine tables come from one set per CPU type (`--cpu-set`, repeatable; default the Ice Lake, Sapphire
+Rapids and Emerald Rapids sets `bench/baselines/*-cpu-controlled-2026-11-15/`): one directory per run of
+`scripts/cluster/cpu_gate.slurm` with its `base.json`, and a `manifest.json` that names the runs, the ISA module of
+each (`modules`), the run of the main table (`table_run`), the `radial="exact"` run (`exact_run`) and an optional
+`reference` report of an earlier set to compare with. A set that is absent gives no figures and a sentence that it
+follows. They become `docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine") and the CPU table at
+the end of the README block. `--codes-set` (rows of the comparison with other codes) gives
+`docs/_generated/cpu_codes.md`, `--advice-set` the dispersion table `docs/_generated/cpu_dispersion.md`, and
+`--cpu-relax` replaces the CPU rows of the relax/MD set. `--check` fails if the committed tables do not match the archives.
 
 ```bash
 python -m bench.compare_md --model synthetic:small --count 16 --steps 200

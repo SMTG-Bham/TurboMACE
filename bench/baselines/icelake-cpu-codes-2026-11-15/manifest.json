@@ -1,0 +1,15 @@
+{
+  "title": "TurboMACE, Symmetrix-XL and mace-torch on one exclusive Ice Lake node (#318)",
+  "date": "2026-11-15",
+  "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "same_engine": "main at e8e33df8 has the same CPU engine sources: git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty",
+  "job": "61850493 (node bear-pg0203u08b)",
+  "rows": "xcode-61850493.jsonl",
+  "fidelity": ["xcode-fidelity-t16-61850493.json", "xcode-fidelity-t1-61850493.json"],
+  "hardware": "One exclusive node with two Xeon Platinum 8360Y (Ice Lake) sockets; every package on 16 threads of socket 0 (`numactl --cpunodebind=0 --membind=0`, `OMP_NUM_THREADS=16 OMP_PLACES=cores OMP_PROC_BIND=close`; Symmetrix-XL also `KOKKOS_NUM_THREADS=16`; mace-torch `torch.set_num_threads(16)`), and one thread at 40-320 atoms",
+  "model": "MACE-OMAT-0 medium on rattled cubic SrTiO3 (`bench.structures.perovskite`, 5-10985 atoms), energy, forces and stress",
+  "settings": "a fresh process per package, precision, size, scope and round, three interleaved rounds; per process the median of 20 calls after 5 warm-up calls (10 and 3 at 1080 atoms; at 10985 atoms 5 and 2, mace-torch 3 and 1); ASE scope: a fresh 2 mÅ displacement before every call; Symmetrix-XL with `use_kokkos=True` and the `capacity` and `speed` execution profiles, its JSON model extracted by its own `symmetrix_extract_mace`; mace-torch `MACECalculator` (graph scope: the model's forward on a prebuilt batch); TurboMACE `TurboMACECalculator` (graph scope: `compute_graph` on a cached graph); fidelity: energy per atom, forces and stress of the unperturbed structure against mace-torch fp64 with the gates of the A100 comparison (fp64 1e-6 eV/atom, 1e-6 eV/Å, 1e-6 eV/Å^3; fp32 1e-3, 5e-3, 5e-4)",
+  "versions": "TurboMACE 0.1.0 (main 30d33575), Symmetrix-XL 0.1.2 (the newest release on PyPI on 15 Nov 2026; CPU backend built with its own build tool, installed in the project's `venvs/sx012`, used as a black box) with mace-torch 0.3.17 in its environment, mace-torch 0.3.16 for the mace-torch rows, PyTorch 2.7.1, ASE 3.29.0, Python 3.12.3",
+  "notes": "mace-torch in fp64 at 10985 atoms ran out of the job's 100 GB of memory in both scopes and has no row. Symmetrix-XL fails the fp64 force gate (about 4e-5 eV/Å against mace-torch fp64 in both profiles, the size of its fp32 error); its times are reported as measured. mace-torch's graph-scope fp64 forces differ from its own ASE result by up to 3e-5 eV/Å (the prebuilt batch goes through mace-torch's data path instead of its calculator; not investigated); the graph-scope times are reported as measured.",
+  "harness": "xcode_cpu.py and xcode.sbatch in this folder (black-box use of the three packages; no source of another code was read)"
+}

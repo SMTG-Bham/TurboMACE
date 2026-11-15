@@ -98,8 +98,8 @@ def test_absent_sets_leave_no_old_figures(tmp_path):
 
 
 def test_dispersion_table_from_rows(tmp_path):
-    rows = [{"round": r, "threads": 16, "atoms": 40, "mace_cpu_ms": 3.0 + r, "cpu_d3_ms": 5.0, "cpu_d3_atm_ms": 60.0,
-             "cpu_d4_ms": 66.0, "cpu_d4_noatm_ms": 4.5} for r in (0, 1, 2)]
+    rows = [{"round": r, "threads": 16, "atoms": 40, "mace_cpu_ms": 3.0 + r, "d3_ms": 5.0, "d3_atm_ms": 60.0,
+             "d4_ms": 66.0, "d4_noatm_ms": 4.5} for r in (0, 1, 2)]
     os.makedirs(tmp_path / "dispersion")
     (tmp_path / "dispersion" / "rows.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     (tmp_path / "manifest.json").write_text(json.dumps({"dispersion": {"rows": "dispersion/rows.jsonl", "caption": "c."}}))

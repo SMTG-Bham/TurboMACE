@@ -7,9 +7,7 @@
   "regressions": [],
   "rounds": 3,
   "same_build": true,
-  "spread_flagged_cases": [
-    "real-40-t16-fp32"
-  ],
+  "spread_flagged_cases": [],
   "status": "pass",
   "threshold_fraction": 0.03,
   "too_noisy_cases": []
