@@ -53,6 +53,119 @@ def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     assert kinds(source) and kinds(source) == kinds(target)
 
 
+_CODE_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+_NOT_FUNCTIONS = re.compile(r"(?:namespace|struct|class|union|enum|using|typedef|extern|static_assert|return)\b")
+
+
+def _code(text):
+    """Source without comments and string/character literals."""
+    return _CODE_NOISE.sub(" ", text)
+
+
+def _signatures(code):
+    """(name, start, end, is_definition) of unqualified namespace-scope functions and kernels (column 0)."""
+    for line in re.finditer(r"^[A-Za-z_][^\n]*", code, re.M):
+        start = line.start()
+        stop = min((i for i in (code.find("{", start), code.find(";", start)) if i >= 0), default=-1)
+        if stop < 0:
+            continue
+        signature = re.sub(r"^template\s*<[^>]*>\s*", "", code[start:stop])
+        signature = re.sub(r"\b(?:__launch_bounds__|__align__|alignas)\s*\([^)]*\)", " ", signature)
+        if _NOT_FUNCTIONS.match(signature) or "(" not in signature:
+            continue
+        head = signature[:signature.index("(")]
+        match, words = re.search(r"([A-Za-z_]\w*)\s*$", head), head.split()
+        if not match or not words or "=" in head or "::" in words[-1]:  # member definitions: class names change
+            continue
+        if match.group(1) in ("operator", "if", "for", "while", "switch"):
+            continue
+        yield match.group(1), start, stop, code[stop] == "{"
+
+
+def _free_functions(text):
+    """(defined, declared) names, see _signatures."""
+    defined, declared = set(), set()
+    for name, _, _, is_definition in _signatures(_code(text)):
+        (defined if is_definition else declared).add(name)
+    return defined, declared
+
+
+def _uses(text):
+    """Code that can use a function: comments, literals and namespace-scope declarations removed."""
+    code = _code(text)
+    keep = [True] * len(code)
+    for _, start, stop, is_definition in _signatures(code):
+        if not is_definition:
+            keep[start:stop + 1] = [False] * (stop + 1 - start)
+    return "".join(c if k else " " for c, k in zip(code, keep))
+
+
+def _referenced(name, code):
+    """name is called, launched or instantiated (not a member access)."""
+    return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*[(<]", code) is not None
+
+
+# Polar operations are not part of the generic HIP port, but the generated engine still references their factory
+# and long-range entry points (#355, defect 2, tracked separately). Remove names here as that gap is closed; any
+# other reference to a CUDA definition the HIP build lacks fails below.
+KNOWN_MISSING_HIP_DEFINITIONS = {"make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes"}
+
+
+def _generated(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    return {path.relative_to(tmp_path).as_posix(): path.read_text()
+            for path in sorted(tmp_path.rglob("*")) if path.suffix in (".hip", ".cuh", ".hpp")}
+
+
+def _missing_definitions(generated):
+    """{name: generated files referencing it} for canonical CUDA definitions the HIP build lacks.
+
+    Canonical: every namespace-scope function or kernel defined in a CUDA source, transpiled or not. HIP: the
+    generated sources and the handwritten cpp/src/hip files.
+    """
+    canonical = set()
+    for path in sorted((ROOT / "cpp/src/cuda").iterdir()):
+        if path.suffix in (".cu", ".cuh", ".hpp"):
+            canonical |= _free_functions(path.read_text())[0]
+    available = set()
+    for text in list(generated.values()) + [path.read_text() for path in sorted((ROOT / "cpp/src/hip").iterdir())]:
+        available |= _free_functions(text)[0]
+    assert "tc_gemm" in canonical and "k_lin_tc2" in canonical and "make_cuda_node_op" in available
+    code = {name: _uses(text) for name, text in generated.items()}
+    missing = {}
+    for name in sorted(canonical - available):
+        users = sorted(file for file, text in code.items() if _referenced(name, text))
+        if users:
+            missing[name] = users
+    return missing
+
+
+def test_generated_sources_reference_no_missing_definition(tmp_path, translator):
+    """A call into a function whose definition transpilation removed (or never ported) fails here, not at link
+    time on a ROCm host (#355: tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
+    missing = _missing_definitions(_generated(tmp_path, translator))
+    assert set(missing) <= KNOWN_MISSING_HIP_DEFINITIONS, missing
+
+
+def test_missing_definition_check_detects_a_removed_callee(tmp_path, translator):
+    """Negative control: generated HIP with the exact radial GEMM call put back is reported."""
+    generated = _generated(tmp_path, translator)
+    radial = generated["hip_radial.hip"]
+    call = "    E.gemm(false, false, m, n, k, 1.0, A, k, B, n, 0.0, C, ldc);"
+    assert radial.count(call) == 1 and "tc_gemm" not in _code(radial)
+    assert "tc_gemm" not in _code(generated["hip_engine_impl.cuh"])
+    generated["hip_radial.hip"] = radial.replace(call, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc))" + call[3:])
+    assert _missing_definitions(generated).get("tc_gemm") == ["hip_radial.hip"]
+
+
+def test_exact_radial_gemm_anchor_change_fails_closed(translator):
+    source = (ROOT / "cpp/src/cuda/cuda_radial.cu").read_text()
+    changed = source.replace("if (!tc_gemm(E, m, n, k, A, B, C, ldc))", "if (!tc_gemm(E, m, n, k, A, B, C, ldc, 0))")
+    assert changed != source
+    with pytest.raises(ValueError, match="expected one occurrence"):
+        translator.adapt("cuda_radial.cu", changed)
+
+
 def test_structural_source_changes_require_port_review(translator):
     original = (ROOT / "cpp/src/cuda/cuda_node_ops.cu").read_text()
     changed = original.replace("// ---------------------------------------------------------------- small-row linear",

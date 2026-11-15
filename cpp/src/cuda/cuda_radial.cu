@@ -664,7 +664,6 @@ struct CRadial : COp {
   }
   void upload_exact() {
     if (uploaded) return;
-    uploaded = true;
     const RadialOp& h = R.host;
     if (!h.bw.empty()) bw.upload(h.bw);
     if (!h.radii.empty()) radii.upload(h.radii);
@@ -698,6 +697,7 @@ struct CRadial : COp {
         D.L.act = L.act;
       }
     }
+    uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry (#355)
   }
   void prepare(CudaEngineImpl& E) override {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
