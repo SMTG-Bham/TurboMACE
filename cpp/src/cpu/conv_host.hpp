@@ -1714,8 +1714,7 @@ struct ConvOp : Op {
     const size_t npair = tl_pt_dst.size();
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
-    TM_CONV_FOR(chunk)
-    for (int64_t n = 0; n < N; ++n) {
+    TM_CONV_LOOP(n, N, chunk) {
       TM_PC_BEGIN;
       thread_local ScratchBuf acc, Ys, Tt, tfb, ws;
       thread_local std::vector<const real*> hp;
@@ -1793,6 +1792,7 @@ struct ConvOp : Op {
       }
       TM_PC(FwdProducts);
     }
+    TM_CONV_LOOP_END(n)
     TM_PC_REGION_END(true);
     return true;
   }

@@ -52,3 +52,20 @@ def test_numa_split_schedule_bit_identical(variant, precision, fuse, threads):
     ref = run(variant, precision, {**base, "TM_CONV_NUMA": "0"})
     assert run(variant, precision, {**base, "TM_CONV_NUMA": "2"}) == ref
     assert run(variant, precision, base) == ref  # the default (split only over several NUMA nodes)
+
+
+@pytest.mark.parametrize("variant", ["residual", "att_mixed"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_numa_split_with_tiled_forward_bit_identical(variant, precision):
+    """The edge-tiled forward kernel (#316, TM_CONV_TILE=1, bit-identical to the per-edge kernel) runs its node loop
+    on the same schedule: TM_CONV_TILE=0/1 crossed with TM_CONV_NUMA=0/default/2, 16 threads, all the same bytes."""
+    out = {}
+    for tile in ("0", "1"):
+        for numa in ("0", None, "2"):
+            env = {"OMP_NUM_THREADS": "16", "TM_CONV_TILE": tile}
+            if numa is not None:
+                env["TM_CONV_NUMA"] = numa
+            out[(tile, numa)] = run(variant, precision, env)
+    ref = out[("0", "0")]
+    for k, v in out.items():
+        assert v == ref, k
