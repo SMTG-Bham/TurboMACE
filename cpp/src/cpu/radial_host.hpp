@@ -666,7 +666,9 @@ struct RadialOp : Op, RadialFn {
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false);
 
-  // the row of table tab that holds r (r < cut_rmax), t = s - i in the interval's own variable (double), and 1 / h
+  // the row of table tab that holds r (r < cut_rmax), t = s - i in the interval's own variable (double), and 1 / h:
+  // the steps of spline_eval below, for the conv's edge-tiled forward kernel (#316; spline_eval keeps its own copy,
+  // so its code is the code of main)
   inline void spline_locate(int tab, double r, int64_t& row, double& ts, double& inv_h) const {
     int sgi;
     double s;
@@ -700,14 +702,32 @@ struct RadialOp : Op, RadialFn {
       if (dout) std::fill(dout, dout + ncol, O(0));
       return;
     }
-    int64_t row;
-    double ts, inv_h;
-    spline_locate(tab, r, row, ts, inv_h);
-    const O t = O(ts);
+    int sgi;
+    double inv_h, s;
+    int64_t base, nseg_i;
+    if (per_pair) {
+      sgi = int(r * inv_pseg_len);
+      if (sgi >= nsp) sgi = nsp - 1;
+      const size_t k = size_t(tab) * nsp + sgi;
+      inv_h = pseg_inv_h[k];
+      base = pseg_start[k + tab];
+      nseg_i = pseg_n[k];
+      s = (r - sgi * pseg_len) * inv_h;
+    } else {
+      sgi = int(r * inv_seg_len);
+      if (sgi >= kSeg) sgi = kSeg - 1;
+      inv_h = seg_inv_h[sgi];
+      base = int64_t(tab) * n_int + seg_start[sgi];
+      nseg_i = seg_n[sgi];
+      s = (r - sgi * seg_len) * inv_h;
+    }
+    int64_t i = int64_t(s);
+    if (i >= nseg_i) i = nseg_i - 1;
+    const O t = O(s - double(i));
     const O ih = O(inv_h);
     if constexpr (std::is_same_v<real, double>) {
       if (packed_stride) {  // packed fp64 rows (#294): double A, B, float C, D (same values as the rounded table)
-        const unsigned char* P = packed.data() + size_t(row) * size_t(packed_stride);
+        const unsigned char* P = packed.data() + size_t(base + i) * size_t(packed_stride);
         const double* A = reinterpret_cast<const double*>(P) + col0;
         const double* B = A + n_out;
         const float* C = reinterpret_cast<const float*>(P + 16 * n_out) + col0;
@@ -718,7 +738,7 @@ struct RadialOp : Op, RadialFn {
         return;
       }
     }
-    const real* T = table.data() + size_t(row) * 4 * n_out + col0;
+    const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;

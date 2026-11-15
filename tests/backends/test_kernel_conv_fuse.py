@@ -734,7 +734,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
       exact radial rows copied into scratch, l = 2 features (run-time pattern kernels), three layers, per-pair grids.
     - At 4 threads also: 3 edges per tile (TM_CONV_TILE_EDGES; tiles that cross the exact radial blocks), the double
-      table (TM_SPLINE_PACK=0, fp64: weights evaluated into scratch), materialised exact weights (TM_REX_BLOCK=0) and
+      table (TM_SPLINE_PACK=0, fp64: read by the kernel), materialised exact weights (TM_REX_BLOCK=0) and
       every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
     - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
       under TM_DEBUG, and the tiled paths ran.

@@ -26,6 +26,9 @@
 #include "ops_common.hpp"
 #include "simd.hpp"
 #include "turbomace/env.hpp"
+#if defined(__AVX__) && !defined(__CUDACC__)
+#include <immintrin.h>
+#endif
 
 namespace turbomace::simd {
 // Helpers of the instruction-level receiver kernel (recv_block, #287).
@@ -710,14 +713,19 @@ struct TileArgs {
   real* ab;               // the node's accumulator rows of the instruction's output block
   int64_t Cn;
   int ne;
-  bool first;  // the accumulators start from zero (the first instruction that writes the block)
+  bool first;   // the accumulators start from zero (the first instruction that writes the block)
+  bool packed;  // kTileSpline in fp64: packed rows (#294), else rows of four real arrays (TM_SPLINE_PACK=0)
 };
 using TileFn = void (*)(const TileArgs&);
 
-// W floats from p as a vector of doubles (D = double)
+// W floats from p as a vector of doubles (D = double). With AVX one vcvtps2pd from memory: GCC 13's
+// __builtin_convertvector of a may_alias vector made the fp64 kernel 17% slower per call in the v3 build and took
+// half its gain in v4 (jobs 61810971, 61812179)
 template <class D>
 __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const float* p) {
-#if defined(__GNUC__) && !defined(__CUDACC__)
+#if defined(__AVX__) && TM_SIMD_BYTES == 32 && !defined(__CUDACC__)
+  return (typename simd::Vec<D>::v)_mm256_cvtps_pd(_mm_loadu_ps(p));  // one vcvtps2pd from memory
+#elif defined(__GNUC__) && !defined(__CUDACC__)
   typedef float vf __attribute__((vector_size(TM_SIMD_BYTES / 2), aligned(4), may_alias));
   return __builtin_convertvector(*reinterpret_cast<const vf*>(p), typename simd::Vec<D>::v);
 #else
@@ -748,8 +756,10 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
   using V = simd::Vec<real>;
   constexpr int W = V::W;
   if constexpr (WSRC == kTileSpline) {
-    if constexpr (std::is_same_v<real, double>) {  // packed fp64 rows
-      tile_w_packed<NV, real>(a, j, o, w);
+    bool packed = false;
+    if constexpr (std::is_same_v<real, double>) packed = a.packed;  // packed fp64 rows (else TM_SPLINE_PACK=0)
+    if (packed) {
+      if constexpr (std::is_same_v<real, double>) tile_w_packed<NV, real>(a, j, o, w);
     } else {
       const typename V::v tv = simd::bcast<real>(a.tf[j]);
       const int64_t n = a.n_out;
@@ -1669,13 +1679,14 @@ struct ConvOp : Op {
                       : tile_plan_why                ? tile_plan_why
                       : !(conv_simd() && conv_fwd()) ? "TM_CONV_FWD=0 or TM_CONV_SIMD=0"
                                                      : nullptr;
-    // Weights: the spline table's rows read by the kernel (the packed layout in fp64, the float table in fp32), or
-    // rows of weights: materialised rows in place (attention, TM_REX_BLOCK=0), otherwise evaluated into the tile's
-    // scratch (the double table under TM_SPLINE_PACK=0, the per-edge exact MLP, TM_CONV_INPLACE=0) or copied there
+    // Weights: the spline table's rows read by the kernel (the packed layout in fp64, the double table under
+    // TM_SPLINE_PACK=0, the float table in fp32), or rows of weights: materialised rows in place (attention,
+    // TM_REX_BLOCK=0), otherwise evaluated into the tile's scratch (the per-edge exact MLP, TM_CONV_INPLACE=0,
+    // TM_CONV_SKIP=0) or copied there
     // (blocked exact rows, #296: a pointer into a thread's block is valid only until the block changes)
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
-    const bool spline = layout == (std::is_same_v<real, double> ? 1 : 2) && R.rcut <= R.R->cutoff();
+    const bool spline = layout != 0 && R.rcut <= R.R->cutoff();
     const bool scratch = !spline && !R.W0;
     const int path = why ? 0 : spline ? 1 : scratch ? 2 : 3;
     if (path != tile_dbg_ && env_flag("TM_DEBUG")) {
@@ -1720,6 +1731,7 @@ struct ConvOp : Op {
       a.wp = wp.data();
       a.tf = tfb.p;
       a.n_out = n_out;
+      a.packed = layout == 1;
       a.tep = TEP;
       a.Cn = Cn;
       int64_t e = g.row_ptr[n];
