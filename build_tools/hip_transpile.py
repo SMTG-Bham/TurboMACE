@@ -103,14 +103,17 @@ def adapt(name: str, source: str) -> str:
                       '                 "function; tiled calls hold them for one tile at a time)",',
                       '                 "derivatives of every edge on the GPU: %.1f KB per edge for this radial "\n'
                       '                 "function; HIP receiver tiling retains graph-sized exact weights)",')
-        # A typed OOM during first preparation must not publish incomplete exact
-        # weights. This is HIP-only until the canonical CUDA fix is qualified.
-        body = _function(source, "  void upload_exact()")
-        complete = once(body, "    uploaded = true;\n", "")
-        end = complete.rfind("  }")
-        complete = complete[:end] + "    uploaded = true;  // commit only after every fallible upload\n" + complete[end:]
-        source = once(source, body, complete)
+        # The 3xTF32 tensor-core GEMM (tc_gemm) is NVIDIA PTX in the small-row
+        # linear region removed from cuda_node_ops.cu: the exact radial MLP's
+        # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
+        source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
     if name == "cuda_engine_impl.cuh":
+        # No HIP definition exists; without the declaration a remaining call fails to compile.
+        source = once(source,
+                      "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
+                      "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)\n"
+                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
+                      "")
         source = region(source, "inline std::string nvrtc_architecture(int device)",
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
