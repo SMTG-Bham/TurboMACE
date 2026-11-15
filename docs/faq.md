@@ -82,7 +82,8 @@ with an 11.09x shorter first call; reserve host memory as well as CPU cores for 
 
 ### fp64 or fp32?
 
-fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to
+fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is faster (1.3-2 times on GPUs; 1.5-1.8 times on
+the CPU for MACE-OMAT-0 medium on one Ice Lake socket, see {doc}`performance`) and agrees to
 about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
 relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
 

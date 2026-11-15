@@ -127,12 +127,12 @@ comparison required by the 3% gate. It does not qualify Radeon/wave32 performanc
 | A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 240k atom-steps/s with the GPU neighbour list (251k on a prepared graph) | 2.6x symmetrix-xl 0.1.2 (ASE) |
 | A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
 | A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
-| 16 Ice Lake cores, fp32 | MACE-OMAT-0 medium | SrTiO3, 320 atoms | 27 ms per step | 1.7x symmetrix-xl, about 75x mace-torch (fp64) |
-| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms | | 20-33x mace-torch |
-| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 84k atom-steps/s | 6x symmetrix-xl on the CPU |
+| 16 Ice Lake cores, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine on Ice Lake" below | see "Other codes on the CPU" below |
+| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms | | |
+| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 84k atom-steps/s | |
 
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. On the CPU fp32 is about
-1.9 times as fast as fp64.
+"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows await a new
+archived run (#354) before they carry comparison figures again.
 
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`; a
 workstation shared with other jobs, so indicative). k-space: rattled NaCl; real space: a cluster of 64 water
@@ -157,7 +157,8 @@ dominates). Their cost grows with the square of the atom count, as in mace-torch
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
-model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores and about 1.4 s on CUDA (fp32, A100,
+model. For MACE-OMAT-0 medium this takes about 0.45 s on 16 CPU cores (SrTiO3, 40 atoms, one Ice Lake socket,
+OpenBLAS; #314 in `CHANGELOG.md`) and about 1.4 s on CUDA (fp32, A100,
 empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
 table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
 are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
@@ -165,15 +166,38 @@ instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel
 from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
 calls waits for that compile (about 9 s) when it exits. The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
-takes about 7 s for MACE-OMAT-0 medium with three elements.
+takes about 5.9 s for MACE-OMAT-0 medium with three elements (the same #314 measurement).
 
 **Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
+
+### CPU engine on Ice Lake
+
+One Ice Lake socket of an exclusive node, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt
+graph (no neighbour list, no Python front end), measured with the controlled procedure of #283
+(`scripts/cluster/cpu_gate.slurm`). The tables below are generated from the archived set by `python -m bench.report`.
+
+```{include} _generated/cpu.md
+```
+
+### Other codes on the CPU
+
+No other code was re-measured for these pages after the CPU roadmap (#281). The last same-node comparison is the
+run of 4 November 2026 (`bench/baselines/plan-2026-11/REPORT-CPU2.md`): TurboMACE main of that day (with the
+`TM_CONV_SKIP` skin-edge fix; the report records no commit), before every change of the roadmap, against
+Symmetrix-XL 0.1.1 (untuned) and mace-torch, on an Ice Lake 8360Y node, MACE-OMAT-0 medium on rattled SrTiO3,
+16 threads, energy, forces and stress through the ASE calculators (ASE scope, not the graph scope above). Two streams
+ran at once on the two sockets, so its pinning differs from the one-socket tables above, and its times must not be
+divided by theirs. In that run TurboMACE was 1.06-1.22 times as fast as Symmetrix-XL above about 300 atoms and
+0.77-0.98 times as fast at 5-200 atoms, and 63 times (fp64) and 77 times (fp32) as fast as mace-torch at
+1000-10000 atoms. The report found no 2x result and calls the earlier, larger ratios not reproducible.
 
 ## CPU types measured
 
 Every CPU number in these pages comes from Intel Xeon CPUs. Measured on main c6f5b6b (#315; exclusive node, one
 socket pinned, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt graph; full tables, method
-and provenance in `bench/baselines/cpu-types-2026-11/`):
+and provenance in `bench/baselines/cpu-types-2026-11/`). This main predates the edge-tiled convolution (#316) and
+the NUMA-split schedule (#298), so the times are higher than now; for Ice Lake on present main see "CPU engine on Ice
+Lake" above. The ratios between CPU types and modules are those of c6f5b6b:
 
 | CPU | Module chosen | ms per call, 1080 atoms, 16 threads (fp64 / fp32) | 1 thread (fp64 / fp32) |
 | --- | --- | --- | --- |
@@ -248,7 +272,7 @@ fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, be
 
 | Setting | Faster choice | Cost |
 | --- | --- | --- |
-| `precision` | `"fp32"`: 1.3-2x on GPUs, about 1.9x on CPUs | errors of about 1e-7 eV/atom and 3e-6 eV/Å ({doc}`accuracy`) |
+| `precision` | `"fp32"`: 1.3-2x on GPUs; on the CPU see "CPU engine on Ice Lake" (summary) | errors of about 1e-7 eV/atom and 3e-6 eV/Å ({doc}`accuracy`) |
 | `radial` | `"spline"` (default) | `"exact"` is 1.7-2.0x slower on the CPU (MACE-OMAT-0 medium, Ice Lake) and 2x on CUDA |
 | `model.engine.tf32 = True` | CUDA fp32: dense layers 10-15% faster | errors of about 1e-3 relative |
 | Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
@@ -256,7 +280,7 @@ fp32, liquid-density water, one RTX 4080 SUPER, 0.25 fs, PILE-L, skin 1.0 Å, be
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
 | OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and a large spin count are within about 1% of it (5-1080 atoms, 1-16 Ice Lake cores, #300 and #286); `passive` and `GOMP_SPINCOUNT=0` are slower: +14 to +62% at 5-40 atoms on 16 threads (#286), +9 to +20% at 1080 atoms on 64-72 threads (#285), 0 to +3.5% at 10985 atoms | `active` keeps idle threads spinning, which slows other work sharing the cores |
-| CPU module | automatic: the AVX-512 build is 1.6-1.9x faster than baseline x86-64 on the Xeons measured (see "CPU types measured") | see `TM_ISA` in {doc}`reference/configuration` |
+| CPU module | automatic: the baseline x86-64 build takes 1.6-1.8x the time of the automatic `v4` on Sapphire and Emerald Rapids (main c6f5b6b, "CPU types measured"); for Ice Lake on present main see "CPU engine on Ice Lake" | see `TM_ISA` in {doc}`reference/configuration` |
 
 Small structures on the CPU (MACE-OMAT-0 medium, Ice Lake, 16 threads, 3-200 atoms; measurements in
 `bench/baselines/cpu-small-systems-2026-11/small-systems.md`): 16 threads is the fastest of 1-16 from 10 atoms; at 3-5
@@ -396,9 +420,11 @@ details in `bench/baselines/cpu-numa-2026-11/numa.md`):
   The engine's working memory is first written by its worker threads, so it is already spread about evenly over
   both nodes.
 - Since #298 the convolution, the largest part of a call, gives each NUMA node's threads their own contiguous part
-  of the atoms first (`TM_CONV_NUMA`, {doc}`reference/configuration`). With 72 and 64 threads over both sockets a
-  call is 2.4-2.7% faster at 10985 atoms and 6.1-8.2% at 98415 in fp64, 1.4-1.7% and 2.6-3.9% in fp32; 1080 atoms
-  is unchanged. The results are the same bits. On one socket nothing changes.
+  of the atoms first (`TM_CONV_NUMA`, {doc}`reference/configuration`). With 72 and 64 threads over both sockets
+  and the edge-tiled forward kernel on (#316), a call is 3.2-4.1% faster at 10985 atoms and 6.3-6.7% at 98415 in
+  fp64, and 2.6-3.5% and 4.3-5.1% in fp32, than with `TM_CONV_NUMA=0` (job 61837666; before #316: 2.4-2.7%,
+  6.1-8.2%, 1.4-1.7% and 2.6-3.9% against main, job 61822804); 1080 atoms was unchanged (measured before #316). The
+  results are the same bits. On one socket nothing changes.
 - Placing each part of the working memory on the node whose threads use it was tried and gave nothing measurable on
   top of that (it is not in the engine).
 - Two separate processes, one per socket, each with 36 threads on its own node's cores and memory, compute

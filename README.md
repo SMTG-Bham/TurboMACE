@@ -126,11 +126,22 @@ Batched drivers on one A100-80GB, MACE-OMAT-0 medium, rattled MgO supercells (fp
 | 8 | 0.0515 / 0.033 | 4.3× / 9.8× | 32× / 33× | 147× / 224× | 1191× / 1809× |
 | 512 | 3.36 / 2.13 | 2.4× / 4.9× | 29× / 32× | 3.5× / 5.2× | 43× / 52× |
 | 13824 | 91.3 / 57.0 | 1.8× / 3.2× | fails / fails | 1.4× / 1.7× | fails / fails |
+
+CPU engine on one Ice Lake 8360Y socket, 16 threads, default module, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt graph (fp64 / fp32; main `30d33575`, 2026-11-15, three interleaved rounds on an exclusive node):
+
+| Atoms | ms per call | atom-steps/s |
+|---|---|---|
+| 135 | 8.98 / 5.99 | 15k / 22.5k |
+| 320 | 20.0 / 11.7 | 16k / 27.4k |
+| 1080 | 64.4 / 37.7 | 16.8k / 28.7k |
+| 10985 | 664 / 378 | 16.5k / 29k |
 <!-- benchmarks:end -->
 
-On the CPU, MACE-OMAT-0 medium in fp32 on 16 Ice Lake cores runs 1.1-2.1 times as fast as symmetrix-xl and
-about 75 times as fast as mace-torch. See [performance](docs/performance.md) for the full tables and for
-choosing settings.
+Other codes on the CPU were last timed on 4 November 2026, before the CPU roadmap (#281), on an Ice Lake node with
+16 threads in ASE scope (`bench/baselines/plan-2026-11/REPORT-CPU2.md`; two runs at once, one per socket): TurboMACE
+was then 1.06-1.22 times as fast as Symmetrix-XL 0.1.1 above about 300 atoms, 0.77-0.98 times at 5-200 atoms, and 63
+(fp64) to 77 (fp32) times as fast as mace-torch at 1000-10000 atoms. Those runs were not repeated on present main.
+See [performance](docs/performance.md) for the full tables and for choosing settings.
 
 ## Documentation
 

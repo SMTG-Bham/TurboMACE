@@ -201,8 +201,9 @@ matters; fp32 for screening, relaxation and thermostatted MD.
 
 By default the radial networks are replaced by spline tables, built on the first call for the
 elements in the structure. `spline_tol` sets their accuracy (smaller values give larger tables).
-`radial="exact"` evaluates the networks themselves: slower (roughly 1.5 to 2 times), and useful as a
-reference. After a call, `model.spline_error` reports the largest sampled error of the tables.
+`radial="exact"` evaluates the networks themselves: slower, and useful as a reference. On the CPU an exact call
+takes 1.67-2.00 times as long as a spline call (MACE-OMAT-0 medium, SrTiO3, 320-10985 atoms, one Ice Lake socket,
+#296, job 61737196); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
 If the tables for the elements present would exceed `spline_mem_budget` (by default 2 GiB on the
 CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the CPU and CUDA fall

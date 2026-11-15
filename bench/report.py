@@ -8,11 +8,17 @@ An archived set is a directory under ``bench/baselines/`` with the result JSONs 
 * ``docs/_static/benchmarks/{relax,md}_vs_size.svg``: time per structure against size, per tool;
 * the block between ``<!-- benchmarks:start -->`` and ``<!-- benchmarks:end -->`` in ``README.md``.
 
+A second set (``--cpu-set``) holds the CPU engine: one ``bench.suite`` report (``<run>/base.json``) per run of
+``scripts/cluster/cpu_gate.slurm`` and a ``manifest.json`` that names the runs, the ISA module of each, the run
+the main table comes from and an optional reference report (an earlier set) to compare with. It becomes
+``docs/_generated/cpu.md`` (included by ``docs/performance.md``) and the CPU table of the README block.
+
 Nothing is copied by hand, so the README, the docs and the archived data cannot drift apart.
 Regenerate after archiving a new set; ``--check`` fails if the committed Markdown is out of date.
 
     python -m bench.report
     python -m bench.report --set bench/baselines/a100-relax-md-2026-10 --check
+    python -m bench.report --cpu-set bench/baselines/icelake-cpu-controlled-2026-11-15 --check
 """
 
 from __future__ import annotations
@@ -26,7 +32,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SET = os.path.join(ROOT, "bench", "baselines", "a100-relax-md-2026-10")
+DEFAULT_CPU_SET = os.path.join(ROOT, "bench", "baselines", "icelake-cpu-controlled-2026-11-15")
 GENERATED = os.path.join(ROOT, "docs", "_generated", "benchmarks.md")
+CPU_GENERATED = os.path.join(ROOT, "docs", "_generated", "cpu.md")
 FIGURES = os.path.join(ROOT, "docs", "_static", "benchmarks")
 README = os.path.join(ROOT, "README.md")
 MARK = ("<!-- benchmarks:start -->", "<!-- benchmarks:end -->")
@@ -283,6 +291,169 @@ def provenance(manifest, data):
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- CPU engine (cpu_gate reports)
+
+def ms(seconds):
+    """Milliseconds with three significant figures, no exponent."""
+    x = seconds * 1000.0
+    if x >= 1000:
+        return f"{x:,.0f}"
+    if x >= 100:
+        return f"{x:.0f}"
+    if x >= 10:
+        return f"{x:.1f}"
+    return f"{x:.2f}"
+
+
+def rate(x):
+    """Atom-steps per second: 823, 8.16k, 21.4k."""
+    return f"{x:.0f}" if x < 1000 else f"{x / 1000:.3g}k"
+
+
+def span(values, fmt="{:.2f}"):
+    lo, hi = min(values), max(values)
+    return fmt.format(lo) if fmt.format(lo) == fmt.format(hi) else f"{fmt.format(lo)}-{fmt.format(hi)}"
+
+
+def gate_cases(report):
+    """{(precision, atoms, threads): result} of a bench.suite report written by bench/cpu_gate.py."""
+    out = {}
+    for r in report["results"]:
+        if r.get("status") != "success":
+            continue
+        c = r["case"]
+        t = r["timing"]
+        out[(c["precision"], r["atoms"], c["threads"])] = {
+            "s": t["median_seconds"], "spread": t.get("round_spread_fraction", 0.0),
+            "rate": r["atoms"] / t["median_seconds"], "name": c["name"]}
+    return out
+
+
+def load_cpu_set(path):
+    """The manifest of a CPU set and the cases of every run it lists ({run: {key: case}})."""
+    manifest = json.load(open(os.path.join(path, "manifest.json"), encoding="utf-8"))
+    runs = {name: gate_cases(json.load(open(os.path.join(path, name, "base.json"), encoding="utf-8")))
+            for name in manifest["runs"]}
+    ref = manifest.get("reference")
+    if ref:
+        runs["_reference"] = gate_cases(json.load(open(os.path.join(ROOT, ref["report"]), encoding="utf-8")))
+    return manifest, runs
+
+
+def cpu_keys(cases):
+    """Case keys ordered by size, then threads, fp64 before fp32."""
+    return sorted(cases, key=lambda k: (k[1], k[2], k[0] != "fp64"))
+
+
+def cpu_time_table(cases, noisy):
+    head = ["Atoms", "Threads", "fp64 ms", "fp64 atom-steps/s", "fp32 ms", "fp32 atom-steps/s", "fp32 / fp64 time"]
+    rows = []
+    for atoms, thr in sorted({(k[1], k[2]) for k in cases}):
+        a, b = cases.get(("fp64", atoms, thr)), cases.get(("fp32", atoms, thr))
+        if not a or not b:
+            continue
+        mark = lambda c: "*" if c["spread"] > noisy else ""  # noqa: E731
+        rows.append([atoms, thr, ms(a["s"]) + mark(a), rate(a["rate"]), ms(b["s"]) + mark(b), rate(b["rate"]),
+                     f"{b['s'] / a['s']:.2f}"])
+    return table(head, rows)
+
+
+def cpu_modules_table(runs, modules):
+    """Rows: precision x size x threads; cells: default-module ms and the other modules' time ratios."""
+    first = runs[modules[0][0]]
+    head = ["Prec", "Atoms", "Threads", f"{modules[0][1]} ms"] + [f"{label} / {modules[0][1]}" for _, label in modules[1:]]
+    rows = []
+    for k in sorted(first, key=lambda k: (k[0] != "fp64", k[1], k[2])):
+        cells = [k[0], k[1], k[2], ms(first[k]["s"])]
+        for run, _ in modules[1:]:
+            c = runs[run].get(k)
+            cells.append(f"{c['s'] / first[k]['s']:.2f}" if c else "–")
+        rows.append(cells)
+    return table(head, rows)
+
+
+def cpu_against_reference(now, ref):
+    head = ["Prec", "Atoms", "Threads", "Then (ms)", "Now (ms)", "Change", "Speed-up"]
+    rows = []
+    for k in sorted(now, key=lambda k: (k[0] != "fp64", k[1], k[2])):
+        if k not in ref:
+            continue
+        r, n = ref[k]["s"], now[k]["s"]
+        rows.append([k[0], k[1], k[2], ms(r), ms(n), f"{100 * (n / r - 1):+.1f}%", f"{r / n:.2f}×"])
+    return table(head, rows)
+
+
+def cpu_summary(manifest, runs):
+    """Ratios quoted in the prose of the docs, computed from the set (so the prose can cite one place)."""
+    main = runs[manifest["table_run"]]
+    pairs = [(main[("fp32", a, t)]["s"] / main[("fp64", a, t)]["s"]) for (p, a, t) in main
+             if p == "fp64" and ("fp32", a, t) in main]
+    lines = [f"- **fp32 against fp64** (default module): fp32 takes {span(pairs)} of the fp64 time "
+             f"({span([1 / x for x in pairs], '{:.2f}')}× as fast)."]
+    mods = manifest.get("modules", [])
+    for run, label in mods[1:]:
+        other = runs[run]
+        for prec in ("fp64", "fp32"):
+            r = [other[k]["s"] / main[k]["s"] for k in main if k[0] == prec and k in other]
+            if r:
+                lines.append(f"- **`{label}` against `{mods[0][1]}`, {prec}:** {span(r)} times the time.")
+    ref = runs.get("_reference")
+    if ref:
+        for prec in ("fp64", "fp32"):
+            r = [ref[k]["s"] / main[k]["s"] for k in main if k[0] == prec and k in ref]
+            if r:
+                lines.append(f"- **Against {manifest['reference']['short']}, {prec}:** {span(r)}× as fast.")
+    return "\n".join(lines) + "\n"
+
+
+def generate_cpu(path):
+    manifest, runs = load_cpu_set(path)
+    rel_set = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    main = runs[manifest["table_run"]]
+    noisy = manifest.get("noisy_spread", 0.03)
+    flagged = sorted(f"{k[1]} atoms {k[0]} t{k[2]}" for k in main if main[k]["spread"] > noisy)
+    ref = manifest.get("reference")
+    parts = [
+        "<!-- Generated by `python -m bench.report` from " + rel_set + ". Do not edit by hand. -->\n",
+        "\n**Data.**\n\n",
+        f"- **Hardware:** {manifest['hardware']}.\n",
+        f"- **Model and work:** {manifest['model']}; {manifest['scope']}.\n",
+        f"- **Method:** {manifest['method']}\n",
+        f"- **Software:** {manifest['software']}.\n",
+        f"- **Engine:** main `{manifest['commit'][:8]}`, {manifest['date']}; {manifest['jobs']}.\n",
+        f"\nRaw reports: `{rel_set}/` (one `bench.suite` report per run, with the per-op profile of round 1).\n",
+        "\n**Time per call, default module (`v4` on this CPU).** Median of the three round medians; atom-steps/s is "
+        "atoms divided by the time per call.\n\n",
+        cpu_time_table(main, noisy),
+        (f"\n`*`: the three round medians spread by more than {100 * noisy:.0f}% ({', '.join(flagged)}); read "
+         "these with more rounds before quoting a few percent.\n" if flagged else ""),
+    ]
+    mods = manifest.get("modules", [])
+    if len(mods) > 1:
+        parts += ["\n**ISA modules** (`TM_ISA`; time relative to the default, above 1 is slower):\n\n",
+                  cpu_modules_table(runs, mods)]
+    if ref:
+        parts += [f"\n**Against {ref['label']}** (same configuration, procedure and node type):\n\n",
+                  cpu_against_reference(main, runs["_reference"])]
+    parts += ["\n**Summary.**\n\n", cpu_summary(manifest, runs)]
+    return "".join(parts), (manifest, runs)
+
+
+def readme_cpu(cpu):
+    """The CPU paragraph of the README block: 16-thread calls of the default module."""
+    manifest, runs = cpu
+    main = runs[manifest["table_run"]]
+    rows = []
+    for atoms in sorted({k[1] for k in main}):
+        a, b = main.get(("fp64", atoms, 16)), main.get(("fp32", atoms, 16))
+        if a and b and atoms >= 135:
+            rows.append([atoms, f"{ms(a['s'])} / {ms(b['s'])}", f"{rate(a['rate'])} / {rate(b['rate'])}"])
+    return (f"\nCPU engine on one {manifest['cpu_short']} socket, 16 threads, default module, MACE-OMAT-0 medium on "
+            f"SrTiO3, energy, forces and stress on a prebuilt graph (fp64 / fp32; main `{manifest['commit'][:8]}`, "
+            f"{manifest['date']}, three interleaved rounds on an exclusive node):\n\n"
+            + table(["Atoms", "ms per call", "atom-steps/s"], rows))
+
+
 def generate(path):
     manifest, data = load_set(path)
     rel_set = os.path.relpath(path, ROOT)
@@ -330,8 +501,8 @@ def generate(path):
     return "".join(parts), data
 
 
-def readme_block(data):
-    """A short headline table for the README (fp64 / fp32 multiples at three sizes per driver)."""
+def readme_block(data, cpu=None):
+    """A short headline table for the README (fp64 / fp32 multiples at three sizes per driver), then the CPU one."""
     def ratios(kind, tools, key, sizes):
         sets = {d["prec"]: per_size(d["rows"], key) for d in data.get(kind, [])}
         rows = []
@@ -357,7 +528,8 @@ def readme_block(data):
             "cluster: indicative. Full tables, plots and method: `docs/performance.md` "
             "(generated by `python -m bench.report`).\n\n"
             + table(["Atoms", "turbomace.relax (s)"] + [l for _, l in RELAX_TOOLS[1:]], relax) + "\n"
-            + table(["Atoms", "turbomace.md (s)"] + [l for _, l in MD_TOOLS[1:]], md))
+            + table(["Atoms", "turbomace.md (s)"] + [l for _, l in MD_TOOLS[1:]], md)
+            + (readme_cpu(cpu) if cpu else ""))
 
 
 def figures(data, out):
@@ -404,25 +576,33 @@ def update_readme(text, block):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--set", default=DEFAULT_SET, help="archived result set (default: %(default)s)")
+    p.add_argument("--cpu-set", default=DEFAULT_CPU_SET,
+                   help="archived CPU engine set of cpu_gate reports (default: %(default)s); 'none' leaves it out")
     p.add_argument("--check", action="store_true", help="fail if the committed Markdown is out of date")
     p.add_argument("--no-figures", action="store_true")
     args = p.parse_args(argv)
     page, data = generate(os.path.abspath(args.set))
-    readme = update_readme(open(README, encoding="utf-8").read(), readme_block(data))
+    outputs = [(GENERATED, page)]
+    cpu = None
+    if args.cpu_set != "none":
+        cpu_page, cpu = generate_cpu(os.path.abspath(args.cpu_set))
+        outputs.append((CPU_GENERATED, cpu_page))
+    readme = update_readme(open(README, encoding="utf-8").read(), readme_block(data, cpu))
+    outputs.append((README, readme))
     if args.check:
-        stale = [f for f, new in ((GENERATED, page), (README, readme))
-                 if not os.path.exists(f) or open(f, encoding="utf-8").read() != new]
+        stale = [f for f, new in outputs if not os.path.exists(f) or open(f, encoding="utf-8").read() != new]
         if stale:
             print("out of date (run python -m bench.report):", ", ".join(os.path.relpath(f, ROOT) for f in stale))
             return 1
         print("benchmark tables are up to date")
         return 0
     os.makedirs(os.path.dirname(GENERATED), exist_ok=True)
-    open(GENERATED, "w", encoding="utf-8").write(page)
-    open(README, "w", encoding="utf-8").write(readme)
+    for f, text in outputs:
+        open(f, "w", encoding="utf-8", newline="\n").write(text)
     if not args.no_figures:
         figures(data, FIGURES)
-    print("wrote", os.path.relpath(GENERATED, ROOT), "README.md", "" if args.no_figures else os.path.relpath(FIGURES, ROOT))
+    print("wrote", ", ".join(os.path.relpath(f, ROOT) for f, _ in outputs),
+          "" if args.no_figures else os.path.relpath(FIGURES, ROOT))
     return 0
 
 
