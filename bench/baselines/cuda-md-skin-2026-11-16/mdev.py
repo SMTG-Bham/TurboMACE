@@ -83,9 +83,10 @@ def ct(*a, **k):
 
 tm.compute_torch = ct
 ens = NVT(Langevin(friction=0.01)) if ens_name == "nvt" else NPT(Langevin(friction=0.01), CRescale(pressure=0.0, compressibility=0.01, tau=100.0))
-SKIN, TEMP = float(os.environ.get("SKIN", "0.5")), float(os.environ.get("TEMP", "600"))
+SKIN, TEMP = os.environ.get("SKIN", "0.5"), float(os.environ.get("TEMP", "600"))
+SKIN = SKIN if SKIN in ("auto", "default") else float(SKIN)  # "default": no skin argument (the tree's own default)
 DT = float(os.environ.get("DT", "1.0" if case == "cells64" else "2.0"))
-md = MD(tm, ensemble=ens, timestep=DT, log_interval=50, skin=SKIN)
+md = MD(tm, ensemble=ens, timestep=DT, log_interval=50, **({} if SKIN == "default" else {"skin": SKIN}))
 X0 = [a.positions.copy() for a in structs]
 md.run(structs, temperature=TEMP, steps=20)
 for rep in range(2):
@@ -101,7 +102,7 @@ for rep in range(2):
                parts_ms={k: [med(v), len(v), round(1e3 * sum(v), 2)] for k, v in PARTS.items()},
                engine_host_total_ms=round(1e3 * sum(sum(v) for v in CALLS.values()), 2),
                rms_disp=round(float(np.sqrt(np.mean([((r.atoms.positions - x0) ** 2).sum(axis=1).mean() for r, x0 in zip(res, X0)]))), 3),
-               failed=int(sum(bool(r.failed) for r in res)), skin=SKIN, temp=TEMP, dt=DT, dge=os.environ.get("TM_DEVICE_GRAPH_EDGES", "default"), e_sum=repr(float(sum(r.energy for r in res))),
+               failed=int(sum(bool(r.failed) for r in res)), skin=SKIN, skin_used=getattr(st, "skin", None), temp=TEMP, dt=DT, dge=os.environ.get("TM_DEVICE_GRAPH_EDGES", "default"), e_sum=repr(float(sum(r.energy for r in res))),
                pos_abs_sum=repr(float(sum(np.abs(r.atoms.positions).sum() for r in res))))
     print("RESULT " + json.dumps(out), flush=True)
 os._exit(0)
