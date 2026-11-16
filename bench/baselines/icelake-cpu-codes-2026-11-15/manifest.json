@@ -2,7 +2,7 @@
   "title": "TurboMACE, Symmetrix-XL and mace-torch on one exclusive Ice Lake node (#318)",
   "date": "2026-11-15",
   "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
-  "same_engine": "main at e8e33df8 has the same CPU engine sources: git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty",
+  "same_engine": "main at e8e33df8 has the same CPU engine sources (git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty); the only later change to them, made after this set was measured, is the cost text of the exact-radial fallback notice (kExactCostCpu, #372), which steers nothing",
   "job": "61850493 (node bear-pg0203u08b)",
   "rows": "xcode-61850493.jsonl",
   "fidelity": ["xcode-fidelity-t16-61850493.json", "xcode-fidelity-t1-61850493.json"],
