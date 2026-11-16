@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
+`NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
+(rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than
+the 64K registers of a block (`TM_RECV_CPT=2` was the workaround). A layer whose compiled receiver kernels cannot launch
+that many threads is now compiled again with two channels per thread; layers that fit keep one, so other models run
+the same code and give the same bits (MACE-OFF24 medium and MACE-MH-1 unchanged). Benzene crystal and molecule against
+mace-torch fp64: energy within 9e-8 meV/atom, forces 1.5e-4 meV/A, stress 5e-6 meV/A^3. The launch error now names the
+CUDA error, the channel count, threads per block, registers and shared memory, and receiver launches above 48 KB of
+shared memory opt in to the larger limit as the forward kernels do. New test: `test_cuda_conv_recv_wide.py`.
+
 Unreleased (#109): on CUDA, graphs from 16384 atoms (`TM_MORTON_MIN`) order the nodes along a Morton curve of their positions within each system and species, so a structure whose atoms come in random order runs as fast as one in cell order. MACE-OMAT-0 medium on an A100 80 GB (job 61864789, two rounds), atoms in random order: 1.0M atoms fp64 4882 -> 4370 ms per call (-10.5%), fp32 2401 -> 2126 ms (-11.5%); 102k atoms fp64 440.6 -> 419.4 ms (-4.8%), fp32 218.6 -> 207.5 ms (-5.1%). Atoms already in cell order run as before (102k: within 0.2%), and the arena is the same size. The order is internal: forces, per-atom energies and every other per-atom output come back in the caller's order (`test_morton_outputs_follow_the_input_order` checks a permuted structure against the ordered one). Results change at rounding level (summation order). `compute()` passes the positions; `prepare_graph` and `prepare_graph_counts` take `positions=`. `TM_MORTON=0` keeps the input order (A/B), `1` sorts any size.
 
 Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,
