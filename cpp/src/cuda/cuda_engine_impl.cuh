@@ -872,6 +872,15 @@ struct CudaEngineImpl {
     if (poisoned)
       throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
   }
+  // Every choice made from the free device memory (tile rows and host offload, checkpointing, offload at fixed tile
+  // rows, keep, tiled geometry, host keep, the conv gH buffer) is decided again on the next call. The choosers cache
+  // their decision by graph size, not by graph version, so without this a decision stays with every later graph of
+  // that size.
+  void forget_choices() {
+    choose_key[0] = ckpt_key[0] = keep_key[0] = hk_key[0] = geo_key[0] = h_key[0] = gh_key[0] = -1;
+    chosen_fallback = regrown = false;
+    last_free_after = -1;
+  }
   void abort_compute(cudaStream_t user) noexcept {
     // Error-path only: finish any active capture before freeing/reusing its allocations.
     if (gstream) {
@@ -892,6 +901,9 @@ struct CudaEngineImpl {
     prepared = false;
     rex_values = false;  // an error inside the tiled forward loop must not leave values-only views on (#113)
     plan_key[0] = -1;
+    // the choices of the failed call were made from the memory free then (another process, or a caller's tensors,
+    // may have held most of it) and did not fit: the next call chooses as a freshly loaded engine would (#371)
+    forget_choices();
     stream = user;
     if (blas) cublasSetStream(blas, user);
   }

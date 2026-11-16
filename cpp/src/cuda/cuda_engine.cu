@@ -671,7 +671,7 @@ void TM_ENGINE::set_reserve_external(int64_t bytes) {
   if (E.reserve_ext == bytes) return;
   E.reserve_ext = bytes;
   // every chooser decides again with the new room, and the plan follows (it reallocates the arena if it changed)
-  E.choose_key[0] = E.ckpt_key[0] = E.keep_key[0] = E.hk_key[0] = E.geo_key[0] = E.h_key[0] = E.gh_key[0] = -1;
+  E.forget_choices();
   E.plan_key[0] = -1;
 }
 int64_t TM_ENGINE::reserve_external() const { return impl->reserve_ext; }
@@ -2000,8 +2000,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   CB(cublasSetStream(E.blas, user));
   CK(cudaGetLastError());
   } catch (const cuda_detail::OutOfMemory&) {
-    // abort_compute drops the graph, the cached graph version and the prepared tables, so the next
-    // call rebuilds them like a freshly loaded engine; buffers that did grow are kept for reuse.
+    // abort_compute drops the graph, the cached graph version, the prepared tables and every memory-based
+    // choice (forget_choices, #371), so the next call rebuilds and chooses them like a freshly loaded engine;
+    // buffers that did grow are kept for reuse.
     E.abort_compute(user);
     throw;
   } catch (const cuda_detail::RuntimeError&) {
