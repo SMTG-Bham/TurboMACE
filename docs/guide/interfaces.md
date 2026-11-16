@@ -28,7 +28,7 @@ phonons.
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
-| `skin` | `0.5` | Verlet skin (Å) for reusing the neighbour list between calls; `0` builds a fresh list every call |
+| `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
 

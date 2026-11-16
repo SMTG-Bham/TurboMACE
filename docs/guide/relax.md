@@ -59,7 +59,7 @@ results])`.
 | `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, with a variable cell, the largest cell force |
 | `steps` | `1500` | Maximum evaluations per structure |
 | `constraints` | `"auto"` | Constraints from each structure's `atoms.constraints`, or your own ({doc}`constraints`) |
-| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+| `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
 
 Batch controls (`max_atoms`, `max_systems`, `batching`, `refill`) are described under
 {ref}`relax-batching` below. Invalid values raise `ValueError` before anything runs.

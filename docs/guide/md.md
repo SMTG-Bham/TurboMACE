@@ -61,7 +61,7 @@ order (one for a single `ase.Atoms`):
 | `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
 | `fix_com` | `True` | Remove the centre-of-mass motion; the temperature then counts `3N - 3` degrees of freedom |
 | `constraints` | `"auto"` | Constraints from `atoms.constraints`, or your own ({doc}`constraints`) |
-| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+| `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
 
 Units follow ASE: Å, eV and amu, with velocities as `Atoms.get_velocities()` returns them.
 
