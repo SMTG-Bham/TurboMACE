@@ -1,5 +1,18 @@
 # Changelog
 
+Unreleased (#137): ring-polymer contraction in `pimd`. `pimd(..., contraction=Contraction(full, beads=P2))` splits
+the potential into `model` and `full - model`, for example a D3/D4 correction: `model` runs on all `P` beads and the
+difference on `P2` contracted beads, with forces mapped back by `expand_forces`
+(`turbomace.pimd.forces.ContractedForces`). The contracted MACE evaluation uses its own copy of the model, so the
+main graph stays prepared. The configuration record holds the contraction, and a restart must match it. Checks:
+- `P2 = P` reproduces the full model's run to 1e-9.
+- Contracted runs without a thermostat conserve `H_P` as tightly as uncontracted ones.
+- With `P2 = 1`, every bead gets the centroid's difference force.
+
+Liquid water (32 molecules, P = 32, 4 walkers, MACE-OFF23 small fp32, D3 with a 2 Å skin, A100): 66.8 ms per step
+uncontracted, 19.6 at `P2 = 4`, 12.5 at `P2 = 1` (8.4 without dispersion), with `K_cv` and the potential within errors
+of the uncontracted run. Fixed cell only (no virial).
+
 Unreleased (#137, operator): `turbomace.pimd.normal_modes` gains the ring-polymer contraction operator.
 - `contraction(P, P2)` returns the `[P2, P]` matrix `T` that evaluates the path's `P2` lowest normal modes at the
   contracted beads (trigonometric interpolation; Markland and Manolopoulos 2008).

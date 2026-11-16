@@ -50,6 +50,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
+| `contraction` | `None` | `turbomace.pimd.forces.Contraction(full, beads=P2)`: evaluate `full - model` (for example a dispersion correction) on `P2` contracted beads only (below); fixed cell |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -88,6 +89,28 @@ At P = 32 (MACE-OFF23 small, fp32, A100) D3 then costs 16 instead of 47 ms per s
 64 waters and 36 instead of 57 on a 768-atom benzene crystal. Without dispersion the step takes 3.9, 4.8 and 14 ms
 (`bench/pimd_dispersion.py`, `bench/baselines/pimd-a100-80gb-2026-11-16/pimd-dispersion-skin.json`). D4 costs 0.6-3.2 s
 per step at the default skin.
+
+**Ring-polymer contraction** (#137; Markland and Manolopoulos, J. Chem. Phys. 129, 024105 (2008)) evaluates the
+dispersion on fewer beads. Load the model twice, without and with the correction, pass the plain one as `model` and
+the other as the contraction's `full`:
+
+```python
+from turbomace.pimd.forces import Contraction
+
+mace = tm.load("model.tmace", device="cuda")
+full = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe", skin=2.0))
+res = pimd(atoms, mace, beads=32, contraction=Contraction(full, beads=1))  # D3 at the centroid
+```
+
+- **How it works:** `mace` runs on all `P` beads. `full - mace` runs on `P2` beads, made of the path's `P2` lowest
+  normal modes (`turbomace.pimd.normal_modes.contraction`), and its forces map back exactly.
+- **Results:** `H_P` stays conserved. `P2 = P` reproduces the uncontracted run to rounding.
+- **Cost:** `mace` runs `P2` more times per step.
+- **Liquid water** (32 molecules, P = 32, 4 walkers, MACE-OFF23 small fp32, D3 with a 2 Å skin, A100): 66.8 ms per
+  step uncontracted, 19.6 with `P2 = 4` and 12.5 with `P2 = 1`, against 8.4 without dispersion. `K_cv` (364.4-364.7 +-
+  0.3 meV per molecule) and the potential agree within errors (`examples/pimd/dispersion_contraction.py`,
+  `bench/baselines/pimd-a100-80gb-2026-11-16/dispersion-contraction.json`).
+- **Not supported:** runs that need a virial.
 
 ### Shared centroid neighbour lists
 

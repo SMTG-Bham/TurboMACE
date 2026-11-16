@@ -305,7 +305,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
-         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo"):
+         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
+         contraction=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -482,6 +483,15 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if constrain_centroid is not None:
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
+    full_tm = None
+    if contraction is not None:
+        from .forces import Contraction
+
+        if not isinstance(contraction, Contraction):
+            raise TypeError(f"contraction must be a turbomace.pimd.forces.Contraction, got {contraction!r}")
+        if not contraction.beads <= int(beads):
+            raise ValueError(f"contraction beads ({contraction.beads}) must not exceed beads ({int(beads)})")
+        full_tm = contraction.full if hasattr(contraction.full, "compute_torch") else as_model(contraction.full)
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
@@ -495,10 +505,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
-        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))})
+        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
+        contraction=None if contraction is None else contraction.describe(full_tm))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze, callback=callback, constraint=cons)
+               freeze=freeze, callback=callback, constraint=cons,
+               contraction=None if contraction is None else (full_tm, contraction.beads))
     try:
         results = run.execute()
     finally:
@@ -596,11 +608,12 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None, callback=None, constraint=None):
+                 bias=None, freeze=None, callback=None, constraint=None, contraction=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
         self.constraint = constraint  # (cv, walker id -> value), or None
+        self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
@@ -639,9 +652,14 @@ class _Run:
         import torch
 
         st = self.state
-        self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms,
-                                 charges=None if self.charges is None else
-                                 [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids])
+        charges = None if self.charges is None else [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids]
+        if self.contraction is None:
+            self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms, charges=charges)
+        else:  # #137: the difference of the full model from tm on contracted beads
+            from .forces import ContractedForces
+
+            self.forces = ContractedForces(self.tm, self.contraction[0], st, self.contraction[1], skin=self.skin,
+                                           max_atoms=self.max_atoms, charges=charges)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid

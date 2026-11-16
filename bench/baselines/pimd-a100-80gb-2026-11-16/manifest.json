@@ -108,6 +108,14 @@
    "precision": "fp32",
    "command": "python -m bench.pimd_dispersion --model MACE-OFF23_small.tmace --beads 32 --precision fp32 --systems water:32 water:64 benzene:2 --models d3 --disp-skin 0.5 1.0 2.0",
    "notes": "D3 with the dispersion neighbour-list skin at 0.5 (default), 1 and 2 A. Read by hand into docs/guide/pimd.md (Main options, dispersion note)."
+  },
+  "dispersion-contraction.json": {
+   "issue": 137,
+   "kind": "pimd_dispersion_contraction",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "python examples/pimd/dispersion_contraction.py 1.0",
+   "notes": "Single run (4 walkers x 1 ps). Transcribed from the printed output. Read by hand into docs/guide/pimd.md and CHANGELOG.md."
   }
  }
 }

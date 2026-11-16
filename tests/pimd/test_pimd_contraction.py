@@ -93,3 +93,69 @@ def test_contraction_rejects_more_beads_than_the_ring():
         contraction(4, 5)
     with pytest.raises(ValueError, match="1 <= P2 <= P"):
         contraction(4, 0)
+
+
+# ---------------------------------------------------------------------------------------------------- the driver
+from ase import Atoms  # noqa: E402
+
+from support.pimd_helpers import HarmonicTrap  # noqa: E402
+from turbomace.pimd import PILE, pimd  # noqa: E402
+from turbomace.pimd.forces import Contraction  # noqa: E402
+
+K1, K2 = 1.0, 0.4  # model: K1; full: K1 + K2, so the contracted difference is a K2 trap
+
+
+def _hydrogens(W=2, n=3):
+    return [Atoms("H" * n, positions=0.2 * np.arange(3 * n).reshape(n, 3) / n) for _ in range(W)]
+
+
+def test_contraction_to_all_beads_reproduces_the_full_model():
+    kw = dict(beads=8, temperature=300.0, timestep=0.5, steps=200, thermostat=PILE(tau=20.0), seed=4, init="free",
+              log_interval=20)
+    ref = pimd(_hydrogens(), HarmonicTrap(K1 + K2), **kw)
+    out = pimd(_hydrogens(), HarmonicTrap(K1), contraction=Contraction(HarmonicTrap(K1 + K2), beads=8), **kw)
+    for a, b in zip(out, ref):
+        np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(a.log["potential"], b.log["potential"], rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(a.log["kinetic_cv"], b.log["kinetic_cv"], rtol=1e-9, atol=1e-12)
+    assert out[0].config["contraction"]["beads"] == 8
+
+
+@pytest.mark.parametrize("P2", [1, 2, 3])
+def test_contracted_run_conserves_its_hamiltonian(P2):
+    """Without a thermostat ``H_P`` (the log's ``conserved``, with the contracted potential) drifts no more than in
+    the uncontracted run: the expanded forces are the gradient of the contracted energy."""
+    kw = dict(beads=8, temperature=300.0, timestep=0.1, steps=2000, thermostat=None, seed=6, init="free",
+              log_interval=10)
+    ref = pimd(_hydrogens(1), HarmonicTrap(K1 + K2), **kw)[0].log["conserved"]
+    out = pimd(_hydrogens(1), HarmonicTrap(K1), contraction=Contraction(HarmonicTrap(K1 + K2), beads=P2),
+               **kw)[0].log["conserved"]
+    spread_ref, spread = np.ptp(ref), np.ptp(out)
+    assert spread < 3 * spread_ref + 1e-8, (spread, spread_ref)
+
+
+def test_one_contracted_bead_puts_the_centroid_difference_force_on_every_bead():
+    from turbomace.pimd.forces import ContractedForces
+    from turbomace.pimd.state import RingPolymerState
+
+    P = 6
+    at = _hydrogens(1, 2)[0]
+    st = RingPolymerState.build([at.positions], [at.numbers], [at.get_masses()], np.array([at.cell.array]), [False],
+                                np.array([0]), np.array([300.0]), P, torch.device("cpu"))
+    st.q.add_(torch.as_tensor(np.random.default_rng(1).normal(scale=0.05, size=(P, 2, 3))))
+    cf = ContractedForces(HarmonicTrap(K1), HarmonicTrap(K1 + K2), st, 1)
+    e, f, _ = cf(st, rebuild=True)
+    centroid = st.q.mean(0)
+    expected = -K1 * st.q - K2 * centroid[None]
+    torch.testing.assert_close(f, expected, rtol=0, atol=1e-12)
+    e_exp = 0.5 * K1 * (st.q ** 2).sum((1, 2)) + 0.5 * K2 * (centroid ** 2).sum()
+    torch.testing.assert_close(e[:, 0], e_exp, rtol=0, atol=1e-12)
+
+
+def test_contraction_arguments_are_checked():
+    with pytest.raises(ValueError, match="positive integer"):
+        Contraction(HarmonicTrap(K1), beads=0)
+    with pytest.raises(ValueError, match="must not exceed"):
+        pimd(_hydrogens(1), HarmonicTrap(K1), beads=4, steps=1, contraction=Contraction(HarmonicTrap(K1), beads=8))
+    with pytest.raises(TypeError, match="Contraction"):
+        pimd(_hydrogens(1), HarmonicTrap(K1), beads=4, steps=1, contraction=2)
