@@ -105,6 +105,7 @@ class Runtime:
         L.tmg_free.argtypes = [u64]
         L.tmg_h2d.argtypes = [vp, u64, u64]
         L.tmg_d2h.argtypes = [u64, vp, u64]
+        L.tmg_h2d_const.argtypes = [vp, u64, u64]
         P64, P32 = ctypes.POINTER(u64), ctypes.POINTER(u32)
         L.tmg_node.argtypes = [u64, u32, P64, u32, P32, u32, u32, P64, P32, P32]
         L.tmg_node.restype = vp
@@ -156,6 +157,7 @@ class Runtime:
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
+        self.bg_threads: List[threading.Thread] = []  # background work that uses the device (joined at close)
         self._tl = threading.local()  # dry mode is per thread (pipelined models, GaudiModel.compute_pipelined)
         self._lock = threading.RLock()  # node creation and the allocation generation
         self.gen = 0  # allocation generation (see malloc)
@@ -220,6 +222,13 @@ class Runtime:
         # identity matrix, selection matrices, element tables) that later steps rely on
         a = np.ascontiguousarray(arr)
         self._check(self.L.tmg_h2d(a.ctypes.data, addr, a.nbytes))
+
+    def h2d_const(self, arr: np.ndarray, addr: int) -> None:
+        """:meth:`h2d` for a constant buffer filled on first use: not part of a recorded plan and does not
+        spoil one, because replays reuse the uploaded contents (callers repeat the upload, even in dry mode,
+        whenever the contents change, and the plan key holds what decides them)."""
+        a = np.ascontiguousarray(arr)
+        self._check(self.L.tmg_h2d_const(a.ctypes.data, addr, a.nbytes))
 
     def d2h(self, addr: int, out: np.ndarray) -> np.ndarray:
         assert out.flags.c_contiguous
@@ -576,18 +585,46 @@ class Runtime:
     def record_start(self) -> None:
         """Record every queued launch, copy, event and synchronisation from now on (they still run)."""
         self._rec_bad0 = int(self.L.tmg_rec_bad())
+        self._tl.rec = True
         self.L.tmg_rec_start()
+
+    @property
+    def recording(self) -> bool:
+        """True between :meth:`record_start` and :meth:`record_stop` on this thread."""
+        return getattr(self._tl, "rec", False)
+
+    def defer_free(self, addr: int) -> None:
+        """Keep a buffer that would be freed while recording (a buffer that grows mid-step: launches recorded
+        before the growth hold its address, and a replay repeats them). The recording's owner takes these with
+        :meth:`take_deferred` and frees them with :meth:`free_deferred` once its plans are freed (#166)."""
+        if not hasattr(self._tl, "deferred"):
+            self._tl.deferred = []
+        self._tl.deferred.append(int(addr))
+
+    def take_deferred(self) -> list:
+        """The buffers :meth:`defer_free` kept on this thread since the last call."""
+        d, self._tl.deferred = getattr(self._tl, "deferred", []), []
+        return d
+
+    def free_deferred(self, addrs) -> None:
+        """Free buffers kept by :meth:`defer_free` once no plan holds them. The allocation generation is not
+        advanced: only the freed plans held these addresses, so the other plans stay valid."""
+        if self._closed:
+            return
+        for a in addrs:
+            self._check(self.L.tmg_free(a))
 
     def record_stop(self, strict: bool = True) -> int:
         """Stop recording and return a plan handle (0 if nothing was recorded). A staged copy (``h2d`` /
-        ``d2h``) made while recording cannot be replayed: then this raises, or returns 0 when not
-        ``strict``."""
+        ``d2h``, but not ``h2d_const``) or a ``free`` made while recording cannot be replayed: then this
+        raises, or returns 0 when not ``strict``."""
+        self._tl.rec = False
         plan = self.L.tmg_rec_stop() or 0
         if int(self.L.tmg_rec_bad()) != getattr(self, "_rec_bad0", 0):
             if plan:
                 self.L.tmg_plan_free(plan)
             if strict:
-                raise GaudiError("staged copies were made while recording; the plan would be incomplete")
+                raise GaudiError("staged copies or frees were made while recording; the plan would be incomplete")
             return 0
         return plan
 
@@ -737,6 +774,8 @@ class Runtime:
     def close(self) -> None:
         """Destroy the recipes and release the device (registered with atexit)."""
         if not self._closed:
+            for t in self.bg_threads:  # background plan fusions (GaudiModel._fuse) use the device
+                t.join()
             self._closed = True
             self._nodes.clear()
             self.L.tmg_shutdown()
@@ -771,7 +810,12 @@ class Buffers:
     def get(self, name: str, nbytes: int) -> int:
         a, n = self.bufs.get(name, (0, 0))
         if nbytes > n:
-            if a and not self.rt._closed:
+            if a and not self.rt._closed and self.rt.recording:
+                # launches recorded before the growth hold the old address: keep the buffer while the plan
+                # lives (Runtime.defer_free; a free would spoil the recording, and the first call of a new
+                # shape grows buffers mid-step)
+                self.rt.defer_free(a)
+            elif a and not self.rt._closed:
                 # queued copies or kernels may still use the old buffer: freeing it under them let the
                 # allocator hand its address to the next buffer while a copy was in flight, after which
                 # later copies on stream 1 were silently dropped (the 97k-atom segment sum then read
@@ -799,5 +843,5 @@ class Buffers:
     def put(self, name: str, arr: np.ndarray) -> int:
         self.const.add(name)
         a = self.get(name, arr.nbytes)
-        self.rt.h2d(arr, a)
+        self.rt.h2d_const(arr, a)
         return a

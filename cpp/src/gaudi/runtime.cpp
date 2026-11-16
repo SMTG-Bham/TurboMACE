@@ -201,16 +201,35 @@ __attribute__((visibility("default"))) uint64_t tmg_malloc(uint64_t bytes) {
   return a;
 }
 
-__attribute__((visibility("default"))) int tmg_free(uint64_t addr) {
-  return guard([&] { SYN(synDeviceFree(g_dev->id, addr, 0)); });
-}
-
 void rec_bad();
 void rec_copy(int kind, uint32_t stream, uint64_t src, uint64_t dst, uint64_t bytes);
 void rec_event(int kind, uint32_t stream, uint32_t ev);
+
+// A free while recording makes the plan unusable: launches recorded before it may hold the freed address
+// (a buffer that grows mid-step), which a replay would then write into another buffer's memory.
+__attribute__((visibility("default"))) int tmg_free(uint64_t addr) {
+  return guard([&] {
+    rec_bad();
+    SYN(synDeviceFree(g_dev->id, addr, 0));
+  });
+}
+
 __attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t dev, uint64_t bytes) {
   return guard([&] {
     rec_bad();
+    ensure_stage(bytes);
+    std::memcpy(g_stage, host, bytes);
+    g_dev->h2d(g_stage, dev, bytes);
+    g_dev->sync();
+  });
+}
+
+// tmg_h2d for a constant buffer filled once on first use (weights, tables, identity and selection
+// matrices): a replay needs no copy, since the contents stay on the card and the host repeats the upload
+// itself whenever they change (the plan key holds what decides them), so it neither records nor spoils
+// a recording (#166: the first call's plan was discarded because of these uploads).
+__attribute__((visibility("default"))) int tmg_h2d_const(const void* host, uint64_t dev, uint64_t bytes) {
+  return guard([&] {
     ensure_stage(bytes);
     std::memcpy(g_stage, host, bytes);
     g_dev->h2d(g_stage, dev, bytes);

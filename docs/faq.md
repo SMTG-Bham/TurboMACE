@@ -235,9 +235,10 @@ that runs a model on a GPU type pays for the compilation. The spline tables are 
 threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU allocation) gives the process more than
 one core.
 
-On a Gaudi2 card the first call at each new structure size compiles about 60 device recipes, and the fourth call
-fuses them into a few larger ones. Both are cached on disk (`TM_GAUDI_RCACHE`), so a later process mostly reads
-them back.
+On a Gaudi2 card the first call at each new structure size compiles about 60 device recipes and records the
+step's launches, so the second call replays them. A background thread then fuses the recorded launches into a
+few larger recipes, which later calls use. Both kinds of recipe are cached on disk (`TM_GAUDI_RCACHE`), so a
+later process mostly reads them back.
 
 ### How often is the neighbour list rebuilt?
 

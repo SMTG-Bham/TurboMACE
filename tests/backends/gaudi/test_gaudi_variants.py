@@ -97,6 +97,7 @@ def test_plan_replay_new_geometry(name):
     cpu, g = tm.load(prog, device="cpu"), GaudiModel(prog)
     assert g.plans and g.fuse_plans
     g.FUSE_WAIT_MAX = g.FUSE_AFTER  # fuse on schedule even if the recipe prefetch has not landed (#166)
+    g.fuse_async = False  # and in place, so that the later frames run through fused plans
     for at in _frames():
         r, c = g.compute(at), cpu.compute(at)
         assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)

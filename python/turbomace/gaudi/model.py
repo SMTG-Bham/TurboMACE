@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
+import threading
+
 import numpy as np
 import torch
 
@@ -1051,6 +1053,9 @@ class GaudiModel:
         self.node_buckets = "batch"
         self._node_sel = None
         self._plans: Dict[tuple, tuple] = {}
+        self._plan_kept: Dict[tuple, list] = {}  # per plan key: buffers kept alive for it (Runtime.defer_free)
+        self._fusing: Dict[tuple, tuple] = {}  # per plan key: (thread, result) of a background fusion (_fuse)
+        self.fuse_async = True  # fuse plan segments on a background thread (see _fuse)
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
@@ -2223,7 +2228,9 @@ class GaudiModel:
         while the card runs it, then B. Once a key has been replayed FUSE_AFTER times (``fuse_plans``) and the
         fused recipes prefetched from the disk cache when it was recorded have landed (at most FUSE_WAIT_MAX
         replays), each segment is fused into a few recipes (``Runtime.plan_fuse_greedy``: the longest runs of launches the
-        graph compiler accepts as one graph), which removes most per-recipe launch costs. Results are
+        graph compiler accepts as one graph), which removes most per-recipe launch costs; with ``fuse_async`` on a
+        background thread while the key replays unfused (_fuse). The first call of a key records it: constant
+        uploads do not enter the plan and buffers that grow during it are kept for the plan (#166). Results are
         bitwise those of the normal path."""
         rt = self.rt
         if not (self.plans and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
@@ -2235,6 +2242,16 @@ class GaudiModel:
         hit = self._plans.get(key)
         if hit is not None:
             plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
+            job = self._fusing.get(key)
+            if job is not None and not job[0].is_alive():  # fused in the background: swap the plans in
+                del self._fusing[key]
+                if job[1]:  # [(fused A or 0, fused B or 0)]; empty if the thread failed (the key stays unfused)
+                    fa, fb = job[1][0]
+                    for pl, f in ((plan_a, fa), (plan_b, fb)):
+                        if f:
+                            rt.plan_free(pl)  # the card is idle: every call ends with a sync
+                    plan_a, plan_b = fa or plan_a, fb or plan_b
+            self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
             if (self.fuse_plans and key in self._plan_pf and n_rep + 1 >= self.FUSE_AFTER
                     and (n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
                 # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
@@ -2242,15 +2259,8 @@ class GaudiModel:
                 # prefetched when the key was recorded; until they have landed the key replays unfused, so a slow
                 # file system delays the fusion instead of stalling a step (#166)
                 del self._plan_pf[key]
-                for i, pl in enumerate((plan_a, plan_b)):
-                    f, _, _ = rt.plan_fuse_greedy(pl)
-                    if f:
-                        rt.plan_free(pl)
-                        if i == 0:
-                            plan_a = f
-                        else:
-                            plan_b = f
-            self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
+                self._fuse(key, plan_a, plan_b)
+                plan_a, plan_b = self._plans[key][:2]  # fused in place unless fuse_async (the old ones are freed)
             rt.replay(plan_a, skip_sync=True)
             with rt.dry():
                 self._late_arrays()
@@ -2272,17 +2282,23 @@ class GaudiModel:
         try:
             self._upload(*up)
             res = self._evaluate(species, need_grad)
-        finally:
+        except BaseException:
             self._rec_split = None
-            seg.append(rt.record_stop(strict=False))
+            for pl in seg + [rt.record_stop(strict=False)]:
+                if pl:
+                    rt.plan_free(pl)
+            rt.sync()
+            rt.free_deferred(rt.take_deferred())
+            raise
+        self._rec_split = None
+        seg.append(rt.record_stop(strict=False))
+        kept = rt.take_deferred()  # buffers that grew during the recording (the first call of a shape, #166)
         if len(seg) == 2 and all(seg):
             key = self._plan_key(species, need_grad)  # after the recorded step's allocations
             for k in [k for k in self._plans if k[0] != rt.gen or len(self._plans) >= self.PLAN_CACHE]:
-                old = self._plans.pop(k)
-                self._plan_pf.pop(k, None)
-                rt.plan_free(old[0])
-                rt.plan_free(old[1])
+                self._drop_plan(k)
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
+            self._plan_kept[key] = kept
             # read this key's fused recipes from the disk cache while the next calls run (#166); None: nothing to
             # wait for (fusion off now, so a later switch-on fuses at the next replay)
             self._plan_pf[key] = rt.plan_prefetch(seg[0], seg[1]) if self.fuse_plans else None
@@ -2290,7 +2306,51 @@ class GaudiModel:
             for pl in seg:
                 if pl:
                     rt.plan_free(pl)
+            rt.free_deferred(kept)  # _evaluate has synchronised the card
         return res
+
+    def _fuse(self, key, plan_a: int, plan_b: int) -> None:
+        """Fuse a key's two segments (Runtime.plan_fuse_greedy). With ``fuse_async`` on a background thread, about
+        1.3 ms of host work at 108 atoms with prefetched recipes (more with a cold cache, when Synapse compiles the
+        recipes): the key keeps replaying its unfused segments, which the thread only reads, and the next call
+        after it finishes swaps the fused plans in (#166). Otherwise in place."""
+        rt = self.rt
+
+        def work(out):
+            out.append([rt.plan_fuse_greedy(pl)[0] for pl in (plan_a, plan_b)])
+
+        if not self.fuse_async:
+            res = []
+            work(res)
+            for pl, f in zip((plan_a, plan_b), res[0]):
+                if f:
+                    rt.plan_free(pl)
+            old = self._plans[key]
+            self._plans[key] = (res[0][0] or plan_a, res[0][1] or plan_b) + old[2:]
+            return
+        out = []
+        t = threading.Thread(target=work, args=(out,), name="tm-gaudi-fuse", daemon=True)
+        self._fusing[key] = (t, out)
+        rt.bg_threads[:] = [x for x in rt.bg_threads if x.is_alive()] + [t]  # joined before the runtime shuts down
+        t.start()
+
+    def _join_fusion(self, key) -> None:
+        """Wait for a key's background fusion and free its fused plans (the key is being dropped)."""
+        job = self._fusing.pop(key, None)
+        if job is not None:
+            job[0].join()
+            for f in (job[1][0] if job[1] else ()):
+                if f:
+                    self.rt.plan_free(f)
+
+    def _drop_plan(self, key) -> None:
+        """Free a plan key's two segments and the buffers its recording kept alive."""
+        self._join_fusion(key)
+        old = self._plans.pop(key)
+        self._plan_pf.pop(key, None)
+        self.rt.plan_free(old[0])
+        self.rt.plan_free(old[1])
+        self.rt.free_deferred(self._plan_kept.pop(key, ()))
 
     def _evaluate(self, species: np.ndarray, need_grad: bool):
         """(per-node energies float64, forces [N, 3] float32 or None, per-node virial [N, 6] float32
@@ -2421,7 +2481,8 @@ class GaudiModel:
         grouping. Returns the bytes freed. Called automatically after a device out-of-memory error."""
         self.rt.sync()
         freed = sum(b.release() for b in self._all_buffers())
-        self._plans.clear()
+        for key in list(self._plans):
+            self._drop_plan(key)
         self._plan_pf.clear()
         self._topo = None
         self._shift_cache = None

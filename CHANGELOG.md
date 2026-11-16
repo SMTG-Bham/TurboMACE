@@ -21,6 +21,26 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: first call records its launch plan, background fusion (#166)
+
+- **First call recorded.** A new shape's launch plan is now recorded in its first call, so the second call
+  already replays it.
+  - Constant buffers filled on first use (identity and selection matrices, element tables) are uploaded with
+    `tmg_h2d_const` (`Runtime.h2d_const`, used by `Buffers.put`). These uploads neither enter nor spoil a
+    recording.
+  - A buffer that grows while recording keeps its old allocation until the plan key is dropped
+    (`Runtime.defer_free`), because launches recorded before the growth hold its address.
+- **Frees while recording.** Any other free while recording (`tmg_free`) now spoils the plan. Before, a buffer
+  that grew mid-recording left recorded launches pointing at freed memory.
+- **Background fusion.** Fusing a key's segments into recipes runs on a thread (`GaudiModel.fuse_async`,
+  default on). The key keeps replaying its unfused segments, and the call after the thread finishes swaps the
+  fused plans in. Threads are joined before the runtime shuts down.
+- **Timings** (fresh process, warm recipe cache, gaudi002):
+  - 108 atoms: call 2 takes 2.0–2.5 ms (was 4.2–4.7 ms), and every call after the first is within
+    1.92–1.95× the 1.28 ms step (was 3.3–3.7×).
+  - 864 atoms: within 1.10–1.18× (was 1.3–1.5×).
+  - Cold cache: no call after the first stalls on the 0.3 s fusion compile.
+
 ### Dependencies: NumPy 2
 
 - The package requires `numpy>=2` (`pyproject.toml`, `docs/requirements.txt`): PIMD (#193) uses

@@ -578,8 +578,31 @@ unfused plan (under 2x the fused step) until its prefetch has landed (`Runtime.p
 (cold cache) it fuses at call 4 as before. Memos are kept in memory once read: re-reading the memo at fusion cost
 another 1 ms. Fresh process, warm cache (gaudi003): 864 atoms fuses at call 4, 6.9-7.9 ms (1.3-1.5x the 5.5 ms step);
 108 atoms fuses at call 6, 2.6 ms (2.0x the 1.28 ms step; it was 4.1 ms with the memo re-read). The one call left above 2x
-is call 2 at 108 atoms (4.2-4.7 ms), the eager step that records the plan: 106 separate launches. Call 1 records too,
-but its plan is discarded because the first uploads are staged copies (6 in segment A, 2 in B), which cannot be replayed.
+was call 2 at 108 atoms (4.2-4.7 ms), the eager step that records the plan: 106 separate launches. Call 1 recorded too,
+but its plan was discarded because of the first uploads' staged copies (fixed on 16 November, below).
+
+**First call recorded, background fusion (16 November, #166, gaudi002).** Call 1's plan was discarded for
+two reasons:
+
+- **Constant uploads.** `Buffers.put` fills constants on first use with staged copies. They now go through
+  `tmg_h2d_const`, which does not mark the recording bad. A replay needs no copy: the contents stay on the
+  card, and the host repeats the upload, even in dry mode, whenever they change. The plan key holds the
+  element set that decides them.
+- **Buffers growing mid-step.** Linear and segment-sum outputs are sized per block. A growth while recording
+  now keeps the old allocation (`Runtime.defer_free`, owned by the plan key, freed with it and without
+  advancing `gen`). Any other free while recording spoils the plan. Before, a growth during a call-2 recording
+  went unnoticed and left recorded launches pointing at freed memory.
+
+The fusion itself took about 1.3 ms of host work at 108 atoms with prefetched recipes (0.73 + 0.59 ms), more
+than segment B runs on the card, so it could not hide behind the step. It now runs on a thread
+(`fuse_async`). Fresh process, warm cache:
+
+- 108 atoms: calls 2–5 take 2.0–2.5 ms, all within 1.92–1.95× the 1.28 ms step. Before, call 2 was 4.2–4.7 ms
+  (3.3–3.7×) and the fusing call 2.6–3.0 ms.
+- 864 atoms: within 1.10–1.18×.
+
+With a cold cache the fusion compile (about 0.3 s) runs in the background, and the key replays unfused until
+it lands.
 
 **Model coverage (11 November, #187-#189, #158-#162).** The generators and `GaudiModel` now take the
 program features of MACE-MH-1 and MACE-OFF23: correlation orders 2-4 (`gen_symcon` reads the width from the

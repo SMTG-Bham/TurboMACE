@@ -761,6 +761,97 @@ def test_elem_linear_bias_matches_cpu_engine():
     assert abs(c["energy"][0] - plain) > 1e-3  # the bias changes the energy
 
 
+def test_first_call_recorded(model):
+    """A fresh model records its launch plan in the first call (#166): the one-off constant uploads of that call
+    (identity and selection matrices, element tables) do not spoil the recording, so the second call is already
+    a replay, bitwise equal to the normal path."""
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    at, _ = atoms_of("mp0_ops_108")
+    rng = np.random.default_rng(11)
+    frames = []
+    for _ in range(3):
+        a = at.copy()
+        a.positions += rng.normal(0, 0.01, a.positions.shape)
+        frames.append(a)
+    refs = [m0.compute(a) for a in frames]  # first: allocations by another model invalidate recorded plans
+    fresh = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    for k, (a, r0) in enumerate(zip(frames, refs)):
+        r = fresh.compute(a)
+        assert r["energy"] == r0["energy"] and np.array_equal(r["forces"], r0["forces"])
+        assert np.array_equal(r["stress"], r0["stress"])
+        assert [v[5] for v in fresh._plans.values()] == [k]  # recorded in call 1, replayed from call 2
+
+
+def test_recording_constants_and_frees(model):
+    """Constant uploads (``Buffers.put``) neither enter nor spoil a recording. A buffer that grows while recording
+    keeps its old allocation (launches recorded before the growth hold its address) until the recording's owner
+    frees it; any other free while recording makes the plan unusable."""
+    from turbomace.gaudi.runtime import Buffers
+
+    rt = model.rt
+    b = Buffers(rt)
+    try:
+        rt.record_start()
+        b.put("c", np.arange(64, dtype=np.float32))
+        rt.record(0, 0)
+        plan = rt.record_stop(strict=True)
+        assert plan and rt.L.tmg_plan_size(plan) == 1
+        rt.plan_free(plan)
+        old = b.get("w", 256)
+        rt.record_start()
+        assert b.get("w", 4096) != old  # grows: the old buffer is kept, not freed
+        rt.record(0, 0)
+        plan = rt.record_stop(strict=True)
+        assert plan
+        rt.plan_free(plan)
+        assert rt.take_deferred() == [old]
+        rt.free_deferred([old])
+        tmp = rt.malloc(256)
+        rt.record_start()
+        rt.free(tmp)
+        rt.record(0, 0)
+        assert rt.record_stop(strict=False) == 0
+    finally:
+        rt.sync()
+        b.release()
+        for a, _ in b.bufs.values():
+            rt.free(a)
+
+
+def test_background_fusion(model, monkeypatch):
+    """Background fusion (#166): the key keeps replaying its unfused segments while a thread fuses them; the first
+    call after the thread finishes swaps the fused plans in. Results stay bitwise those of the normal path."""
+    from turbomace.gaudi import GaudiModel
+
+    m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    at, _ = atoms_of("mp0_ops_108")
+    rng = np.random.default_rng(5)
+    frames = []
+    for _ in range(8):
+        a = at.copy()
+        a.positions += rng.normal(0, 0.01, a.positions.shape)
+        frames.append(a)
+    refs = [m0.compute(a) for a in frames]
+    model.release_workspace()  # no plans from earlier tests
+    monkeypatch.setattr(model, "fuse_async", True)
+    monkeypatch.setattr(model, "FUSE_WAIT_MAX", model.FUSE_AFTER)  # do not wait for the recipe prefetch
+    started = None
+    for k, (a, r0) in enumerate(zip(frames, refs)):
+        r = model.compute(a)
+        assert r["energy"] == r0["energy"] and np.array_equal(r["forces"], r0["forces"])
+        if model._fusing and started is None:
+            started = k
+            (key, (thread, _)), = model._fusing.items()
+            unfused = model._plans[key][:2]
+            thread.join()
+    assert started is not None and not model._fusing
+    fused = model._plans[key][:2]
+    assert fused != unfused
+    assert any(model.rt.L.tmg_plan_kind(fused[0], i) == 6 for i in range(model.rt.L.tmg_plan_size(fused[0])))
+
+
 def test_fusion_waits_for_recipe_prefetch(model, monkeypatch):
     """Fuse-on-ready (#166): while the key's recipe prefetch has not landed, the key keeps replaying its unfused
     plan; it is fused on the first call after the prefetch reports ready, or after FUSE_WAIT_MAX replays. Results
@@ -773,6 +864,7 @@ def test_fusion_waits_for_recipe_prefetch(model, monkeypatch):
     model.release_workspace()  # no plans from earlier tests
     ready = [False]
     monkeypatch.setattr(model.rt, "prefetch_ready", lambda handle: ready[0])
+    monkeypatch.setattr(model, "fuse_async", False)
 
     def call():
         a = at.copy()
