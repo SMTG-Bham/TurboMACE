@@ -224,6 +224,12 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       limit, and the per-element linears need species-contiguous rows); replaying fewer ops (the replay is already
       only the conv chain the backward reads); removing the lazy lists' per-tile host sync (lazy lists cost 0.4% at
       400k atoms with 32k-row tiles, 1.388 vs 1.383 s).
+      Round 7 (#105, CHANGELOG; job 61927215, `bench/baselines/cuda-tiled-host-keep-2026-11-16/`): the host-keep
+      budget goes to the layers by replay saved per kept byte, so a partial budget keeps one layer whole: 10.0M atoms
+      25.5 -> 24.5 s per call with the same 59 GiB (4.08e5 atom-steps/s), 6.5M fp64 33.6 -> 32.3 s; half the host
+      memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB) 23.2 s (4.32e5), left as an option because it doubles the pinned
+      memory. Open from #105: 4.5e5 at 10.0M atoms. Not started: several tiles per host sync or a device-side tile
+      loop, fixed-shape tiles for CUDA-graph capture, a planner that chooses from measured cost.
 - [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.01 KB/atom
       fp32 at the limit (3.07 before the best-of-four placement), peaking in layer 1's forward (its input 0.5, layer
       2's input H 2.0 being written, the skip connection 0.5); 25.6M atoms of SrTiO3 fit on an A100-80. Done: the

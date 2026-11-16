@@ -315,7 +315,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled). Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
   engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
   SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
-  million 9.8 s with 8k-atom tiles, 10.0 million 26-31 s (see below), 12.0 million 35.1 s with every tile kept;
+  million 9.8 s with 8k-atom tiles, 10.0 million 23-27 s (see below), 12.0 million 35.1 s with every tile kept;
   untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device
   and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
   consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
@@ -324,8 +324,8 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
   more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
   tiles. 10.0 million
-  atoms in a job with 240 GB of host memory: no host keep 31.3 s per call; the default budget (59 GiB, 39% of the
-  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 28.2 s, later calls 25.7 s). A job with
+  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
+  tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
   memory to it.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
