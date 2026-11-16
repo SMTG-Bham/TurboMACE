@@ -11,6 +11,22 @@ by `turbomace-ipi` clients against `turbomace.pimd` in the same job:
 
 All are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
 
+Unreleased (#136): Takahashi-Imada reweighting for path-integral MD. The log has a new last field,
+`ti_correction` (`dV = (eps^2 hbar^2/(24 P)) sum |F|^2/m`, `eps = beta/P`, from the forces already computed).
+`PIMDResult.mean(field, discard, reweight="ti", temperature=None)` returns the fourth-order estimators of the
+potential (`<w (V + 2 dV)>/<w>`), the primitive kinetic energy (`+ dV`) and their sum (`+ 3 dV`), with
+`w = exp(-beta dV)`. The error comes from the delta method (`statistics.reweighted_mean`), and `mean` warns
+(`TurboMACEWarning`) when Kish's effective sample fraction (`statistics.effective_sample_fraction`) is below
+`TI_MIN_SAMPLE_FRACTION = 0.1`. `read_log` reads logs written before the new field with NaN in it, and
+`reweight="ti"` refuses them. Harmonic trap (`tests/pimd/test_pimd_ti.py`): the exact finite-P TI energies converge
+as `1/P^4`, and sampled P = 4 runs match them within one standard error (0.1% from the quantum value, against 3.9%
+plain). Liquid water (`examples/pimd/water_ti.py`, 32 molecules, MACE-OFF23 small, A100, archived in
+`bench/baselines/pimd-a100-80gb-2026-11-16/`): at P = 16 the TI potential is within 1.9 +- 1.3 meV per molecule of
+the converged limit and the total within 4 meV, where plain P = 16 is 25-54 meV off. At P = 8 the weights collapse
+(effective sample fraction 0.001-0.011), and the fraction falls with the number of molecules (P = 16: 0.94 for one
+molecule, 0.06 for 64). Not provided: a TI centroid-virial kinetic energy (needs Hessian-vector products) and TI
+position averages (`rgyr`).
+
 Unreleased (#367, PIMD part): the path-integral MD table of `docs/performance.md` is measured again on present main
 (71bf968) with `bench.pimd` on an A100 80 GB PCIe (ASU Phoenix, 16 November; MACE-OFF23 small fp32, skin 1.0 Å, 200
 steps, best of 3), archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`: 1.82-4.75 ms per step, 4.2e5-1.3e6

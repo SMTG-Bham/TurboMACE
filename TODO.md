@@ -1417,8 +1417,14 @@ coefficients per edge.
         frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137.
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
-  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
-        with their effective sample size measured against system size (#136).
+  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); economized path integrals (#373, Zeng and
+        Manolopoulos 2026: fitted internal ring-polymer frequencies, an explicit `path_integral="trotter"|"eco"`
+        selector, checkpoint and estimator changes; clean room, do not read the GPUMD patch). Takahashi-Imada
+        reweighting (#136, 16 November): `ti_correction` log field, `PIMDResult.mean(..., reweight="ti")` for the
+        potential, primitive kinetic and total energy, `statistics.reweighted_mean` and
+        `effective_sample_fraction`; exact finite-P harmonic checks in `tests/pimd/test_pimd_ti.py`, the water study in
+        `examples/pimd/water_ti.py`. Not done: a TI centroid-virial kinetic energy (needs Hessian-vector products) and
+        TI position averages (`rgyr`), which plain reweighting leaves second order.
   - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the
         i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
         power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is

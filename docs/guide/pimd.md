@@ -36,7 +36,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |
 | `config` | The run's configuration record (versioned; see Checkpoints) |
-| `mean(field, discard)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error; `turbomace.pimd.replica_mean(results, field, discard)` combines replica walkers |
+| `mean(field, discard, reweight=None, temperature=None)` | Mean of a log field over the rows at times of at least `discard` fs, with its correlation-aware standard error; `turbomace.pimd.replica_mean(results, field, discard)` combines replica walkers. `reweight="ti"`: the Takahashi-Imada estimator (below) |
 
 ## Main options
 
@@ -178,9 +178,47 @@ Every field is per walker (eV unless noted):
 | `conserved` | `H_P + P B + heat`, constant up to integration error |
 | `bias`, `bias_ext` | The physical centroid bias `B` and `P B` (zero without a bias) |
 | `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
+| `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below) |
 
 The kinetic estimators assume unconstrained three-dimensional nuclei. The centroid is not kept at rest; it
 diffuses under its thermostat, which does not affect the estimators.
+
+### Takahashi-Imada reweighting
+
+The primitive (Trotter) path integral converges static averages as `1/P^2`. The Takahashi-Imada (TI)
+factorisation converges as `1/P^4`. Its partition function is the Trotter one reweighted by `w = exp(-beta dV)`,
+where `dV` is the logged `ti_correction`, and it needs only the forces each step already computes:
+
+```python
+res = pimd(atoms, model, beads=16, temperature=300.0, steps=20000, init="classical")
+v, err, g = res.mean("potential", discard=500, reweight="ti")   # <w (potential + 2 dV)> / <w>
+k, err, g = res.mean("kinetic_prim", discard=500, reweight="ti")  # <w (kinetic_prim + dV)> / <w>
+e, err, g = res.mean("energy", discard=500, reweight="ti")       # <w (kinetic_prim + potential + 3 dV)> / <w>
+```
+
+- **Estimators:** the potential, the primitive kinetic energy and their sum. They are the temperature and mass
+  derivatives of `ln Z_TI` (Jang, Jang and Voth, J. Chem. Phys. 115, 7832 (2001)). `energy` with `reweight="ti"`
+  uses the primitive kinetic energy, not the logged `kinetic_cv + potential`.
+- **Not available:**
+  - The centroid-virial kinetic energy: its TI form needs Hessian-vector products of the potential.
+  - Position averages such as `rgyr`: reweighting them alone stays second order.
+  - Biased runs.
+  `mean` raises for these.
+- **Errors:** the ratio `<w A>/<w>` has its error by the delta method, with the correlation-aware error of
+  `w (A - mean)/<w>` (`turbomace.pimd.statistics.reweighted_mean`).
+- **Uneven weights:** `turbomace.pimd.statistics.effective_sample_fraction` gives Kish's effective sample size over
+  the number of samples. The spread of `beta dV` grows as the square root of the number of atoms, so the weights
+  become uneven in large systems and at low temperature (Ceriotti, Brain, Riordan and Manolopoulos, Proc. R. Soc. A
+  468, 2 (2012)). `mean(..., reweight="ti")` warns below 0.1 (`turbomace.pimd.driver.TI_MIN_SAMPLE_FRACTION`). In
+  liquid water at 300 K (MACE-OFF23 small) the fraction is 0.94 / 0.61 / 0.13 / 0.06 at P = 16 for 1 / 8 / 32 / 64
+  molecules per walker, but 0.62 / 0.05 / 0.008 at P = 8. At P = 16, the 32-molecule box's TI energies are within
+  2-6 meV per molecule of the converged limit, where plain P = 16 is 25-54 meV off ({doc}`../accuracy`, "Takahashi-Imada
+  reweighting"). Where the fraction is small, more beads cost less than the lost samples.
+- **Timestep:** the TI kinetic and total energies contain the primitive kinetic energy, whose timestep bias grows
+  with `P` (liquid water at 0.25 fs: 1, 4 and 19 meV per molecule below the centroid-virial value at P = 8, 16
+  and 64). Check it at the timestep you use.
+- `temperature` is the walker's temperature. It may be left out when every walker of the run has the same one.
+  Logs written before `ti_correction` existed read it as NaN, and `reweight="ti"` refuses them.
 
 ## Isotopes
 
@@ -684,6 +722,11 @@ The tests check the following (see {doc}`../accuracy`):
   `m^(-1/2)` path converges (errors 7e-3, 6e-5, 5e-7, 3e-9 for 1-4 points). Sampled H -> D runs at `P = 8` and 16
   match it within four standard errors at each node and in total (about 0.1%), and `P = 1` gives the classical
   value with no sampling error.
+- **Takahashi-Imada:** in a harmonic trap the TI path integral is the Trotter one with a stiffer trap, so its
+  finite-`P` energies are exact derivatives of a closed-form `ln Z`; they converge as `1/P^4` (Trotter: `1/P^2`).
+  Sampled hydrogens at `P = 4` (`beta hbar omega = 2.5`) give TI potential, primitive kinetic and total energies
+  within one standard error of those values (0.1% from the quantum value, against 3.9% for the plain estimators),
+  and a reweighted mean with equal weights is the plain mean (`tests/pimd/test_pimd_ti.py`).
 - **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
   gives the classical kinetic energy.
 - **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.

@@ -68,6 +68,14 @@
    "precision": "fp64",
    "command": "TM_IPI=.conda/ref/bin/i-pi python -m bench.pimd_ipi --model MACE-OFF23_small.tmace --system box --molecules 32 --beads 32 --steps 400 --pimd-steps 400 --clients cuda:1 cuda:4 cpu:4 --walkers 1 8",
    "notes": "CPU clients: 4 x 2 OpenMP threads on the job's 8 cores. A first run with --steps 100 gave the same rates within 4% (399, 437, 207; 6399, 8556). Read by hand into docs/accuracy.md (Liquid water, Cost and i-PI)."
+  },
+  "water_ti.json": {
+   "issue": 136,
+   "kind": "pimd_water_ti",
+   "hardware": "gpu",
+   "precision": "fp64",
+   "command": "python examples/pimd/water_ti.py --out water_ti.json",
+   "notes": "32 waters, 8 walkers x 2 ps (0.5 ps discarded) at P = 8, 16, 64; effective sample fraction for 1, 8, 32, 64 waters at P = 8 and 16 (0.5 ps after 0.5 ps discarded). Values in meV per molecule. Read by hand into docs/accuracy.md (Takahashi-Imada reweighting)."
   }
  }
 }

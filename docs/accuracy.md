@@ -311,6 +311,45 @@ The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a
 executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with
 correlation-aware errors.
 
+### Takahashi-Imada reweighting
+
+`examples/pimd/water_ti.py` (#136) runs the liquid-water box above (32 molecules, MACE-OFF23 small fp64, 300 K, PILE,
+0.25 fs, 8 walkers of 2 ps, the first 0.5 ps discarded) at P = 8, 16 and 64. It compares the Takahashi-Imada (TI)
+estimators (`mean(..., reweight="ti")`) with the plain ones. Same machine and session as the table above; raw
+results in `bench/baselines/pimd-a100-80gb-2026-11-16/water_ti.json`. Differences from plain P = 64 are in meV per
+molecule (plain P = 64: potential -2,081,265.3 +- 1.1, centroid-virial kinetic 371.1 +- 0.1, total -2,080,894.2 +-
+1.1):
+
+| Estimator | P = 8, plain | P = 8, TI | P = 16, plain | P = 16, TI |
+| --- | --- | --- | --- | --- |
+| Potential | -67.6 +- 1.8 | +6.1 +- 1.4 | -23.4 +- 1.5 | +3.5 +- 1.3 |
+| Kinetic (plain: centroid virial; TI: primitive) | -75.9 +- 0.2 | -15.5 +- 2.7 | -27.0 +- 0.1 | -4.2 +- 0.9 |
+| Total | -143.4 +- 1.7 | -9.3 +- 2.8 | -50.4 +- 1.4 | -0.7 +- 1.4 |
+| Effective sample fraction of the weights | | 0.001-0.011 | | 0.11-0.20 |
+
+- **P = 16:** against the `1/P^2` extrapolation of plain P = 16 and 64 (potential -2,081,263.7, kinetic 372.9,
+  total -2,080,890.8), plain P = 16 is 25, 29 and 54 meV per molecule off, and TI is:
+  - +1.9 +- 1.3 for the potential, so it agrees;
+  - -6.0 for the kinetic energy and -4.1 for the total. 4.4 meV of that is the primitive estimator's own timestep
+    bias at 0.25 fs, which enters every TI kinetic and total energy. The plain primitive estimator falls below the
+    centroid-virial one by 1.0, 4.4 and 18.6 meV at P = 8, 16 and 64.
+  TI's total at P = 16 matches plain P = 64 within errors, but partly by coincidence: plain P = 64 is still 3.4 meV
+  below the limit.
+- **P = 8:** the weights collapse. A few frames carry each walker's average (effective sample fraction 0.001-0.011),
+  so the TI numbers and their errors are not reliable, and `mean` warns (below 0.1).
+- **System size:** the spread of `beta dV` grows with the number of molecules. Effective sample fraction (mean over 8
+  walkers of 0.5 ps; with about 500 rows per walker, it cannot fall below 0.002):
+
+  | Molecules | 1 | 8 | 32 | 64 |
+  | --- | --- | --- | --- | --- |
+  | P = 8 | 0.62 | 0.049 | 0.008 | 0.006 |
+  | P = 16 | 0.94 | 0.61 | 0.13 | 0.062 |
+
+  `dV` is 65-69 meV per molecule at P = 8 and 21-23 at P = 16; its standard deviation per molecule falls as
+  `1/sqrt(molecules)`, while `beta` times its spread over the whole walker grows as `sqrt(molecules)`.
+  For liquid water, TI reweighting pays at P = 16 up to a few tens of molecules per walker. At P = 8, or for larger
+  boxes, more beads cost less than the lost samples, as Ceriotti et al. (Proc. R. Soc. A 468, 2 (2012)) found.
+
 ## Known limits
 
 - **Chebyshev radial basis.** mace-torch does not differentiate its Chebyshev basis, so its forces miss the
