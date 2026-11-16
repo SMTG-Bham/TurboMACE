@@ -139,6 +139,15 @@ def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
 
 
 _HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it replaces costs about 0.5 ms at any size
+_KERNEL_EXTENT_MAX_ATOMS = 1 << 18  # ``_core.nl_extent`` is one block (kExtentN in cuda_neighbors.cu)
+
+
+def _extent_exact(cinv, pbc_np) -> bool:
+    """Whether every coordinate whose extent the search reads is a single product: on each non-periodic axis ``j`` of
+    each system, column ``j`` of the inverse frame has one non-zero entry, so ``f_j = sum_i x_i cinv[i, j]`` is that
+    product and two exact zeros whatever the order or contraction of the sum. Then NumPy, the ``nl_extent`` kernel and
+    torch's ``einsum`` give the same ``f_j`` bit for bit, and with it the same bin table and edges."""
+    return not (~pbc_np & ((cinv != 0).sum(axis=1) != 1)).any()
 
 
 def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
@@ -159,7 +168,7 @@ def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
     counts = np.asarray(counts, dtype=np.int64)
     if pos_h.shape != (N, 3) or pos_h.dtype != np.float64 or counts.shape != (S,) or int(counts.sum()) != N:
         return None
-    if (~pbc_np & ((cinv != 0).sum(axis=1) != 1)).any():  # (S, 3): non-zeros of column j of each inverse frame
+    if not _extent_exact(cinv, pbc_np):
         return None
     used = counts > 0
     with np.errstate(over="ignore", invalid="ignore"):
@@ -298,6 +307,19 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 ext = _host_extent(host_extent, cinv, pbc_np, N, S) if host_extent is not None else None
                 if ext is not None:  # the caller's host positions give the same values without the device (#104)
                     fmin_h, fmax_h, used = ext
+                elif (N <= _KERNEL_EXTENT_MAX_ATOMS and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
+                      and os.environ.get("TM_NL_EXTENT_KERNEL", "") != "0"):
+                    # positions that live on the device (the drivers' rebuilds): one kernel and one read instead of
+                    # the torch chain below, with its values where each coordinate is a single product (#104)
+                    cinv_t = torch.from_numpy(cinv).to(dev)
+                    ext_t = torch.empty(7 * S + 1, dtype=torch.int64, device=dev)
+                    _core.nl_extent(N, pos.data_ptr(), safe.data_ptr(), cinv_t.data_ptr(), S, ext_t.data_ptr(), stream)
+                    meta = ext_t.cpu().numpy()  # synchronises
+                    if meta[7 * S]:
+                        raise RuntimeError("neighbour list: nonfinite position")
+                    fmin_h = meta[:3 * S].view(np.float64).reshape(S, 3)
+                    fmax_h = meta[3 * S:6 * S].view(np.float64).reshape(S, 3)
+                    used = meta[6 * S:7 * S] > 0
                 else:
                     cinv_t = torch.from_numpy(cinv).to(dev)
                     f = torch.einsum("ni,nij->nj", pos, cinv_t[safe])

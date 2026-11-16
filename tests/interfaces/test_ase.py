@@ -125,6 +125,7 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
         if step == 4:
             assert a is not kept
         kept = a
+    monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
     atoms.calc = fast  # and through ASE's own caching, which drops the copy without calling reset
     e0 = atoms.get_potential_energy()
     snap = fast.atoms

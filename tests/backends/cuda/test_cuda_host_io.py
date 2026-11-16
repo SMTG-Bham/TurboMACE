@@ -90,8 +90,9 @@ def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
 
 
 def test_host_extent_gives_the_device_search_edges(model, monkeypatch):
-    """A structure with a non-periodic axis: the search takes the extent of the atoms from the caller's host positions
-    when that is exact (#104), with the edges of the device read bit for bit; a tilted slab keeps the device read."""
+    """A structure with a non-periodic axis: the search takes the extent of the atoms from the caller's host positions,
+    or from one kernel when the positions are on the device only, where that is exact (#104), with the edges of the
+    torch read bit for bit; a tilted slab keeps the torch read."""
     import turbomace.model as M
     import turbomace.neighbors as nb
 
@@ -114,6 +115,14 @@ def test_host_extent_gives_the_device_search_edges(model, monkeypatch):
         return res
 
     monkeypatch.setattr(nb, "_host_extent", spy)
+    kernel_calls = []
+    kernel = core.nl_extent
+
+    def kernel_spy(*args):
+        kernel_calls.append(1)
+        return kernel(*args)
+
+    monkeypatch.setattr(core, "nl_extent", kernel_spy)
     dev = torch.device("cuda")
     cases = [([mol], True), ([cluster], True), ([slab], True), ([tilted], False), ([mol, a, slab], True),
              ([cluster, tilted], False)]
@@ -135,6 +144,16 @@ def test_host_extent_gives_the_device_search_edges(model, monkeypatch):
         assert len(out[0][0]) > 0
         for x, y in zip(*out):
             np.testing.assert_array_equal(x, y)
+        # positions known on the device only (the drivers' rebuilds): one kernel reads the extent where that is
+        # exact, the torch chain otherwise; the same edges again
+        for use_kernel in ("1", "0"):
+            monkeypatch.setenv("TM_NL_EXTENT_KERNEL", use_kernel)
+            kernel_calls.clear()
+            snd, rcv, _, sh = nb.batched_neighbor_list(pos, cells, pbc, 5.0, system, len(atoms), compact=True,
+                                                       trusted_system=True)
+            assert bool(kernel_calls) == (on_host and use_kernel == "1")
+            for x, y in zip([t.cpu().numpy() for t in (snd, rcv, sh)], out[0]):
+                np.testing.assert_array_equal(x, y)
     monkeypatch.setattr(M, "_CUDA_NL_MIN_ATOMS", 0)  # compute() passes its host positions to the search
     for atoms in (mol, cluster, slab, [mol, a, slab]):
         monkeypatch.setenv("TM_NL_HOST_EXTENT", "1")
