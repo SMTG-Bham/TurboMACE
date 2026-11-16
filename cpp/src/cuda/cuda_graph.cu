@@ -353,6 +353,115 @@ static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
   if (i < n) p[i] %= m;
 }
 
+// ---- spatial node order (TM_MORTON, #109). Nodes are sorted by species, and within a species they kept the input
+// order, so atoms given in a random order (after diffusion, from a packing tool) read their neighbours' rows from all
+// over memory: +5% per call at 102k atoms and +12.6% at 1M (fp64). Before the species sort, the nodes are ordered by
+// (system, Morton key of the position in the batch's bounding box, 10 bits per axis); the stable species sort keeps
+// that order within each species. Input that is already local (a supercell built cell by cell) costs the same.
+// bounding box: per block min/max of the three axes (non-finite positions ignored), then one block over the blocks
+static __global__ void k_bbox(int64_t n, const double* __restrict__ pos, double* part) {
+  __shared__ double s[6][256];
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x)
+    for (int a = 0; a < 3; ++a) {
+      const double x = pos[3 * i + a];
+      if (isfinite(x)) {
+        lo[a] = fmin(lo[a], x);
+        hi[a] = fmax(hi[a], x);
+      }
+    }
+  for (int a = 0; a < 3; ++a) {
+    s[a][threadIdx.x] = lo[a];
+    s[3 + a][threadIdx.x] = hi[a];
+  }
+  __syncthreads();
+  for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+    if (int(threadIdx.x) < h)
+      for (int a = 0; a < 3; ++a) {
+        s[a][threadIdx.x] = fmin(s[a][threadIdx.x], s[a][threadIdx.x + h]);
+        s[3 + a][threadIdx.x] = fmax(s[3 + a][threadIdx.x], s[3 + a][threadIdx.x + h]);
+      }
+    __syncthreads();
+  }
+  if (threadIdx.x < 6) part[blockIdx.x * 6 + threadIdx.x] = s[threadIdx.x][0];
+}
+static __global__ void k_bbox_final(int nb, double* part) {  // one block of 256: part[0..6) = the box
+  __shared__ double s[6][256];
+  for (int a = 0; a < 6; ++a) {
+    double v = a < 3 ? INFINITY : -INFINITY;
+    for (int b = int(threadIdx.x); b < nb; b += blockDim.x) v = a < 3 ? fmin(v, part[6 * b + a]) : fmax(v, part[6 * b + a]);
+    s[a][threadIdx.x] = v;
+  }
+  __syncthreads();
+  for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+    if (int(threadIdx.x) < h)
+      for (int a = 0; a < 6; ++a)
+        s[a][threadIdx.x] = a < 3 ? fmin(s[a][threadIdx.x], s[a][threadIdx.x + h]) : fmax(s[a][threadIdx.x], s[a][threadIdx.x + h]);
+    __syncthreads();
+  }
+  if (threadIdx.x < 6) part[threadIdx.x] = s[threadIdx.x][0];
+}
+__device__ __forceinline__ uint64_t morton_spread10(uint64_t x) {  // 10 bits to every third bit
+  x &= 0x3ff;
+  x = (x | (x << 16)) & 0x030000FF;
+  x = (x | (x << 8)) & 0x0300F00F;
+  x = (x | (x << 4)) & 0x030C30C3;
+  return (x | (x << 2)) & 0x09249249;
+}
+static __global__ void k_morton_key(int64_t n, const double* __restrict__ pos, const double* __restrict__ box,
+                                    const int32_t* __restrict__ system, uint64_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  uint64_t m = 0;
+  for (int a = 0; a < 3; ++a) {
+    const double ext = box[3 + a] - box[a], x = pos[3 * i + a];
+    double q = ext > 0 && isfinite(x) ? (x - box[a]) / ext * 1024.0 : 0.0;
+    q = fmin(fmax(q, 0.0), 1023.0);
+    m |= morton_spread10(uint64_t(q)) << a;
+  }
+  key[i] = (uint64_t(uint32_t(system[i])) << 30) | m;
+}
+// TM_MORTON=0 off, 1 from any size; default from TM_MORTON_MIN atoms (default 16384)
+static bool morton_wanted(const CudaEngineImpl& E, int64_t N) {
+  static const int mode = [] {
+    const char* v = std::getenv("TM_MORTON");
+    return v ? std::atoi(v) : -1;
+  }();
+  static const int64_t min_n = [] {
+    const char* v = std::getenv("TM_MORTON_MIN");
+    return v ? std::atoll(v) : int64_t(16384);
+  }();
+  if (!E.order_pos || mode == 0 || E.split_rows(N) || E.halo.on) return false;
+  return mode == 1 || N >= min_n;
+}
+// The nodes in spatial order (perm0, from iota) and their species (sp0), the input of the stable species sort; both
+// in `local` (or the kept g.mscr with the kept build scratch), which must outlive their use.
+static void morton_order(CudaEngineImpl& E, GS gs, DBuf<char>& local, int64_t N, int64_t S, const int32_t* species,
+                         const int32_t* system, const int32_t* iota, int32_t*& perm0, int32_t*& sp0) {
+  cudaStream_t st = E.stream;
+  const int nb = int(std::min<int64_t>(nblocks(N, 256), 1024));
+  const int bits = 30 + key_bits(std::max<int64_t>(S - 1, 1));
+  size_t tb = 0;
+  CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, (const uint64_t*)nullptr, (uint64_t*)nullptr, iota, (int32_t*)nullptr,
+                                     int(N), 0, bits, st));
+  auto al = [](size_t b) { return (b + 255) / 256 * 256; };
+  const size_t o_k0 = al(6 * nb * sizeof(double)), o_k1 = o_k0 + al(N * 8), o_p = o_k1 + al(N * 8),
+               o_s = o_p + al(N * 4), o_t = o_s + al(N * 4), total = o_t + al(tb);
+  DBuf<char>& buf = gs.g ? E.g.mscr : local;
+  buf.ensure(total);
+  char* base = buf.p;
+  double* part = reinterpret_cast<double*>(base);
+  uint64_t* k0 = reinterpret_cast<uint64_t*>(base + o_k0);
+  uint64_t* k1 = reinterpret_cast<uint64_t*>(base + o_k1);
+  perm0 = reinterpret_cast<int32_t*>(base + o_p);
+  sp0 = reinterpret_cast<int32_t*>(base + o_s);
+  k_bbox<<<nb, 256, 0, st>>>(N, E.order_pos, part);
+  k_bbox_final<<<1, 256, 0, st>>>(nb, part);
+  k_morton_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.order_pos, part, system, k0);
+  CK(cub::DeviceRadixSort::SortPairs(base + o_t, tb, k0, k1, iota, perm0, int(N), 0, bits, st));
+  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm0, species, sp0);
+}
+
 bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                         const int32_t* system, const int32_t* sender, const int32_t* receiver,
                         const int32_t* shifts) {
@@ -388,7 +497,10 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  sort_pairs(st, N, n_keys - 1, split ? skey : species, g.species.p, iota, perm, gs);
+  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  int32_t *perm0 = nullptr, *sp0 = nullptr;
+  if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm, inv);
@@ -481,7 +593,10 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   g.species.ensure(size_t(N));
   const int n_keys = E.n_elements;
-  sort_pairs(st, N, n_keys - 1, species, g.species.p, iota, perm, gs);
+  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  int32_t *perm0 = nullptr, *sp0 = nullptr;
+  if (morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, sp0 ? sp0 : species, g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   g.system.ensure(size_t(N));

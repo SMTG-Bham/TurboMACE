@@ -203,9 +203,10 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     return out
 
 
-def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
+def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, positions=None):
     """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
 
+    ``positions`` (the list's positions) let a CUDA engine order the atoms spatially (#109).
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
     if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
@@ -214,7 +215,7 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
                                       "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
         cells = graph.pop("cells", None)
         if cells is not None:
-            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"])
+            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], positions=positions)
             del cells
             _release_cached(tm, species)
         return (None, None, None), {"cells": cell.contiguous()}
@@ -222,7 +223,8 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
         images = graph["shifts_idx"]
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
-        tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"])
+        tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"],
+                         positions=positions)
         cells = graph.pop("cells", None)
         if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
             tm.set_cell_list(cells)

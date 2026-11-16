@@ -39,7 +39,8 @@ class BatchedEvaluator:
             self.stats.rebuilds += 1
         graph = batch.nl
         kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items, self.polar)
-        edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts))
+        edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),
+                                     positions=positions)
         kw.update(extra)
         if out is not None:
             kw["out"] = (out[0], out[1], out[2] if virial else None)

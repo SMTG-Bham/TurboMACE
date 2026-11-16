@@ -183,6 +183,7 @@ struct DGraph {
   // TM_GRAPH_SCRATCH): no cudaMalloc/cudaFree per build
   DBuf<char> scr[10];
   DBuf<int64_t> scr_elem;
+  DBuf<char> mscr;  // the spatial pre-sort's scratch (TM_MORTON, #109), kept with scr
   // prepare_graph (#118): edge_perm's buffer kept between device builds of graphs up to kScratchEdges edges (g.edge_perm
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
@@ -575,6 +576,9 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  // positions (device float64 [N, 3], input order) for the spatial node order of the next device graph build (#109):
+  // compute()'s positions, or set_order_positions before prepare_graph(_counts); cleared after each build
+  const double* order_pos = nullptr;
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
@@ -595,6 +599,7 @@ struct CudaEngineImpl {
     loc_t = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
+    g.mscr = DBuf<char>();
     g.edge_perm_keep = DBuf<int32_t>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})

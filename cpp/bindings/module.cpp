@@ -190,6 +190,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
+      .def("set_order_positions", &Engine::set_order_positions)
       .def(
           "set_system_inputs",
           [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
