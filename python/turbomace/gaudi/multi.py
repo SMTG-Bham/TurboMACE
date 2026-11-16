@@ -10,8 +10,9 @@ global ``structure_ids`` stream, as on CUDA.
 
 Workers are started as ``python -m turbomace.gaudi._hpu_worker`` subprocesses that talk to the caller over a private
 socket pair, so the caller's script is not imported again in them (no ``if __name__ == "__main__"`` guard needed,
-unlike multiprocessing's spawn). Everything sent to a worker is pickled: structures, options and results. A ``callback`` (or any other option)
-must therefore be picklable, and it runs in the worker process, not in the caller's.
+unlike multiprocessing's spawn). Everything sent to a worker is pickled: structures, options and results. A
+``callback`` (or any other option) must therefore be picklable, and it runs in the worker process, not in the
+caller's. Each worker gets its own share of the caller's CPUs (``split_cpus``).
 
 The calling process must not itself hold one of the pool's cards (a ``GaudiModel`` on the same card in the caller
 would make the worker's device acquisition fail).
@@ -101,6 +102,11 @@ class MultiHPU(MultiGPU):
         The model (a ``.tmace`` file, or a program, which is pickled to each worker).
     cards : sequence of int, optional
         Indices of the job's cards to use (as in ``device="hpu:N"``). Default: every assigned card.
+    split_cpus : bool
+        Give each worker a disjoint, contiguous share of the caller's CPUs (affinity, and ``OMP_NUM_THREADS`` and
+        the BLAS thread counts set to the share's size; default True). Without it every worker's host threads
+        (neighbour search, graph preparation, OpenMP/BLAS pools) use all CPUs, and two workers on one job's CPUs ran
+        2 cards 1.3-3.2x slower than one card.
     **model_kwargs
         Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
 
@@ -109,7 +115,7 @@ class MultiHPU(MultiGPU):
 
     is_hip = False
 
-    def __init__(self, program, cards: Optional[Sequence[int]] = None, **model_kwargs):
+    def __init__(self, program, cards: Optional[Sequence[int]] = None, split_cpus: bool = True, **model_kwargs):
         if cards is None:
             cards = range(assigned_cards())
         cards = [int(c) for c in cards]
@@ -123,11 +129,21 @@ class MultiHPU(MultiGPU):
         self.models = [_Card(c) for c in cards]
         self.cards = cards
         self._conns, self._procs = [], []
+        cpus = sorted(os.sched_getaffinity(0))
+        k = len(cards)
+        shares = ([cpus[len(cpus) * i // k: len(cpus) * (i + 1) // k] for i in range(k)]
+                  if split_cpus and len(cpus) >= k else [cpus] * k)
+        self.cpu_shares = shares
         try:
-            for c in cards:  # all start loading at once: model load is mostly device acquisition (seconds)
+            for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
                 mine, theirs = socket.socketpair()
-                p = subprocess.Popen([sys.executable, "-m", "turbomace.gaudi._hpu_worker", str(theirs.fileno()), str(c)],
-                                     pass_fds=(theirs.fileno(),))
+                env = dict(os.environ)
+                if split_cpus:
+                    n = str(len(share))
+                    env.update(OMP_NUM_THREADS=n, OPENBLAS_NUM_THREADS=n, MKL_NUM_THREADS=n)
+                p = subprocess.Popen([sys.executable, "-m", "turbomace.gaudi._hpu_worker", str(theirs.fileno()), str(c),
+                                      ",".join(map(str, share)) if split_cpus else ""],
+                                     pass_fds=(theirs.fileno(),), env=env)
                 theirs.close()
                 conn = Connection(mine.detach())
                 self._conns.append(conn)

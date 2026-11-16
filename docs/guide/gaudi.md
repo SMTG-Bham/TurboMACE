@@ -79,8 +79,11 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
   (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms.
-- **Not measured yet.** Scaling over several cards (`--gpus=2` or more; `tests/backends/gaudi/test_gaudi_multi.py`
-  then also splits the batch).
+- **CPU shares.** Each worker gets a disjoint share of the caller's CPUs: its affinity, and `OMP_NUM_THREADS` and
+  the BLAS thread counts set to the share's size (`split_cpus=True`). Without that, two workers running every host
+  thread pool on all of a 16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667, gaudi003; results
+  identical).
+- **Scaling with the CPU shares** is not measured yet. Request enough CPUs for the cards, for example 18 per card.
 
 ## Environment variables
 
