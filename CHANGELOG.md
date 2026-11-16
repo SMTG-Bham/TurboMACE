@@ -7,7 +7,8 @@ unchanged.
   `bench/baselines/cuda-host-calls-2026-11-16/`): at 135 atoms `compute` 1.60 -> 1.49 ms and the ASE calculator
   1.06 -> 0.93 ms, against 0.68 ms for the engine alone (2.2 and 1.4 times the engine; the ASE step through
   `atoms.get_forces()` 1.45 -> 1.28 ms). Si 64: 1.19 -> 1.11 and 0.74 -> 0.61 ms. 1080 atoms: 3.75 -> 3.64 and
-  3.19 -> 3.06 ms. fp64 at 135 atoms: 1.89 -> 1.78 and 1.35 -> 1.22 ms.
+  3.19 -> 3.06 ms. fp64 at 135 atoms: 1.89 -> 1.78 and 1.35 -> 1.22 ms. The ASE calculator with `skin=0` (a new
+  list every call) at 135 atoms: 2.36 -> 2.17 ms.
 - **Structures with a non-periodic axis** (`compute`, fp32): a 135-atom SrTiO3 cluster 1.92 -> 1.26 ms, 320 atoms
   2.33 -> 1.88 ms, a 320-atom slab 2.54 -> 2.12 ms, a 1080-atom cluster 3.82 -> 3.42 ms, four 40-atom clusters in
   one call 1.91 -> 1.23 ms.
@@ -19,6 +20,12 @@ unchanged.
   where they are the device's bit for bit, so the bin table and the edges do not change: without a periodic
   axis, or when the non-periodic lattice vector is orthogonal to the others, and up to 16384 atoms. A tilted slab
   keeps the device read. `TM_NL_HOST_EXTENT=0` restores it everywhere.
+- **The same for the relax and MD drivers,** whose positions live on the device: one kernel (`k_nl_extent`,
+  `_core.nl_extent`) reads the extent of every system of a batch in one block instead of the seven launches, under
+  the same exactness rule and for up to 4096 atoms. Per search of a rebuild (cutoff 6.5 A): 16 clusters of 40
+  atoms 0.86 -> 0.49 ms, 64 C60 1.13 -> 0.83 ms, a 1080-atom cluster 0.70 -> 0.42 ms, 8 slabs of 320 atoms
+  0.95 -> 0.66 ms; 256 C60 (15360 atoms) showed no gain, hence the limit. `TM_NL_EXTENT_KERNEL=0` keeps the torch
+  chain. The batched relaxation and MD benchmarks use periodic cells and are unchanged.
 - **Which list `compute()` takes.** The GPU list from 128 atoms as before, with the atoms of structures that have
   a non-periodic axis counting half (`_CUDA_NL_OPEN_FACTOR`, `_cuda_gpu_list`): the host list has fewer pairs per
   atom to find there and wins up to about 250 atoms (a 240-atom cluster 1.65 against 1.70 ms, a 320-atom one

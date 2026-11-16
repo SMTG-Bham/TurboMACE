@@ -139,7 +139,11 @@ def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
 
 
 _HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it replaces costs about 0.5 ms at any size
-_KERNEL_EXTENT_MAX_ATOMS = 1 << 18  # ``_core.nl_extent`` is one block (kExtentN in cuda_neighbors.cu)
+# ``_core.nl_extent`` is one block (it takes up to 2^18 atoms). Measured per search (A100, cutoff 6.5 A, job 61921111):
+# 16 clusters of 40 atoms 0.86 -> 0.49 ms, 64 C60 (3840 atoms) 1.13 -> 0.83, 8 slabs of 320 atoms 0.95 -> 0.66, but
+# 256 C60 (15360 atoms) 1.12 -> 1.13: one block no longer beats torch's parallel reductions there, so it is used for
+# the sizes of the one-block search.
+_KERNEL_EXTENT_MAX_ATOMS = 4096
 
 
 def _extent_exact(cinv, pbc_np) -> bool:

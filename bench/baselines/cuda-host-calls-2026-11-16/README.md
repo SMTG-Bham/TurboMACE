@@ -46,3 +46,38 @@ Structures with a non-periodic axis, fp32:
 
 The two runs of a side differ by at most 1.2% in `compute` and `ase`; `ase_getf` at 40 and 64 atoms differs by up
 to 5.6%.
+
+## Later runs of the same branch (job 61921111, A100-SXM4-80GB)
+
+**ASE calculator with `skin=0`** (a new list every call; `skin0-*.json`, main and branch alternated as above),
+ms per call:
+
+| Case | Precision | Main | Branch |
+|---|---|---|---|
+| SrTiO3 135 | fp32 | 2.36 | 2.17 |
+| SrTiO3 320 | fp32 | 2.99 | 2.81 |
+| SrTiO3 135 | fp64 | 2.66 | 2.47 |
+
+**Mixed calls** (`branch-mixed-fp32.json`, branch only): a periodic cell and an open structure in one call, with the
+list `compute()` picks by default and each list forced, ms per call:
+
+| Call | Atoms | Default | GPU list | Host list |
+|---|---|---|---|---|
+| Si 64 + 90-atom cluster | 154 | 1.50 (host) | 1.69 | 1.58 |
+| SrTiO3 40 + 135-atom cluster | 175 | 1.66 (host) | 1.81 | 1.73 |
+| SrTiO3 135 + C60 | 195 | 1.91 (GPU) | 1.91 | 2.24 |
+| SrTiO3 135 + 135-atom cluster | 270 | 2.07 (GPU) | 2.07 | 2.45 |
+
+**The drivers' search** (`drivers-search.jsonl`, `nlbench.py`): `batched_neighbor_list` as the relax and MD drivers
+call it on a rebuild (positions on the device, cutoff 6.5 A), with the torch chain and with the extent kernel,
+ms per search, edges equal in every case:
+
+| Batch | Atoms | Torch chain | Kernel |
+|---|---|---|---|
+| 16 clusters of 40 atoms | 640 | 0.86 | 0.49 |
+| 1080-atom cluster | 1080 | 0.70 | 0.42 |
+| 8 slabs of 320 atoms | 2560 | 0.95 | 0.66 |
+| 64 C60 | 3840 | 1.13 | 0.83 |
+| 256 C60 | 15360 | 1.12 | 1.13 |
+
+The kernel ran at every size in this job; the branch uses it up to 4096 atoms.

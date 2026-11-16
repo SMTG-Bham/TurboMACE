@@ -53,6 +53,9 @@ CASES = {
     "b4clu40": lambda: [cluster((2, 2, 2)) for _ in range(4)], "b3c60": lambda: [c60() for _ in range(3)],
     "b8c60": lambda: [c60() for _ in range(8)], "b4x40": lambda: [sto((2, 2, 2)) for _ in range(4)],
     "clu200": lambda: cluster((2, 4, 5)), "clu240": lambda: cluster((3, 4, 4)),
+    # mixed calls: a periodic cell with open structures beside it
+    "mix135c60": lambda: [sto((3, 3, 3)), c60()], "mix40clu135": lambda: [sto((2, 2, 2)), cluster((3, 3, 3))],
+    "mix64clu90": lambda: [si64(), cluster((2, 3, 3))], "mix135clu135": lambda: [sto((3, 3, 3)), cluster((3, 3, 3))],
 }
 
 
