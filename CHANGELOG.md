@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#371): after a CUDA out-of-memory error, the next call with a graph of the same size no longer keeps the
+memory plan chosen while memory was short. The engine's memory choices (tile rows and host offload, checkpointing,
+kept tiles, tiled geometry, host keep, the conv gH buffer) are cached by graph size, and the failed call's choices
+stayed: `test_neighbor_list_and_engine_work_after_engine_oom` ran 21,952 atoms again with 1024-row tiles and the host
+offload instead of untiled, 48.0 instead of 18.8 ms per call on an A100 80 GB, forces up to 3.3e-16 eV/A (relative
+1.4e-11) and the virial up to 8.9e-15 eV off a fresh engine's, energy equal, for every later call of that size. An
+aborted call now forgets those choices (`forget_choices`, also used by `engine.reserve_external`), so the next call
+chooses as a freshly loaded engine and gives its results bit for bit. Calls without an error run the same code as
+before. The test runs the fresh engine first, so both see the same free memory on any card, and checks that both use
+the same plan. The HIP translation shares the change.
+
 Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
 bit-identical results.
 
