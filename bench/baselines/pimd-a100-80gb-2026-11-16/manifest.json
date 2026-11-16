@@ -92,6 +92,14 @@
    "precision": "fp64",
    "command": "PYTHONPATH=.conda/oracle python -m bench.polar --device cuda --precision fp64 --sizes 2 4 6 --clusters 64 --repeat 20",
    "notes": "MACE-POLAR-1-S (mace-foundations release mace_polar_1, sha256 e4495612037b3b3312633182882a38a694ecac9ea0be2b9889ac0b2a84a99510); mace-torch 0.3.17 + graph_longrange 0.4.4 timed in the same process. TurboMACE built with the receiver __launch_bounds__ fix of the #367 polar commit (fp64 failed to launch without it). Read by hand into docs/performance.md (Polar models)."
+  },
+  "pimd-dispersion.json": {
+   "issue": 137,
+   "kind": "bench.pimd_dispersion",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "python -m bench.pimd_dispersion --model MACE-OFF23_small.tmace --beads 32 --systems water:32 water:64 benzene:2",
+   "notes": "fp32 rows only: the fp64 pass was stopped and the JSON rebuilt from the log. TurboMACE with the receiver-bounds fix of #367 (no effect on these models). Not quoted on a user page; the result is in TODO.md and on #137."
   }
  }
 }

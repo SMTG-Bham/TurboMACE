@@ -97,6 +97,15 @@ TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/M
     --output bench/results/pimd-ipi-box.json
 ```
 
+`bench/pimd_dispersion.py` times the same `pimd` run with the model alone, with D3(BJ) and with D4, and reports the
+share of a step spent in the dispersion correction (#137: whether ring-polymer contraction of the dispersion
+would pay). Systems: `water:N` (waters on a grid) and `benzene:K`, a columnar benzene crystal of `(2K)^3` molecules:
+
+```bash
+python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --beads 32 \
+    --systems water:32 water:64 benzene:2 --output bench/results/pimd-dispersion.json
+```
+
 ## Polar models (MACE-POLAR)
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl

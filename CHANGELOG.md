@@ -1,5 +1,18 @@
 # Changelog
 
+Unreleased (#137, measurement): `bench/pimd_dispersion.py` times a `pimd` run with the model alone, with D3(BJ) and
+with D4 (PBE, default cutoffs, D4 with ATM). At P = 32 in fp32 on an A100 80 GB PCIe (MACE-OFF23 small), D3 takes
+75-92% of a step and D4 99-100%:
+
+| System | No dispersion | D3 | D4 |
+| --- | --- | --- | --- |
+| 32 waters | 3.9 ms | 47 ms | 0.62 s |
+| 64 waters | 4.8 ms | 24 ms | 0.99 s |
+| 768-atom benzene crystal | 14 ms | 58 ms | 3.2 s |
+
+The dispersion is evaluated on every bead, so ring-polymer contraction of the dispersion would pay. Archived in
+`bench/baselines/pimd-a100-80gb-2026-11-16/pimd-dispersion.json`.
+
 Unreleased (#367, polar part): fp64 polar models with 512 channels failed on CUDA ("NVRTC receiver kernel launch
 failed"). In fp64 the specialised conv receiver kernel takes one channel per thread, so C = 512 gives blocks of 512
 threads, which may use at most 128 registers each. MACE-POLAR-1-S compiled to 134 (A100, CUDA 12.6). Receiver kernels
