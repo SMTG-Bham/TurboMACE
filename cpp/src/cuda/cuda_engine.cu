@@ -1052,12 +1052,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = g.counts_built = false;
-  // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
-  // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
-  // ones, and any graph the device check rejects (for the host path's exact error), on the host
+  // graphs from TM_DEVICE_GRAPH_EDGES (256; was 4096, and 2^18 before) edges are built on the device (#28; W3: with the
+  // scratch kept between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8
+  // ms; #118: since prepare_graph lost its own synchronisation the device build is 0.13 ms at any small size against
+  // 0.22-0.30 ms on the host: an MD step 2% faster at 40-64 atoms and 7% at 5 (8 atoms: even), compute() 3-4% at 40-64);
+  // smaller ones, and any graph the device check rejects (for the host path's exact error), on the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
-    return v ? std::atoll(v) : int64_t(1) << 12;
+    return v ? std::atoll(v) : int64_t(1) << 8;
   }();
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all

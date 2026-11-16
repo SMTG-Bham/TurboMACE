@@ -231,7 +231,8 @@ one core.
 
 ### How often is the neighbour list rebuilt?
 
-The front ends build the list out to the cutoff plus `skin` (default 0.5 Å) and reuse it while no pair can
+The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
+`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
 have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
 the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
 
