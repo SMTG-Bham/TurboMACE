@@ -320,6 +320,19 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
     assert chunked["energy"] == even["energy"]
     assert torch.equal(chunked["forces"], even["forces"]) and torch.equal(chunked["stress"], even["stress"])
+    # ranks with different halo rows exchange the same column chunks (#120): sized from each rank's own rows, a rank
+    # with fewer rows took wider chunks, so fewer message rounds, and the run hung. A buffer of 2.5 columns of the
+    # largest rank's rows gives 2 columns per round on every rank; the old rule would have differed between ranks.
+    rows = torch.tensor([max(dom.send_off[-1], dom.recv_off[-1], 1)], dtype=torch.float64, device=dev)
+    hi = comm.allreduce(rows.clone(), "max")
+    buf = 2.5 * float(hi[0]) * 8
+    old = torch.tensor([buf // (float(rows[0]) * 8)], dtype=torch.float64, device=dev)
+    assert float(comm.allreduce(old.clone(), "min")[0]) < float(comm.allreduce(old.clone(), "max")[0])
+    uneven = DomainSystem(tm, da, comm, skin=SKIN, halo_buffer_mb=buf / 2**20)
+    uchunk = uneven.compute()
+    assert uneven._halo_cap // int(rows[0]) == 2
+    assert uchunk["energy"] == even["energy"]
+    assert torch.equal(uchunk["forces"], even["forces"]) and torch.equal(uchunk["stress"], even["stress"])
     cuts = dom.rebalance("edges")
     assert not grid.uniform and min(np.diff(c).min() for c, n in zip(cuts, grid.dims) if n > 1) >= grid.halo.min()
     bal = dom.compute()

@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#120): domain-decomposed runs no longer hang when the per-layer halo exchange is chunked. `DomainSystem._set_halo` sized each rank's column chunks from its own halo rows, so a rank with more rows ran an extra message round (and segment sizes differed between peers). Weak scaling at 1M atoms per GPU then hung in NCCL on 6 and 9 A100 40 GB GPUs (Sulis jobs 2285756/7), the first runs whose halos exceeded the 256 MB buffer. The chunk width is now taken from the largest rank's rows (one all-reduce per build), and the engine gets exactly that width on every rank. `test_load_balance_moves_cuts_and_keeps_results` checks ranks with different halo rows with a buffer that the old rule chunked differently per rank.
+
 Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
 bit-identical results.
 

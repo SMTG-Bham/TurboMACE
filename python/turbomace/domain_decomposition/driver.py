@@ -172,9 +172,18 @@ class DomainSystem:
         dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
         cols = width
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
-            per_row = rows * torch.empty(0, dtype=dtype).element_size()
+            # Every rank must exchange the same column chunks: a message round per chunk, and each segment's
+            # size is rows x chunk width on both sides. Chunks sized from this rank's rows alone gave ranks with
+            # more halo rows an extra round, and the run hung in NCCL (#120, 6.0M atoms on 6 GPUs).
+            rows_all = rows
+            if self.comm.size > 1:
+                t = torch.tensor([rows], dtype=torch.int64, device=dev)
+                rows_all = int(self.comm.allreduce(t, "max")[0])
+            per_row = rows_all * torch.empty(0, dtype=dtype).element_size()
             cols = max(1, min(width, int(self.halo_buffer_mb * 2**20 // per_row)))
         need = rows * cols
+        # the engine takes cap // (its rows) columns per round: exactly `cols` on every rank
+        self._halo_cap = need
         if self._bufs is None or self._bufs[0].numel() < need or self._bufs[0].dtype != dtype:
             self._bufs = None
             self._bufs = (torch.empty(need, dtype=dtype, device=dev), torch.empty(need, dtype=dtype, device=dev))
@@ -285,7 +294,7 @@ class DomainSystem:
         sendbuf, recvbuf = self._bufs
         # the halo lives only for this call: the model can be used elsewhere in between
         tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
-                           self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()),
+                           self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
                            self._exchange)
         dev = self.pos.device
         torch.cuda.synchronize(dev)
