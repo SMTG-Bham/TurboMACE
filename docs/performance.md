@@ -320,7 +320,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
   consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
   identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
-  atoms for all of them). By default it uses at most half of the host memory available to the process
+  atoms for all of them). By default it uses at most a quarter of the host memory available to the process
   (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
   more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
   tiles. 10.0 million

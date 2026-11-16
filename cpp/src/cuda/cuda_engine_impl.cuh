@@ -668,7 +668,7 @@ struct CudaEngineImpl {
     return e && *e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   // Budget (round 5 follow-up): pinned bytes of the automatic mode, TM_TILE_HOST_MB (MiB, may be fractional) or by
-  // default half of the host memory this process can still use (was a quarter; TM_TILE_HOST_SHARE) (host_available: MemAvailable and the cgroup
+  // default a quarter of the host memory this process can still use (TM_TILE_HOST_SHARE: another share) (host_available: MemAvailable and the cgroup
   // limits, plus what the host keep already holds). As many tiles as fit are copied (hk_frac_run, then whole tiles
   // checked against the bytes, hk_select); under a quarter of the tiles the host keep is off. TM_TILE_HOST_FRAC
   // given explicitly (hk_frac >= 0) and TM_TILE_HOST=1 (fraction 1) ignore the budget but not the safety floor (4 GiB
@@ -681,10 +681,12 @@ struct CudaEngineImpl {
     const char* e = std::getenv("TM_TILE_HOST_MB");
     return e && *e ? std::max(0.0, std::atof(e)) : -1.0;
   }();
-  // Share of the usable host memory the automatic budget takes (TM_TILE_HOST_SHARE, tiled-speed round; was a fixed quarter).
+  // Share of the usable host memory the automatic budget takes (TM_TILE_HOST_SHARE, #105). The default stays a quarter:
+  // half keeps about twice the tiles (10.0M atoms fp32 in a 240 GB job: 24.4 -> 23.0 s per call) for twice the pinned
+  // memory (59 -> 119 GiB), which is the caller's choice to make.
   double hk_share = [] {
     const char* e = std::getenv("TM_TILE_HOST_SHARE");
-    return e && *e ? std::min(1.0, std::max(0.0, std::atof(e))) : 0.5;
+    return e && *e ? std::min(1.0, std::max(0.0, std::atof(e))) : 0.25;
   }();
   double hk_frac_run = 1.0;   // fraction of the tiles to copy this call (choose_hkeep)
   int64_t hk_cap = -1;        // most pinned bytes this call may use (-1: no cap)
