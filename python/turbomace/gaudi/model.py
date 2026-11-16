@@ -39,9 +39,22 @@ def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     """Row boundaries so that each chunk holds about the same number of edges (+1 per row)."""
     n = len(ptr) - 1
     work = ptr + np.arange(n + 1)
-    b = np.searchsorted(work, np.linspace(0, work[-1], n_chunks + 1), side="left")
+    # the targets as np.linspace(0, work[-1], n_chunks + 1) computes them, without its overhead (about 15 us a
+    # call); the boundaries are sorted, so dropping repeats needs no np.unique sort
+    t = np.arange(n_chunks + 1) * (work[-1] / n_chunks)
+    t[-1] = work[-1]
+    b = np.searchsorted(work, t, side="left")
     b[0], b[-1] = 0, n
-    return np.unique(b).astype(np.int32)
+    return b[np.concatenate(([True], b[1:] != b[:-1]))].astype(np.int32)
+
+
+def _sorted_unique(a: np.ndarray, return_index: bool = False):
+    """np.unique of an already sorted array (the element-sorted species of a graph), several times cheaper for
+    small arrays; any other array goes to np.unique."""
+    if len(a) and not (a[1:] >= a[:-1]).all():
+        return np.unique(a, return_index=return_index)
+    starts = np.flatnonzero(np.concatenate(([True], a[1:] != a[:-1]))) if len(a) else np.zeros(0, np.int64)
+    return (a[starts], starts) if return_index else a[starts]
 
 
 def is_pair_radial(program: Program) -> bool:
@@ -1081,6 +1094,8 @@ class GaudiModel:
         self._node_sel = None
         self._plans: Dict[tuple, tuple] = {}
         self._plan_kept: Dict[tuple, list] = {}  # per plan key: buffers kept alive for it (Runtime.defer_free)
+        self._blocks16: Dict[int, np.ndarray] = {}  # R1 block ranges per padded edge count (_upload)
+        self._nchunks: Dict[int, np.ndarray] = {}  # node chunks per node count (_upload)
         self._fusing: Dict[tuple, tuple] = {}  # per plan key: (thread, result) of a background fusion (_fuse)
         self.fuse_async = True  # fuse plan segments on a background thread (see _fuse)
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
@@ -1279,7 +1294,8 @@ class GaudiModel:
         fall in the same buckets (each new size otherwise compiles about 60 recipes, 70-170 ms). Rewrites
         the receiver CSR, the senders and, if present, the sender CSR in ``out``; returns (padded
         species, N_b) and sets ``_node_sel`` (padded index of every real node) for :meth:`_finish`."""
-        els, starts, counts = np.unique(species, return_index=True, return_counts=True)
+        els, starts = _sorted_unique(species, return_index=True)
+        counts = np.diff(np.append(starts, len(species)))
         padded = np.array([self.node_bucket(int(c)) for c in counts])
         Nb = int(padded.sum())
         if Nb == N:
@@ -1456,7 +1472,9 @@ class GaudiModel:
             self._pair_rows(out, N, E)
         chunks = balanced_chunks(rptr, self.n_chunks)
         self._host_chunks, self._host_rptr = chunks, rptr
-        nchunks = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
+        nchunks = self._nchunks.get(N)
+        if nchunks is None:  # depends on the node count only
+            nchunks = self._nchunks[N] = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
         b, rt = self.buf, self.rt
         E_real, E = E, out["vec"].shape[1]  # tensors see the padded count (see edge_bucket)
         self.g = {"N": N, "E": E, "E_real": E_real, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1}
@@ -1507,7 +1525,9 @@ class GaudiModel:
         # ranges per member
         E16 = -(-E // 1024) * 1024
         nblk16 = E16 // 16
-        blocks = np.unique(np.linspace(0, nblk16, self.n_chunks + 1).astype(np.int32))
+        blocks = self._blocks16.get(nblk16)
+        if blocks is None:  # depends on the padded edge count only
+            blocks = self._blocks16[nblk16] = np.unique(np.linspace(0, nblk16, self.n_chunks + 1).astype(np.int32))
         self.g.update(E16=E16, nblk=len(blocks) - 1)
         self._choose_radial()
         if any(c.r1 for c in self.conv_list):
@@ -1834,7 +1854,7 @@ class GaudiModel:
 
     def _local_elements(self, species: np.ndarray) -> np.ndarray:
         """Local element index (0..P-1 over the elements present) of each (element-sorted) atom."""
-        self._els = np.unique(species)
+        self._els = _sorted_unique(species)
         lsp = self._lsp = self._pinned("lsp", len(species), np.int32)
         lsp[:] = np.searchsorted(self._els, species)
         return lsp
@@ -1985,7 +2005,7 @@ class GaudiModel:
         changes addresses). The sender chunk count, known only after the sender sort, is checked
         separately (see _step)."""
         g = self.g
-        els, starts = np.unique(species, return_index=True)
+        els, starts = _sorted_unique(species, return_index=True)
         ranges = tuple(zip(els.tolist(), starts.tolist()))
         convs = tuple((c.r1, c.has_z, getattr(c, "z_key", None)) for c in self.conv_list)
         tiles = (tuple((c0, c1) for c0, c1, _ in g.get("r1_tiles", ())), g.get("r1_Mt"), g.get("r1_slot"))
@@ -2383,7 +2403,7 @@ class GaudiModel:
         """(per-node energies float64, forces [N, 3] float32 or None, per-node virial [N, 6] float32
         or None), all in the element-sorted order of the current device graph."""
         N = self.g["N"]
-        els, starts = np.unique(species, return_index=True)
+        els, starts = _sorted_unique(species, return_index=True)
         self.elem_ranges = [(int(e), int(s0), int(s1)) for e, s0, s1 in zip(els, starts, list(starts[1:]) + [N])]
         res = self._run(species, need_grad)
         if not need_grad:
