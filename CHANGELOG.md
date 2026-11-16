@@ -1,5 +1,29 @@
 # Changelog
 
+Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
+bit-identical results.
+
+- **MACE-OMAT-0 medium, SrTiO3, 40,000 atoms, untiled** (one A100-SXM4-80GB, 4 interleaved rounds against main):
+  the forward kernels are 8% (layer 2) and 12% (layer 1) faster in fp32, 18% and 17% in fp64. A call is 1.9% faster
+  in fp32 and 4.3% faster in fp64.
+- **Rattled structure:** 2.0% faster in fp32, 5.5% in fp64.
+- **Other sizes** (earlier run of the same kernels): 253k-397k atoms untiled 1.9% / 4.1% (fp32 / fp64); 455k-625k atoms
+  tiled 1.9% / 4.0%.
+- **MACE-OFF23** (water, 41k atoms): medium 1.8% / 3.9%; small 9.9% in fp32 (forward kernels 32% faster) and 0.6% in
+  fp64.
+- **Receiver kernels:** their code is unchanged (same SASS), but in fp64 they were timed 1-3% slower in the same
+  runs. The whole-call figures above include this.
+
+- The forward kernels are compiled with `__launch_bounds__(128, 4)` in fp32 and `(128, 2)` in fp64. That is the
+  occupancy they already had (layer 2: 108 and 174 registers), but ptxas now uses the registers it leaves free (128
+  and 216) and issues all of an edge's loads before its arithmetic, instead of interleaving part of them with the
+  FMAs. A layer whose forward kernel spills under the bounds is compiled again without them; `TM_CONV_FWD_BOUNDS=n`
+  sets the blocks per SM (`0`: none).
+- The generator emits every load of an edge (path weights, then each input component once) before the arithmetic and
+  loads the next edge's sender and spline location while the current edge computes.
+- Found with CompileIQ (#359): the winning advanced-controls files had the same code shape. No CompileIQ, controls
+  file or newer toolkit is used; NVRTC 12.6 compiles the kernels as before.
+
 Unreleased (#372, follow-up of #318): `bench/baselines/sapphire-rapids-cpu-controlled-2026-11-15/` adds the Sapphire
 Rapids 8480CL controlled set (the #283 procedure on main 30d33575, the SrTiO3 matrix on MACE-OMAT-0 medium under
 `v4`, `v3` and `base`, job 61849855) and, in `relax/`, the CPU rows of the batched-relaxation tables (`bench/sweep_relax.py`
