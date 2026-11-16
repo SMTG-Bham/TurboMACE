@@ -631,6 +631,16 @@ than segment B runs on the card, so it could not hide behind the step. It now ru
 With a cold cache the fusion compile (about 0.3 s) runs in the background, and the key replays unfused until
 it lands.
 
+**3% gate** (`bench/configs/gaudi2.json`, gaudi002, shared node; base 7d37598 against `gaudi_dev` at 49dc446,
+built and run alternately). The archived baseline is incomparable since the `main` merge changed the runner.
+
+- Second full run: six cases within ±3%, five of them equal or faster (batch16 −5.4%).
+- The two cases flagged in single runs did not hold up in alternating A/B:
+  - bulk-10648-graph: base 44.5 and 44.0 ms, candidate 44.3 and 40.5 ms;
+  - bulk-1728-e2e: 8 processes of the base gave 7.49–7.88 ms and 12 of the candidate 7.40–7.90 ms.
+- Per-process spread on the shared node is about 13% (6.8 or 7.6 ms for the same code), so single runs mislead.
+- A plan recorded in call 1 has the same commands as one recorded later (64 + 63).
+
 **Model coverage (11 November, #187-#189, #158-#162).** The generators and `GaudiModel` now take the
 program features of MACE-MH-1 and MACE-OFF23: correlation orders 2-4 (`gen_symcon` reads the width from the
 block), hidden irreps up to l = 2, any number of layers, agnostic contractions (per-element copies of the
