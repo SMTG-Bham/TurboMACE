@@ -1075,7 +1075,7 @@ coefficients per edge.
   thread's block: conv backward 1057 ms against 589 ms with splines at 1080 atoms fp64, one thread) and in the
   last-layer GEMMs it now contains; `edge_sum` still copies a row per edge from the block. The cost text of the
   over-budget notice (`kExactCostCpu`, text only, it steers nothing) and the `default_spline_budget` docstring in
-  `model.py` now say 1.7-2.0x (they said 1.6x, measured before #296 on an older engine; conv group merge, #281).
+  `model.py` now say 1.8-2.3x (#318 and #372, from the Ice Lake controlled set of main 30d33575; 1.6x before #296).
 - Tried and not kept (#301, bound only, no engine change): a space-filling-curve node order within each species.
   `build_graph_host` keeps the input order inside a species, so permuting the input atoms sets the node order.
   Exclusive Ice Lake node (8360Y), socket 0 pinned, MACE-OMAT-0 medium, graph mode, E + F + virial, cubic SrTiO3
