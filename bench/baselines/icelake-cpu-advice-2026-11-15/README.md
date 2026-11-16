@@ -4,7 +4,8 @@ The measurements behind the advice in `docs/performance.md` ("Choosing settings 
 sockets", "Order of the atoms in the input"), `docs/guide/lammps.md` and `docs/guide/dispersion.md`, repeated on the
 present engine with the archived harness of the issue that first measured each one. Main at e8e33df8 has the same
 CPU engine sources (`git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench` is
-empty).
+empty); the only later change to them, made after these runs, is the cost text of the exact-radial fallback notice
+(`kExactCostCpu`, #372), which steers nothing.
 
 Common to every job: BlueBEAR, one exclusive node with two Intel Xeon Platinum 8360Y (Ice Lake) sockets of 36 cores,
 no SMT; the clean worktree of main 30d33575 (`scripts/mkwt.sh`, built by `setup_wt_thin.sbatch`), BEAR 2024a (GCC 13.3,

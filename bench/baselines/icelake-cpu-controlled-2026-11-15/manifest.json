@@ -2,7 +2,7 @@
   "title": "Controlled Ice Lake CPU baseline after the CPU roadmap (#318): the #283 procedure repeated on main 30d33575, with the SrTiO3 matrix under the three ISA modules and with radial=\"exact\"",
   "date": "2026-11-15",
   "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
-  "same_engine": "main at e8e33df8 has the same CPU engine sources: git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty",
+  "same_engine": "main at e8e33df8 has the same CPU engine sources (git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty); the only later change to them, made after this set was measured, is the cost text of the exact-radial fallback notice (kExactCostCpu, #372), which steers nothing",
   "jobs": "jobs 61846955 (SrTiO3, three modules; node bear-pg0203u20a) and 61846956 (synthetic matrix and radial=\"exact\"; node bear-pg0203u17b), clean worktree of main 30d33575 (reports: dirty false)",
   "cpu_name": "Xeon Platinum 8360Y (Ice Lake)",
   "cpu_short": "Ice Lake",
