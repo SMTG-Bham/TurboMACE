@@ -344,7 +344,9 @@ errors you can meet:
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it
-themselves and retry with smaller batches.
+themselves and retry with smaller batches. The next call chooses its memory plan (receiver tiles, host
+offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
+memory is free again it gives a fresh model's results bit for bit and at its speed.
 
 The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,
