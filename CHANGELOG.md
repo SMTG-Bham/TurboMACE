@@ -21,6 +21,34 @@ unchanged.
 - **Not reached:** the issue's target of 4.5e5 atom-steps/s at 10.0 million atoms (4.08e5 by default, 4.32e5 with
   half the host memory, 4.38e5 with every tile kept: the host keep alone does not reach it).
 
+Unreleased (#362): batched replica exchange in `turbomace.md`. `MD(...).run(replicas, temperature=ladder,
+exchange=ReplicaExchange(interval, groups))` runs the replicas of each group in one batch and every `interval` steps
+tries to swap the temperatures of neighbouring rungs (pairs (0,1), (2,3), ... and (1,2), (3,4), ... in turn), accepted
+with `min(1, exp((b_i - b_j)(U_i - U_j)))` (Sugita and Okamoto 1999), plus `(b_i - b_j) P (V_i - V_j)` under NpT
+with `CRescale` or `BerendsenBarostat` (Okabe et al. 2001). An accepted swap moves the targets and the thermostat's
+state and scales the velocities by `sqrt(T_new/T_old)`. Decisions are device work at the end of the step (no extra
+host sync); the random number of each attempt is a hash of (seed, step, group, pair), so with `noise="hash"` a group
+gives the same swaps in any batch, on any device of a `MultiGPU` (which keeps a group on one device) and for any
+`TM_MD_SYNC`. The log's `target_temperature` is the temperature each structure holds; `MDResult.exchange` has the
+ladder and the attempts and acceptances per pair. Not with `domains=`, `Ramp`, ensembles without a thermostat, or
+barostats with their own state (`MTK`, `Melchionna`, `LangevinPiston`, `MonteCarloBarostat`).
+
+- **Tests** (`tests/md/test_md_exchange.py`): the swap rule and the pV term on injected energies; detailed balance
+  of the exchange chain in the driver (fixed energies, every attempt's acceptance against `min(1, exp(D))`, equal
+  fluxes both ways, the Boltzmann weights of the 24 ladder assignments, measured within 0.0023); harmonic
+  oscillators (the Gamma moments of U at four temperatures) and an asymmetric double well (well populations and
+  `<U_x>` at four temperatures against quadrature; without exchange the coldest replicas stay in their starting
+  well); batch,
+  ordering and MultiGPU-split invariance; speculative chunks (`TM_MD_SYNC=16` against 1, bit for bit, also on the
+  A100 with a MACE engine in fp64 and fp32); a requeued batch keeps the exchange and chain state; continuation.
+  Against i-PI 3.3.1's replica exchange as a black box (slow, `TM_IPI`): well populations, `<U_x>` and `<U>` at
+  four temperatures agree within the errors.
+- **Throughput** (MACE-OMAT-0 medium, R rattled replicas in one batch with exchange every 50 steps, against R times
+  one structure alone; NVT Langevin, 1 fs): A100 fp32 1.68-2.41x at 135-216 atoms, 1.58-1.90x at 512, 1.35-1.46x
+  at 1080 (R = 4-8); fp64 1.46-1.88x, 1.40-1.55x, 1.15-1.20x. Ice Lake CPU (16 threads, fp32 and fp64)
+  1.17-1.35x at 135-216 atoms, 1.09-1.15x at 512, 1.02-1.07x at 1080. The exchange itself costs 1-20% on the A100 against a plain batch
+  of the same replicas (a stateful ensemble does not use the MD step graphs) and nothing measurable on the CPU.
+
 Unreleased (#363): `MD(model, hma=HMA(reference, pressure_shift))` logs the harmonically mapped averaging estimators
 of crystals (Moustafa, Schultz and Kofke, Phys. Rev. E 92, 043303 (2015)): `energy_hma`, `pressure_hma` and
 `hma_fdr` (`F . dr` from the lattice sites), computed on the device from the forces at each log step. Same means as
