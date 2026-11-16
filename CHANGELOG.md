@@ -1,5 +1,13 @@
 # Changelog
 
+Unreleased (#371): after a CUDA out-of-memory error the engine drops every memory choice it made for that call (tile
+size, host offload, the dE/dH buffer, checkpointing, kept tiles, geometry tiling). Before, a choice made while memory
+was short stood for those sizes after the memory was freed. The failed graph version then ran tiled (1024 rows) with
+the conv inputs offloaded to host memory and no dE/dH buffer. That plan is slower than a fresh engine's, and its forces
+differed from it at rounding level (3e-16 eV/A on 21,952 atoms, A100 80 GB). The next call now chooses from the
+memory free at that moment, so it plans and computes as a freshly loaded engine. `test_cuda_oom.py` checks the plan
+switches and the bits.
+
 Unreleased (#137, measurement): `bench/pimd_dispersion.py` times a `pimd` run with the model alone, with D3(BJ) and
 with D4 (PBE, default cutoffs, D4 with ATM). At P = 32 in fp32 on an A100 80 GB PCIe (MACE-OFF23 small), D3 takes
 75-92% of a step and D4 99-100%:

@@ -24,7 +24,10 @@ needs_cuda = pytest.mark.skipif(not (core.has_cuda and torch.cuda.is_available()
 def test_neighbor_list_and_engine_work_after_engine_oom():
     """The torch-sim memory probe in miniature: the engine runs out of memory on a large batch, memory
     is freed, and the next neighbour list and engine call on a small system give the same results as
-    before the OOM. The graph version that failed then gives a fresh engine's results bit for bit."""
+    before the OOM. The graph version that failed then gives a fresh engine's results bit for bit: the
+    failure drops every memory choice made while memory was short (tiles, host offload, the dE/dH buffer),
+    so the next call plans as a freshly loaded engine with the memory now free (#371; before, the tiled
+    host-offload plan stayed and forces differed at 1e-16 eV/A)."""
     from support.helpers import make_model
     from turbomace import load, next_graph_version
     from turbomace.export.mace_export import export_model
@@ -67,7 +70,10 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
     mapping, args = graph(small)  # used to fail: "neighbour list (assign): out of memory"
     assert torch.equal(mapping, map_ref)
     again = tm.compute_torch(*big_args, version=failed)
-    fresh = load(program, device="cuda").compute_torch(*big_args, version=next_graph_version())
+    fresh_tm = load(program, device="cuda")
+    fresh = fresh_tm.compute_torch(*big_args, version=next_graph_version())
+    for prop in ("host_offload_active", "conv_ghbuf_active", "geometry_tiled", "checkpoint_active"):
+        assert getattr(tm.engine, prop) == getattr(fresh_tm.engine, prop), prop
     for key in ("energy", "forces", "dE_dstrain"):
         assert torch.equal(again[key], fresh[key]), key
     out = tm.compute_torch(*args, version=next_graph_version())

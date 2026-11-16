@@ -891,6 +891,10 @@ struct CudaEngineImpl {
     version = -1;
     prepared = false;
     rex_values = false;  // an error inside the tiled forward loop must not leave values-only views on (#113)
+    // Every chooser decides again (#371): a choice made while memory was short (tiles, host offload, no dE/dH
+    // buffer) would otherwise stand for these sizes after the memory is freed, slower than a fresh engine's plan
+    // and different from it at rounding level.
+    choose_key[0] = ckpt_key[0] = keep_key[0] = hk_key[0] = geo_key[0] = h_key[0] = gh_key[0] = -1;
     plan_key[0] = -1;
     stream = user;
     if (blas) cublasSetStream(blas, user);
