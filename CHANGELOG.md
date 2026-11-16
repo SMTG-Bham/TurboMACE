@@ -15,6 +15,7 @@ search raised ...)". Healthy runs are bit-identical to before with the same host
 and 16, step graphs on); MD speed unchanged within 1.5% on the CPU and 0.05% on the A100.
 `tests/constraints/test_constraints_symmetry.py::test_npt_with_rigid_dimers_keeps_the_bonds` was itself such a run
 (50 GPa on a dilute dimer gas, T to 1e14 K) and now uses 0.5 GPa (the volume still falls by a third, bonds exact).
+
 Unreleased (#105): tiled CUDA calls that keep only part of their tiles in host memory are 4% faster. Results are
 unchanged.
 
