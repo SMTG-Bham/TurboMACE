@@ -820,6 +820,24 @@ def test_recording_constants_and_frees(model):
             rt.free(a)
 
 
+def test_host_tables_reproducible_across_processes():
+    """The spline tables are built on the host with the reference executor; with several torch threads the first
+    float64 torch.sin of a process (once turbomace._core is loaded) was sometimes off by up to 7e-9, which made
+    about one model in four give results that differ at float32 rounding level (#164). The first table of each
+    fresh process must be bitwise the same."""
+    import subprocess
+    import sys
+
+    code = ("import hashlib, turbomace._core; from turbomace.program import Program; "
+            "from turbomace.gaudi.model import spline_table, split_wide_convs, pad_channels; "
+            f"p = split_wide_convs(pad_channels(Program.load({os.path.join(FIX, 'mp0_medium.tmace')!r}))); "
+            "print(hashlib.sha1(spline_table(p, 4096)[0].tobytes()).hexdigest())")
+    # the process's own thread count (18 on a Sol Gaudi allocation shows it in most processes; 8 threads did not)
+    hashes = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+              .stdout.split()[-1] for _ in range(6)}
+    assert len(hashes) == 1
+
+
 def test_background_fusion(model, monkeypatch):
     """Background fusion (#166): the key keeps replaying its unfused segments while a thread fuses them; the first
     call after the thread finishes swaps the fused plans in. Results stay bitwise those of the normal path."""

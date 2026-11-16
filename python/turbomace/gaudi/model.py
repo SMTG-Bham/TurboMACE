@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
+import contextlib
 import threading
 
 import numpy as np
@@ -51,7 +52,27 @@ def is_pair_radial(program: Program) -> bool:
     return a["transform"]["type"] != "none" or any(g.get("pair_inputs") for g in a["groups"])
 
 
+@contextlib.contextmanager
+def _one_torch_thread():
+    """Run the host's float64 table evaluations (reference executor) on one torch thread. With several threads,
+    the first float64 torch.sin of a process, once turbomace._core is loaded, sometimes returns values up to
+    7e-9 off (about 3e7 ulps) in some threads' row ranges; later calls are exact. Spline tables built in that
+    call made about one model in four give results that differ at float32 rounding level (#164)."""
+    n = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(n)
+
+
 def spline_table(program: Program, n_int: int, pair=None):
+    """:func:`_spline_table`, evaluated on one torch thread (deterministic, #164)."""
+    with _one_torch_thread():
+        return _spline_table(program, n_int, pair)
+
+
+def _spline_table(program: Program, n_int: int, pair=None):
     """(table [n_int, 4, n_out] float64, h): cubic Hermite coefficients (A, B, C, D in t) of the radial op,
     for the (sender, receiver) model elements ``pair`` when the radial functions depend on the pair."""
     ops = [op for op in program.ops if op.op == "radial"]
@@ -83,6 +104,12 @@ def spline_table(program: Program, n_int: int, pair=None):
 
 
 def hidden_table(program: Program, group: int, n_int: int):
+    """:func:`_hidden_table`, evaluated on one torch thread (deterministic, #164)."""
+    with _one_torch_thread():
+        return _hidden_table(program, group, n_int)
+
+
+def _hidden_table(program: Program, group: int, n_int: int):
     """R1: (table [n_int, 4, 64] float64 of the last hidden layer h3(r) as cubic Hermite coefficients,
     W_last [64, ncol] float32, first column of the group) for radial group ``group``; R = h3 W_last.
     Raises NotImplementedError when the group's last layer is not a plain matrix (bias, layer norm,
@@ -1715,7 +1742,7 @@ class GaudiModel:
         ex = self._sv_ex
         V = {"r": torch.zeros(0, dtype=torch.float64)}
         sp = torch.as_tensor(els, dtype=torch.long)
-        with torch.no_grad():
+        with torch.no_grad(), _one_torch_thread():
             for op in self.species_ops:
                 V[op.output] = getattr(ex, "op_" + op.op)(op, V, species=sp, snd=None, rcv=None, N=P,
                                                           batch=torch.zeros(P, dtype=torch.long), n_systems=1)
@@ -2457,7 +2484,7 @@ class GaudiModel:
             ex = ReferenceExecutor(self.program)
             k = np.arange(1, self.n_int, 64)
             r = (k + 0.5) * self.h
-            with torch.no_grad():
+            with torch.no_grad(), _one_torch_thread():
                 z = torch.zeros(len(r), dtype=torch.long)
                 exact = ex.op_radial(op, {"r": torch.as_tensor(r)}, species=z, snd=z, rcv=z).numpy()
             c = self._spline_rows.astype(np.float64)  # [n, 4, n_out] as stored on the card

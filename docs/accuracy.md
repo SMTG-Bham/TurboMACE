@@ -192,8 +192,8 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 - **Intel Gaudi2** (`device="hpu"`, float32, {doc}`guide/gaudi`) against the fp64 CPU engine: MACE-MP-0 medium
   3-5e-8 eV/atom and at most 1.3e-6 eV/Å; MACE-MH-1, MACE-OFF23 small and MACE-OMOL-0 extra large at most
   6e-7 eV/atom and 4e-6 eV/Å. An NVE run follows the CPU trajectory to 5e-8 Å over 200 steps (MP-0) and 1e-5 Å
-  over 40 steps (MH-1). Results are bitwise repeatable within a process; about one process in four differs at
-  float32 rounding level when its device recipes are compiled cold (#164).
+  over 40 steps (MH-1). Results are bitwise repeatable within a process and across processes, with a warm or a cold
+  recipe cache (#164).
 - **Determinism.** Repeating a call gives identical bits on the CPU and on CUDA, including tiled runs.
   CPU arena planning and first-writer gradient overwrite also retain exact path
   comparisons. Bit identity across different compilers, architectures or math

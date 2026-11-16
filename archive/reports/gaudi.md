@@ -122,7 +122,7 @@ rebuilds (one every ~21 steps at 1 fs). Not yet run: the qualification set in `t
 (no HPU entry) and NVE beyond 2 ps.
 
 Repeated calls are bitwise identical, and the host chunking does not change the results (1e-9).
-**Open: not bitwise reproducible across processes.** About one process in four gets a result that
+**Resolved 16 November (#164): not bitwise reproducible across processes.** About one process in four got a result that
 differs at float32 rounding level (864 atoms: 1e-10 relative in energy, forces 7.5e-7 → up to
 9.8e-7 eV/Å against the CPU engine), the same for every call within that process. It is older than
 7 November's changes (the session's starting commit 7f84e55 shows it too, 2 processes in 8), and it
@@ -148,6 +148,33 @@ on the GEMM's arithmetic, and the read value steers something like a work split 
 and within float32 rounding). Next: per-kernel output dumps of a differing and an agreeing process
 (debug mode, one recipe per op), starting with the consumers of `dV6` and the chunk tables.
 `TM_GAUDI_RCACHE_LOG=1` prints each recipe's cache file, name and key.
+
+*16 November (#164 resolved, gaudi002).* The cause was on the host, not the card.
+
+- **How it was narrowed down.**
+  - Within one cache-off process, a second eager model compiles no recipes, since it shares the first
+    model's. Yet the first model kept a variant result in all its calls while the second gave the usual one.
+    So the cause was state owned by the model.
+  - Comparing every device buffer of the two models found the conv spline tables (`table`, uploaded once by
+    `Buffers.put`) differing by up to 5e-4 in contiguous row ranges.
+  - Earlier probes did not see this because they ran with a sync after every launch. Those runs never showed
+    the variant (0 of 8), which hid the dependence on timing.
+- **The cause.** `spline_table` evaluates the radial MLP with the torch reference executor. In a process that
+  has loaded `turbomace._core`, the first multi-threaded float64 `torch.sin` returns values up to 6.8e-9 off
+  (about 3e7 ulps) in some threads' row ranges. Later calls agree with numpy to 1e-16. Plain torch without
+  `_core` was exact in the 3 runs tried, against 1 bad first call in 3 with `_core`. The finite-difference slopes (d = 1e-6) then amplify that.
+- **Why the earlier clues pointed elsewhere.**
+  - Compiling recipes cold changed the timing of the first evaluation. That is why a warm cache always agreed.
+  - Poisoning device buffers moved only which variant appeared.
+  - The swapped `_to_rows` GEMM recipe is exact (checked in variant processes).
+- **The fix.** The Gaudi model evaluates its host tables (`spline_table`, `hidden_table`, species tables,
+  `spline_error`) on one torch thread (`_one_torch_thread`). Load time is unchanged: 0.51 against 0.49 s on a
+  shared node.
+- **Checks.**
+  - 12 of 12 cache-off processes agree with two models each.
+  - In `build/gaudi/t_p164.py` (eager and planned, 108 and 864 atoms), 16 of 16 cache-off processes agree.
+  - The regression test `test_host_tables_reproducible_across_processes` builds the first table in six fresh
+    processes. The old code gave three different tables in six processes at 18 threads.
 
 **Speed** (best of 3 steps after warm-up, energy + forces, fp32 on the card):
 
