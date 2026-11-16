@@ -1,5 +1,17 @@
 # Changelog
 
+Unreleased (#137, operator): `turbomace.pimd.normal_modes` gains the ring-polymer contraction operator.
+- `contraction(P, P2)` returns the `[P2, P]` matrix `T` that evaluates the path's `P2` lowest normal modes at the
+  contracted beads (trigonometric interpolation; Markland and Manolopoulos 2008).
+- `contract(T, q)` maps bead positions to the contracted beads.
+- `expand_forces(T, f2)` maps forces on the contracted beads back: `(P/P2) T^T f2`, the exact gradient of the
+  contracted potential `(P/P2) sum V(T q)`, so a contracted run keeps a conserved Hamiltonian.
+
+`T` is the identity at `P2 = P` and the centroid at `P2 = 1`. Tests (`tests/pimd/test_pimd_contraction.py`): a path made
+of the kept modes is reproduced exactly at the contracted beads, the dropped modes do not reach the contracted beads,
+the centroid is kept, and the force map matches autograd of the contracted potential. Not yet used by the driver:
+evaluating the dispersion on the contracted beads is the next step.
+
 Unreleased (#137, follow-up): `bench/pimd_dispersion.py` takes `--models` and `--disp-skin`. Small cells were slower
 with D3 than large ones (32 waters 47 ms per step, 64 waters 24 ms) because the dispersion neighbour list is rebuilt
 often in path-integral runs and each rebuild enumerates more periodic images in a small cell. With
