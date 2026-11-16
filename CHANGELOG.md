@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#368): the liquid-water path-integral qualification (`examples/pimd/liquid_water.py`) was rerun on present
+main (71bf968) on an A100 80 GB PCIe (ASU Phoenix, 16 November). Its kinetic energies and RDF peaks repeat the 11
+November run within 0.2 meV and 0.05, and the table of `docs/accuracy.md` now comes wholly from this run, with
+throughput: 4,596 bead-steps/s classically, 9,787-10,200 with beads. The new `bench/pimd_ipi.py` measures i-PI served
+by `turbomace-ipi` clients against `turbomace.pimd` in the same job:
+- 32-water box, P = 32, fp64: 394 / 439 / 224 bead evaluations/s with 1 GPU, 4 GPU and 4 CPU clients, against
+  6,364 / 8,563 for `turbomace.pimd` with 1 / 8 walkers (about 20 times; the unarchived "55 times" is replaced).
+- Water molecule (the guide's table): 655 / 492 against 40,279 / 200,256 / 609,406 with 1 / 8 / 64 walkers.
+
+All are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
+
 Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
 bit-identical results.
 

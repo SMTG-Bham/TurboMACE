@@ -610,13 +610,15 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
 - `--structure` gives the species in i-PI's atom order (any ASE-readable file); positions and cell come with each
   request. The virial is returned for periodic structures (`serve(..., virial=)` overrides it).
 - **Speed:** each request is one bead, so the batching of `turbomace.pimd` is lost, and i-PI's server loop, not the
-  force call, limits the rate. Water molecule, P = 32, MACE-OFF23 small fp64 (A100 node, 11 November):
+  force call, limits the rate. Water molecule, P = 32, MACE-OFF23 small fp64, PILE-L at 300 K and 0.25 fs, 400 steps
+  (`python -m bench.pimd_ipi --system molecule`; A100 80 GB PCIe, main 71bf968, 16 November 2026,
+  `bench/baselines/pimd-a100-80gb-2026-11-16/`):
 
   | Forces | Bead evaluations/s |
   | --- | --- |
-  | i-PI + 1 `turbomace-ipi` client on the GPU | 513 |
-  | i-PI + 4 clients on the GPU | 400 |
-  | `turbomace.pimd` on the GPU, 1 / 8 / 64 walkers | 28,869 / 183,741 / 575,118 |
+  | i-PI 3.3.1 + 1 `turbomace-ipi` client on the GPU | 655 |
+  | i-PI 3.3.1 + 4 clients on the GPU | 492 |
+  | `turbomace.pimd` on the GPU, 1 / 8 / 64 walkers | 40,279 / 200,256 / 609,406 |
 
   Use the client for what only i-PI does; use `turbomace.pimd` otherwise.
 - **Agreement:** i-PI at P = 32 served by four clients matches `turbomace.pimd` on the potential and the

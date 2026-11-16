@@ -271,33 +271,41 @@ series is within 10% of `(1 + phi)/(1 - phi)`.
 `examples/pimd/liquid_water.py` (#146) runs 32 water molecules at 1 g/cm^3 and 300 K (box 9.856 A, built and relaxed
 for 2 ps by classical Langevin MD with the same model) with MACE-OFF23 small in fp64 (exported with
 `turbomace-export`, mace-torch 0.3.16), PILE (centroid tau 100 fs), `init="classical"`, 8 walkers of 5 ps each,
-the first ps discarded; errors are correlation-aware standard errors over the walkers. A100-PCIE-40GB, 11 November
-2026; the raw results, with the RDFs, are in `bench/baselines/pimd-water-2026-11/`.
+the first ps discarded; errors are correlation-aware standard errors over the walkers. Main 71bf968 on an A100 80 GB
+PCIe (ASU Phoenix), 16 November 2026 (#368); the raw results, with the RDFs, are in
+`bench/baselines/pimd-a100-80gb-2026-11-16/`. Bead-steps/s is the whole run (8 walkers, P beads, steps over wall
+time, including the model's warm-up and the frames), with the GPU 98-100% busy. The first run, on an A100 40 GB with
+the code of 11 November (`bench/baselines/pimd-water-2026-11/`), gave the same kinetic energies and peaks within
+0.2 meV and 0.05.
 
 | Run | K_cv per H (D) atom (meV) | K_cv per O atom (meV) | g_OO first peak (A, height) | g_OH intermolecular (A, height) | g_HH (A, height) | bead-steps/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 |  |
-| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 |  |
-| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 |  |
-| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 |  |
-| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 |  |
+| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.76 | 1.88, 1.27 | 2.38, 1.42 | 4,596 |
+| P = 32, 0.25 fs | 154.8 +- 0.1 | 54.7 +- 0.1 | 2.82, 2.61 | 1.86, 1.12 | 2.40, 1.31 | 9,893 |
+| P = 64, 0.25 fs | 157.9 +- 0.1 | 55.2 +- 0.1 | 2.80, 2.66 | 1.86, 1.14 | 2.40, 1.32 | 10,200 |
+| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.66 | 1.84, 1.15 | 2.38, 1.32 | 9,789 |
+| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.67 | 1.86, 1.20 | 2.35, 1.35 | 9,787 |
 
 - **Kinetic energies.** Deep inelastic neutron scattering gives 143 +- 3 meV per proton at 300 K and 1 bar (Pantalei
   et al., Phys. Rev. Lett. 100, 177801 (2008), Table I). PIMD with q-TIP4P/F gives 14.28 kJ/mol (148 meV) per H and
   5.04 kJ/mol (52 meV) per O at 270 K (Ramirez and Herrero, arXiv:1108.2145, Table 1). MACE-OFF23 small gives
-  155.0 meV at P = 32 and 157.8 meV at P = 64; extrapolated as `1/P^2`, about 159 meV, 11% above experiment and 7%
+  154.8 meV at P = 32 and 157.9 meV at P = 64; extrapolated as `1/P^2`, about 159 meV, 11% above experiment and 7%
   above q-TIP4P/F (at 270 K). The O value, 55 meV, is close to q-TIP4P/F's.
-- **Convergence.** P = 32 is 1.8% below P = 64 for H (0.5% for O); 0.5 fs raises K_H by 1.5% against 0.25 fs; five
+- **Convergence.** P = 32 is 2.0% below P = 64 for H (0.8% for O); 0.5 fs raises K_H by 1.7% against 0.25 fs; five
   ps per walker give 0.1 meV errors (the run length is not the limit).
-- **Structure.** Quantum nuclei soften the liquid: the first O-O peak falls from 2.77 to 2.61-2.65 and moves out by
-  0.03-0.05 A, and the H-bond (intermolecular O-H) peak falls from 1.27 to 1.13. The quantum RDFs are from the beads
+- **Structure.** Quantum nuclei soften the liquid: the first O-O peak falls from 2.76 to 2.61-2.66 and moves out by
+  0.03-0.05 A, and the H-bond (intermolecular O-H) peak falls from 1.27 to 1.12-1.15. The quantum RDFs are from the beads
   (each imaginary-time slice with itself); the 32-molecule box limits them to r < 4.9 A.
-- **Isotope effect.** D2O is more structured than H2O (O-O peak 2.66 against 2.61, H-bond peak 1.20 against 1.13), D
+- **Isotope effect.** D2O is more structured than H2O (O-O peak 2.67 against 2.61, H-bond peak 1.20 against 1.12), D
   has 26% less kinetic energy than H, and O gains 4 meV in D2O (a heavier partner gives O a larger share of the
   stretch and bend zero-point motion).
-- **Cost and i-PI.** The throughput of these runs (bead-steps/s, and the i-PI rates with `turbomace-ipi` clients,
-  #145) was measured on a cluster that cannot be reached for the other figures of these pages; it is left out until
-  it is measured again (#368). The raw records stay in `bench/baselines/pimd-water-2026-11/`.
+- **Cost and i-PI.** P = 32 runs 9,893 bead-steps/s (0.95 M atom-steps/s, fp64), so K_H to 0.1 meV takes about 9
+  GPU-minutes (8 walkers of 5 ps in 518 s). `python -m bench.pimd_ipi` (#368) runs i-PI 3.3.1 served by
+  `turbomace-ipi` clients and `turbomace.pimd` in the same job on 32 waters (`--system box`: on a grid, not the
+  relaxed box), P = 32, fp64. i-PI reaches 394 bead evaluations/s with one GPU client, 439 with four and 224 with four
+  CPU clients (two threads each). `turbomace.pimd` reaches 6,364 with one walker and 8,563 with eight, about 20 times
+  the best i-PI rate (`ipi-box.json` in the same set). The 11 November figures (92, 160 and 85 bead evaluations/s,
+  "55 times") had no archived record and are replaced.
 
 The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
 executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with
