@@ -516,8 +516,9 @@ this section; the finished parts are in `CHANGELOG.md`.
   last radial layer into the conv `_wm` kernels. The profile on #113 shows that the MLP GEMMs are 70% of the
   exact call and reading Wm is not, so recomputing the last layer in every conv pass would be slower. Plain TF32
   on the MLP GEMMs is out on accuracy (5e-4 eV/atom); the fp32 MLP GEMMs run on the 3xTF32 kernel (`TM_REX_TC`, -9%
-  per call). Left open, for exact-mode speed only: the activation and input passes (`k_rex_act`, `k_rex_in`,
-  14% at 98k) folded into the GEMMs.
+  per call). The fp64 input pass and first layer run as one kernel from 2^17 edges (`TM_REX_FUSE`, -1.8% at 98k). Tried
+  and dropped: the input and activation passes folded into the fp32 3xTF32 GEMM's epilogue (a b8 operand layout
+  for the first layer): no gain at 98k atoms, the epilogue cost what the separate passes did.
 - the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);

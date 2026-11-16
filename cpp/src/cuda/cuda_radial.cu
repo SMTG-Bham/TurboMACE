@@ -604,6 +604,48 @@ __global__ void k_rex_layer(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z, 
     if (der) dz[o] = dv;
   }
 }
+// The first layer of a group without pair inputs, fused with its input (TM_REX_FUSE, #113, fp64; replaces k_rex_in,
+// the first GEMM and its k_rex_act): the basis and its d/dr of 32 edges in shared memory, then each output as a dot
+// product over the basis with the bias, activation and fold of k_rex_act. der 0: values only, one row per edge; 1:
+// values in rows [0, Ne), d/dr in rows [Ne, 2 Ne) (the split layout of the cuBLAS layers).
+__global__ void __launch_bounds__(128) k_rex_first(int64_t Ne, BasisDev B, const int32_t* snd,
+                                                  const int32_t* rcv, const int32_t* species, const double* r,
+                                                  const int64_t* row_ptr, int64_t nrow, const int32_t* species_r,
+                                                  int64_t ebase, const fp* W, int wo, RexLayerDev L, RexFold F, int der,
+                                                  fp* Z) {
+  __shared__ fp sb[32][33], sd[32][33];  // (n_basis <= 32)
+  const int64_t e0 = int64_t(blockIdx.x) * 32;
+  const int tid = int(threadIdx.x), nb = B.n_basis;
+  if (tid < 32) {
+    const int64_t e = e0 + tid;
+    if (e < Ne) {
+      const int s = species[snd[e]], t = rcv ? species[rcv[e]] : species_r[csr_row(row_ptr, nrow, ebase + e)];
+      d_basis(B, r[e], s, t, &sb[tid][0], &sd[tid][0]);
+    } else {
+      for (int k = 0; k < nb; ++k) sb[tid][k] = sd[tid][k] = 0;
+    }
+  }
+  __syncthreads();
+  for (int i = tid; i < 32 * wo; i += 128) {
+    const int el = i / wo, o = i - el * wo;
+    const int64_t e = e0 + el;
+    if (e >= Ne) break;
+    fp v = 0, dv = 0;
+    for (int k = 0; k < nb; ++k) {
+      const fp w = W[k * wo + o];
+      v += sb[el][k] * w;
+      dv += sd[el][k] * w;
+    }
+    v += L.b ? L.b[o] : fp(0);
+    if (L.act >= 0) {
+      dv = L.cst * d_dact(L.act, v) * dv;
+      v = L.cst * d_act(L.act, v);
+    }
+    rex_fold(F, e, v, dv);
+    Z[e * wo + o] = v;
+    if (der) Z[(Ne + e) * wo + o] = dv;
+  }
+}
 // a group's columns: post tanh(x^2), the output cutoff (when the basis carries none), zero past r_cut
 __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_out, int post, int apply_cutoff,
                           int cut_p, double r_cut, const double* r, const fp* X, fp* Wm, fp* dWm) {
@@ -903,6 +945,25 @@ struct CRadial : COp {
     static const bool on = [] { const char* v = std::getenv("TM_REX_VALUES"); return !(v && std::string(v) == "0"); }();
     return on;
   }
+  static bool fuse_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_REX_FUSE"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  // edges of a call (or view) from which k_rex_first runs (TM_REX_FUSE_MIN, default 2^17: OMAT-0 medium fp64 98k
+  // atoms -1.7% per call, 1080 atoms (~50k edges) +1.2%, job 61861059)
+  static int64_t fuse_min() {
+    static const int64_t v = [] { const char* e = std::getenv("TM_REX_FUSE_MIN"); return e ? std::atoll(e) : int64_t(1) << 17; }();
+    return v;
+  }
+  // Whether group g runs its input and first layer in k_rex_first (TM_REX_FUSE, #113): fp64 groups with a direct last
+  // layer, no pair inputs, at most 32 basis functions and no LayerNorm in the first layer, from fuse_min() edges. In
+  // fp32 the 3xTF32 GEMMs with the bias, activation and cutoff in their epilogue were no faster than the separate
+  // kernels, and k_rex_first was slower than k_rex_in and the first GEMM (98k atoms, job 61861059).
+  bool fuse_first(size_t g, int64_t Ne) const {
+    const Group& G = R.host.groups[g];
+    return sizeof(fp) == 8 && fuse_on() && Ne >= fuse_min() && direct(G) && !G.pair_w && R.host.n_basis <= 32 &&
+           !G.layers.empty() && G.layers[0].ln_g.empty();
+  }
   // The MLP of groups [g0, g1) for global edges [ebase, ebase + Ne) of the view, written as Wm[(e - ebase) * ld + col -
   // coff] (and dWm) for absolute columns col; der false: the values only (GEMMs over the value rows, no dWm)
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
@@ -924,18 +985,42 @@ struct CRadial : COp {
       for (size_t g = g0; g < g1; ++g) {
         const Group& G = R.host.groups[g];
         const bool dir = direct(G);
-        int w = int(R.host.n_basis + 2 * G.pair_w);
-        const bool share = shared_in && G.pair_w == 0 && !G.layers.empty();
-        fp* const in = share ? Bin : P;
-        if (!share || !have_in)
-          k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(
-              n, B, E.gv.sender.p + e0, E.gv.receiver.p ? E.gv.receiver.p + e0 : nullptr, E.gv.species_all.p, r,
-              int(G.pair_w), dg[g].src.p, dg[g].tgt.p, w, in, E.gv.row_ptr.p, E.gv.N, E.gv.species.p, e0);
-        have_in = have_in || share;
-        fp* x = in;
-        fp* z = Q;
         const size_t nl = G.layers.size();
-        for (size_t j = 0; j < nl; ++j) {
+        auto fold = [&](size_t j) {  // the input of a direct group's last layer carries the output cutoff
+          RexFold F;
+          if (dir && j + 2 == nl) {
+            F.r = r;
+            F.r_cut = R.host.cut_rmax;
+            F.cut_p = R.host.cut_p;
+            F.mode = R.host.apply_cutoff ? 1 : 2;
+          }
+          return F;
+        };
+        int w = int(R.host.n_basis + 2 * G.pair_w);
+        fp* x = P;
+        fp* z = Q;
+        size_t j0 = 0;
+        if (fuse_first(g, Ne)) {  // the input and first layer in one kernel (#113)
+          const int wo = int(G.layers[0].n_out);
+          k_rex_first<<<unsigned(n + 31) / 32, 128, 0, E.stream>>>(
+              n, B, E.gv.sender.p + e0, E.gv.receiver.p ? E.gv.receiver.p + e0 : nullptr, E.gv.species_all.p, r,
+              E.gv.row_ptr.p, E.gv.N, E.gv.species.p, e0, dg[g].layers[0].W.p, wo, dg[g].layers[0].L, fold(0),
+              der ? 1 : 0, Q);
+          x = Q;
+          z = P;
+          w = wo;
+          j0 = 1;
+        } else {
+          const bool share = shared_in && G.pair_w == 0 && !G.layers.empty();
+          fp* const in = share ? Bin : P;
+          if (!share || !have_in)
+            k_rex_in<<<nblocks(n, 128), 128, 0, E.stream>>>(
+                n, B, E.gv.sender.p + e0, E.gv.receiver.p ? E.gv.receiver.p + e0 : nullptr, E.gv.species_all.p, r,
+                int(G.pair_w), dg[g].src.p, dg[g].tgt.p, w, in, E.gv.row_ptr.p, E.gv.N, E.gv.species.p, e0);
+          have_in = have_in || share;
+          x = in;
+        }
+        for (size_t j = j0; j < nl; ++j) {
           const int wo = int(G.layers[j].n_out);
           const Layer& L = G.layers[j];
           if (dir && j + 1 == nl) {  // values into Wm, d/dr into dWm (row stride ld)
@@ -944,13 +1029,7 @@ struct CRadial : COp {
             break;
           }
           rgemm(E, der ? 2 * n : n, wo, w, x, dg[g].layers[j].W.p, z, wo);
-          RexFold F;
-          if (dir && j + 2 == nl) {  // input of the last layer
-            F.r = r;
-            F.r_cut = R.host.cut_rmax;
-            F.cut_p = R.host.cut_p;
-            F.mode = R.host.apply_cutoff ? 1 : 2;
-          }
+          const RexFold F = fold(j);
           if (!L.ln_g.empty() || !direct_on())
             k_rex_layer<<<nblocks(n * 32, 128), 128, 0, E.stream>>>(n, wo, dg[g].layers[j].L, F, z, der ? 1 : 0);
           else if (!L.b.empty() || L.act >= 0 || F.mode)  // nothing to do for a plain linear layer
