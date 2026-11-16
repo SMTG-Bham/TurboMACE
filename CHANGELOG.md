@@ -19,10 +19,12 @@ unchanged.
   where they are the device's bit for bit, so the bin table and the edges do not change: without a periodic
   axis, or when the non-periodic lattice vector is orthogonal to the others, and up to 16384 atoms. A tilted slab
   keeps the device read. `TM_NL_HOST_EXTENT=0` restores it everywhere.
-- **Which list `compute()` takes.** The GPU list from 128 atoms as before, and from 256 atoms when a structure has
-  a non-periodic axis (`_CUDA_NL_OPEN_FACTOR`): the host list has fewer pairs per atom to find there and wins up
-  to about 250 atoms (a 240-atom cluster 1.65 against 1.70 ms, a 320-atom one 1.93 against 1.87). Such calls
-  between 128 and 255 atoms are one engine call, so `max_atoms` does not apply to them.
+- **Which list `compute()` takes.** The GPU list from 128 atoms as before, with the atoms of structures that have
+  a non-periodic axis counting half (`_CUDA_NL_OPEN_FACTOR`, `_cuda_gpu_list`): the host list has fewer pairs per
+  atom to find there and wins up to about 250 atoms (a 240-atom cluster 1.65 against 1.70 ms, a 320-atom one
+  1.93 against 1.87). A call of molecules, clusters or slabs alone therefore takes the GPU list from 256 atoms; a
+  periodic cell of 128 atoms with a few molecules beside it takes it as before. Calls that now use the host list
+  are one engine call, so `max_atoms` does not apply to them.
 - **Packed transfers keep their views.** `CudaIO.stage`, `outputs` and `fetch` keep the views of the last layout,
   so calls on structures of one size no longer rebuild about 15 tensor views each: 6-8% of a `compute` call and
   9-11% of an ASE step at 40-135 atoms, 4% and 2% at 1080. `TM_IO_VIEWS=0` rebuilds them every call.

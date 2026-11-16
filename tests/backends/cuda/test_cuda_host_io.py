@@ -63,15 +63,15 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
 
 
 def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
-    """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, and from _CUDA_NL_OPEN_FACTOR times that when a
-    structure has a non-periodic axis (#104: there the host list is faster for longer)."""
+    """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, the atoms of a structure with a non-periodic axis
+    counting 1 / _CUDA_NL_OPEN_FACTOR (#104: there the host list is faster for longer)."""
     import turbomace.model as M
 
     assert (M._CUDA_NL_MIN_ATOMS, M._CUDA_NL_OPEN_FACTOR) == (128, 2)
     a, _, mol = _structures()  # 64 atoms, periodic; a 9-atom molecule
     bulk128, bulk256 = a * (2, 1, 1), a * (2, 2, 1)
-    open128, open256 = bulk128.copy(), bulk256.copy()
-    open128.pbc = False
+    open64, open128, open256 = a.copy(), bulk128.copy(), bulk256.copy()
+    open64.pbc = open128.pbc = False
     open256.pbc = (True, True, False)
     calls = []
     orig = M.TurboMACE._compute_cuda
@@ -81,12 +81,13 @@ def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
         return orig(self, *args, **kwargs)
 
     monkeypatch.setattr(M.TurboMACE, "_compute_cuda", spy)
-    cases = [(a, False), (bulk128, True), (open128, False), (open256, True), ([a, a], True), ([bulk128, mol], False),
-             ([bulk256, mol], True)]
+    cases = [(a, False), (bulk128, True), (open128, False), (open256, True), ([a, a], True), ([bulk128, mol], True),
+             ([a, open64], False), ([a, open128], True), ([mol] * 20, False), ([mol] * 30, True)]
     for atoms, gpu_list in cases:
         calls.clear()
         model.compute(atoms, stress=False)
         assert bool(calls) == gpu_list
+        assert M._cuda_gpu_list(atoms if isinstance(atoms, list) else [atoms]) == gpu_list
 
 
 def test_host_extent_gives_the_device_search_edges(model, monkeypatch):

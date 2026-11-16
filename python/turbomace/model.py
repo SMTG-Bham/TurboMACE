@@ -38,8 +38,18 @@ _CUDA_NL_MIN_ATOMS = 128
 # With a non-periodic axis (molecules, clusters, slabs) the GPU search has no cached preparation (its bins follow the
 # extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to 135 atoms (cluster
 # 1.39 against 1.58 ms, 90-atom slab 1.27 against 1.57) and the GPU list from 320 (cluster 1.99 against 2.06, slab
-# 2.22 against 2.38). Such calls take the GPU list from this multiple of the threshold above.
+# 2.22 against 2.38). The atoms of such structures therefore count 1 / _CUDA_NL_OPEN_FACTOR towards the threshold
+# above: a call of them alone takes the GPU list from 256 atoms, a periodic cell with a few molecules beside it as before.
 _CUDA_NL_OPEN_FACTOR = 2
+
+
+def _cuda_gpu_list(atoms_list) -> bool:
+    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the two constants)."""
+    n_atoms = sum(len(a) for a in atoms_list)
+    if n_atoms < _CUDA_NL_MIN_ATOMS:
+        return False
+    n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
+    return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
@@ -1221,7 +1231,8 @@ class TurboMACE:
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
-        call (256 when a structure has a non-periodic axis: molecules, clusters, slabs), the
+        call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
+        molecules, clusters or slabs), the
         neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
@@ -1247,8 +1258,8 @@ class TurboMACE:
             restoring the original system and atom order in the returned outputs.
             A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
-            CUDA calls that use the host neighbour list (under 128 atoms, or under 256 with a
-            non-periodic axis). HIP accepts an empty list and returns correctly shaped empty outputs.
+            CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
+            structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
 
         Returns
         -------
@@ -1291,11 +1302,8 @@ class TurboMACE:
         atoms_list, single = _atoms_sequence(atoms_list)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda:
-            n_atoms = sum(len(a) for a in atoms_list)
-            if n_atoms >= _CUDA_NL_MIN_ATOMS and (n_atoms >= _CUDA_NL_OPEN_FACTOR * _CUDA_NL_MIN_ATOMS
-                                                  or all(np.all(a.pbc) for a in atoms_list)):
-                return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
+        if self.is_cuda and _cuda_gpu_list(atoms_list):
+            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)

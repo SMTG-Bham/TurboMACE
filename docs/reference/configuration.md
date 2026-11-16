@@ -59,7 +59,7 @@ build. Existing constraint and model-feature restrictions apply. See {doc}`../gu
 | --- | --- |
 | `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
 | `node_energy` | Also return per-atom energies, in input atom order. |
-| `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms (256 when a structure has a non-periodic axis; smaller calls take the host neighbour list and one engine call). A larger single structure is evaluated alone. |
+| `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms (the atoms of structures with a non-periodic axis count half; smaller calls take the host neighbour list and one engine call). A larger single structure is evaluated alone. |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
 
