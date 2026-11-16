@@ -36,7 +36,7 @@ from .._driver_graph import EngineReserve
 from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, has_constraints
-from ..neighbors import skin_bound
+from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
@@ -140,6 +140,7 @@ class MDStats:
     steps: int = 0
     atom_steps: int = 0
     rebuilds: int = 0
+    skin: float = 0.0  # the Verlet skin of the last batch in Angstrom: the one given, or what "auto" chose
     host_syncs: int = 0
     oom_retries: int = 0
     replays: int = 0  # speculative chunks undone and taken again one sync per step (TM_MD_SYNC)
@@ -348,8 +349,12 @@ class MD(_SimulationConfig):
         gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
         freedom (with ``fix_com``, minus the translations the constraints leave free). Position and bond
         constraints work with supported barostats and ``domains``; see the constraints guide for exclusions.
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5).
+    skin : float or "auto", optional
+        Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
+        has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
+        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
+        saves most rebuilds; ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -399,7 +404,7 @@ class MD(_SimulationConfig):
         timestep=1.0,
         seed=0,
         fix_com=True,
-        skin=0.5,
+        skin="auto",
         max_atoms=None,
         max_systems=None,
         log_interval=10,
@@ -423,8 +428,7 @@ class MD(_SimulationConfig):
             raise ValueError("noise must be 'auto', 'torch' or 'hash'")
         if not (math.isfinite(timestep) and timestep > 0):
             raise ValueError("timestep must be positive and finite")
-        if not math.isfinite(skin) or skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        check_skin(skin)
         if not math.isfinite(log_interval) or int(log_interval) != log_interval or log_interval < 1:
             raise ValueError("log_interval must be a positive integer")
         if (
@@ -613,7 +617,7 @@ class MD(_SimulationConfig):
                 steps=steps,
                 seed=seed,
                 fix_com=fix_com,
-                skin=skin,
+                skin=resolve_skin(skin, AUTO_SKIN_ATOMS, False),  # many atoms per rank: "auto" is 0.5
                 log_interval=log_interval,
                 trajectory_interval=trajectory_interval,
                 callback=callback,
@@ -718,7 +722,7 @@ class MD(_SimulationConfig):
             steps=int(steps),
             seed=int(seed),
             fix_com=fix_com,
-            skin=float(skin),
+            skin=skin,  # (a number, or "auto": settled per batch in _BatchedMDRun.run)
             log_interval=int(log_interval),
             traj_interval=int(trajectory_interval),
             callback=callback,
@@ -789,6 +793,17 @@ class _BatchedMDRun:
         self.queue = deque(self.items)
         self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
         self.stats.max_atoms = self.budget
+        # skin="auto" (#118): by the atoms of an engine call of this run (all of them, or a batch within the limits)
+        n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
+        units = self.cfg.get("units")
+        if units:  # a replica group is one call whatever the limits (#362)
+            group = {}
+            for it in self.items:
+                if it.index in units:
+                    group[units[it.index]] = group.get(units[it.index], 0) + it.n
+            n_call = max([n_call, *group.values()])
+        self.cfg = dict(self.cfg, skin=resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda"))
+        self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
         self.varies_cell = self.stepper.varies_cell

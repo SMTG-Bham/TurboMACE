@@ -976,6 +976,42 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
     return g, cells, pbcs
 
 
+# ``skin="auto"`` (#118), the default of turbomace.md, turbomace.relax and the ASE calculator. A wider skin means fewer
+# list rebuilds and more pairs in every evaluation. On CUDA an engine call of under about a thousand atoms is limited
+# by its launches, not by its pairs, so the wider skin is nearly free there and saves the rebuilds: with MACE-OMAT-0
+# medium on an A100, 1.0 A against 0.5 A is 4-22% faster per MD step for crystals of 64-512 atoms, even at 1080 atoms
+# and 1.6% slower at 5000 (jobs 61923912, 61925331). Other devices keep 0.5 A: their evaluation time follows the pairs.
+AUTO_SKIN_ATOMS = 1024
+AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
+
+
+def check_skin(skin):
+    """Validate a ``skin`` argument: ``"auto"`` or a finite, non-negative number (returned as given)."""
+    if isinstance(skin, str):
+        if skin != "auto":
+            raise ValueError("skin must be 'auto' or a finite non-negative number")
+        return skin
+    if not math.isfinite(skin) or skin < 0:
+        raise ValueError("skin must be finite and non-negative")
+    return skin
+
+
+def resolve_skin(skin, n_atoms: int, cuda: bool) -> float:
+    """The Verlet skin in Angstrom for calls of ``n_atoms`` atoms: ``skin`` itself unless it is ``"auto"``, which is
+    1.0 on a CUDA model below ``AUTO_SKIN_ATOMS`` atoms per engine call and 0.5 otherwise."""
+    if isinstance(skin, str):
+        check_skin(skin)
+        return AUTO_SKIN_SMALL if cuda and n_atoms < AUTO_SKIN_ATOMS else AUTO_SKIN_LARGE
+    return float(skin)
+
+
+def call_atoms(sizes, budget: int, max_systems=None) -> int:
+    """The most atoms one engine call of a batched run holds: its largest ``max_systems`` structures (all of them
+    when ``None``), capped at the atom budget. ``skin="auto"`` goes by this number."""
+    ns = sorted(sizes, reverse=True)
+    return min(sum(ns if max_systems is None else ns[:max_systems]), budget)
+
+
 class SkinGraphBuilder:
     """Reuse one neighbour list across calls while no pair can have entered the cutoff (Verlet skin).
 
@@ -1003,10 +1039,13 @@ class SkinGraphBuilder:
         Model cutoff in Angstrom.
     species_of : callable
         Maps atomic numbers to model element indices.
-    skin : float, optional
-        Skin in Angstrom (default 0.5). ``0`` rebuilds on every call.
+    skin : float or "auto", optional
+        Skin in Angstrom (default 0.5). ``0`` rebuilds on every call. ``"auto"`` takes the skin from the
+        size of each structure (:func:`resolve_skin`: 1.0 on a CUDA model under 1024 atoms, else 0.5).
     backend : str, optional
         Neighbour-list backend, as in :func:`build_graph`.
+    cuda : bool, optional
+        Whether the model that evaluates the graphs is on CUDA; only ``skin="auto"`` reads it.
 
     Attributes
     ----------
@@ -1014,19 +1053,28 @@ class SkinGraphBuilder:
         Number of neighbour-list builds so far.
     version : int
         Graph version of the current list (changes only on a rebuild; ``-1`` if ``skin <= 0``).
+    skin : float
+        The skin in use (with ``"auto"``: that of the last structure, 1.0 before the first).
     """
 
-    def __init__(self, cutoff: float, species_of: Callable, skin: float = 0.5,
-                 backend: str = "native"):
-        if not np.isfinite(skin) or skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+    def __init__(self, cutoff: float, species_of: Callable, skin=0.5,
+                 backend: str = "native", cuda: bool = False):
+        check_skin(skin)
         self.cutoff = float(cutoff)
-        self.skin = float(skin)
+        self._auto, self._cuda = isinstance(skin, str), bool(cuda)
+        self.skin = AUTO_SKIN_SMALL if self._auto else float(skin)
         self.species_of = species_of
         self.backend = backend
         self.n_builds = 0
         self.version = -1
         self._ref = None
+
+    def _size_skin(self, atoms):
+        """``skin="auto"``: the skin for this structure's size; a different one drops the stored list."""
+        if self._auto:
+            skin = resolve_skin("auto", len(atoms), self._cuda)
+            if skin != self.skin:
+                self.skin, self._ref = skin, None
 
     def reusable(self, atoms) -> bool:
         """Whether the stored list is still valid for ``atoms`` under the rule in the class docstring."""
@@ -1096,6 +1144,7 @@ class SkinGraphBuilder:
         return ref, cell, pbc, pos
 
     def _refresh(self, atoms):
+        self._size_skin(atoms)
         cell = np.asarray(atoms.cell.array, dtype=np.float64)
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)

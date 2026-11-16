@@ -65,8 +65,11 @@ class TurboMACECalculator(Calculator):
         loaded with raises ``ValueError``.
     spline_tol : float, optional
         Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5). The neighbour list is built out to
+    skin : float or "auto", optional
+        Verlet skin in Angstrom. The default ``"auto"`` is 1.0 for a structure of under 1024
+        atoms on a CUDA model and 0.5 otherwise (larger structures, other devices): a small GPU
+        evaluation is limited by its launches, not by its pairs, so the wider skin costs little
+        there and saves most of the list rebuilds. The neighbour list is built out to
         ``r_max + skin`` and reused across calls while no pair can have entered the cutoff,
         including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
         MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
@@ -110,7 +113,7 @@ class TurboMACECalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin: float = 0.5, neighbor_backend: Optional[str] = None,
+                 skin="auto", neighbor_backend: Optional[str] = None,
                  dispersion=None, device: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.model = as_model(model, radial=radial, spline_tol=spline_tol,
@@ -123,6 +126,7 @@ class TurboMACECalculator(Calculator):
             raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
                                       "selects the NVIDIA implementation")
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
+                                          cuda=bool(getattr(self.model, "is_cuda", False)),
                                           backend=neighbor_backend)
         self._feature_state = None
         self._dispersion_charge_state = None

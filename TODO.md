@@ -643,6 +643,13 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   profiler hook made it look like 130-300 ms pauses; keep profiling hooks allocation-free; (3) the rebuild window is now 2.5 ms of host time (search 1.6 = numpy
   table build and ~20 launches with one sync, skin reference and `prepare_graph` 0.4, eager call 0.5), nothing cheap is left in it; a device-side bin table
   (no numpy, no sync) and overlapping the search with the previous step's status read would be the next levers.
+- #118, second round (CHANGELOG; `bench/baselines/cuda-md-skin-2026-11-16/`): `skin="auto"` (1.0 A for CUDA calls of under
+  1024 atoms) and the device graph build from 256 edges make small-cell MD 4-22% faster per step (Si 64 0.600 -> 0.468
+  ms, SrTiO3 135 0.932 -> 0.864). Not kept: capturing the CUDA graph on the first call after a rebuild (host time
+  -0.19 ms per rebuild, run time unchanged: the direct pass overlaps GPU work, so the "~0.4 ms of 1.8" noted below
+  under "Still open" is not there to win). Open: the items of the next entry (those batches are above 1024 atoms and
+  unchanged); the 1024-atom limit comes from crystals and hot disordered Si only, a liquid or a molecular system
+  was not measured; one short relaxation of 64-320 atoms shows no measurable change either way.
 - #118 (partly done, see CHANGELOG): the rebuild window is 1.02-1.17 ms (from 1.73-1.97; FIRE + ExpCell 1.17, L-BFGS
   + NoCell 1.02), relax 2.8-4.6% faster from the first round and 0.8-1.3% from the host bin table (`TM_NL_TABLE`), NPT
   MD 1.7-3.0%, NVT 1.0%. Left of the issue: a window below 1 ms and 3% on fixed-cell NVT. What remains per rebuild

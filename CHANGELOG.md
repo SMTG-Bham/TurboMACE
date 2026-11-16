@@ -16,6 +16,43 @@ and 16, step graphs on); MD speed unchanged within 1.5% on the CPU and 0.05% on 
 `tests/constraints/test_constraints_symmetry.py::test_npt_with_rigid_dimers_keeps_the_bonds` was itself such a run
 (50 GPa on a dilute dimer gas, T to 1e14 K) and now uses 0.5 GPa (the volume still falls by a third, bonds exact).
 
+Unreleased (#118): small-cell MD on CUDA is 4-22% faster per step by default. `turbomace.md`, `turbomace.relax` and
+the ASE calculator take `skin="auto"`, and small engine graphs are built on the device.
+
+- **MACE-OMAT-0 medium on an A100-80, fp32, NVT at 600 K, 2 fs, ms per MD step with each tree's defaults** (main
+  `d647c6e9` and the branch alternated in one job; `bench/baselines/cuda-md-skin-2026-11-16/`): SrTiO3 5 atoms
+  0.494 -> 0.394, 40 atoms 0.678 -> 0.598, Si 64 0.600 -> 0.468, SrTiO3 135 0.932 -> 0.864, Si 216 0.903 -> 0.799,
+  SrTiO3 320 1.371 -> 1.315, Si 512 1.404 -> 1.326. Disordered, diffusing Si at 3000 K (216 atoms): 0.934 -> 0.889.
+  Unchanged from about 1000 atoms: SrTiO3 1080 3.24, 64 small cells in one batch (1067 atoms) 3.26, SrTiO3 5000
+  11.0.
+- **ASE Langevin MD through the calculator** (600 K, 2 fs, ms per step): Si 64 1.55 -> 1.39, SrTiO3 135 1.94 ->
+  1.76, 320 atoms 2.48 -> 2.33, 1080 atoms unchanged (4.9).
+- **`skin="auto"`, the new default of `md`, `relax` and `TurboMACECalculator`:** 1.0 A on a CUDA model when an
+  engine call has under 1024 atoms, 0.5 A otherwise (larger calls, the CPU and other devices, `domains=`,
+  torch-sim). A small GPU call is limited by its launches, not by its pairs, so the wider list costs little and
+  removes most rebuilds (Si 64 at 600 K: 93 -> 1 per 1000 steps; SrTiO3 135: 135 -> 44). The drivers go by the
+  atoms of one engine call (all structures, or a batch within `max_atoms` and `max_systems`) and report the value
+  as `stats.skin`; the calculator goes by the structure. A number is taken as given, as before.
+- **What changes for a run that relied on the default:** on CUDA under 1024 atoms the list reaches 1.0 A past the
+  cutoff instead of 0.5 A. Pairs beyond the cutoff contribute nothing, so energies and forces agree to rounding
+  (the order of the sums changes) and trajectories diverge as they do between any two such runs. Pass `skin=0.5`
+  for the earlier list.
+- **The cost where no rebuild is saved:** a single ASE calculation on an unchanged or slightly moved structure is
+  1-2% slower at 64-320 atoms (135 atoms 0.938 -> 0.950 ms) and unchanged at 40 and from 1080.
+- **Relaxations:** one short relaxation of 64-320 atoms shows no measurable change (rebuilds 5-7 -> 2-4 in 20-77
+  steps; the run-to-run spread is larger than the difference). Batches of 1024 atoms and more keep 0.5 A, so the
+  batched relaxation benchmarks are unchanged.
+- **`TM_DEVICE_GRAPH_EDGES` defaults to 256 (was 4096).** Since `prepare_graph` lost its own synchronisation the
+  device build takes 0.13 ms at any small size against 0.22-0.30 ms on the host. `compute()` at 40 atoms 1.245 ->
+  1.213 ms and at 64 atoms 1.150 -> 1.085 ms; the ASE calculator with `skin=0` 1.85 -> 1.78 and 1.81 -> 1.74 ms.
+  Identical results.
+- **Measured and not kept:** capturing the CUDA graph on the first call after a rebuild instead of the second. The
+  host time of the first calls fell by 0.19 ms per rebuild and the run time did not move (the direct pass launches
+  kernels while the GPU already runs them).
+- **Not reached from the issue:** a rebuild window under 1 ms for the 256-structure relaxation (1.02-1.15 ms,
+  unchanged here) and 3% on batched fixed-cell NVT (1.0% so far). Those batches are above the 1024-atom limit: the
+  64-cell batch of 1067 atoms runs as before.
+
 Unreleased (#105): tiled CUDA calls that keep only part of their tiles in host memory are 4% faster. Results are
 unchanged.
 
@@ -200,6 +237,7 @@ main at e8e33df8 has the same CPU engine sources) archived under `bench/baseline
   ASU Phoenix A100 (#368), the i-PI CPU rates, the PDB conversion rate, and the i7-12700 WSL2 gate reports from
   `docs/` (the reports stay under `bench/baselines/`). `bench/baselines/icelake-cpu.json` (a shared-node record) is
   removed. The Sapphire and Emerald Rapids sets and the 8480CL batched-relax rows are being measured and follow.
+
 Unreleased (#355): the CUDA exact radial weight upload (`upload_exact`) marks itself complete only after every upload that can fail, as the HIP translation already did; after a failed upload (out of memory) the next call uploaded nothing and ran with incomplete weights, now it retries. The HIP translation no longer calls `tc_gemm`, the 3xTF32 GEMM of #113 whose definition it removes with the NVIDIA linear kernels: its exact radial GEMMs take hipBLAS, the path `TM_REX_TC=0` selects on CUDA, and the declaration is removed so that a remaining call fails to compile. CUDA results are unchanged. Tests: the fault-injection harness runs the CUDA and HIP functions in fp32 and fp64 with a negative control, and the transpilation tests fail when generated HIP code references a CUDA function the HIP build does not define (the polar entry points of #355 are listed as known).
 
 Unreleased (#113): with `radial="exact"` in fp32 on CUDA, the radial network's GEMMs run on the 3xTF32 tensor-core kernel of the linear layers (`k_lin_tc2`) instead of cuBLAS fp32. MACE-OMAT-0 medium on an A100 80 GB (job 61829124, two rounds): 98,415 atoms 698 -> 636 ms per call (-8.9%), 1,080 atoms 8.0 -> 7.3 ms (-8.8%). The energy error against the fp64 engine goes from 0.9e-6 to 1.3e-6 eV/atom at 98k atoms; the fp32 parity tests against mace-torch pass unchanged. fp64 and the spline path are unchanged. `TM_REX_TC=0` restores cuBLAS (A/B).
