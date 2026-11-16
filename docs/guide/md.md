@@ -194,6 +194,72 @@ For NPT runs the cell changes too; the final cell is `r.atoms.cell`. To watch a 
 `callback=f`: it is called at every log step with an {class}`~turbomace.md.MDFrame` holding the
 step and the energies, temperatures and pressures of the structures in the current batch.
 
+## Faster averages for crystals (HMA)
+
+For a crystal, the potential energy and the pressure fluctuate mostly because of the harmonic vibrations, whose
+contribution is known exactly. Harmonically mapped averaging (HMA; Moustafa, Schultz and Kofke, Phys. Rev. E 92,
+043303 (2015)) removes it using the forces the run computes anyway. The trajectory is unchanged, only extra log
+fields are added, and their means converge with far fewer samples:
+
+```python
+from turbomace.md import MD, NVT, Langevin, HMA
+
+relaxed = ...                                      # the relaxed crystal (positions at the lattice sites)
+sim = MD(model, ensemble=NVT(Langevin()), timestep=2.0, log_interval=5, hma=HMA())
+r = sim.run([relaxed.copy() for _ in range(4)], temperature=600, steps=20000)
+e = r[0].log["energy_hma"]                         # same mean as log["energy"], much smaller error bar
+```
+
+| Field | Unit | Meaning |
+| --- | --- | --- |
+| `energy_hma` | eV | `U + (F . dr + 3 (N - 1) kT) / 2`: the potential energy estimator |
+| `pressure_hma` | GPa | `dof kT / (3V) + P_vir + g (F . dr + 3 (N - 1) kT)`: the pressure estimator (NaN where `pressure` is) |
+| `hma_fdr` | eV | `F . dr`, the sum over atoms of force times displacement from the lattice site; its mean is `-3 (N - 1) kT` |
+
+`dr` is each atom's displacement from its lattice site, less its structure's mass-weighted mean displacement, `kT`
+the thermostat's target, `P_vir = -tr(W) / (3V)` the potential part of the logged pressure and `dof` the degrees of
+freedom of the temperature. Both estimators are the conventional ones plus a term whose mean is exactly zero, so they
+are unbiased whatever the reference and the constant `g`; for a harmonic crystal they have no variance at all.
+
+- **Reference lattice.** `HMA()` takes each structure's starting positions as the lattice sites, so start from the
+  relaxed structure; or pass it, `HMA(reference=relaxed)` (one for all structures) or a list, one per structure.
+  Positions are not wrapped in the single-device driver, so the displacements need no image bookkeeping.
+- **Pressure.** `g = (dP / kT - N / V) / (3 (N - 1))`, with `dP = HMA(pressure_shift=...)` in GPa, the quasi-harmonic
+  minus the lattice pressure. Without it (`None`) `g = 0` and only the kinetic noise is removed. Fit it on a pilot run
+  with `HMA().fit_pressure_shift(results, discard=...)` and pass it to the production run (fitting on the same data
+  biases the mean by about one part in the number of samples).
+- **Ideal-gas term.** The paper writes `N kT / V`; the log uses `dof kT / (3V)`, the mean of the logged kinetic term
+  (`(N - 1) kT / V` with `fix_com`), so `<pressure_hma> = <pressure>` for exact sampling. With a finite time step the
+  logged kinetic temperature is slightly off (Langevin at 2 fs in Si: 0.4-0.6% low), and `pressure` carries that
+  error while `pressure_hma`, which uses the target `kT`, does not.
+
+**What it gains** (Si diamond, 216 atoms, MACE-OMAT-0 medium fp64, `NVT(Langevin(0.01))`, 2 fs, 8 replicas of 50 ps
+per temperature, block-averaged statistical inefficiency; the means agree within one standard error):
+
+| T (K) | Samples saved, energy | Samples saved, pressure (fitted `pressure_shift`) |
+| --- | --- | --- |
+| 300 | 1250x | 1.5x |
+| 600 | 250x | 1.7x |
+| 1200 | 33x | 1.5x |
+
+The energy estimator removes almost all of the harmonic noise. The pressure estimator helps little for silicon: even
+the best constant `g` leaves most of the pressure's variance, which `F . dr` alone cannot describe (likely because silicon's
+modes have very different Grüneisen parameters; not checked). For the Lennard-Jones crystal the paper reports at
+least tenfold gains for both.
+
+Near and past melting the estimator fails as it should: in the same model at 2400 and 3000 K the crystal melts
+(mean-square displacement 240-300 Å² after 20 ps), `hma_fdr` averages only 0.6-0.7 of `-3 (N - 1) kT`,
+`energy_hma` is 100-140 meV/atom off the conventional mean and its standard deviation is 35-45 times larger. At
+1800 K the crystal holds (0.1 Å²) and the two agree.
+
+**Where it must not be used.** The estimators rest on the atoms staying near their lattice sites. With diffusion, a
+melting or melted crystal, a phase change or atoms hopping between sites, `dr` grows without bound: the mean is
+biased and the variance is larger than the conventional one. Check that `hma_fdr` stays near `-3 (N - 1) kT` and
+that the atoms' mean-square displacement levels off. HMA also needs the canonical distribution at a fixed cell and a
+constant target: `MD(..., hma=)` refuses `NVE`, `NPT`, a `Ramp`, constraints and `domains=` (`ValueError` or
+`NotImplementedError`) and warns with `Berendsen`. The path-integral (centroid) variant and the variants for NpT and
+elastic constants are not implemented. The derivation is in the docstring of `turbomace.md.hma`.
+
 ## Continuing a run
 
 `result.atoms` carries positions and velocities, so a run continues by passing the results back in:

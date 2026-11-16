@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#363): `MD(model, hma=HMA(reference, pressure_shift))` logs the harmonically mapped averaging estimators
+of crystals (Moustafa, Schultz and Kofke, Phys. Rev. E 92, 043303 (2015)): `energy_hma`, `pressure_hma` and
+`hma_fdr` (`F . dr` from the lattice sites), computed on the device from the forces at each log step. Same means as
+`energy` and `pressure`, far smaller fluctuations. Si diamond (216 atoms, MACE-OMAT-0 medium, Langevin NVT, A100):
+the energy needs 1250x, 250x and 33x fewer samples for the same error bar at 300, 600 and 1200 K, the pressure
+1.5-1.7x; the means agree within one standard error. Fixed-cell NVT at a constant temperature only (not `NVE`, `NPT`,
+ramps, constraints or `domains=`); wrong for diffusion or melting (documented, with the melted-Si numbers).
+`HMA.fit_pressure_shift` fits the pressure parameter on a pilot run. Off by default: the default log, trajectory and
+speed are unchanged (bit-identical to main on an A100; 8.81 vs 8.79 s for 3000 steps of 4 x 216 atoms).
+
 Unreleased (#371): after a CUDA out-of-memory error, the next call with a graph of the same size no longer keeps the
 memory plan chosen while memory was short. The engine's memory choices (tile rows and host offload, checkpointing,
 kept tiles, tiled geometry, host keep, the conv gH buffer) are cached by graph size, and the failed call's choices
