@@ -96,9 +96,9 @@ atom-steps/s).
   the R0 path only (no factorised hidden layers).
 - D3(BJ)/D4 dispersion: `tm.load(path, device="hpu", precision="fp32", dispersion=tm.Dispersion(model="d3",
   method="pbe"))` (or `GaudiModel(program, dispersion=...)`) evaluates it
-  on the host in float64 (the CPU engine's native code) and adds it to the card's results, in `compute`, the
-  ASE calculator and the MD/relax drivers. It is slow at large sizes: 236 ms per call at 6,912 atoms on 18
-  cores, against 33 ms for MP-0 medium on the card.
+  on the host in float64 (the CPU engine's native code) on a thread while the card runs the network, and adds
+  it to the card's results, in `compute`, the ASE calculator and the MD/relax drivers. It is slow at large sizes:
+  a call at 6,912 atoms takes 247 ms with D3 against 34 ms without (D3 after the step: 285 ms), on 18 cores.
 - One card per process. `memory_report()` lists the device buffers and `release_workspace()` frees the
   workspaces.
 - Not planned for the card on its own: per-atom virials (no TurboMACE engine returns them through the public

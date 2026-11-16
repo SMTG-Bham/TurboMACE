@@ -2588,6 +2588,39 @@ class GaudiModel:
                                     int(getattr(g, "version", -1)), forces, virial, node_energy, features,
                                     None if self.dispersion is None else (cells, pbc, total_charges))
 
+    def _start_dispersion(self, positions, species, system, S, version, cells, pbc, total_charges, forces: bool,
+                          virial: bool, node_energy: bool):
+        """Start the host D3/D4 of a call on a thread (#191): it runs while the card runs the network (the native
+        contexts release the GIL), into its own float64 arrays; :meth:`_join_dispersion` adds them to the outputs.
+        Returns the job (thread, outputs, error holder)."""
+        N = len(positions)
+        outs = (np.zeros(S), np.zeros((N, 3)) if forces else None, np.zeros((S, 3, 3)) if virial else None,
+                np.zeros(N) if node_energy else None)
+        err = []
+        pos = np.ascontiguousarray(positions, dtype=np.float64)
+
+        def work():
+            try:
+                self._add_dispersion(pos, species, system, S, version, cells, pbc, total_charges, *outs)
+            except BaseException as exc:  # re-raised by _join_dispersion
+                err.append(exc)
+
+        t = threading.Thread(target=work, name="tm-gaudi-dispersion", daemon=True)
+        t.start()
+        return t, outs, err
+
+    @staticmethod
+    def _join_dispersion(job, energy, F, W, NE) -> None:
+        """Wait for :meth:`_start_dispersion` and add its terms to the outputs in place."""
+        t, (e, f, w, ne), err = job
+        t.join()
+        if err:
+            raise err[0]
+        energy += e
+        for dst, src in ((F, f), (W, w), (NE, ne)):
+            if dst is not None and src is not None:
+                dst += src
+
     def _add_dispersion(self, positions, species, system, S, version, cells, pbc, total_charges, energy, F, W, NE):
         """Add each system's host D3/D4 dispersion (float64, input atom order) to the outputs in place: energy (S,),
         forces (N, 3), dE/dstrain (S, 3, 3) and node energies (N,), each optional but the energy."""
@@ -2609,7 +2642,16 @@ class GaudiModel:
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
         if self.node_inputs:
             self.set_features(sys_[perm], S, features)
-        node_e, F, W = self._step(up, sp_sorted, forces or virial)
+        job = None
+        if disp is not None:  # host D3/D4 in input atom order, overlapped with the card's step
+            cells, pbc, charges = disp
+            job = self._start_dispersion(pos, sp, sys_, S, version, cells, pbc, charges, forces, virial, node_energy)
+        try:
+            node_e, F, W = self._step(up, sp_sorted, forces or virial)
+        except BaseException:
+            if job is not None:
+                job[0].join()
+            raise
         if self._node_sel is not None:
             node_e, F, W = (x[self._node_sel] if x is not None else None for x in (node_e, F, W))
         sys_sorted = sys_[perm]
@@ -2630,10 +2672,8 @@ class GaudiModel:
             e = np.empty(N)
             e[perm] = node_e
             out["node_energy"] = e
-        if disp is not None:  # host D3/D4 in input atom order
-            cells, pbc, charges = disp
-            self._add_dispersion(pos, sp, sys_, S, version, cells, pbc, charges, out["energy"], out.get("forces"),
-                                 out.get("dE_dstrain"), out.get("node_energy"))
+        if job is not None:
+            self._join_dispersion(job, out["energy"], out.get("forces"), out.get("dE_dstrain"), out.get("node_energy"))
         return out
 
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
@@ -2653,7 +2693,17 @@ class GaudiModel:
     def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single, disp=None):
         B = len(cells)
         self._feat_sys = system  # sorted order, real nodes (joint embedding)
-        node_e, F, W = self._step(up, sp, forces or stress)
+        job = None
+        if disp is not None:  # host D3/D4, input atom order, overlapped with the card's step
+            pos, sp_in, sys_in, charges = disp
+            job = self._start_dispersion(pos, sp_in, sys_in, B, -1, np.asarray(cells), np.asarray(pbcs), charges,
+                                         forces, stress, node_energy)
+        try:
+            node_e, F, W = self._step(up, sp, forces or stress)
+        except BaseException:
+            if job is not None:
+                job[0].join()
+            raise
         if self._node_sel is not None:  # padded graph (_pad_nodes): the real nodes only
             sel = self._node_sel
             node_e = node_e[sel]
@@ -2673,10 +2723,8 @@ class GaudiModel:
         if stress:
             w = np.stack([np.bincount(system, W[:, k].astype(np.float64), minlength=B) for k in range(6)], 1)
             m = np.stack([np.array([[x[0], x[5], x[4]], [x[5], x[1], x[3]], [x[4], x[3], x[2]]]) for x in w])
-        if disp is not None:  # host D3/D4, input atom order (forces and node energies were scattered above)
-            pos, sp_in, sys_in, charges = disp
-            self._add_dispersion(pos, sp_in, sys_in, B, -1, np.asarray(cells), np.asarray(pbcs), charges,
-                                 out["energy"], out.get("forces"), m, out.get("node_energy"))
+        if job is not None:  # host D3/D4, input atom order (forces and node energies were scattered above)
+            self._join_dispersion(job, out["energy"], out.get("forces"), m, out.get("node_energy"))
         if stress:
             st = np.zeros((B, 3, 3))
             for s_, (cell, pbc) in enumerate(zip(cells, pbcs)):

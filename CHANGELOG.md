@@ -21,6 +21,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: host dispersion overlapped with the card's step (#191)
+
+- **Change.** The host D3/D4 of a `compute`, `compute_graph` or `compute_torch` call on `device="hpu"` now runs
+  on a thread while the card runs the network (`GaudiModel._start_dispersion`; the native contexts release the
+  GIL). Its float64 terms are added afterwards, so results are bitwise those of the sequential path.
+- **Timings** (MP-0 medium + D3(BJ), Cu fcc, gaudi002, shared node):
+  - 6,912 atoms: 285 → 247 ms per call (34 ms without D3);
+  - 108 atoms: 12.9 → 10.5 ms;
+  - 864 atoms: unchanged within noise (40–55 against 54–59 ms).
+- **Still open.** The host D3 is already OpenMP-parallel (233 ms on 18 threads, 2.4 s on one), so the 10%
+  target needs the device version of the pair sums.
+
 ### Gaudi2: results bitwise reproducible across processes (#164)
 
 - **Cause.** About one process in four gave results that differed at float32 rounding level. The spline
