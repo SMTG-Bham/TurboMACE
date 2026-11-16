@@ -68,9 +68,10 @@ def is_pair_radial(program: Program) -> bool:
 @contextlib.contextmanager
 def _one_torch_thread():
     """Run the host's float64 table evaluations (reference executor) on one torch thread. With several threads,
-    the first float64 torch.sin of a process, once turbomace._core is loaded, sometimes returns values up to
-    7e-9 off (about 3e7 ulps) in some threads' row ranges; later calls are exact. Spline tables built in that
-    call made about one model in four give results that differ at float32 rounding level (#164)."""
+    the first float64 torch.sin of a process sometimes returns values up to 7e-9 off (about 3e7 ulps) in one
+    worker thread's rows; later calls are exact (a torch 2.8 CPU bug: cos, exp and sqrt too, more often once
+    other OpenMP/BLAS libraries are loaded). Spline tables built in that call made about one model in four
+    give results that differ at float32 rounding level (#164)."""
     n = torch.get_num_threads()
     torch.set_num_threads(1)
     try:

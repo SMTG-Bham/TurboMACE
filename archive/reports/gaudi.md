@@ -159,10 +159,17 @@ and within float32 rounding). Next: per-kernel output dumps of a differing and a
     `Buffers.put`) differing by up to 5e-4 in contiguous row ranges.
   - Earlier probes did not see this because they ran with a sync after every launch. Those runs never showed
     the variant (0 of 8), which hid the dependence on timing.
-- **The cause.** `spline_table` evaluates the radial MLP with the torch reference executor. In a process that
-  has loaded `turbomace._core`, the first multi-threaded float64 `torch.sin` returns values up to 6.8e-9 off
-  (about 3e7 ulps) in some threads' row ranges. Later calls agree with numpy to 1e-16. Plain torch without
-  `_core` was exact in the 3 runs tried, against 1 bad first call in 3 with `_core`. The finite-difference slopes (d = 1e-6) then amplify that.
+- **The cause.** `spline_table` evaluates the radial MLP with the torch reference executor. The first
+  multi-threaded float64 `torch.sin` of a process sometimes returns values up to 6.8e-9 off (about 3e7 ulps) in
+  one worker thread's row range. Later calls agree with numpy to 1e-16. The finite-difference slopes (d = 1e-6)
+  then amplify that.
+- **It is a torch bug, not a TurboMACE one** (torch 2.8.0+cpu, AVX-512, 18 threads; corrected 16 November).
+  - Plain torch, with nothing else loaded, gets the first `sin` wrong in 3 of 12 fresh processes.
+    Loading `turbomace._core`, OpenBLAS or libgomp first raises that to 7 of 12.
+  - `cos`, `exp(-x)` and `sqrt` are affected too; `tanh`, `log` and `sigmoid` were not, in 12 processes each.
+  - The bad rows are exactly one thread's share (241 of 4097). Even `sqrt` is then off by 3e-11 relative.
+  - Pinning `ATEN_CPU_CAPABILITY` (avx512 or avx2) does not help.
+  - Scripts: `build/gaudi/t_ops164.py`, `t_ops164b.py`, `t_sinrepro.py`.
 - **Why the earlier clues pointed elsewhere.**
   - Compiling recipes cold changed the timing of the first evaluation. That is why a warm cache always agreed.
   - Poisoning device buffers moved only which variant appeared.

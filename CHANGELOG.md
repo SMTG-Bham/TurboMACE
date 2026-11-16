@@ -50,9 +50,10 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 ### Gaudi2: results bitwise reproducible across processes (#164)
 
 - **Cause.** About one process in four gave results that differed at float32 rounding level. The spline
-  tables are built on the host with the torch reference executor, and once `turbomace._core` is loaded, the
-  first multi-threaded float64 `torch.sin` of a process sometimes returned values up to 7e-9 off in some
-  threads' row ranges. The tables built in that call then differed by up to 5e-4.
+  tables are built on the host with the torch reference executor. The first multi-threaded float64 `torch.sin`
+  of a process sometimes returned values up to 7e-9 off in one thread's rows. That is a torch 2.8 CPU bug that
+  also affects `cos`, `exp` and `sqrt` with plain torch; loading other OpenMP/BLAS libraries makes it more
+  frequent. The tables built in that call then differed by up to 5e-4.
 - **Fix.** The host tables (`spline_table`, `hidden_table`, species tables, `spline_error`) are evaluated on
   one torch thread. The table build costs no measurable extra time.
 - **Checks.** 16 of 16 cache-off processes now agree bitwise (108 and 864 atoms, eager and planned).

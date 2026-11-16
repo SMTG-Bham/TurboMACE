@@ -822,9 +822,9 @@ def test_recording_constants_and_frees(model):
 
 def test_host_tables_reproducible_across_processes():
     """The spline tables are built on the host with the reference executor; with several torch threads the first
-    float64 torch.sin of a process (once turbomace._core is loaded) was sometimes off by up to 7e-9, which made
-    about one model in four give results that differ at float32 rounding level (#164). The first table of each
-    fresh process must be bitwise the same."""
+    float64 torch.sin of a process was sometimes off by up to 7e-9 (a torch 2.8 CPU bug, more frequent with
+    turbomace._core loaded), which made about one model in four give results that differ at float32 rounding
+    level (#164). The first table of each fresh process must be bitwise the same."""
     import subprocess
     import sys
 
