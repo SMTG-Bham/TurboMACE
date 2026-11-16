@@ -73,6 +73,12 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **Background fusion.** Fusing a key's segments into recipes runs on a thread (`GaudiModel.fuse_async`,
   default on). The key keeps replaying its unfused segments, and the call after the thread finishes swaps the
   fused plans in. Threads are joined before the runtime shuts down.
+  - A background fusion starts as soon as the key is reused; the thread waits for the recipe reads itself.
+    Fusing in place still waits for the prefetch to land.
+  - Effect: short runs fuse even when scratch is slow. Before, benchmark cases of about 40 calls sometimes never
+    fused and measured the unfused step, about 2× slower for tiny systems.
+  - 108 atoms: fusion starts at call 3 instead of 5–6, and the worst call after the first is 1.75–1.80× the
+    step.
 - **Timings** (fresh process, warm recipe cache, gaudi002):
   - 108 atoms: call 2 takes 2.0–2.5 ms (was 4.2–4.7 ms), and every call after the first is within
     1.92–1.95× the 1.28 ms step (was 3.3–3.7×).

@@ -638,6 +638,15 @@ than segment B runs on the card, so it could not hide behind the step. It now ru
 With a cold cache the fusion compile (about 0.3 s) runs in the background, and the key replays unfused until
 it lands.
 
+A background fusion also no longer waits for the recipe prefetch before it starts. Its thread waits for the
+reads, so the main thread loses nothing, while the in-place path keeps the wait.
+
+- **Why.** Benchmark cases of about 40 calls (warm-up 4, then 7 × 5) sometimes never reached the 64-replay limit
+  while scratch was slow. molecule-e2e then measured 1.28–1.38 ms unfused, against 0.60–0.67 ms fused, in 3 of 6
+  full runs.
+- **Result at 108 atoms.** Fusion starts at call 3 instead of 5–6. The worst call after the first is 1.75–1.80×
+  the step, against 2.09–2.45× with sync fusion in the same window.
+
 **3% gate** (`bench/configs/gaudi2.json`, gaudi002, shared node; base 7d37598 against `gaudi_dev` at 49dc446,
 built and run alternately). The archived baseline is incomparable since the `main` merge changed the runner.
 

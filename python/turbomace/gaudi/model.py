@@ -2301,11 +2301,13 @@ class GaudiModel:
                     plan_a, plan_b = fa or plan_a, fb or plan_b
             self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
             if (self.fuse_plans and key in self._plan_pf and n_rep + 1 >= self.FUSE_AFTER
-                    and (n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
+                    and (self.fuse_async or n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
                 # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
                 # 0.3 s once, so one-off shapes do not pay it). With a warm recipe cache the fused recipes were
-                # prefetched when the key was recorded; until they have landed the key replays unfused, so a slow
-                # file system delays the fusion instead of stalling a step (#166)
+                # prefetched when the key was recorded. Fusing in place waits until they have landed (the key
+                # replays unfused meanwhile, so a slow file system delays the fusion instead of stalling a step);
+                # a background fusion starts at once and its thread waits for the reads itself, so runs of a few
+                # dozen calls also fuse when scratch is slow (#166)
                 del self._plan_pf[key]
                 self._fuse(key, plan_a, plan_b)
                 plan_a, plan_b = self._plans[key][:2]  # fused in place unless fuse_async (the old ones are freed)
