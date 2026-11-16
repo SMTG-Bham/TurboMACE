@@ -133,12 +133,13 @@ def _mixed_structures(seed=0):
 
 def test_cuda_compute_matches_host_graph(variant_cases):
     """compute() on CUDA (GPU neighbour list, chunks) gives the outputs of the host-graph path."""
+    import turbomace.model as M
     from turbomace.neighbors import build_graph
 
     (prog, _), = variant_cases("embedding")
     gpu = load(prog, device="cuda", spline_tol=1e-10)
-    structures = (_mixed_structures(0) + _mixed_structures(1) + _mixed_structures(2))[::-1]
-    assert sum(len(a) for a in structures) >= 128  # enough atoms for the GPU path (below 128, the host list)
+    structures = (_mixed_structures(0) + _mixed_structures(1) + _mixed_structures(2) + _mixed_structures(3))[::-1]
+    assert M._cuda_gpu_list(structures)  # enough atoms for the GPU path (those of open structures count half)
     for s, at in enumerate(structures):
         at.info.update(total_charge=float(s % 3) - 1.0, total_spin=1.0 + s % 2)
     g, cells, pbcs = build_graph(structures, gpu.r_max, gpu.species_of)
@@ -163,7 +164,7 @@ def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch, variant_cases):
     """An out-of-memory chunk is retried at half the size; one structure that does not fit raises."""
     (prog, _), = variant_cases()
     gpu = load(prog, device="cuda")
-    structures = _mixed_structures(0) * 3
+    structures = _mixed_structures(0) * 4  # (enough for the GPU list: the atoms of open structures count half)
     expected = gpu.compute(structures)
     real = type(gpu)._compute_chunk_cuda
     sizes, limit = [], [40]  # the largest structure (the slab) has 32 atoms
@@ -186,15 +187,18 @@ def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch, variant_cases):
 
 
 def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_cases):
-    """Under 128 atoms per call the host list is faster, so compute() does not take the GPU path."""
+    """Under 128 atoms per call the host list is faster, so compute() does not take the GPU path; the atoms of
+    structures with a non-periodic axis count half (#104)."""
     (prog, _), = variant_cases()
     gpu = load(prog, device="cuda")
-    structures = _mixed_structures(0)
+    structures = _mixed_structures(0)  # 18 atoms in periodic cells, 36 in a molecule and a slab
     assert sum(len(a) for a in structures) < 128
     calls = []
     real = type(gpu)._compute_cuda
     monkeypatch.setattr(type(gpu), "_compute_cuda", lambda self, *a: calls.append(1) or real(self, *a))
     gpu.compute(structures)
     assert not calls
-    gpu.compute(structures * 3)
+    gpu.compute(structures * 3)  # 162 atoms, 108 counted
+    assert not calls
+    gpu.compute(structures * 4)  # 216 atoms, 144 counted
     assert calls

@@ -28,6 +28,66 @@ barostats with their own state (`MTK`, `Melchionna`, `LangevinPiston`, `MonteCar
   1.17-1.35x at 135-216 atoms, 1.09-1.15x at 512, 1.02-1.07x at 1080. The exchange itself costs 1-20% on the A100 against a plain batch
   of the same replicas (a stateful ensemble does not use the MD step graphs) and nothing measurable on the CPU.
 
+Unreleased (#363): `MD(model, hma=HMA(reference, pressure_shift))` logs the harmonically mapped averaging estimators
+of crystals (Moustafa, Schultz and Kofke, Phys. Rev. E 92, 043303 (2015)): `energy_hma`, `pressure_hma` and
+`hma_fdr` (`F . dr` from the lattice sites), computed on the device from the forces at each log step. Same means as
+`energy` and `pressure`, far smaller fluctuations. Si diamond (216 atoms, MACE-OMAT-0 medium, Langevin NVT, A100):
+the energy needs 1250x, 250x and 33x fewer samples for the same error bar at 300, 600 and 1200 K, the pressure
+1.5-1.7x; the means agree within one standard error. Fixed-cell NVT at a constant temperature only (not `NVE`, `NPT`,
+ramps, constraints or `domains=`); wrong for diffusion or melting (documented, with the melted-Si numbers).
+`HMA.fit_pressure_shift` fits the pressure parameter on a pilot run. Off by default: the default log, trajectory and
+speed are unchanged (bit-identical to main on an A100; 8.81 vs 8.79 s for 3000 steps of 4 x 216 atoms).
+
+Unreleased (#104): `compute(atoms)` and the ASE calculator on CUDA spend less host time per call. Results are
+unchanged.
+
+- **MACE-OMAT-0 medium on an A100-80, fp32, per call** (main and the branch alternated in one job;
+  `bench/baselines/cuda-host-calls-2026-11-16/`): at 135 atoms `compute` 1.60 -> 1.49 ms and the ASE calculator
+  1.06 -> 0.93 ms, against 0.68 ms for the engine alone (2.2 and 1.4 times the engine; the ASE step through
+  `atoms.get_forces()` 1.45 -> 1.28 ms). Si 64: 1.19 -> 1.11 and 0.74 -> 0.61 ms. 1080 atoms: 3.75 -> 3.64 and
+  3.19 -> 3.06 ms. fp64 at 135 atoms: 1.89 -> 1.78 and 1.35 -> 1.22 ms. The ASE calculator with `skin=0` (a new
+  list every call) at 135 atoms: 2.36 -> 2.17 ms.
+- **Structures with a non-periodic axis** (`compute`, fp32): a 135-atom SrTiO3 cluster 1.92 -> 1.26 ms, 320 atoms
+  2.33 -> 1.88 ms, a 320-atom slab 2.54 -> 2.12 ms, a 1080-atom cluster 3.82 -> 3.42 ms, four 40-atom clusters in
+  one call 1.91 -> 1.23 ms.
+
+- **Neighbour search without a periodic axis.** The GPU search bins a non-periodic axis over the extent of the
+  atoms, which it read on the device: about seven small launches and a synchronisation, 0.35 ms per call.
+  `compute()` now passes the host positions it already holds and the search takes the extent from them
+  (`_host_extent` in `neighbors.py`, `host_extent=` of `batched_neighbor_list`). The host values are used only
+  where they are the device's bit for bit, so the bin table and the edges do not change: without a periodic
+  axis, or when the non-periodic lattice vector is orthogonal to the others, and up to 16384 atoms. A tilted slab
+  keeps the device read. `TM_NL_HOST_EXTENT=0` restores it everywhere.
+- **The same for the relax and MD drivers,** whose positions live on the device: one kernel (`k_nl_extent`,
+  `_core.nl_extent`) reads the extent of every system of a batch in one block instead of the seven launches, under
+  the same exactness rule and for up to 4096 atoms. Per search of a rebuild (cutoff 6.5 A): 16 clusters of 40
+  atoms 0.86 -> 0.49 ms, 64 C60 1.13 -> 0.83 ms, a 1080-atom cluster 0.70 -> 0.42 ms, 8 slabs of 320 atoms
+  0.95 -> 0.66 ms; 256 C60 (15360 atoms) showed no gain, hence the limit. `TM_NL_EXTENT_KERNEL=0` keeps the torch
+  chain. The batched relaxation and MD benchmarks use periodic cells and are unchanged.
+- **Which list `compute()` takes.** The GPU list from 128 atoms as before, with the atoms of structures that have
+  a non-periodic axis counting half (`_CUDA_NL_OPEN_FACTOR`, `_cuda_gpu_list`): the host list has fewer pairs per
+  atom to find there and wins up to about 250 atoms (a 240-atom cluster 1.65 against 1.70 ms, a 320-atom one
+  1.93 against 1.87). A call of molecules, clusters or slabs alone therefore takes the GPU list from 256 atoms; a
+  periodic cell of 128 atoms with a few molecules beside it takes it as before. Calls that now use the host list
+  are one engine call, so `max_atoms` does not apply to them.
+- **Packed transfers keep their views.** `CudaIO.stage`, `outputs` and `fetch` keep the views of the last layout,
+  so calls on structures of one size no longer rebuild about 15 tensor views each: 6-8% of a `compute` call and
+  9-11% of an ASE step at 40-135 atoms, 4% and 2% at 1080. `TM_IO_VIEWS=0` rebuilds them every call.
+- **ASE calculator: the copy of the atoms is refreshed in place.** `Calculator.calculate` copies the structure on
+  every step (`atoms.copy()`, about 45 us at any size). The calculator now keeps its last copy and writes the new
+  values into it while the layout is unchanged (same arrays, shapes and types, no constraints); otherwise it
+  copies as before. 3-5% of a step at 40-135 atoms. `calc.atoms` is therefore the same object from one
+  calculation to the next (`calc.get_atoms()` still returns a copy), and an object assigned to `calc.atoms` from
+  outside is never written to. The calculation directory is checked once per value instead of on every step.
+  `TM_ASE_SNAPSHOT=0` copies every time.
+- **Measured and not kept:** reading the device graph check's flags at the end of the build for lists the search
+  made itself (`prepare_graph` 0.181 -> 0.174 ms at 135 atoms; the paired difference was the 1% that a switch
+  doing nothing also showed), and a lower GPU-list threshold for periodic cells (the host list of #311 is faster
+  than it was: Si 64 1.21 against 1.34 ms with the GPU list, SrTiO3 90 atoms even).
+- Tests: `test_cuda_host_io.py` (the search's edges with and without the host extent, the list choice by size and
+  periodicity), `tests/interfaces/test_ase.py` (the refreshed copy equals `atoms.copy()`, through `calculate`,
+  `reset` and ASE's own caching).
+
 Unreleased (#371): after a CUDA out-of-memory error, the next call with a graph of the same size no longer keeps the
 memory plan chosen while memory was short. The engine's memory choices (tile rows and host offload, checkpointing,
 kept tiles, tiled geometry, host keep, the conv gH buffer) are cached by graph size, and the failed call's choices
