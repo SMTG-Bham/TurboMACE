@@ -1,5 +1,21 @@
 # Changelog
 
+Unreleased (#382): `MD` now fails a structure whose atoms outrun the integrator while its energies and forces stay
+finite. Before, a structure failed only on a non-finite energy or force, or when its positions went beyond 1e7 A and
+the neighbour search raised. In the #364 runs, 216 H2O with MACE-MP-0 medium (fp32, A100) at 3 fs with hydrogen mass
+repartitioning heated to about 1e16 K and all 8 replicas ran 50 ps with `failed=False`. A structure now also fails
+when an atom moves more than 10 A in one step (`|v| dt`, read with the skin check at each host sync and at the end of
+the run), with a warning that names the reason; the rest of the batch goes on from the step before, and a speculative
+chunk that ends too fast is taken again step by step from its start, so the failing step is that of `TM_MD_SYNC=1`.
+The same 8 replicas now fail at steps 27-74 (2.3e4 to 8e8 K at the last completed step). Stable runs stay far below the
+limit: the largest per-step displacement over 3000 steps of 8 replicas was 0.098 A at 1 fs, 0.154 A at 2 fs with mass
+repartitioning, and 0.161 A for water heated to 5000 K at 0.5 fs; a 10 keV hydrogen recoil at 0.01 fs moves 0.14 A.
+The neighbour-search failure's warning now reads "blew up (positions non-finite or beyond 1e+07 A; the neighbour
+search raised ...)". Healthy runs are bit-identical to before with the same host syncs (CPU and A100, `TM_MD_SYNC` 1
+and 16, step graphs on); MD speed unchanged within 1.5% on the CPU and 0.05% on the A100.
+`tests/constraints/test_constraints_symmetry.py::test_npt_with_rigid_dimers_keeps_the_bonds` was itself such a run
+(50 GPa on a dilute dimer gas, T to 1e14 K) and now uses 0.5 GPa (the volume still falls by a third, bonds exact).
+
 Unreleased (#362): batched replica exchange in `turbomace.md`. `MD(...).run(replicas, temperature=ladder,
 exchange=ReplicaExchange(interval, groups))` runs the replicas of each group in one batch and every `interval` steps
 tries to swap the temperatures of neighbouring rungs (pairs (0,1), (2,3), ... and (1,2), (3,4), ... in turn), accepted

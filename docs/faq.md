@@ -199,8 +199,10 @@ Only first derivatives are supported: remove `create_graph=True` and Hessian cal
 ### A structure comes back with `failed=True`
 
 In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, or if it alone does not fit in GPU memory. The
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model.
+leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
+step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
+rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
+MD that the time step is too large.
 
 ### Exporting fails
 

@@ -93,6 +93,8 @@ def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
     from turbomace.md import Bussi
 
     monkeypatch.setenv("TM_MD_SYNC", sync)
+    # the velocity test of #382 would stop this structure at its first step; this test is about the neighbour search
+    monkeypatch.setattr("turbomace.md.driver._RUNAWAY_STEP", float("inf"))
     md = MD(LJModel(), ensemble=NVT(Bussi(100.0)), timestep=4.0, log_interval=1, seed=3, noise="hash")
     from ase import units
 
