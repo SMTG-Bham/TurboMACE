@@ -1,5 +1,26 @@
 # Changelog
 
+Unreleased (#105): tiled CUDA calls that keep only part of their tiles in host memory are 4% faster. Results are
+unchanged.
+
+- **MACE-OMAT-0 medium, SrTiO3, A100-80, a new neighbour list every call, in a job with 240 GB of host memory**
+  (main `9dc6bba5` and the branch alternated in one job, three timed calls each;
+  `bench/baselines/cuda-tiled-host-keep-2026-11-16/`): 10.0 million atoms fp32 25.5 -> 24.5 s per call (3.92e5 ->
+  4.08e5 atom-steps/s; the two runs of each tree agree within 0.1 s), 6.5 million atoms fp64 33.6 -> 32.3 s (1.95e5
+  -> 2.02e5). Energies and the summed force magnitudes are equal to the last digit.
+- **The host-keep budget goes to the layers in order of replay saved per kept byte** (`hk_select`; the layer with the
+  wider conv first: its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium). A budget that
+  holds only some tiles now keeps one layer whole instead of every layer in part. The pinned memory is the same (59
+  GiB at 10.0 million atoms, 237 tiles kept against 236).
+- **`TM_TILE_HOST_SHARE`** sets the share of the available host memory the budget takes. The default stays a
+  quarter. `TM_TILE_HOST_SHARE=0.5` keeps twice the tiles for twice the pinned memory: 10.0 million atoms 23.2 s per
+  call (4.32e5 atom-steps/s) with 119 GiB pinned. The two ends on the branch: no host keep (`TM_TILE_HOST=0`) 27.2 s,
+  every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s (4.38e5).
+- **Capacity is unchanged:** 25.4 million atoms fp32 (91.7 s per call) and 13.0 million atoms fp64 (96.3 s) run
+  three consecutive calls. These calls use the host offload, not the host keep.
+- **Not reached:** the issue's target of 4.5e5 atom-steps/s at 10.0 million atoms (4.08e5 by default, 4.32e5 with
+  half the host memory, 4.38e5 with every tile kept: the host keep alone does not reach it).
+
 Unreleased (#362): batched replica exchange in `turbomace.md`. `MD(...).run(replicas, temperature=ladder,
 exchange=ReplicaExchange(interval, groups))` runs the replicas of each group in one batch and every `interval` steps
 tries to swap the temperatures of neighbouring rungs (pairs (0,1), (2,3), ... and (1,2), (3,4), ... in turn), accepted

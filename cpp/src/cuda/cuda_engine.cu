@@ -1528,7 +1528,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.end();
       E.rex_values = true;  // exact radial views without dW/dr in this pass (#113)
       for (int j = ts.first; j <= ts.last; ++j) {
-        prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
+        prof.begin("tile fwd " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
         E.ops[size_t(j)]->forward(E);
         prof.end();
       }
@@ -1537,16 +1537,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       prof.end();
-      if (hk && E.hk_tile(tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
+      if (hk && E.hk_tile(size_t(ti), tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
         ++E.hk_copied;
         CK(cudaEventRecord(E.hk_ev[6], E.stream));
         CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
-          E.hk_wait(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0) + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
-          E.hk_copy(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
-                    size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
+          fp* const hp = E.hk_at(size_t(ti), tid, ts.hk_off[q], t.n1 - t.n0);
+          E.hk_wait(hp + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
+          E.hk_copy(hp, E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w, size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
@@ -1658,24 +1658,24 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
-          E.hk_wait(E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0) + (tu.n1 - tu.n0) * w);
-          E.hk_copy(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w, E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0),
-                    size_t((tu.n1 - tu.n0) * w) * sizeof(fp), false);
+          fp* const hp = E.hk_at(size_t(ti), u, ts.hk_off[q], tu.n1 - tu.n0);
+          E.hk_wait(hp + (tu.n1 - tu.n0) * w);
+          E.hk_copy(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w, hp, size_t((tu.n1 - tu.n0) * w) * sizeof(fp), false);
         }
         CK(cudaEventRecord(E.hk_ev[2 + (u & 1)], E.hk_stream));
       };
       if (hkk && !E.tiles.empty()) {
         CK(cudaEventRecord(E.hk_ev[6], E.stream));
         CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
-        if (E.hk_tile(0)) hk_fetch(0);
+        if (E.hk_tile(size_t(ti), 0)) hk_fetch(0);
       }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
-        const bool hk_here = hkk && E.hk_tile(me);
-        if (hkk && me + 1 < E.tiles.size() && E.hk_tile(me + 1)) {
+        const bool hk_here = hkk && E.hk_tile(size_t(ti), me);
+        if (hkk && me + 1 < E.tiles.size() && E.hk_tile(size_t(ti), me + 1)) {
           if (me >= 1) CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[4 + ((me + 1) & 1)], 0));  // tile me - 1 done
           hk_fetch(me + 1);
         }
@@ -1714,7 +1714,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         if (hk_here) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[2 + (me & 1)], 0));
         for (int j : ts.replay) {
           if (hk_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
-          prof.begin("tile replay " + E.ops[size_t(j)]->tag);
+          prof.begin("tile replay " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
           E.ops[size_t(j)]->forward(E);
           prof.end();
         }
@@ -1723,7 +1723,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           bool any = false;
           for (int k : op.in) any = any || E.val(k).needs_grad;
           if (any) {
-            prof.begin("tile bwd " + op.tag);
+            prof.begin("tile bwd " + op.tag + "@" + std::to_string(ti));
             if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // local gradients start here (#34)
               local_grads.clear();
               for (const auto& [off, w] : z->second) local_grads.push_back({E.tile_arena.p + off, nt * w});

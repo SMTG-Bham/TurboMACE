@@ -141,6 +141,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     ts.hkeep.clear();
     ts.hk_skip.clear();
     ts.hk_off.clear();
+    ts.hk_w = 0;
+    ts.hk_cost = 0.0;
     const std::vector<int> stack0 = stack;
     auto close = [&](std::vector<char>& mark, std::vector<int> st, const std::vector<int>& stop) {
       while (!st.empty()) {
@@ -175,10 +177,18 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         if (ts.hk_skip.empty()) {
           ts.hkeep.clear();
         } else {
+          // replay saved per kept byte, to rank the layers when the budget holds only some (hk_select): the widths of
+          // the skipped ops (a layer whose conv is wider and whose linear reads more costs more to replay)
+          for (int j : ts.hk_skip) {
+            const COp& sk = *ops[size_t(j)];
+            ts.hk_cost += double(sk.out >= 0 ? values[size_t(sk.out)].width() : 0) +
+                          double(sk.in.empty() ? 0 : values[size_t(sk.in[0])].width());
+          }
           for (int v : ts.hkeep) {
             ts.keep.push_back(v);
-            ts.hk_off.push_back(hk_total);
-            hk_total += values[size_t(v)].width();  // (width prefix: a copied row holds every value)
+            ts.hk_off.push_back(ts.hk_w);  // (width prefix within the layer: a copied row holds every value of it)
+            ts.hk_w += values[size_t(v)].width();
+            hk_total += values[size_t(v)].width();
           }
         }
       }
@@ -226,7 +236,6 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (dry) {
     hk_need_dry = N * hk_total;  // every tile copied
   } else {
-    hk_wtot = hk_total;
     hk_rows = tr;
     hk_select();  // the copied tiles and hk_need
   }

@@ -530,7 +530,7 @@ bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t row
   const double floor_cap = room < 0 ? -1.0 : std::max(0.0, room - std::max(4.0 * 1073741824.0, 0.1 * room));
   const bool fixed = hk_mode == 1 || hk_frac >= 0;  // the fraction given: no budget, only the floor
   double budget = -1.0;
-  if (!fixed) budget = hk_budget_mb >= 0 ? hk_budget_mb * 1048576.0 : room < 0 ? -1.0 : 0.25 * room;
+  if (!fixed) budget = hk_budget_mb >= 0 ? hk_budget_mb * 1048576.0 : room < 0 ? -1.0 : hk_share * room;
   double cap = floor_cap;
   if (budget >= 0) cap = cap < 0 ? budget : std::min(cap, budget);
   double frac = fixed ? (hk_frac >= 0 ? hk_frac : 1.0) : 1.0;
@@ -568,26 +568,67 @@ bool CudaEngineImpl::choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t row
   return ok;
 }
 
-// Which tiles copy: an even spread of hk_frac_run of them, each taken only while the copied rows stay within hk_cap
-// bytes; their blocks follow each other in the pinned buffer (hk_rowoff), so it holds only the copied tiles' rows.
+// Which tiles copy, per host-keep layer. The budget (hk_frac_run of all layers' bytes, within hk_cap bytes) goes to the
+// layers in order of replay saved per kept byte (TSeg::hk_cost / hk_w: the layer with the wider conv first, so a
+// budget under all tiles keeps one layer's tiles whole instead of both layers' tiles in part); a layer takes an even
+// spread of the share of its tiles the remaining bytes cover. Layers' blocks follow each other in the pinned buffer
+// (hk_base_l); within a layer the copied tiles' blocks follow each other (hk_rowoff_l).
 void CudaEngineImpl::hk_select() {
-  hk_sel.assign(tiles.size(), 0);
-  hk_rowoff.assign(tiles.size(), 0);
+  hk_sel_l.assign(tsegs.size(), {});
+  hk_rowoff_l.assign(tsegs.size(), {});
+  hk_base_l.assign(tsegs.size(), 0);
   hk_need = 0;
-  if (hk_wtot <= 0 || tiles.empty()) return;
-  const double f = hk_frac_run;
-  int64_t rows = 0;
-  for (size_t t = 0; t < tiles.size(); ++t) {
-    const int64_t nt = tiles[t].n1 - tiles[t].n0;
-    bool on = f >= 1.0 || int64_t(double(t + 1) * f) > int64_t(double(t) * f);
-    if (on && hk_cap >= 0 && double(rows + nt) * double(hk_wtot) * sizeof(fp) > double(hk_cap)) on = false;
-    hk_rowoff[t] = rows;
-    if (on) {
-      hk_sel[t] = 1;
-      rows += nt;
+  if (tiles.empty()) return;
+  std::vector<size_t> order;
+  double all = 0.0;
+  int64_t rows_all = 0;
+  for (const Tile& t : tiles) rows_all += t.n1 - t.n0;
+  for (size_t l = 0; l < tsegs.size(); ++l)
+    if (!tsegs[l].hkeep.empty() && tsegs[l].hk_w > 0) {
+      order.push_back(l);
+      all += double(rows_all) * double(tsegs[l].hk_w) * sizeof(fp);
     }
+  if (order.empty()) return;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return tsegs[a].hk_cost * double(tsegs[b].hk_w) > tsegs[b].hk_cost * double(tsegs[a].hk_w);
+  });
+  double rem = hk_frac_run >= 1.0 ? all : hk_frac_run * all;
+  if (hk_cap >= 0) rem = std::min(rem, double(hk_cap));
+  std::vector<int64_t> rows_l(tsegs.size(), 0);
+  for (size_t l : order) {
+    const double row_b = double(tsegs[l].hk_w) * sizeof(fp);
+    const double f = std::min(1.0, rem / (double(rows_all) * row_b));
+    hk_sel_l[l].assign(tiles.size(), 0);
+    hk_rowoff_l[l].assign(tiles.size(), 0);
+    int64_t rows = 0;
+    for (size_t t = 0; t < tiles.size(); ++t) {
+      const int64_t nt = tiles[t].n1 - tiles[t].n0;
+      bool on = f >= 1.0 || int64_t(double(t + 1) * f) > int64_t(double(t) * f);
+      if (on && double(nt) * row_b > rem) on = false;
+      hk_rowoff_l[l][t] = rows;
+      if (on) {
+        hk_sel_l[l][t] = 1;
+        rows += nt;
+        rem -= double(nt) * row_b;
+      }
+    }
+    rows_l[l] = rows;
   }
-  hk_need = rows * hk_wtot;
+  int64_t base = 0;
+  for (size_t l = 0; l < tsegs.size(); ++l) {
+    hk_base_l[l] = base;
+    base += rows_l[l] * tsegs[l].hk_w;
+  }
+  if (env_flag("TM_DEBUG"))
+    for (size_t l : order) {
+      int64_t n = 0;
+      for (char c : hk_sel_l[l]) n += c;
+      fprintf(stderr, "tile host keep: layer %zu (ops %d-%d) %lld of %zu tiles, %.2f GiB (replay cost per kept byte %.3g)\n", l,
+              tsegs[l].first, tsegs[l].last, (long long)n, tiles.size(),
+              double(rows_l[l]) * double(tsegs[l].hk_w) * sizeof(fp) / 1073741824.0,
+              tsegs[l].hk_cost / double(tsegs[l].hk_w));
+    }
+  hk_need = base;
 }
 
 namespace {
