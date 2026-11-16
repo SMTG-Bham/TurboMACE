@@ -30,6 +30,7 @@ the energy needs 1250x, 250x and 33x fewer samples for the same error bar at 300
 ramps, constraints or `domains=`); wrong for diffusion or melting (documented, with the melted-Si numbers).
 `HMA.fit_pressure_shift` fits the pressure parameter on a pilot run. Off by default: the default log, trajectory and
 speed are unchanged (bit-identical to main on an A100; 8.81 vs 8.79 s for 3000 steps of 4 x 216 atoms).
+
 Unreleased (#104): `compute(atoms)` and the ASE calculator on CUDA spend less host time per call. Results are
 unchanged.
 
