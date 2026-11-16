@@ -62,6 +62,7 @@ order (one for a single `ase.Atoms`):
 | `fix_com` | `True` | Remove the centre-of-mass motion; the temperature then counts `3N - 3` degrees of freedom |
 | `constraints` | `"auto"` | Constraints from `atoms.constraints`, or your own ({doc}`constraints`) |
 | `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
+| `exchange` | `None` | `ReplicaExchange(interval, groups)` of `run`: temperature replica exchange (see [Replica exchange](#replica-exchange)) |
 
 Units follow ASE: Å, eV and amu, with velocities as `Atoms.get_velocities()` returns them.
 
@@ -162,6 +163,66 @@ Initial velocities are drawn at `start`.
 - `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
   Langevin step on the general torch kernels instead of the fused one.
 
+## Replica exchange
+
+Replica exchange (parallel tempering) runs copies of a structure at a ladder of temperatures and now
+and then swaps the temperatures of neighbours, so the cold replicas cross barriers they could not
+cross alone, while every temperature still samples its own canonical ensemble exactly. The replicas
+are an ordinary batch, so a step costs one engine call for all of them:
+
+```python
+from turbomace.md import MD, NVT, Langevin, ReplicaExchange
+
+ladder = [300 * 1.05 ** r for r in range(8)]                  # K
+replicas = [atoms.copy() for _ in ladder]
+md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, noise="hash", log_interval=100)
+results = md.run(replicas, temperature=ladder, steps=100000, exchange=ReplicaExchange(interval=100))
+
+print(results[0].exchange["acceptance"])                      # per neighbouring pair of the ladder
+cold = [r.log["energy"][r.log["target_temperature"] == ladder[0]] for r in results]
+```
+
+- **Inputs.** `ReplicaExchange(interval, groups=None)`: an attempt every `interval` steps, within
+  each group of structure indices (default: all structures form one group). A group's ladder is its
+  members' `temperature` values, which must be constant and positive; its members must have the same
+  atoms in the same order. Several groups (different structures, or independent repeats) can run in
+  one call; structures outside every group run as usual.
+- **The rule** (Sugita and Okamoto, 1999). Attempt `a` (at step `a * interval`) pairs the ladder's
+  neighbours `(0, 1), (2, 3), ...` when `a` is odd and `(1, 2), (3, 4), ...` when it is even. Two
+  replicas `i`, `j` at inverse temperatures `b_i`, `b_j` with potential energies `U_i`, `U_j`
+  exchange temperatures with probability `min(1, exp((b_i - b_j)(U_i - U_j)))`. The swap moves the
+  targets and the thermostat's own state (a Nose-Hoover chain's variables) between the two
+  structures and scales each one's velocities by `sqrt(T_new / T_old)`.
+- **NpT** (Okabe et al., 2001): with `CRescale` or `BerendsenBarostat` the exponent gets
+  `+ (b_i - b_j) P (V_i - V_j)`. Barostats with their own state (`MTK`, `Melchionna`,
+  `LangevinPiston`, `MonteCarloBarostat`) raise `NotImplementedError`, as do `domains=` runs.
+  `NVE` and `Contour` (no thermostat) and `Ramp` targets raise `ValueError`.
+- **Results.** Each structure keeps its positions and moves along the ladder: its log's
+  `target_temperature` is the temperature it holds at every log step (the replica-to-temperature
+  map; use a `log_interval` that divides `interval` to see every swap), so the samples of one
+  temperature are the log rows (or trajectory frames) where `target_temperature` equals it.
+  `result.exchange` is a dict shared by a group's members: `group`, `members`, `temperatures` (the
+  ladder, ascending), and per neighbouring pair `attempts`, `accepted` and `acceptance`.
+- **Batches and devices.** The decisions are made on the device at the end of the step, with no extra
+  host synchronisation; the random number of each attempt comes from a hash of the seed, the step,
+  the group and the pair. With `noise="hash"` a group's trajectories are the same in any batch, on
+  any device of a `MultiGPU` (which keeps each group on one device), and for any `TM_MD_SYNC`. A group
+  always runs in one batch, even beyond `max_atoms` or `max_systems`; one that alone does not fit in
+  GPU memory finishes as failed (with a warning). A replica that fails (non-finite energy) leaves its
+  group; the others go on exchanging among themselves.
+- **Continuing.** Pass `[r.atoms for r in results]` and
+  `temperature=[r.log["target_temperature"][-1] for r in results]` with a new `seed` (see
+  [Continuing a run](#continuing-a-run)): every structure continues at the temperature it held. As for
+  any single-device continuation, the thermostat noise and the exchange draws start again from step 1
+  of the new call, so the two calls are not bit for bit one long run, and a chain's variables start
+  from zero.
+- **Cost.** R replicas in one batch take less time than R runs of one structure, most for small
+  structures on a GPU. MACE-OMAT-0 medium, R = 4-8: on an A100 (fp32) 1.7-2.4 times faster at 135-216
+  atoms, 1.6-1.9 at 512 and 1.35-1.46 at 1080 (fp64: 1.5-1.9, 1.4-1.55, 1.15-1.2); on 16 Ice Lake
+  cores 1.2-1.35 at 135-216 atoms and 1.02-1.07 at 1080. Replica exchange keeps per-structure state,
+  so on CUDA the steps do not use the captured step graphs (`TM_MD_GRAPH`), which costs 1-20% against
+  a plain batch of the same replicas; speculative chunks still run.
+
 ## Logs and trajectories
 
 `result.log` has one row per log step with the fields:
@@ -174,7 +235,7 @@ Initial velocities are drawn at `start`.
 | `pressure` | GPa | Pressure including the kinetic term (NaN unless fully periodic) |
 | `volume` | Å³ | Cell volume (NaN unless fully periodic) |
 | `conserved` | eV | Total energy plus the thermostat's and barostat's own energy: constant up to integration error for NVE, Nose-Hoover chains and MTK, a check of the time step |
-| `target_temperature` | K | The thermostat's target at this step: the `temperature` given, or the [ramp](#temperature-ramps)'s value |
+| `target_temperature` | K | The thermostat's target at this step: the `temperature` given, the [ramp](#temperature-ramps)'s value, or under [replica exchange](#replica-exchange) the temperature the structure holds |
 
 To write a trajectory file, keep frames and turn them into `ase.Atoms`:
 
