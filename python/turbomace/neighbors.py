@@ -138,9 +138,45 @@ def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
     return tab, int(total_bins)
 
 
+_HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it replaces costs about 0.5 ms at any size
+
+
+def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
+    """``(fmin, fmax, used)`` of the GPU search's non-periodic branch, taken from host positions (#104), or ``None``.
+
+    ``host_extent`` is ``(positions (N, 3) float64, counts (S,))`` with the atoms grouped by system in order, as
+    :meth:`TurboMACE.compute` has them. The search read this extent on the device: about seven small launches and a
+    synchronisation, 0.5 ms per call for a molecule, a cluster or a slab. The host values are used only when they are
+    the device's values bit for bit, so the bin table and the edges do not change: on every axis whose extent is read
+    (the non-periodic ones) the coordinate ``f_j = sum_i x_i cinv[i, j]`` must be a single product, the other two terms
+    exact zeros. That holds without a periodic axis (the frame is the identity) and for a slab whose non-periodic
+    lattice vector is orthogonal to the others. Anything else returns ``None`` and the device computes the extent as
+    before, as it does above ``_HOST_EXTENT_MAX_ATOMS`` atoms, where the host pass would cost more than the device's.
+    ``TM_NL_HOST_EXTENT=0`` always returns ``None`` (A/B)."""
+    if N > _HOST_EXTENT_MAX_ATOMS or os.environ.get("TM_NL_HOST_EXTENT", "") == "0":
+        return None
+    pos_h, counts = host_extent
+    counts = np.asarray(counts, dtype=np.int64)
+    if pos_h.shape != (N, 3) or pos_h.dtype != np.float64 or counts.shape != (S,) or int(counts.sum()) != N:
+        return None
+    if (~pbc_np & ((cinv != 0).sum(axis=1) != 1)).any():  # (S, 3): non-zeros of column j of each inverse frame
+        return None
+    used = counts > 0
+    with np.errstate(over="ignore", invalid="ignore"):
+        if S == 1:
+            f = pos_h if not pbc_np.any() else pos_h @ cinv[0]  # (no periodic axis: the frame is the identity)
+            fmin, fmax = f.min(axis=0)[None], f.max(axis=0)[None]
+        else:
+            f = np.einsum("ni,nij->nj", pos_h, np.repeat(cinv, counts, axis=0))
+            starts = (np.cumsum(counts) - counts)[used]
+            fmin, fmax = np.full((S, 3), np.inf), np.full((S, 3), -np.inf)
+            fmin[used], fmax[used] = np.minimum.reduceat(f, starts, axis=0), np.maximum.reduceat(f, starts, axis=0)
+    return fmin, fmax, used
+
+
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                   receiver_limit: int = -1, counts_only: bool = False, prep=None,
-                  trusted_system: bool = False, lin=None):
+                  trusted_system: bool = False, lin=None, host_extent=None):
     """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
     ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
     OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
@@ -148,7 +184,7 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
     try:
         return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit, counts_only,
-                               prep, trusted_system, lin)
+                               prep, trusted_system, lin, host_extent)
     except RuntimeError as exc:
         if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
@@ -157,8 +193,11 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
 def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                     receiver_limit: int = -1, counts_only: bool = False, prep=None, trusted_system: bool = False,
-                    lin=None):
+                    lin=None, host_extent=None):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
+
+    ``host_extent``: ``(positions, counts)`` on the host with the atoms grouped by system in order; lets the search of
+    a structure with a non-periodic axis skip its device read of the atoms' extent (:func:`_host_extent`).
 
     ``cells``: a dict that receives the cell list the search used (``tab``, ``bin_id``, ``wrap``, ``xw``,
     ``order``, ``bin_start``, ``system``, ``cutoff``, ``self_interaction``), so the engine can regenerate a
@@ -256,16 +295,20 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 fmin_h = fmax_h = np.zeros((S, 3))
                 used = np.ones(S, dtype=bool)
             else:  # non-periodic axes are binned over the extent of the atoms
-                cinv_t = torch.from_numpy(cinv).to(dev)
-                f = torch.einsum("ni,nij->nj", pos, cinv_t[safe])
-                idx = safe[:, None].expand(-1, 3)
-                inf = torch.full((S, 3), float("inf"), dtype=torch.float64, device=dev)
-                fmin = inf.scatter_reduce(0, idx, f, "amin", include_self=True)
-                fmax = (-inf).scatter_reduce(0, idx, f, "amax", include_self=True)
-                count = torch.bincount(safe, minlength=S)
-                meta = torch.cat([fmin.flatten(), fmax.flatten(), count.double()]).cpu().numpy()  # synchronises
-                fmin_h, fmax_h, count_h = meta[:3 * S].reshape(S, 3), meta[3 * S:6 * S].reshape(S, 3), meta[6 * S:]
-                used = count_h > 0
+                ext = _host_extent(host_extent, cinv, pbc_np, N, S) if host_extent is not None else None
+                if ext is not None:  # the caller's host positions give the same values without the device (#104)
+                    fmin_h, fmax_h, used = ext
+                else:
+                    cinv_t = torch.from_numpy(cinv).to(dev)
+                    f = torch.einsum("ni,nij->nj", pos, cinv_t[safe])
+                    idx = safe[:, None].expand(-1, 3)
+                    inf = torch.full((S, 3), float("inf"), dtype=torch.float64, device=dev)
+                    fmin = inf.scatter_reduce(0, idx, f, "amin", include_self=True)
+                    fmax = (-inf).scatter_reduce(0, idx, f, "amax", include_self=True)
+                    count = torch.bincount(safe, minlength=S)
+                    meta = torch.cat([fmin.flatten(), fmax.flatten(), count.double()]).cpu().numpy()  # synchronises
+                    fmin_h, fmax_h, count_h = meta[:3 * S].reshape(S, 3), meta[3 * S:6 * S].reshape(S, 3), meta[6 * S:]
+                    used = count_h > 0
                 if not (np.isfinite(fmin_h[used]).all() and np.isfinite(fmax_h[used]).all()):
                     raise RuntimeError("neighbour list: nonfinite position")
             tab, total_bins = _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff, N)
@@ -626,7 +669,8 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
                           cells=None, receiver_limit: int = -1, with_system: bool = True,
-                          counts_only: bool = False, prep=None, trusted_system: bool = False, lin=None):
+                          counts_only: bool = False, prep=None, trusted_system: bool = False, lin=None,
+                          host_extent=None):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -666,6 +710,10 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         ``system_idx`` (the MD driver's fixed-cell rebuilds). The host-side preparation of the search (cell
         checks, inverse cells, the bin tables, the clamped system index) is done once and kept in it; the edges are
         those of a search without it.
+    host_extent : tuple, optional
+        With ``compact`` on CUDA: ``(positions, counts)`` as host NumPy arrays, the atoms grouped by system in
+        order. A structure with a non-periodic axis then takes the extent of its atoms from them instead of
+        reading it on the device (same edges; see ``_host_extent``).
 
     Returns
     -------
@@ -689,7 +737,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
                 prep["args"] = (pos, cell_np, pbc_arr, sysidx)
         snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, cells=cells,
                                         receiver_limit=receiver_limit, counts_only=counts_only, prep=prep,
-                                        trusted_system=trusted_system, lin=lin)
+                                        trusted_system=trusted_system, lin=lin, host_extent=host_extent)
         if cells is not None:
             cells["positions"] = pos
         del pos

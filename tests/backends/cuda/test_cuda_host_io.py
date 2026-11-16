@@ -62,6 +62,87 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
         _same(again, want)
 
 
+def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
+    """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, and from _CUDA_NL_OPEN_FACTOR times that when a
+    structure has a non-periodic axis (#104: there the host list is faster for longer)."""
+    import turbomace.model as M
+
+    assert (M._CUDA_NL_MIN_ATOMS, M._CUDA_NL_OPEN_FACTOR) == (128, 2)
+    a, _, mol = _structures()  # 64 atoms, periodic; a 9-atom molecule
+    bulk128, bulk256 = a * (2, 1, 1), a * (2, 2, 1)
+    open128, open256 = bulk128.copy(), bulk256.copy()
+    open128.pbc = False
+    open256.pbc = (True, True, False)
+    calls = []
+    orig = M.TurboMACE._compute_cuda
+
+    def spy(self, *args, **kwargs):
+        calls.append(1)
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(M.TurboMACE, "_compute_cuda", spy)
+    cases = [(a, False), (bulk128, True), (open128, False), (open256, True), ([a, a], True), ([bulk128, mol], False),
+             ([bulk256, mol], True)]
+    for atoms, gpu_list in cases:
+        calls.clear()
+        model.compute(atoms, stress=False)
+        assert bool(calls) == gpu_list
+
+
+def test_host_extent_gives_the_device_search_edges(model, monkeypatch):
+    """A structure with a non-periodic axis: the search takes the extent of the atoms from the caller's host positions
+    when that is exact (#104), with the edges of the device read bit for bit; a tilted slab keeps the device read."""
+    import turbomace.model as M
+    import turbomace.neighbors as nb
+
+    a, b, mol = _structures()
+    slab = a.copy()
+    slab.pbc = (True, True, False)
+    slab.center(vacuum=4.0, axis=2)
+    tilted = slab.copy()  # the non-periodic coordinate mixes x and z: not a single product
+    cell = tilted.cell.array.copy()
+    cell[0] += [0.0, 0.0, 0.5]
+    tilted.set_cell(cell)
+    cluster = b.copy()
+    cluster.pbc = False
+    seen = []
+    orig = nb._host_extent
+
+    def spy(*args):
+        res = orig(*args)
+        seen.append(res is not None)
+        return res
+
+    monkeypatch.setattr(nb, "_host_extent", spy)
+    dev = torch.device("cuda")
+    cases = [([mol], True), ([cluster], True), ([slab], True), ([tilted], False), ([mol, a, slab], True),
+             ([cluster, tilted], False)]
+    for atoms, on_host in cases:
+        pos_h = np.ascontiguousarray(np.concatenate([x.positions for x in atoms]), dtype=np.float64)
+        counts = np.array([len(x) for x in atoms])
+        pos = torch.as_tensor(pos_h, device=dev)
+        cells = np.stack([x.cell.array for x in atoms]).astype(np.float64)
+        pbc = np.stack([x.pbc for x in atoms])
+        system = torch.as_tensor(np.repeat(np.arange(len(atoms)), counts), device=dev)
+        out = []
+        for host in ("1", "0"):
+            monkeypatch.setenv("TM_NL_HOST_EXTENT", host)
+            seen.clear()
+            snd, rcv, _, sh = nb.batched_neighbor_list(pos, cells, pbc, 5.0, system, len(atoms), compact=True,
+                                                       trusted_system=True, host_extent=(pos_h, counts))
+            assert seen == [on_host and host == "1"]
+            out.append([t.cpu().numpy() for t in (snd, rcv, sh)])
+        assert len(out[0][0]) > 0
+        for x, y in zip(*out):
+            np.testing.assert_array_equal(x, y)
+    monkeypatch.setattr(M, "_CUDA_NL_MIN_ATOMS", 0)  # compute() passes its host positions to the search
+    for atoms in (mol, cluster, slab, [mol, a, slab]):
+        monkeypatch.setenv("TM_NL_HOST_EXTENT", "1")
+        got = model.compute(atoms, stress=False)
+        monkeypatch.setenv("TM_NL_HOST_EXTENT", "0")
+        _same(got, model.compute(atoms, stress=False))
+
+
 def test_small_search_matches_the_general_one(monkeypatch):
     from turbomace.neighbors import batched_neighbor_list
 
