@@ -1417,7 +1417,10 @@ coefficients per edge.
         frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137; its
         measurement (16 November, `bench/pimd_dispersion.py`, A100, P = 32, fp32) says it pays: D3 takes 75-92% of a
         step (water 32/64, a 768-atom benzene crystal; 24-58 ms against 3.9-14 ms without) and D4 99-100%
-        (0.6-3.2 s per step). Odd: D3 on 32 waters (47 ms) is slower than on 64 (24 ms); not yet looked into.
+        (0.6-3.2 s per step). D3 on 32 waters (47 ms) was slower than on 64 (24 ms): the dispersion list is rebuilt
+        often (beads move fast; default skin 0.5 A) and a rebuild costs more in a small cell (more images). With
+        `Dispersion(skin=2.0)` D3 costs 16 / 16 / 36 ms (guide). Left: contraction itself, and making a dispersion
+        rebuild cheaper in small cells or the PIMD default skin larger.
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); economized path integrals (#373, Zeng and

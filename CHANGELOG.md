@@ -1,5 +1,11 @@
 # Changelog
 
+Unreleased (#137, follow-up): `bench/pimd_dispersion.py` takes `--models` and `--disp-skin`. Small cells were slower
+with D3 than large ones (32 waters 47 ms per step, 64 waters 24 ms) because the dispersion neighbour list is rebuilt
+often in path-integral runs and each rebuild enumerates more periodic images in a small cell. With
+`Dispersion(skin=2.0)`, D3 costs 16 / 16 / 36 ms per step on 32 waters / 64 waters / the benzene crystal (P = 32,
+fp32, A100). The PIMD guide now recommends a larger dispersion skin.
+
 Unreleased (#371): after a CUDA out-of-memory error the engine drops every memory choice it made for that call (tile
 size, host offload, the dE/dH buffer, checkpointing, kept tiles, geometry tiling). Before, a choice made while memory
 was short stood for those sizes after the memory was freed. The failed graph version then ran tiled (1024 rows) with

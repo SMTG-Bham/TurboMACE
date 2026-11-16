@@ -100,6 +100,14 @@
    "precision": "fp32",
    "command": "python -m bench.pimd_dispersion --model MACE-OFF23_small.tmace --beads 32 --systems water:32 water:64 benzene:2",
    "notes": "fp32 rows only: the fp64 pass was stopped and the JSON rebuilt from the log. TurboMACE with the receiver-bounds fix of #367 (no effect on these models). Not quoted on a user page; the result is in TODO.md and on #137."
+  },
+  "pimd-dispersion-skin.json": {
+   "issue": 137,
+   "kind": "bench.pimd_dispersion",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "python -m bench.pimd_dispersion --model MACE-OFF23_small.tmace --beads 32 --precision fp32 --systems water:32 water:64 benzene:2 --models d3 --disp-skin 0.5 1.0 2.0",
+   "notes": "D3 with the dispersion neighbour-list skin at 0.5 (default), 1 and 2 A. Read by hand into docs/guide/pimd.md (Main options, dispersion note)."
   }
  }
 }

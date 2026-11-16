@@ -75,6 +75,20 @@ the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar model
 not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
 walker's cell, periodicity and charge.
 
+**Dispersion costs most of a step**, because it is evaluated on every bead (#137). Ring-polymer beads move about
+`sqrt(P)` times faster than atoms, so the dispersion neighbour list (`Dispersion(skin=0.5)` by default) is rebuilt
+often. Each rebuild enumerates the periodic images out to the dispersion cutoff (60 bohr for D3), so a small cell
+costs more per rebuild than a large one. Give the dispersion a larger skin in path-integral runs:
+
+```python
+model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe", skin=2.0))
+```
+
+At P = 32 (MACE-OFF23 small, fp32, A100) D3 then costs 16 instead of 47 ms per step on 32 waters, 16 instead of 24 on
+64 waters and 36 instead of 57 on a 768-atom benzene crystal. Without dispersion the step takes 3.9, 4.8 and 14 ms
+(`bench/pimd_dispersion.py`, `bench/baselines/pimd-a100-80gb-2026-11-16/pimd-dispersion-skin.json`). D4 costs 0.6-3.2 s
+per step at the default skin.
+
 ### Shared centroid neighbour lists
 
 Set `TM_PIMD_CENTROID=1` before starting a run to search for candidate pairs once per walker and replicate

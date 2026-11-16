@@ -5,6 +5,8 @@ Whether that pays depends on how much of a step the dispersion costs when it is 
 ``turbomace.pimd`` does now. This script times the same ``pimd`` run (one walker, ``P`` beads, PILE-L, 0.25 fs,
 best of ``--repeat`` runs of ``--steps`` steps after a warm-up) with the model alone, with D3(BJ) and with D4 (its
 default three-body ATM term on), and reports the step time and the dispersion share ``1 - t_plain / t_disp``.
+``--disp-skin`` sets the dispersion neighbour list's skin (``Dispersion(skin=)``, default 0.5 A): beads move about
+``sqrt(P)`` times faster than atoms, and each rebuild costs more in a small periodic cell (more images).
 
 Systems: ``water`` (``bench.pimd.water_box``: waters on a grid at 1 g/cm^3) and ``benzene``, a columnar molecular
 crystal (flat molecules stacked 3.7 A apart in columns 6.8 A apart, 0.76 g/cm^3; no relaxation needed, no close
@@ -88,6 +90,9 @@ def main(argv=None):
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--repeat", type=int, default=3)
+    p.add_argument("--models", nargs="+", default=["d3", "d4"], choices=["d3", "d4"])
+    p.add_argument("--disp-skin", type=float, nargs="+", default=[0.5],
+                   help="Dispersion(skin=) values in A (0.5 is the default; ring-polymer beads move faster than atoms)")
     p.add_argument("--output")
     args = p.parse_args(argv)
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -98,24 +103,26 @@ def main(argv=None):
     meta = {"model": args.model, "device": args.device, "beads": args.beads, "steps": args.steps,
             "repeat": args.repeat, "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
             "turbomace": tm.__version__, "torch": torch.__version__,
-            "dispersion": "PBE parameters, default cutoffs; D3 without ATM, D4 with ATM (the defaults)"}
+            "dispersion": "PBE parameters, default cutoffs; D3 without ATM, D4 with ATM (the defaults)",
+            "disp_skin": args.disp_skin}
     rows = []
     for prec in args.precision:
         for spec in args.systems:
             atoms = system(spec)
             t = {}
-            for name, disp in (("none", None), ("d3", tm.Dispersion(model="d3", method="pbe")),
-                               ("d4", tm.Dispersion(model="d4", method="pbe"))):
+            cases = [("none", None)] + [(f"{m}_skin{sk:g}", tm.Dispersion(model=m, method="pbe", skin=sk))
+                                         for m in args.models for sk in args.disp_skin]
+            for name, disp in cases:
                 model = tm.load(args.model, device=args.device, precision=prec, dispersion=disp)
                 walls = time_pimd(model, atoms, args.beads, args.steps, args.warmup, args.repeat, args.device)
                 t[name] = min(walls) / args.steps * 1e3
                 del model
+            share = {k: 1 - t["none"] / t[k] for k in t if k != "none"}
             row = {"system": spec, "atoms": len(atoms), "precision": prec, "beads": args.beads,
-                   "ms_per_step": t, "dispersion_share": {k: 1 - t["none"] / t[k] for k in ("d3", "d4")}}
+                   "ms_per_step": t, "dispersion_share": share}
             rows.append(row)
             print(f"{prec} {spec} ({len(atoms)} atoms, P={args.beads}): ms/step none {t['none']:.2f}, "
-                  f"D3 {t['d3']:.2f} (share {row['dispersion_share']['d3']:.0%}), "
-                  f"D4 {t['d4']:.2f} (share {row['dispersion_share']['d4']:.0%})", flush=True)
+                  + ", ".join(f"{k} {t[k]:.2f} (share {share[k]:.0%})" for k in share), flush=True)
             if args.output:  # after every row, so a stopped run keeps what it measured
                 Path(args.output).parent.mkdir(parents=True, exist_ok=True)
                 Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1) + "\n")
