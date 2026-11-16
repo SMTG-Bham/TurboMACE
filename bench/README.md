@@ -279,6 +279,7 @@ foundation model.
 Gaudi2 scripts in `bench/gaudi/` (fixtures from `python -m bench.gaudi_fixtures`):
 
 - `ef_steps.py`: accuracy against the CPU references and step times on the G0 fixtures.
+- `r16_accuracy.py`: CPU emulation of fp16/bf16 storage of the radial weights and their gradient (#177).
 - `ab.py`: in-process interleaved A/B of two `GaudiModel` configurations (`--a`/`--b` keyword arguments as JSON,
   `--b-env NAME=VALUE`), alternating call by call so the shared node's drift cancels; prints B/A with a bootstrap
   95% interval and a verdict against the 3% gate (exit 1 if B is slower). Host timings on the shared Gaudi nodes
