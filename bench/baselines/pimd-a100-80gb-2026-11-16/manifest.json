@@ -45,6 +45,22 @@
    "command": "TM_IPI=.conda/ref/bin/i-pi python -m bench.pimd_ipi --model MACE-OFF23_small.tmace --system molecule --beads 32 --steps 400 --pimd-steps 400 --clients cuda:1 cuda:4 --walkers 1 8 64",
    "notes": "Read by hand into docs/guide/pimd.md (Driving i-PI)."
   },
+  "pimd-cuda.json": {
+   "issue": 367,
+   "kind": "bench.pimd",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "python -m bench.pimd --model MACE-OFF23_small.tmace --device cuda --precision fp32 --molecules 32 64 --beads 8 32 --steps 200 --skin 1.0",
+   "notes": "Read by hand into docs/performance.md (Path-integral MD)."
+  },
+  "pimd-cuda-plumed.json": {
+   "issue": 367,
+   "kind": "bench.pimd",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "PLUMED_KERNEL=.conda/plumed/lib/libplumedKernel.so python -m bench.pimd --model MACE-OFF23_small.tmace --device cuda --precision fp32 --molecules 32 --beads 8 32 --steps 200 --skin 1.0 --plumed",
+   "notes": "PLUMED 2.10.2 kernel, plumed 2.10.0 Python binding."
+  },
   "ipi-box.json": {
    "issue": 368,
    "kind": "bench.pimd_ipi",

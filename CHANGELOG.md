@@ -11,6 +11,13 @@ by `turbomace-ipi` clients against `turbomace.pimd` in the same job:
 
 All are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
 
+Unreleased (#367, PIMD part): the path-integral MD table of `docs/performance.md` is measured again on present main
+(71bf968) with `bench.pimd` on an A100 80 GB PCIe (ASU Phoenix, 16 November; MACE-OFF23 small fp32, skin 1.0 Å, 200
+steps, best of 3), archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`: 1.82-4.75 ms per step, 4.2e5-1.3e6
+bead-atom steps/s, 1.15-1.62 times classical MD on `P` replicas (1.35-1.83 with a PLUMED restraint). The dispersion
+reports `rtx4080-dispersion-*.json` are kept as the dated record of 28 October, not re-recorded. The polar rows still
+wait for MACE-POLAR-1-S and the mace-torch 0.3.17 oracle on an A100.
+
 Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
 bit-identical results.
 

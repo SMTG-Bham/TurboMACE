@@ -128,17 +128,19 @@ its force cost is that of classical MD on `P x N` atoms. On CUDA the work around
   neighbour-list check travel in the same copy.
 
 `python -m bench.pimd` measures this against `turbomace.md` on `P` replicas of the same box (MACE-OFF23 small,
-fp32, liquid-density water, 0.25 fs, PILE-L, skin 1.0 Å). The only run so far was on a workstation RTX 4080 SUPER
-that the cluster of the other figures cannot reach; its figures are left out until it is measured again (#367).
+fp32, liquid-density water on a grid, one walker, 0.25 fs, PILE-L, skin 1.0 Å, 200 steps, best of 3). A100 80 GB
+PCIe (ASU Phoenix), main 71bf968, 16 November 2026 (#367); the reports are in
+`bench/baselines/pimd-a100-80gb-2026-11-16/`. Host syncs per step are counted in a separate run with
+`return_stats=True`; most of them are neighbour-list rebuilds of the unequilibrated box (14-20 in 200 steps).
 
 | Water box | Beads | ms per step | Bead-atom steps/s | Host syncs per step | Classical MD, P replicas (ms) | Ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| 32 molecules (96 atoms) | 8 | | | | | |
-| 32 molecules | 32 | | | | | |
-| 64 molecules (192 atoms) | 8 | | | | | |
-| 64 molecules | 32 | | | | | |
-| 32 molecules, PLUMED restraint | 8 | | | | | |
-| 32 molecules, PLUMED restraint | 32 | | | | | |
+| 32 molecules (96 atoms) | 8 | 1.82 | 4.2e5 | 0.56 | 1.12 | 1.62 |
+| 32 molecules | 32 | 3.61 | 8.5e5 | 0.76 | 2.73 | 1.32 |
+| 64 molecules (192 atoms) | 8 | 2.07 | 7.4e5 | 0.50 | 1.53 | 1.35 |
+| 64 molecules | 32 | 4.75 | 1.3e6 | 0.73 | 4.12 | 1.15 |
+| 32 molecules, PLUMED restraint | 8 | 2.00 | 3.8e5 | 1.17 | 1.09 | 1.83 |
+| 32 molecules, PLUMED restraint | 32 | 3.63 | 8.5e5 | 1.25 | 2.68 | 1.35 |
 
 - **Remaining syncs:** they come from neighbour-list rebuilds. Bead momenta have variance `m P kB T`, so beads move
   about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is 1.0 Å, twice that of `turbomace.md`.

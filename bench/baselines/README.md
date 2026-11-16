@@ -41,7 +41,8 @@ not launch-bound.
 ## Combined dispersion measurements
 
 [Pair](rtx4080-dispersion-pair.json) and [ATM](rtx4080-dispersion-atm.json) reports
-were produced by `bench.bench_dispersion` on 28 October 2026. They use that
+were produced by `bench.bench_dispersion` on 28 October 2026 (RTX 4080 SUPER workstation). They are a dated
+record of that engine, not re-recorded on present main (#367), and no user page quotes them. They use that
 script's report schema, not the `bench.suite compare` schema. The reports compare
 resident MACE plus D3/D4, separate host composition, and matched-skin forced rebuilding of the same
 migrated engine. They use synthetic MACE and prescribed small cell changes;
