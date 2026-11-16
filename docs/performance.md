@@ -59,13 +59,15 @@ archived run (#354) before they carry figures again.
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
 rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they
 weigh most on GPUs with slow float64; their cost grows with the square of the atom count, as in mace-torch
-({doc}`guide/polar`). The only timings so far come from a workstation that the cluster of the other figures cannot
-reach; they are left out until the polar benchmark is measured again on the present engine (#367).
+({doc}`guide/polar`). Milliseconds per call (median of 20 warm calls) and, in brackets, the speed-up over
+mace-torch 0.3.17 (graph_longrange 0.4.4) in the same precision, timed in the same job: A100 80 GB PCIe (ASU Phoenix),
+main 71bf968 with the receiver-bounds fix, 16 November 2026 (#367; `polar-cuda-fp32.json` and `polar-cuda-fp64.json`
+in `bench/baselines/pimd-a100-80gb-2026-11-16/`).
 
 | Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
 | --- | --- | --- | --- | --- | --- |
-| RTX 4080 SUPER | fp32 | | | | |
-| RTX 4080 SUPER | fp64 | | | | |
+| A100 80 GB PCIe | fp32 | 3.56 (22x) | 6.24 (15x) | 11.8 (13x) | 4.70 (12x) |
+| A100 80 GB PCIe | fp64 | 3.61 (20x) | 7.16 (14x) | 14.5 (12x) | 5.09 (12x) |
 
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 

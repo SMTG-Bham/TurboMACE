@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#367, polar part): fp64 polar models with 512 channels failed on CUDA ("NVRTC receiver kernel launch
+failed"). In fp64 the specialised conv receiver kernel takes one channel per thread, so C = 512 gives blocks of 512
+threads, which may use at most 128 registers each. MACE-POLAR-1-S compiled to 134 (A100, CUDA 12.6). Receiver kernels
+with blocks over 256 threads are now compiled with `__launch_bounds__(threads)`. Smaller blocks keep their source
+unchanged, and so their code and NVRTC cache entries: every model with C <= 256 in fp64 (C <= 512 in fp32) is
+unaffected. MACE-POLAR-1-S in fp64 on CUDA now matches the CPU engine (forces to 6e-11 relative) and mace-torch
+(`tests/parity/test_polar.py`, slow). `tests/backends/cuda/test_cuda_conv_recv_bounds.py` runs a 512-channel
+synthetic model against the CPU engine. The polar table of `docs/performance.md` is measured on an A100 80 GB PCIe
+with `bench.polar --repeat 20`, mace-torch 0.3.17 in the same job: 3.6-11.8 ms in fp32 and 3.6-14.5 ms in fp64,
+11.7-22.5 times mace-torch (`bench/baselines/pimd-a100-80gb-2026-11-16/`).
+
 Unreleased (#368): the liquid-water path-integral qualification (`examples/pimd/liquid_water.py`) was rerun on present
 main (71bf968) on an A100 80 GB PCIe (ASU Phoenix, 16 November). Its kinetic energies and RDF peaks repeat the 11
 November run within 0.2 meV and 0.05, and the table of `docs/accuracy.md` now comes wholly from this run, with

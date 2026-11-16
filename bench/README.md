@@ -101,7 +101,9 @@ TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/M
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
 cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
-and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+and mace-torch >= 0.3.17: `pip install --no-deps --target .conda/oracle mace-torch==0.3.17 graph_longrange==0.4.4`,
+then `PYTHONPATH=$PWD/.conda/oracle` (it shadows the pinned mace-torch). The checkpoint is MACE-POLAR-1-S from the
+mace-foundations releases (`~/.cache/mace/MACE-POLAR-1-S.model`):
 
 ```bash
 python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \

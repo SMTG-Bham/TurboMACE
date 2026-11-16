@@ -76,6 +76,22 @@
    "precision": "fp64",
    "command": "python examples/pimd/water_ti.py --out water_ti.json",
    "notes": "32 waters, 8 walkers x 2 ps (0.5 ps discarded) at P = 8, 16, 64; effective sample fraction for 1, 8, 32, 64 waters at P = 8 and 16 (0.5 ps after 0.5 ps discarded). Values in meV per molecule. Read by hand into docs/accuracy.md (Takahashi-Imada reweighting)."
+  },
+  "polar-cuda-fp32.json": {
+   "issue": 367,
+   "kind": "bench.polar",
+   "hardware": "gpu",
+   "precision": "fp32",
+   "command": "PYTHONPATH=.conda/oracle python -m bench.polar --device cuda --precision fp32 --sizes 2 4 6 --clusters 64 --repeat 20",
+   "notes": "MACE-POLAR-1-S (mace-foundations release mace_polar_1, sha256 e4495612037b3b3312633182882a38a694ecac9ea0be2b9889ac0b2a84a99510); mace-torch 0.3.17 + graph_longrange 0.4.4 timed in the same process. TurboMACE built with the receiver __launch_bounds__ fix of the #367 polar commit (fp64 failed to launch without it). Read by hand into docs/performance.md (Polar models)."
+  },
+  "polar-cuda-fp64.json": {
+   "issue": 367,
+   "kind": "bench.polar",
+   "hardware": "gpu",
+   "precision": "fp64",
+   "command": "PYTHONPATH=.conda/oracle python -m bench.polar --device cuda --precision fp64 --sizes 2 4 6 --clusters 64 --repeat 20",
+   "notes": "MACE-POLAR-1-S (mace-foundations release mace_polar_1, sha256 e4495612037b3b3312633182882a38a694ecac9ea0be2b9889ac0b2a84a99510); mace-torch 0.3.17 + graph_longrange 0.4.4 timed in the same process. TurboMACE built with the receiver __launch_bounds__ fix of the #367 polar commit (fp64 failed to launch without it). Read by hand into docs/performance.md (Polar models)."
   }
  }
 }

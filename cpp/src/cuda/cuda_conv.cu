@@ -591,7 +591,12 @@ using turbomace::cuda_detail::csr_row;
 )SRC";
     }
     o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
-    o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
+    // A block over 256 threads (one channel per thread from C = 512) must fit the SM's 64k registers, or the launch
+    // fails: MACE-POLAR-1-S fp64 compiled to 134 registers x 512 threads. __launch_bounds__ makes ptxas keep to it;
+    // smaller blocks keep their unbounded source (and so their code and cache entries).
+    o << "extern \"C\" __global__ void ";
+    if (recv_threads() > 256) o << "__launch_bounds__(" << recv_threads() << ") ";
+    o << "conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,

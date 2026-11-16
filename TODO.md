@@ -1433,8 +1433,8 @@ coefficients per edge.
     and P > 64 not run).
   - Benchmarks on present main (follow-ups of #318): the liquid-water throughput and the i-PI comparison (#368) and
     the PIMD rows of `docs/performance.md` (#367) were measured on an A100 80 GB PCIe on 16 November
-    (`bench/baselines/pimd-a100-80gb-2026-11-16/`, `bench/pimd_ipi.py`); #367's polar rows still need
-    MACE-POLAR-1-S and the mace-torch 0.3.17 oracle on an A100.
+    (`bench/baselines/pimd-a100-80gb-2026-11-16/`, `bench/pimd_ipi.py`), and #367's polar rows the same day, after
+    fixing fp64 receiver launches for 512-channel models.
   - AMD/HIP: qualify the PIMD workflows on AMD (#269), after the HIP MD driver (#256).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
