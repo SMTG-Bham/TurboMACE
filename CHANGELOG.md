@@ -1,5 +1,46 @@
 # Changelog
 
+Unreleased (#104): `compute(atoms)` and the ASE calculator on CUDA spend less host time per call. Results are
+unchanged.
+
+- **MACE-OMAT-0 medium on an A100-80, fp32, per call** (main and the branch alternated in one job;
+  `bench/baselines/cuda-host-calls-2026-11-16/`): at 135 atoms `compute` 1.60 -> 1.49 ms and the ASE calculator
+  1.06 -> 0.93 ms, against 0.68 ms for the engine alone (2.2 and 1.4 times the engine; the ASE step through
+  `atoms.get_forces()` 1.45 -> 1.28 ms). Si 64: 1.19 -> 1.11 and 0.74 -> 0.61 ms. 1080 atoms: 3.75 -> 3.64 and
+  3.19 -> 3.06 ms. fp64 at 135 atoms: 1.89 -> 1.78 and 1.35 -> 1.22 ms.
+- **Structures with a non-periodic axis** (`compute`, fp32): a 135-atom SrTiO3 cluster 1.92 -> 1.26 ms, 320 atoms
+  2.33 -> 1.88 ms, a 320-atom slab 2.54 -> 2.12 ms, a 1080-atom cluster 3.82 -> 3.42 ms, four 40-atom clusters in
+  one call 1.91 -> 1.23 ms.
+
+- **Neighbour search without a periodic axis.** The GPU search bins a non-periodic axis over the extent of the
+  atoms, which it read on the device: about seven small launches and a synchronisation, 0.35 ms per call.
+  `compute()` now passes the host positions it already holds and the search takes the extent from them
+  (`_host_extent` in `neighbors.py`, `host_extent=` of `batched_neighbor_list`). The host values are used only
+  where they are the device's bit for bit, so the bin table and the edges do not change: without a periodic
+  axis, or when the non-periodic lattice vector is orthogonal to the others, and up to 16384 atoms. A tilted slab
+  keeps the device read. `TM_NL_HOST_EXTENT=0` restores it everywhere.
+- **Which list `compute()` takes.** The GPU list from 128 atoms as before, and from 256 atoms when a structure has
+  a non-periodic axis (`_CUDA_NL_OPEN_FACTOR`): the host list has fewer pairs per atom to find there and wins up
+  to about 250 atoms (a 240-atom cluster 1.65 against 1.70 ms, a 320-atom one 1.93 against 1.87). Such calls
+  between 128 and 255 atoms are one engine call, so `max_atoms` does not apply to them.
+- **Packed transfers keep their views.** `CudaIO.stage`, `outputs` and `fetch` keep the views of the last layout,
+  so calls on structures of one size no longer rebuild about 15 tensor views each: 6-8% of a `compute` call and
+  9-11% of an ASE step at 40-135 atoms, 4% and 2% at 1080. `TM_IO_VIEWS=0` rebuilds them every call.
+- **ASE calculator: the copy of the atoms is refreshed in place.** `Calculator.calculate` copies the structure on
+  every step (`atoms.copy()`, about 45 us at any size). The calculator now keeps its last copy and writes the new
+  values into it while the layout is unchanged (same arrays, shapes and types, no constraints); otherwise it
+  copies as before. 3-5% of a step at 40-135 atoms. `calc.atoms` is therefore the same object from one
+  calculation to the next (`calc.get_atoms()` still returns a copy), and an object assigned to `calc.atoms` from
+  outside is never written to. The calculation directory is checked once per value instead of on every step.
+  `TM_ASE_SNAPSHOT=0` copies every time.
+- **Measured and not kept:** reading the device graph check's flags at the end of the build for lists the search
+  made itself (`prepare_graph` 0.181 -> 0.174 ms at 135 atoms; the paired difference was the 1% that a switch
+  doing nothing also showed), and a lower GPU-list threshold for periodic cells (the host list of #311 is faster
+  than it was: Si 64 1.21 against 1.34 ms with the GPU list, SrTiO3 90 atoms even).
+- Tests: `test_cuda_host_io.py` (the search's edges with and without the host extent, the list choice by size and
+  periodicity), `tests/interfaces/test_ase.py` (the refreshed copy equals `atoms.copy()`, through `calculate`,
+  `reset` and ASE's own caching).
+
 Unreleased (#359): the specialised CUDA convolution forward kernels (`conv_fwd_jit`, NVRTC) are faster, with
 bit-identical results.
 

@@ -1221,7 +1221,8 @@ class TurboMACE:
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
-        call, the neighbour list is built on the GPU and the batch is split into consecutive
+        call (256 when a structure has a non-periodic axis: molecules, clusters, slabs), the
+        neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
         host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
@@ -1245,8 +1246,9 @@ class TurboMACE:
             failures shrink the batch further and group remaining structures by their species sets,
             restoring the original system and atom order in the returned outputs.
             A structure larger than the budget is evaluated on its
-            own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
-            under 128 atoms on CUDA. HIP accepts an empty list and returns correctly shaped empty outputs.
+            own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
+            CUDA calls that use the host neighbour list (under 128 atoms, or under 256 with a
+            non-periodic axis). HIP accepts an empty list and returns correctly shaped empty outputs.
 
         Returns
         -------

@@ -776,6 +776,16 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
 - Tried and not kept / not done (round 9): (a) device copies of the topology for the plain `compute_graph` path (new list every call: no reuse); (b) Verlet-skin list reuse inside `compute(atoms)` (a stateless API: the list would have to be built at r_max + skin, ~+27% edges
   and engine time, and consecutive calls on unrelated structures never reuse it; the ASE calculator already reuses: an unchanged and a 1e-3 A rattled structure cost the same, 1.11 and 1.15 ms at 135 atoms fp32); (c) `_CUDA_NL_MIN_ATOMS` 56: at Si 64 OMAT-0 medium
   fp32 1.33 ms against 1.39 (-4%), fp64 1.48 against 1.52, and the bench's `cuda-e2e-64` (synthetic model, 0.28 ms engine) is even, +0.5% (job 61341032): kept at 128 until non-periodic structures are measured on the GPU search; lowering it is a 3-4% gain at 64-127 atoms.
+- Round 10 (#104, `cuda-e2e-104`, jobs 61914796, 61915700, 61916169, 61916805; see CHANGELOG and `bench/baselines/cuda-host-calls-2026-11-16/`): at 135 atoms fp32 `compute(atoms)` is 1.49 ms and the ASE
+  calculator 0.93 ms against an engine call of 0.68 (2.2x and 1.4x; 1.5x was the target of #104 and holds for ASE only). What is left of a `compute` call: host setup 0.15 ms, search 0.24 (its status read waits for the count pass),
+  `prepare_graph` 0.19, eager launch of the engine's kernels 0.34-0.41 (the ASE path replays a captured graph: 0.07) and `_finish` 0.04. Of an ASE step: the skin check 0.04 (`reusable`, about 12 numpy calls), staging 0.05, the graph launch 0.07,
+  `_finish` 0.04. Ideas not built: (1) a graph replay for `compute()`: the captured launches carry the edge count, so only a repeated identical structure could replay, which no real workload does; (2) the GPU-list threshold of periodic
+  cells by expected edges instead of atoms (the lists cross near 7000 edges: SrTiO3 at 90 atoms, Si at about 155); (3) the search's bin table of a non-periodic structure is rebuilt on every call (about 0.2 ms of host preparation that
+  periodic cells cache), which is why the host list wins there up to 250 atoms; (4) the drivers' rebuilds of non-periodic batches still read the extent of the atoms on the device (their positions live there): one kernel instead of
+  seven launches would do; (5) ASE's own `get_property` adds 0.35 ms per step at 135 atoms (its comparison of the atoms and the result copies), outside the calculator.
+- Tried and not kept (round 10): (a) the device graph check read at the end of the build for lists the search made itself (`prepare_graph` 0.181 -> 0.174 ms at 135 atoms; a paired difference of 1.4%, which a switch that does nothing
+  also showed at 64 atoms, where the device build is not used); (b) `_CUDA_NL_MIN_ATOMS` below 128 for periodic cells: the host list of #311 is faster than when (c) of round 9 was measured (Si 64 host 1.21 ms against GPU 1.34, SrTiO3 90
+  atoms even, 135 atoms GPU 1.61 against 1.76).
 
 ### CPU
 The CPU work is tracked in the roadmap #281; every child issue of it is closed, and each finished item is recorded in
