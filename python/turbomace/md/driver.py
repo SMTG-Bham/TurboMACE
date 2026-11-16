@@ -52,8 +52,17 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress):
-    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more)."""
+def _log_array(rows, stress, hma=False):
+    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more, then with ``hma`` the
+    three HMA fields)."""
+    if hma:
+        from .hma import HMA_FIELDS
+
+        dtype = np.dtype((LOG_STRESS_DTYPE if stress else LOG_DTYPE).descr + list(HMA_FIELDS))
+        if stress:
+            return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
+                             + tuple(r[17:20]) for r in rows], dtype=dtype)
+        return np.array([tuple(r) for r in rows], dtype=dtype)
     if not stress:
         return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
     return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
@@ -86,7 +95,9 @@ class MDResult:
         Nose-Hoover chains, and simply ``energy + kinetic`` for the stochastic methods), every ``log_interval``
         steps and at the last step (and step 0 of a fresh start). With ``MD(model, log_stress=True).run(...)`` also
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
-        under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is).
+        under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
+        also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
+        estimators for crystals (:class:`turbomace.md.HMA`).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -172,6 +183,7 @@ class _Item:
     schedule: Optional[tuple] = None  # (start kt, end kt (eV), hold, length) of a moving target temperature (#127)
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
+    hma_ref: Optional[np.ndarray] = None  # lattice sites (n, 3) with hma=HMA(...) (#363)
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
     frame_steps: list = field(default_factory=list)
@@ -239,6 +251,10 @@ class _Batch(MDState):
         self.frames: list = []  # (step, host tensor (N, 3))
         if any(not it.com for it in items):
             self.com_mask = t([1.0 if it.com else 0.0 for it in items])
+        if cfg.get("hma") is not None:  # harmonically mapped averaging (#363): lattice sites, N and 3 (N - 1)
+            self.hma_ref = t(cat([it.hma_ref for it in items]))
+            self.hma_n = t(counts)
+            self.hma_dims = t(3.0 * np.maximum(counts - 1, 0))
         from ..constraints import BatchConstraints
 
         self.constraints = BatchConstraints.build([it.cons for it in items], self.offsets, S, dev, self.inv_mass,
@@ -337,6 +353,11 @@ class MD(_SimulationConfig):
         Log every this many steps (default 10); see :class:`MDResult`.
     log_stress : bool, optional
         Include the kinetic-plus-virial stress tensor in GPa in ``result.log["stress"]`` (default False).
+    hma : turbomace.md.HMA, optional
+        Also log the harmonically mapped averaging estimators of the potential energy and pressure of a crystal
+        (``energy_hma``, ``pressure_hma``, ``hma_fdr``; :class:`turbomace.md.HMA`). Fixed-cell ``NVT`` at a constant
+        temperature only, without constraints or ``domains``; not for liquids, diffusing atoms or a crystal near
+        melting. Default ``None``: the log and its cost are unchanged.
     trajectory_interval : int, optional
         Keep the positions every this many steps (default 0: none).
     noise : str, optional
@@ -384,8 +405,14 @@ class MD(_SimulationConfig):
         balance=None,
         constraints="auto",
         log_stress=False,
+        hma=None,
     ):
         ensemble = as_ensemble(ensemble)
+        if hma is not None:
+            from .hma import HMA
+
+            if not isinstance(hma, HMA):
+                raise TypeError("hma must be a turbomace.md.HMA or None")
         if noise not in ("auto", "torch", "hash"):
             raise ValueError("noise must be 'auto', 'torch' or 'hash'")
         if not (math.isfinite(timestep) and timestep > 0):
@@ -417,6 +444,7 @@ class MD(_SimulationConfig):
             balance=balance,
             constraints=constraints,
             log_stress=bool(log_stress),
+            hma=hma,
         )
         self._configure(model, options)
 
@@ -507,6 +535,9 @@ class MD(_SimulationConfig):
         """
         if not math.isfinite(steps) or int(steps) != steps or steps < 0:
             raise ValueError("steps must be a nonnegative integer")
+        if self.hma is not None and self.hma.per_structure and type(self.model).__name__ == "MultiGPU":
+            raise NotImplementedError("HMA with one reference per structure is not implemented with MultiGPU; "
+                                      "use reference=None (the starting positions) or one reference for all")
         dispatched, result = self._multi_gpu(
             structures,
             dict(
@@ -542,6 +573,8 @@ class MD(_SimulationConfig):
 
         from .. import constraints as cons_mod
 
+        if domains is not None and self.hma is not None:
+            raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
             from ..domain_decomposition.md import _DomainMDRun
 
@@ -587,6 +620,12 @@ class MD(_SimulationConfig):
             raise ValueError("structure_ids needs one id per structure")
         bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
         check_npt_constraints(ensemble, bound)
+        hma_refs = [None] * len(structures)
+        if self.hma is not None:
+            from .hma import check_hma
+
+            check_hma(self.hma, ensemble, ramps, bound, domains)
+            hma_refs = self.hma.references(structures)
         tm = self._resolve_model()
         items = []
         for i, at in enumerate(structures):
@@ -628,6 +667,7 @@ class MD(_SimulationConfig):
                     cons=bound[i],
                     com=com,
                     schedule=schedule,
+                    hma_ref=hma_refs[i],
                 )
             )
         dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
@@ -647,6 +687,7 @@ class MD(_SimulationConfig):
             GPa=units.GPa,
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
+            hma=self.hma,
         )
         stats = MDStats()
         results: list = [None] * len(items)
@@ -1159,6 +1200,8 @@ class _BatchedMDRun:
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
+        if self.cfg.get("hma") is not None:
+            row = torch.cat([row, self.cfg["hma"].columns(b, self.cfg["kB"], self.cfg["GPa"])], 1)
         if self.cfg["callback"] is not None:
             host = row.cpu().numpy()
             self.stats.host_syncs += 1
@@ -1221,7 +1264,7 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = _log_array(it.log, self.cfg["log_stress"])
+        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None)
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
