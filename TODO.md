@@ -1437,8 +1437,8 @@ coefficients per edge.
         now marked failed (`RUNAWAY_FORCE`, 11 November).
   - Validation: the liquid-water qualification (#146) closed 11 November (`docs/accuracy.md`, "Liquid water"; MACE-MP
     and P > 64 not run).
-  - Benchmarks on present main (follow-ups of #318): the liquid-water throughput and the i-PI comparison (#368) and
-    the PIMD rows of `docs/performance.md` (#367) were measured on an A100 80 GB PCIe on 16 November
+  - Benchmarks on present main (follow-ups of #318; #367 and #368 closed 16 November): the liquid-water throughput
+    and the i-PI comparison (#368) and the PIMD rows of `docs/performance.md` (#367) were measured on an A100 80 GB PCIe on 16 November
     (`bench/baselines/pimd-a100-80gb-2026-11-16/`, `bench/pimd_ipi.py`), and #367's polar rows the same day, after
     fixing fp64 receiver launches for 512-channel models.
   - AMD/HIP: qualify the PIMD workflows on AMD (#269), after the HIP MD driver (#256).
