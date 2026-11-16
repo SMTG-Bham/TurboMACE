@@ -1,0 +1,290 @@
+"""Batches of independent structures on several Gaudi2 cards (#157).
+
+:class:`MultiHPU` is :class:`turbomace.MultiGPU` for the cards of a Gaudi node. Synapse serves one card per process,
+so each card gets a worker process (started with ``spawn``) that loads the model once on its card
+(``GaudiModel(card=k)``); the kernel and recipe disk caches are shared. A batch is split with
+:func:`turbomace.multi_gpu.split_by_work` (atoms as the measure of work, largest structures first to the card with
+the least work), every card's share goes to its worker through a pipe, and the results come back in input order.
+``turbomace.relax`` and ``turbomace.md`` take a MultiHPU wherever they take a MultiGPU; MD keeps each structure's
+global ``structure_ids`` stream, as on CUDA.
+
+Workers are started as ``python -m turbomace.gaudi._hpu_worker`` subprocesses that talk to the caller over a private
+socket pair, so the caller's script is not imported again in them (no ``if __name__ == "__main__"`` guard needed,
+unlike multiprocessing's spawn). Everything sent to a worker is pickled: structures, options and results. A ``callback`` (or any other option)
+must therefore be picklable, and it runs in the worker process, not in the caller's.
+
+The calling process must not itself hold one of the pool's cards (a ``GaudiModel`` on the same card in the caller
+would make the worker's device acquisition fail).
+"""
+
+from __future__ import annotations
+
+import os
+import pickle
+import socket
+import subprocess
+import sys
+import traceback
+from multiprocessing.connection import Connection
+from typing import Optional, Sequence
+
+import numpy as np
+
+from ..multi_gpu import MultiGPU, split_by_work
+
+__all__ = ["MultiHPU", "assigned_cards"]
+
+
+def assigned_cards() -> int:
+    """Number of Gaudi cards assigned to this job: ``HABANA_VISIBLE_MODULES``, else ``SLURM_JOB_GPUS``."""
+    for name in ("HABANA_VISIBLE_MODULES", "SLURM_JOB_GPUS"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return len([x for x in v.split(",") if x.strip()])
+    return 0
+
+
+def _worker(conn, card: int, program, model_kwargs: dict) -> None:
+    """Worker process: load the model on ``card``, then serve requests until told to stop."""
+    try:
+        from .model import GaudiModel
+
+        model = GaudiModel(program, card=card, **model_kwargs)
+    except BaseException as exc:  # reported to the parent, which raises
+        conn.send(("err", _describe(exc)))
+        return
+    conn.send(("ok", None))
+    while True:
+        try:
+            op, payload = conn.recv()
+        except EOFError:
+            return
+        if op == "stop":
+            return
+        try:
+            if op == "compute":
+                items, kw = payload
+                res = model.compute(items, **kw)
+            elif op == "drive":
+                driver, items, kw = payload
+                res = driver(items, model, **kw)
+            else:
+                raise ValueError(f"unknown request {op!r}")
+            conn.send(("ok", res))
+        except BaseException as exc:
+            conn.send(("err", _describe(exc)))
+
+
+def _describe(exc: BaseException):
+    """The exception itself if it pickles, else its type name and message, with the worker's traceback."""
+    tb = traceback.format_exc()
+    try:
+        pickle.dumps(exc)
+        return exc, tb
+    except Exception:
+        return RuntimeError(f"{type(exc).__name__}: {exc}"), tb
+
+
+class _Card:
+    """Stand-in for a per-device model in MultiGPU's bookkeeping (``device`` names the card)."""
+
+    def __init__(self, card: int):
+        self.device = f"hpu:{card}"
+
+
+class MultiHPU(MultiGPU):
+    """One worker process per Gaudi card; batches split across the cards.
+
+    Parameters
+    ----------
+    program : str, path or turbomace.Program
+        The model (a ``.tmace`` file, or a program, which is pickled to each worker).
+    cards : sequence of int, optional
+        Indices of the job's cards to use (as in ``device="hpu:N"``). Default: every assigned card.
+    **model_kwargs
+        Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
+
+    Use it as a context manager, or call :meth:`close`, to stop the workers (they also stop with the caller).
+    """
+
+    is_hip = False
+
+    def __init__(self, program, cards: Optional[Sequence[int]] = None, **model_kwargs):
+        if cards is None:
+            cards = range(assigned_cards())
+        cards = [int(c) for c in cards]
+        if not cards:
+            raise ValueError("MultiHPU needs at least one Gaudi card (none assigned: HABANA_VISIBLE_MODULES / "
+                             "SLURM_JOB_GPUS unset)")
+        if len(set(cards)) != len(cards):
+            raise ValueError(f"MultiHPU needs distinct cards, got {cards}")
+        if isinstance(program, os.PathLike):
+            program = os.fspath(program)
+        self.models = [_Card(c) for c in cards]
+        self.cards = cards
+        self._conns, self._procs = [], []
+        try:
+            for c in cards:  # all start loading at once: model load is mostly device acquisition (seconds)
+                mine, theirs = socket.socketpair()
+                p = subprocess.Popen([sys.executable, "-m", "turbomace.gaudi._hpu_worker", str(theirs.fileno()), str(c)],
+                                     pass_fds=(theirs.fileno(),))
+                theirs.close()
+                conn = Connection(mine.detach())
+                self._conns.append(conn)
+                self._procs.append(p)
+                self._send(len(self._conns) - 1, (program, model_kwargs))
+            for conn, c in zip(self._conns, cards):
+                self._reply(conn, f"loading the model on card {c}")
+        except BaseException:
+            self.close()
+            raise
+
+    # ------------------------------------------------------------------ workers
+    @staticmethod
+    def _reply(conn, what: str):
+        try:
+            status, val = conn.recv()
+        except EOFError:
+            raise RuntimeError(f"Gaudi worker exited while {what}") from None
+        if status == "err":
+            exc, tb = val
+            raise exc from RuntimeError(f"in the Gaudi worker, while {what}:\n{tb}")
+        return val
+
+    def _send(self, d: int, msg) -> None:
+        try:
+            self._conns[d].send(msg)
+        except (pickle.PicklingError, AttributeError, TypeError) as exc:
+            raise TypeError("everything MultiHPU sends to a card's worker is pickled: structures and options must "
+                            f"be picklable (a callback runs in the worker process): {exc}") from exc
+
+    def _run(self, request, items: list, work: Sequence[float]):
+        """``request(sub_items, indices) -> message`` for every card's share, run in parallel; per-card results."""
+        if not self._procs:
+            raise RuntimeError("MultiHPU is closed")
+        groups = split_by_work(work, len(self.models))
+        busy = [d for d in range(len(self.models)) if groups[d]]
+        for d in busy:  # send every share before waiting for any: the cards run at once
+            self._send(d, request([items[i] for i in groups[d]], groups[d]))
+        out, err = {}, None
+        for d in busy:  # collect every reply, so no pipe is left holding one, then raise the first error
+            try:
+                out[d] = self._reply(self._conns[d], f"running card {self.cards[d]}'s share")
+            except BaseException as exc:
+                err = err or exc
+        if err is not None:
+            raise err
+        return groups, out
+
+    def close(self) -> None:
+        """Stop the workers (idempotent)."""
+        for conn in getattr(self, "_conns", []):
+            try:
+                conn.send(("stop", None))
+            except (OSError, ValueError):
+                pass
+        for p in getattr(self, "_procs", []):
+            try:
+                p.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+        for conn in getattr(self, "_conns", []):
+            conn.close()
+        self._conns, self._procs = [], []
+
+    def __enter__(self) -> "MultiHPU":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @classmethod
+    def load(cls, path_or_program, devices: Optional[Sequence] = None, **load_kwargs) -> "MultiHPU":
+        """MultiHPU on ``devices`` (``"hpu:N"`` strings or card indices; default every assigned card)."""
+        cards = None
+        if devices is not None:
+            cards = [int(str(d).split(":")[1]) if str(d).startswith("hpu:") else int(d) for d in devices]
+        load_kwargs.pop("precision", None)  # the card computes in fp32
+        return cls(path_or_program, cards=cards, **load_kwargs)
+
+    # ------------------------------------------------------------------ API
+    def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,
+                max_atoms: Optional[int] = None):
+        """:meth:`turbomace.TurboMACE.compute` of a batch, split across the cards; same return format."""
+        from ase import Atoms
+
+        kw = dict(forces=forces, stress=stress, node_energy=node_energy, max_atoms=max_atoms)
+        if isinstance(atoms_list, Atoms) or not list(atoms_list):
+            items = atoms_list if isinstance(atoms_list, Atoms) else []
+            self._send(0, ("compute", (items, kw)))
+            return self._reply(self._conns[0], "computing")
+        items = list(atoms_list)
+        counts = np.array([len(a) for a in items], dtype=np.int64)
+        groups, parts = self._run(lambda sub, idx: ("compute", (sub, kw)), items, counts)
+        B, starts = len(items), np.concatenate([[0], np.cumsum(counts)])
+        out = {}
+        for d, res in parts.items():
+            sub_counts = counts[groups[d]]
+            sub_starts = np.concatenate([[0], np.cumsum(sub_counts)])
+            for key, val in res.items():
+                val = np.asarray(val)  # a share is a list, so even one structure comes back in batch layout
+                if key in ("forces", "node_energy"):  # per atom: back structure by structure
+                    if key not in out:
+                        out[key] = np.empty((int(starts[-1]),) + val.shape[1:], dtype=val.dtype)
+                    for j, i in enumerate(groups[d]):
+                        out[key][starts[i]:starts[i + 1]] = val[sub_starts[j]:sub_starts[j + 1]]
+                else:  # per structure
+                    if key not in out:
+                        out[key] = np.empty((B,) + val.shape[1:], dtype=val.dtype)
+                    out[key][groups[d]] = val
+        return out
+
+    def _per_structure(self, driver, structures, per_structure_kwargs, kwargs, global_ids=False):
+        """turbomace.relax / turbomace.md through the workers (see MultiGPU._per_structure)."""
+        from ase import Atoms
+
+        from ..constraints import is_per_structure
+
+        single = isinstance(structures, Atoms)
+        items = [structures] if single else list(structures)
+        n = len(items)
+        split_kw = {}
+        for name in per_structure_kwargs:
+            val = kwargs.get(name)
+            if val is not None and not np.isscalar(val) and not getattr(val, "_md_schedule", False):
+                vals = list(val)
+                if len(vals) != n:
+                    raise ValueError(f"{name} needs one value per structure ({n}), got {len(vals)}")
+                split_kw[name] = vals
+        if is_per_structure(kwargs.get("constraints"), n):
+            split_kw["constraints"] = list(kwargs["constraints"])
+        return_stats = bool(kwargs.get("return_stats", False))
+
+        def request(sub, idx):
+            kw = dict(kwargs)
+            for name, vals in split_kw.items():
+                kw[name] = [vals[i] for i in idx]
+            if global_ids:
+                ids = kwargs.get("structure_ids")
+                kw["structure_ids"] = [(ids[i] if ids is not None else i) for i in idx]
+            return ("drive", (driver, sub, kw))
+
+        groups, parts = self._run(request, items, [len(a) for a in items])
+        results = [None] * n
+        stats = {}
+        for d, res in parts.items():
+            sub, st = res if return_stats else (res, None)
+            sub = [sub] if not isinstance(sub, list) else sub
+            for j, i in enumerate(groups[d]):
+                results[i] = sub[j]
+            if return_stats:
+                stats[self.models[d].device] = st
+        out = results[0] if single else results
+        return (out, stats) if return_stats else out
+

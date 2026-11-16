@@ -4,5 +4,6 @@
 """
 
 from .model import GaudiModel
+from .multi import MultiHPU
 
-__all__ = ["GaudiModel"]
+__all__ = ["GaudiModel", "MultiHPU"]

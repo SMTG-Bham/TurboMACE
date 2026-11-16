@@ -21,6 +21,20 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU`, batches across a node's cards (#157)
+
+- **What it does.** `turbomace.gaudi.MultiHPU(program, cards=None, **model_kwargs)` gives `compute`, `relax` and
+  `md` over several cards. It starts one worker subprocess per card (`turbomace.gaudi._hpu_worker`), each talking
+  to the caller over a socket pair. Batches are split with `split_by_work`, and results come back in input order.
+- **MD and relaxation.** These go through the drivers' `MultiGPU` path (MultiHPU subclasses `MultiGPU`). MD keeps
+  each structure's global `structure_ids` stream.
+- **Constraints.** Options and results are pickled. A callback runs in the worker, and an unpicklable option raises
+  `TypeError`.
+- **Tests.** `tests/backends/gaudi/test_gaudi_multi.py` passes on one card (3 tests). It skips when the test
+  process already holds the only card, so run it in its own pytest process.
+- **Overhead on one card.** About 2 ms per batch of 16 × 108 atoms; nothing measurable at 4 × 864.
+- **Not measured yet.** Scaling over several cards.
+
 ### Gaudi2: host dispersion overlapped with the card's step (#191)
 
 - **Change.** The host D3/D4 of a `compute`, `compute_graph` or `compute_torch` call on `device="hpu"` now runs

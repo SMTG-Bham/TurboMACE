@@ -97,7 +97,7 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Simulation | Batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), basin and minima hopping, constraints, batched path-integral MD (PILE-L, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
 | Extras | D3(BJ) and D4 dispersion, long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
-| Scale | Batches over several GPUs (`MultiGPU`); one structure over many GPUs with domain decomposition; 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
+| Scale | Batches over several GPUs (`MultiGPU`) or Gaudi2 cards (`turbomace.gaudi.MultiHPU`); one structure over many GPUs with domain decomposition; 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
 | Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 
 ## Status

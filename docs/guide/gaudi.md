@@ -56,6 +56,32 @@ through `/sys/class/accel/accelK/device/module_id`; all cards of a node are visi
 backend never assumes module 0. `device="hpu:N"` (or `TM_GAUDI_CARD=N`) takes the job's N-th card; one
 process serves one card, so use one process per card.
 
+### Several cards: batches of structures
+
+`turbomace.gaudi.MultiHPU` spreads a batch over the job's cards, like `MultiGPU` on CUDA. It starts one worker
+process per card, each loading the model once, splits the batch by atom count (largest structures first) and returns
+the results in input order. It works wherever `MultiGPU` does:
+
+```python
+from turbomace.gaudi import MultiHPU
+from turbomace.md import NVE
+
+with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=[0, 1]
+    res = pool.compute(structures)              # the TurboMACE.compute layout
+    relaxed = pool.relax(structures, steps=200)
+    traj = pool.md(structures, ensemble=NVE(), temperature=300.0, steps=1000)
+```
+
+- **How it talks to the workers.** The workers are subprocesses (`python -m turbomace.gaudi._hpu_worker`) that talk
+  to the caller over socket pairs. A script that uses MultiHPU needs no `if __name__ == "__main__"` guard.
+- **Pickling.** Structures, options and results are pickled. A `callback` must be picklable, and it runs in the
+  worker. An unpicklable option raises `TypeError`.
+- **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
+- **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
+  (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms.
+- **Not measured yet.** Scaling over several cards (`--gpus=2` or more; `tests/backends/gaudi/test_gaudi_multi.py`
+  then also splits the batch).
+
 ## Environment variables
 
 | Variable | Effect |
@@ -99,7 +125,7 @@ atom-steps/s).
   on the host in float64 (the CPU engine's native code) on a thread while the card runs the network, and adds
   it to the card's results, in `compute`, the ASE calculator and the MD/relax drivers. It is slow at large sizes:
   a call at 6,912 atoms takes 247 ms with D3 against 34 ms without (D3 after the step: 285 ms), on 18 cores.
-- One card per process. `memory_report()` lists the device buffers and `release_workspace()` frees the
+- One card per process (`MultiHPU` for several). `memory_report()` lists the device buffers and `release_workspace()` frees the
   workspaces.
 - Not planned for the card on its own: per-atom virials (no TurboMACE engine returns them through the public
   API; add them for every engine at once) and `radial="exact"` (both radial paths read spline tables, which agree
