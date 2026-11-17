@@ -16,7 +16,8 @@
 namespace turbomace {
 TM_PREC_BEGIN
 
-// the previous loops of ConvOp::forward_impl for one block: hubs h with partners k = h * np + i
+// the previous loops of ConvOp::forward_impl for one block: hubs h with partners k = h * np + i (the sums of 2 and 3
+// terms in the same statements as there: with FMA contraction the statement shape decides which products fuse)
 static void previous(bool bym1, int nh, int np, const real* hb, real* ab, const int32_t* hub, const int32_t* part,
                      const int32_t* pid, const real* T, const real* wb, int64_t C) {
   std::vector<real> xs(static_cast<size_t>(C));
@@ -52,13 +53,22 @@ static void previous(bool bym1, int nh, int np, const real* hb, real* ab, const 
       const real t0 = tq[q[0]], t1 = tq[q[1]];
       const real* __restrict x0 = hw.data();
       const real* __restrict x1 = hw.data() + C;
-      for (int64_t u = 0; u < C; ++u) a[u] += t0 * x0[u] + t1 * x1[u];
+      for (int64_t u = 0; u < C; ++u) {
+        real sum = t0 * x0[u];
+        sum = sum + t1 * x1[u];
+        a[u] += sum;
+      }
     } else if (np == 3) {
       const real t0 = tq[q[0]], t1 = tq[q[1]], t2 = tq[q[2]];
       const real* __restrict x0 = hw.data();
       const real* __restrict x1 = hw.data() + C;
       const real* __restrict x2 = hw.data() + 2 * C;
-      for (int64_t u = 0; u < C; ++u) a[u] += t0 * x0[u] + t1 * x1[u] + t2 * x2[u];
+      for (int64_t u = 0; u < C; ++u) {
+        real sum = t0 * x0[u];
+        sum = sum + t1 * x1[u];
+        sum = sum + t2 * x2[u];
+        a[u] += sum;
+      }
     } else {
       for (int i = 0; i < np; ++i) {
         const real t = tq[q[i]];
