@@ -4,6 +4,7 @@ Configuration objects never own a live run. Native models may cache workspaces, 
 independent runs using the same model must still execute sequentially.
 """
 
+import os
 from types import MappingProxyType
 
 import numpy as np
@@ -84,10 +85,43 @@ class _SimulationConfig:
         return True, result
 
 
+def state_device(tm, unsupported=None, atoms=None, min_atoms=0):
+    """``(device, real dtype)`` of a single-device driver's packed state (positions, velocities, forces, cells and the
+    optimiser or thermostat state).
+
+    CUDA models keep float64 state on their device; CPU models float64 state on the CPU. Metal models (#391) can keep
+    float32 state on ``mps``, where ``compute_torch`` reads and writes it in place (Apple GPUs have no float64), so a
+    step makes no host round trip beyond the drivers' neighbour-list and finiteness checks and the log rows.
+    ``unsupported``: why this run cannot keep its state on ``mps`` (``None`` when it can); it then keeps float64 state
+    on the CPU, as every Metal run did before. ``atoms``: the atoms of one engine call of the run; below
+    ``min_atoms`` the CPU state is faster (every small torch operation on ``mps`` costs about 15 us of launch, which
+    the update of a small batch does not earn back from the engine's host copies; see the drivers' thresholds) and
+    is kept. ``TM_METAL_STATE``: ``auto`` (default, as above), ``mps`` (the device state at any size; raises
+    ``NotImplementedError`` with the reason for a run it does not cover) or ``cpu`` (always the host state).
+    """
+    if getattr(tm, "is_cuda", False):
+        return torch.device(tm.device), torch.float64
+    if getattr(tm, "is_metal", False):
+        mode = os.environ.get("TM_METAL_STATE", "").strip().lower() or "auto"
+        if mode not in ("auto", "mps", "cpu"):
+            raise ValueError(f"TM_METAL_STATE must be auto, mps or cpu, got {mode!r}")
+        if mode != "cpu":
+            if not torch.backends.mps.is_available():
+                if mode == "mps":
+                    raise NotImplementedError("TM_METAL_STATE=mps needs torch with the MPS backend")
+            elif unsupported is None:
+                if mode == "mps" or atoms is None or atoms >= min_atoms:
+                    return torch.device("mps"), torch.float32
+            elif mode == "mps":
+                raise NotImplementedError(f"GPU-resident Metal state (TM_METAL_STATE=mps) does not support "
+                                          f"{unsupported}; unset TM_METAL_STATE to run it with the state on the CPU")
+    return torch.device("cpu"), torch.float64
+
+
 class BatchGeometry:
     """Pack input geometry once; algorithm-specific coordinates remain in the batch."""
 
-    def __init__(self, items, dev, species_of):
+    def __init__(self, items, dev, species_of, real=torch.float64):
         self.items = list(items)
         self.counts = [it.n for it in self.items]
         self.S = len(self.items)
@@ -95,9 +129,9 @@ class BatchGeometry:
         numbers = np.concatenate([it.numbers for it in self.items])
         self.species = torch.as_tensor(np.ascontiguousarray(species_of(numbers), dtype=np.int32), device=dev)
         self.pos = torch.as_tensor(
-            np.concatenate([it.positions for it in self.items]), dtype=torch.float64, device=dev
+            np.concatenate([it.positions for it in self.items]), dtype=real, device=dev
         )
-        self.cell = torch.as_tensor(np.stack([it.cell for it in self.items]), dtype=torch.float64, device=dev)
+        self.cell = torch.as_tensor(np.stack([it.cell for it in self.items]), dtype=real, device=dev)
         self.pbc = torch.as_tensor(np.stack([it.pbc for it in self.items]), dtype=torch.bool, device=dev)
 
     @staticmethod
