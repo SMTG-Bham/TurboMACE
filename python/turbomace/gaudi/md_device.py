@@ -67,7 +67,7 @@ def nve(model, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_
                          "TM_GAUDI_DGEO=0")
     rt, b = model.rt, model.buf
     dt = float(timestep) * units.fs
-    sp_in = model.species_of(atoms.numbers)
+    model.species_of(atoms.numbers)  # unsupported elements raise here
     builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
     masses = np.asarray(atoms.get_masses(), np.float64)
     vel = np.asarray(atoms.get_velocities(), np.float64).copy()
@@ -101,7 +101,7 @@ def nve(model, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_
     def forces():
         model._dg_resident = True
         try:
-            node_e, F, _ = model._step(state["up"], state["sp"], True)
+            node_e, _, _ = model._step(state["up"], state["sp"], True)  # forces stay on the card
         finally:
             model._dg_resident = False
         return float(np.asarray(node_e, np.float64).sum())
