@@ -530,9 +530,12 @@ inline bool conv_fwd() {
 // once per chunk, the weighted inputs x = h * w are formed in registers (never written to scratch), and each
 // accumulator row is loaded and stored once per chunk. NH hubs with NP partners each.
 //  MODE kFwdByM: hubs are output components (rows of the accumulator ab), partners input components (rows of hb):
-//    a[M] += t0 x0 + t1 x1 + t2 x2       NP <= 3: the sum of the previous loops, in the same order
-//    a[M] += t_i x_i, i = 0, 1, ...      NP >= 4: one term at a time, as the previous loop over the pairs
-//  so results are bit-identical to the previous loops. An input row used by several hubs is weighted once per
+//    s = t0 x0, s += t1 x1 (, s += t2 x2), a[M] += s   NP = 2, 3: the sum of the previous loops, in the same order
+//    a[M] += t_i x_i, i = 0, 1, ...                    NP = 1 or >= 4: one term at a time, as the previous loops
+//  so results are bit-identical to the previous loops. Both write each sum in the same statements: Clang's default
+//  FMA contraction (-ffp-contract=on, arm64 and x86 v3/v4) fuses a product only into the addition of its own
+//  expression, so "a + t x" fuses while "s = t x; a + s" does not; GCC contracts the same SSA form either way. An
+//  input row used by several hubs is weighted once per
 //  hub (one multiplication more per pair, against two loads and a store per row saved).
 //  MODE kFwdShared: the same sums, but every hub of the block has the same partner rows (given once, part[0..NP)):
 //  each weighted input is formed once per chunk and kept in a register across the hubs.
@@ -571,7 +574,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
       for (int h = 0; h < NH; ++h) {
         real* p = const_cast<real*>(x[h]) + o;
         vec a = simd::load(p);
-        if constexpr (NP <= 3) {
+        if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * xs[0];
           TM_CONV_FWD_UNROLL
           for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * xs[i];
@@ -596,7 +599,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
       } else {
         real* p = const_cast<real*>(x[h]) + o;
         vec a = simd::load(p);
-        if constexpr (NP <= 3) {
+        if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * (simd::load(y[h * NP] + o) * wv);
           TM_CONV_FWD_UNROLL
           for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
@@ -623,7 +626,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
       } else {
         real* p = const_cast<real*>(x[h]) + u;
         real a = *p;
-        if constexpr (NP <= 3) {
+        if constexpr (NP == 2 || NP == 3) {
           real s = ts[h * NP] * (y[h * NP][u] * wu);
           TM_CONV_FWD_UNROLL
           for (int i = 1; i < NP; ++i) s = s + ts[h * NP + i] * (y[h * NP + i][u] * wu);
@@ -1860,6 +1863,7 @@ struct ConvOp : Op {
           for (int gi = 0; gi < ng; ++gi) {
             real* __restrict a = ab + int64_t(I.grp_M[gi]) * Cn;
             const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
+            // the sums of fwd_block in the same statements (its comment: Clang contracts within an expression)
             if (np == 1) {
               const real t0 = T[p0];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
@@ -1868,13 +1872,22 @@ struct ConvOp : Op {
               const real t0 = T[p0], t1 = T[p0 + 1];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
               const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
-              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u] + t1 * x1[u];
+              for (int64_t u = 0; u < Cn; ++u) {
+                real sum = t0 * x0[u];
+                sum = sum + t1 * x1[u];
+                a[u] += sum;
+              }
             } else if (np == 3) {
               const real t0 = T[p0], t1 = T[p0 + 1], t2 = T[p0 + 2];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
               const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
               const real* __restrict x2 = hw.p + I.pm1[p0 + 2] * Cn;
-              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u] + t1 * x1[u] + t2 * x2[u];
+              for (int64_t u = 0; u < Cn; ++u) {
+                real sum = t0 * x0[u];
+                sum = sum + t1 * x1[u];
+                sum = sum + t2 * x2[u];
+                a[u] += sum;
+              }
             } else {
               for (int q = p0; q < p0 + np; ++q) {
                 const real tq = T[q];

@@ -52,8 +52,6 @@ def test_metal_option_contracts(variant_cases):
     (prog, _), = variant_cases()
     with pytest.raises(ValueError, match="float32"):
         load(prog, device="metal")  # default precision is fp64
-    with pytest.raises(ValueError, match="spline"):
-        load(prog, device="metal", precision="fp32", radial="exact")
     with pytest.raises(ValueError, match="device must be"):
         load(prog, device="mps", precision="fp32")  # torch MPS tensors are not supported yet
 

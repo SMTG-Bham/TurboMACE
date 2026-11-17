@@ -1535,8 +1535,8 @@ coefficients per edge.
       pass `eeq_reverse` (54%), not by the solve; a matrix-free MINRES would trade the 4 N^2 bytes for
       recomputing the `erf`/Ewald entries every iteration, so it only pays together with a cheaper (real-space
       truncated) Coulomb kernel. The 10,000-atom warning and `TM_EEQ_MAX_BYTES` still apply to the packed matrix.
-- [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
-  run.
+- [ ] LAMMPS follow-ups (#40): Metal on several MPI ranks (one rank runs since #391; several need a halo exchange
+  in the Metal engine), per-atom virials, a 2-node scaling run.
 - [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 78-85% of the bare
       engine (MACE-OMAT-0 medium, 16 threads) since the parallel halo exchange (`TM_HALO_PAR`) and overwrite
       under a halo (`TM_HALO_OVW`), both done in #312 (they were 26-47% and 13-19% of the gap). What is left

@@ -170,11 +170,12 @@ if(TURBOMACE_DISPERSION)
 endif()
 
 # ---------------------------------------------------------------- LAMMPS library
-# libturbomace_lammps.so (#40): the C table of turbomace/lammps_api.h with the native .tmace reader, for the
-# LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend; no Python.
+# libturbomace_lammps.so (#40; .dylib on macOS): the C table of turbomace/lammps_api.h with the native .tmace
+# reader, for the LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend, the Metal engine
+# with the Metal backend (added in the Metal section below); no Python.
 option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
 set(TURBOMACE_LAMMPS_MARCH "" CACHE STRING "-march for libturbomace_lammps's CPU engine (e.g. native, x86-64-v3)")
-if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
+if(TURBOMACE_LAMMPS_LIB)
   add_library(turbomace_lammps SHARED cpp/bindings/lammps_api.cpp cpp/bindings/lammps_cpu.cpp
               cpp/bindings/lammps_cpu_f32.cpp ${TM_CPU_SOURCES})
   target_include_directories(turbomace_lammps PRIVATE cpp/include)
@@ -182,7 +183,13 @@ if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
   if(TURBOMACE_LAMMPS_MARCH)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
   endif()
-  target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
+  if(APPLE)  # Accelerate, as for _core
+    target_link_libraries(turbomace_lammps PRIVATE "-framework Accelerate")
+    target_link_options(turbomace_lammps PRIVATE "LINKER:-U,_openblas_set_num_threads")
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_ACCELERATE ACCELERATE_NEW_LAPACK)
+  else()
+    target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
+  endif()
   if(OpenMP_CXX_FOUND)
     target_link_libraries(turbomace_lammps PRIVATE OpenMP::OpenMP_CXX)
     target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_OPENMP)
@@ -224,13 +231,21 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
-  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
-                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm)
+  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm cpp/src/metal/metal_graph.mm
+                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm
+                       cpp/src/metal/metal_radial_exact.mm cpp/src/metal/metal_polar.mm)
   target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
   set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
                                       "-framework Foundation")
   target_compile_definitions(_core PRIVATE TURBOMACE_METAL)
+  if(TARGET turbomace_lammps)  # the Metal engine for pair_style turbomace (device metal)
+    target_sources(turbomace_lammps PRIVATE ${TM_METAL_SOURCES})
+    target_include_directories(turbomace_lammps PRIVATE ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(turbomace_lammps PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
+                                                   "-framework Foundation")
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_METAL)
+  endif()
   message(STATUS "turbomace: Metal backend enabled")
 endif()
 

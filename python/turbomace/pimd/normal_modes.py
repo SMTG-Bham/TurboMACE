@@ -14,7 +14,10 @@ each internal mode as a harmonic oscillator and the centroid in a straight line,
 does exactly.
 
 Positions and momenta are ``[P, A, 3]`` (bead-major, the atoms of all walkers concatenated); transforms act on
-the bead axis as one matrix product over ``3A`` columns.
+the bead axis as one matrix product per walker over its ``3n`` columns (``blocks``, the walkers' atom ranges). A
+BLAS product need not round a column alike for every column count and position (Accelerate does not), so one
+product over all walkers would tie a walker's bits to the others in the batch; per walker they depend on its
+own values only.
 """
 
 from __future__ import annotations
@@ -47,16 +50,26 @@ def frequencies(P: int) -> np.ndarray:
     return 2.0 * np.sin(np.pi * np.arange(P) / P)
 
 
-def to_modes(C, x):
-    """Normal-mode coordinates ``C^T x`` of bead values ``x`` (``[P, A, 3]``); ``C`` a tensor."""
+def _bead_product(M, x, blocks):
+    """``M x`` over the bead axis of ``x`` (``[P, A, 3]``), one product per atom range of ``blocks``."""
+    import torch
+
     P = x.shape[0]
-    return (C.T @ x.reshape(P, -1)).view(x.shape)
+    if blocks is None or len(blocks) <= 1:
+        return (M @ x.reshape(P, -1)).view(x.shape)
+    return torch.cat([M @ x[:, a0:a1].reshape(P, -1) for a0, a1 in blocks], dim=1).view(x.shape)
 
 
-def from_modes(C, X):
-    """Bead values ``C X`` of normal-mode values ``X`` (``[P, A, 3]``)."""
-    P = X.shape[0]
-    return (C @ X.reshape(P, -1)).view(X.shape)
+def to_modes(C, x, blocks=None):
+    """Normal-mode coordinates ``C^T x`` of bead values ``x`` (``[P, A, 3]``); ``C`` a tensor. ``blocks``: the
+    walkers' atom ranges ``[(a0, a1), ...]`` covering ``0..A`` in order, each transformed on its own (module
+    docstring); ``None`` for one product over all atoms."""
+    return _bead_product(C.T, x, blocks)
+
+
+def from_modes(C, X, blocks=None):
+    """Bead values ``C X`` of normal-mode values ``X`` (``[P, A, 3]``); ``blocks`` as for :func:`to_modes`."""
+    return _bead_product(C, X, blocks)
 
 
 FREE_RING_SCHEMES = ("exact", "cayley")
@@ -96,12 +109,13 @@ def free_ring_coefficients(omega, mass, dt, scheme: str = "exact"):
     return a[..., None], b[..., None], c[..., None]
 
 
-def free_ring_step(C, q, p, coeff):
-    """Advance positions ``q`` and momenta ``p`` (``[P, A, 3]``, in place) by the free ring-polymer flow."""
+def free_ring_step(C, q, p, coeff, blocks=None):
+    """Advance positions ``q`` and momenta ``p`` (``[P, A, 3]``, in place) by the free ring-polymer flow;
+    ``blocks`` as for :func:`to_modes`."""
     a, b, c = coeff
-    Q = to_modes(C, q)
-    Pm = to_modes(C, p)
+    Q = to_modes(C, q, blocks)
+    Pm = to_modes(C, p, blocks)
     Pn = a * Pm + b * Q
     Q.mul_(a).add_(c * Pm)
-    q.copy_(from_modes(C, Q))
-    p.copy_(from_modes(C, Pn))
+    q.copy_(from_modes(C, Q, blocks))
+    p.copy_(from_modes(C, Pn, blocks))

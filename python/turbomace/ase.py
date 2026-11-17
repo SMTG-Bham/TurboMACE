@@ -58,7 +58,8 @@ class TurboMACECalculator(Calculator):
         configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
         results when it changes.
     device : str, optional
-        Device used when loading a path (dispersion runs on ``"cpu"`` and ``"cuda"`` models).
+        Device used when loading a path (dispersion runs on ``"cpu"``, ``"cuda"`` and ``"hip"``
+        models, and on Metal models loaded with ``turbomace.load(..., precision="fp32")``).
     radial : str, optional
         Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
         (default ``"spline"``). For a loaded model, a value that differs from the one it was

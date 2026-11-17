@@ -12,11 +12,11 @@ precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 | --- | --- | --- | --- |
 | `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hip"`, `"hip:N"` | `"cpu"` | Backend. `"cuda"` / `"hip"` mean index 0; HIP is experimental. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Precision of the network values and spline tables. Positions and outputs stay float64 (except resident Metal tensors). |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU, CUDA and HIP). |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (every backend; float32 on Metal). |
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
-| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models and explicitly on the host with HIP (MI210-qualified) ({doc}`../guide/dispersion`). |
+| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models, and on the host (float64) with Metal and HIP (MI210-qualified) models ({doc}`../guide/dispersion`). |
 | `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
@@ -162,7 +162,7 @@ the messages so far.
 | CPU | Spline tables over the memory budget | The exact radial network is used (slower: see "CPU engine" in {doc}`../performance` for the factor). |
 | CUDA | Spline tables over the memory budget | The exact radial network on the GPU (about 2x slower). Tiled convolutions and density sums compute per-tile weights; untiled consumers, including some layers of partially tiled attention models, still need graph-sized weights and can limit system size. The planner accounts for both. With receiver tiling off (`tile_rows = 0` and `auto_tile = False`, or `TM_REX_VIEW=0`) a system that cannot fit fails at once with an out-of-memory error that names the remedies. |
 | CUDA | Graph replay requested for a tiled gradient schedule with lazy sender lists, per-tile receiver blocks, or host-offload statistics under `TM_DEBUG` | Execute directly with the same memory plan and numerical work; warn once per model. `TM_GRAPH=0` does not warn. |
-| Metal | Spline tables over the memory budget | `RuntimeError`: raise `spline_mem_budget` or `spline_tol`. |
+| Metal | Spline tables over the memory budget | The exact radial network on the GPU, evaluated for every edge on each call; its values and r derivatives take 16 bytes per edge per radial output column. The convolutions keep their model-specialised kernels. |
 | CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
 | Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
 | CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module: on an Ice Lake Xeon 8360Y it takes 1.6-2.2 times as long as the automatic `v4` (MACE-OMAT-0 medium, SrTiO3, 40-10985 atoms, 1 and 16 threads; "CPU engine on Ice Lake" in {doc}`../performance`). |
@@ -347,7 +347,8 @@ Set these before starting Python (they are read once per process).
 | `TM_ATM_SIMD=0` | CPU D3/D4 dispersion: the scalar three-body (ATM) triangle loop (the path before #317) instead of the vector kernel. The vector kernel accepts the same triangles and changes results at rounding level (forces about `1e-13` relative). Read when a context is created; for A/B. |
 | `TM_C6_CACHE_MB=n` | CPU D3/D4 dispersion with ATM: largest per-atom-pair C6 table of the vector ATM kernel in MiB (default 256; `8 N^2` bytes for energies, `24 N^2` with forces, so up to 3344 atoms with forces by default). `0`: no table (each triangle forms its C6 products). Same bits either way. Read when a context is created. |
 | `TM_EEQ_MINRES=n` | CPU D4 dispersion: solve the charge equations by MINRES on a packed symmetric matrix (about `4 N^2` bytes instead of `8 (N+1)^2`) from `n` atoms (default 1024); `0`: always the dense LU (the path before #317), `1`: always MINRES. Converges to a normwise backward error of `2^-48` (accepts `1e-13`, else `RuntimeError`); results agree with the LU to about `1e-12` relative and do not depend on the thread count. Read when a context is created. |
-| `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times. |
+| `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times (resident `mps` calls: host preparation, and whether the call used an engine-owned graph). |
+| `TM_METAL_GRAPH=0` | Metal `md`/`relax`/PIMD rebuilds: the host neighbour list and the host-sorted `prepare_graph`, as before (A/B). Default: the GPU cell-list search builds the engine's graph (`prepare_graph_search`, #391). |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later; `turbomace-export` sets it. |
 | `PLUMED_KERNEL=path` | `turbomace.pimd.PlumedBias`: the PLUMED kernel library (`libplumedKernel.so`) the Python binding loads; default `<sys.prefix>/lib/libplumedKernel.so`. `build_tools/install_plumed.sh` builds PLUMED 2.10.2 into `.conda/plumed`. |

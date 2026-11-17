@@ -143,6 +143,109 @@ kernel void k_gate(constant long& N [[buffer(0)]], constant GateDev& G [[buffer(
   }
 }
 
+// ---------------------------------------------------------------- nl_gate (threadgroup per node)
+// The NonLinear block's node_div -> add -> gate chain in one pass: y = gate(x), x = m / (a rho + b) + res, where res
+// holds only some of x's blocks (roff[k] = its row offset for gated block k, r0off for block 0, -1 when absent).
+// x is never stored; the backward recomputes it. Gradients accumulate (+=), like every Metal backward.
+struct NlGateDev {
+  int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
+  fp cs, cg, a, b;
+};
+kernel void k_nl_gate(constant long& N [[buffer(0)]], constant NlGateDev& G [[buffer(1)]],
+                      device const int* in_off [[buffer(2)]], device const int* out_off [[buffer(3)]],
+                      device const int* gd [[buffer(4)]], device const int* gmul [[buffer(5)]],
+                      device const int* goff [[buffer(6)]], device const int* roff [[buffer(7)]],
+                      device const fp* m [[buffer(8)]], device const fp* rho [[buffer(9)]],
+                      device const fp* res [[buffer(10)]], device fp* y [[buffer(11)]],
+                      uint n_ [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                      uint B [[threads_per_threadgroup]]) {
+  const long n = long(n_);
+  const fp inv = 1.0f / (G.a * rho[n] + G.b);
+  device const fp* m0 = m + n * G.S0;
+  device const fp* q0 = G.r0off >= 0 ? res + N * G.r0off + n * G.S0 : nullptr;
+  for (int u = int(tid); u < G.ns; u += int(B)) {
+    const fp x = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
+    y[n * G.ns + u] = G.cs * d_act(G.fs, x);
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const long d = gd[k], mul = gmul[k], w = d * mul;
+    device const fp* xb = m + N * in_off[k] + n * w;
+    device const fp* qb = roff[k] >= 0 ? res + N * roff[k] + n * w : nullptr;
+    device fp* yb = y + N * out_off[k] + n * w;
+    for (long u = tid; u < mul; u += B) {
+      const long zi = G.ns + goff[k] + u;
+      const fp z = q0 ? m0[zi] * inv + q0[zi] : m0[zi] * inv;
+      const fp ag = G.cg * d_act(G.fg, z);
+      for (long mm = 0; mm < d; ++mm) {
+        const fp xm = xb[mm * mul + u] * inv;
+        yb[mm * mul + u] = (qb ? xm + qb[mm * mul + u] : xm) * ag;
+      }
+    }
+  }
+}
+kernel void k_nl_gate_bwd(constant long& N [[buffer(0)]], constant NlGateDev& G [[buffer(1)]],
+                          device const int* in_off [[buffer(2)]], device const int* out_off [[buffer(3)]],
+                          device const int* gd [[buffer(4)]], device const int* gmul [[buffer(5)]],
+                          device const int* goff [[buffer(6)]], device const int* roff [[buffer(7)]],
+                          device const fp* m [[buffer(8)]], device const fp* rho [[buffer(9)]],
+                          device const fp* res [[buffer(10)]], device const fp* gy [[buffer(11)]],
+                          device fp* gm [[buffer(12)]], device fp* grho [[buffer(13)]], device fp* gres [[buffer(14)]],
+                          uint n_ [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                          uint B [[threads_per_threadgroup]]) {
+  threadgroup fp wsum[32];
+  const long n = long(n_);
+  const fp inv = 1.0f / (G.a * rho[n] + G.b);
+  device const fp* m0 = m + n * G.S0;
+  device const fp* q0 = G.r0off >= 0 ? res + N * G.r0off + n * G.S0 : nullptr;
+  const bool gr0 = G.gr && q0;
+  fp racc = 0;  // sum of dE/dx * m / (a rho + b): dE/drho = -a racc / (a rho + b)
+  for (int u = int(tid); u < G.ns; u += int(B)) {
+    const fp mi = m0[u] * inv;
+    const fp g = gy[n * G.ns + u] * G.cs * d_dact(G.fs, q0 ? mi + q0[u] : mi);
+    if (G.gm) gm[n * G.S0 + u] += g * inv;
+    if (gr0) gres[N * G.r0off + n * G.S0 + u] += g;
+    racc += g * mi;
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const long d = gd[k], mul = gmul[k], w = d * mul;
+    device const fp* xb = m + N * in_off[k] + n * w;
+    device const fp* qb = roff[k] >= 0 ? res + N * roff[k] + n * w : nullptr;
+    device const fp* gyb = gy + N * out_off[k] + n * w;
+    device fp* gmb = gm + N * in_off[k] + n * w;
+    device fp* grb = gres + N * max(roff[k], 0) + n * w;  // used only when roff[k] >= 0
+    const bool grk = G.gr && qb;
+    for (long u = tid; u < mul; u += B) {
+      const long zi = G.ns + goff[k] + u;
+      const fp mz = m0[zi] * inv;
+      const fp z = q0 ? mz + q0[zi] : mz;
+      const fp ag = G.cg * d_act(G.fg, z);
+      fp ac = 0;
+      for (long mm = 0; mm < d; ++mm) {
+        const long q = mm * mul + u;
+        const fp xm = xb[q] * inv;
+        const fp g = gyb[q] * ag;
+        ac += gyb[q] * (qb ? xm + qb[q] : xm);
+        racc += g * xm;
+        if (G.gm) gmb[q] += g * inv;
+        if (grk) grb[q] += g;
+      }
+      const fp gz = ac * G.cg * d_dact(G.fg, z);
+      if (G.gm) gm[n * G.S0 + zi] += gz * inv;
+      if (gr0) gres[N * G.r0off + n * G.S0 + zi] += gz;
+      racc += gz * mz;
+    }
+  }
+  if (!G.grho) return;  // uniform
+  racc = simd_tree_sum(racc);
+  if ((tid & 31) == 0) wsum[tid >> 5] = racc;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid == 0) {
+    fp t = 0;
+    for (uint ww = 0; ww < (B >> 5); ++ww) t += wsum[ww];  // fixed order: deterministic
+    grho[n] += -G.a * t * inv;
+  }
+}
+
 // ---------------------------------------------------------------- node_div
 kernel void k_node_div(constant long& N [[buffer(0)]], constant int& nb [[buffer(1)]],
                        device const int* boff [[buffer(2)]], device const int* bw [[buffer(3)]],
@@ -1053,6 +1156,164 @@ kernel void k_sys_virial(device const int* ptr [[buffer(0)]], device const int* 
     const int a = int(t) / 3, b = int(t) % 3;
     virial[9 * s + 3 * a + b] = 0.5f * (sh[(3 * a + b) * 256] + sh[(3 * b + a) * 256]);
   }
+}
+)MSL";
+
+// Exact radial MLP (radial="exact", or the fallback when the spline tables exceed the budget): compiled after
+// kCommon (d_basis, d_poly_cutoff, d_act). Forward mode in r, as RadialOp::exact on the host: a chunk of m edges
+// keeps [2m, width] activations, rows [0, m) the values and rows [m, 2m) their d/dr, so one GEMM per layer
+// (MPS, on the host side) maps both. The last kernel writes row e of the per-edge table as (value, d/dr, 0, 0)
+// per column; with loc = (e, t = 0, 1/h = 1) the spline consumers read exactly these.
+inline const char* const kRadialExact = R"MSL(
+struct RexLayerDev {
+  int n_out, has_b, has_ln, act;
+  fp cst, eps;
+};
+struct RexOutDev {
+  int ld, ncol, col, post;
+};
+// The polynomial cutoff of d_poly_cutoff in a form without cancellation near r_max (there the expanded
+// 1 - c1 u^p + c2 u^(p+1) - c3 u^(p+2) loses about 3 digits in float32, which the spline tables, built in
+// float64, never see): f = (1-u)^3 sum_{k<p} C(k+2,2) u^k, df/du = -p(p+1)(p+2)/2 u^(p-1) (1-u)^2.
+inline void rex_cutoff(fp r, fp r_max, int p, thread fp& f, thread fp& df) {
+  if (!(r < r_max)) {
+    f = 0;
+    df = 0;
+    return;
+  }
+  const fp u = r / r_max, w = 1.0f - u;
+  fp q = 0;
+  for (int k = p - 1; k >= 0; --k) q = q * u + 0.5f * fp(k + 1) * fp(k + 2);
+  fp upm1 = 1;
+  for (int k = 1; k < p; ++k) upm1 *= u;
+  f = w * w * w * q;
+  df = -0.5f * fp(p) * fp(p + 1) * fp(p + 2) * upm1 * w * w / r_max;
+}
+
+// basis (cutoff included when apply_cutoff) and the per-element pair inputs, which do not depend on r
+kernel void k_rex_in(constant long& m [[buffer(0)]], constant long& e0 [[buffer(1)]],
+                     constant BasisDev& B [[buffer(2)]], device const fp* bw [[buffer(3)]],
+                     device const fp* radii [[buffer(4)]], device const int* snd [[buffer(5)]],
+                     device const int* rcv [[buffer(6)]], device const int* species [[buffer(7)]],
+                     device const fp* r [[buffer(8)]], constant int& pw [[buffer(9)]],
+                     device const fp* src [[buffer(10)]], device const fp* tgt [[buffer(11)]],
+                     device fp* H [[buffer(12)]], constant int& cut_in [[buffer(13)]],
+                     uint gi [[thread_position_in_grid]]) {
+  const long i = long(gi);
+  if (i >= m) return;
+  const long e = e0 + i;
+  const int w = B.n_basis + 2 * pw;
+  const int s = species[snd[e]], t = species[rcv[e]];
+  device fp* hv = H + i * w;
+  device fp* hd = H + (m + i) * w;
+  d_basis(B, bw, radii, r[e], s, t, hv, hd);  // B.apply_cutoff = 0: the raw basis
+  if (cut_in) {  // the cutoff applied here, with rex_cutoff
+    fp c, dc;
+    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    for (int k = 0; k < B.n_basis; ++k) {
+      hd[k] = hd[k] * c + hv[k] * dc;
+      hv[k] *= c;
+    }
+  }
+  for (int k = 0; k < pw; ++k) {
+    hv[B.n_basis + k] = src[long(s) * pw + k];
+    hv[B.n_basis + pw + k] = tgt[long(t) * pw + k];
+    hd[B.n_basis + k] = 0.0f;
+    hd[B.n_basis + pw + k] = 0.0f;
+  }
+}
+
+// bias and activation of a layer without LayerNorm, in place on the GEMM output Z [2m, n]
+kernel void k_rex_act(constant long& m [[buffer(0)]], constant RexLayerDev& Ld [[buffer(1)]],
+                      device const fp* b [[buffer(2)]], device fp* Z [[buffer(3)]],
+                      uint gi [[thread_position_in_grid]]) {
+  const long i = long(gi), n = Ld.n_out;
+  if (i >= m * n) return;
+  const fp v = Z[i] + (Ld.has_b ? b[i % n] : 0.0f);
+  if (Ld.act >= 0) {
+    Z[m * n + i] *= Ld.cst * d_dact(Ld.act, v);
+    Z[i] = Ld.cst * d_act(Ld.act, v);
+  } else {
+    Z[i] = v;
+  }
+}
+
+// bias, LayerNorm (with its forward-mode derivative) and activation: one thread per edge
+kernel void k_rex_ln(constant long& m [[buffer(0)]], constant RexLayerDev& Ld [[buffer(1)]],
+                     device const fp* b [[buffer(2)]], device const fp* g [[buffer(3)]],
+                     device const fp* beta [[buffer(4)]], device fp* Z [[buffer(5)]],
+                     uint gi [[thread_position_in_grid]]) {
+  const long i = long(gi);
+  if (i >= m) return;
+  const int n = Ld.n_out;
+  device fp* zv = Z + i * n;
+  device fp* zd = Z + (m + i) * n;
+  fp mu = 0, dmu = 0;
+  for (int o = 0; o < n; ++o) {
+    if (Ld.has_b) zv[o] += b[o];
+    mu += zv[o];
+    dmu += zd[o];
+  }
+  mu /= fp(n);
+  dmu /= fp(n);
+  fp var = 0, cov = 0;
+  for (int o = 0; o < n; ++o) {
+    var += (zv[o] - mu) * (zv[o] - mu);
+    cov += (zv[o] - mu) * (zd[o] - dmu);
+  }
+  var /= fp(n);
+  cov /= fp(n);
+  const fp inv = 1.0f / sqrt(var + Ld.eps);
+  for (int o = 0; o < n; ++o) {
+    const fp xh = (zv[o] - mu) * inv;
+    const fp dxh = (zd[o] - dmu) * inv - xh * cov * inv * inv;
+    const fp v = xh * g[o] + beta[o], d = dxh * g[o];
+    if (Ld.act >= 0) {
+      zv[o] = Ld.cst * d_act(Ld.act, v);
+      zd[o] = Ld.cst * d_dact(Ld.act, v) * d;
+    } else {
+      zv[o] = v;
+      zd[o] = d;
+    }
+  }
+}
+
+// a group's columns: tanh(x^2) post-map, the cutoff when the basis did not take it, zero beyond the cutoff
+kernel void k_rex_out(constant long& m [[buffer(0)]], constant long& e0 [[buffer(1)]],
+                      constant RexOutDev& O [[buffer(2)]], constant BasisDev& B [[buffer(3)]],
+                      constant long& n_out [[buffer(4)]], device const fp* r [[buffer(5)]],
+                      device const fp* H [[buffer(6)]], device float4* table [[buffer(7)]],
+                      uint gi [[thread_position_in_grid]]) {
+  const long i = long(gi);
+  if (i >= m * O.ncol) return;
+  const long q = i / O.ncol, o = i % O.ncol, e = e0 + q;
+  fp v = H[q * O.ld + o], d = H[(m + q) * O.ld + o];
+  if (O.post == 1) {
+    const fp tt = tanh(v * v);
+    d = (1.0f - tt * tt) * 2.0f * v * d;
+    v = tt;
+  }
+  if (!B.apply_cutoff) {
+    fp c, dc;
+    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    d = d * c + v * dc;
+    v = v * c;
+  }
+  if (!(r[e] < B.cut_rmax)) v = d = 0.0f;
+  table[ulong(e) * ulong(n_out) + ulong(O.col + o)] = float4(v, d, 0.0f, 0.0f);
+}
+
+// every edge inside the cutoff reads its own row at t = 0
+kernel void k_rex_loc(constant long& E [[buffer(0)]], constant fp& r_cut [[buffer(1)]],
+                      device const fp* r [[buffer(2)]], device int* loc_idx [[buffer(3)]],
+                      device fp* loc_t [[buffer(4)]], device fp* loc_ih [[buffer(5)]],
+                      uint gi [[thread_position_in_grid]]) {
+  const long e = long(gi);
+  if (e >= E) return;
+  const bool on = r[e] < r_cut;
+  loc_idx[e] = on ? int(e) : -1;
+  loc_t[e] = 0.0f;
+  loc_ih[e] = on ? 1.0f : 0.0f;
 }
 )MSL";
 

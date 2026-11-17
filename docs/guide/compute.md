@@ -204,8 +204,8 @@ elements in the structure. `spline_tol` sets their accuracy (smaller values give
 is in {doc}`../performance` ("CPU engine", exact against splines); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
 If the tables for the elements present would exceed `spline_mem_budget` (by default 2 GiB on the
-CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the CPU and CUDA fall
-back to the exact radial functions and emit a `TurboMACEWarning`; Metal raises an error. This can
+CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
+back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
 MACE-OMAT-0).
 
@@ -312,6 +312,28 @@ PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
 non-finite positions and singular periodic cells with a `RuntimeError`.
+
+### Metal prepared graphs and the GPU neighbour search
+
+On Metal, `prepare_graph` takes int32 CPU or `mps` tensors (read in place) and sorts the graph on the host
+once; later `compute_torch` calls with the same version pass `sender=receiver=shifts=None` and `cells`
+(float64 on the CPU, or float32 on `mps`). The engine forms each shift from the image indices on the GPU for
+`mps` tensors (validating the geometry there and raising the host check's message after the call) or in float64
+on the host for CPU tensors.
+
+`model.prepare_graph_search(positions, species, system, cells, pbc, n_systems, version, cutoff=None)` builds the
+same engine-owned graph with a cell-list search on the Apple GPU instead: the search runs in the engine's node
+order and its output is the graph, so no edge array is copied to, sorted or validated on the host. The MD and
+relaxation drivers use it for Metal models (`TM_METAL_GRAPH=0` keeps the host list and host sort).
+`turbomace.neighbors.metal_neighbor_list` is the search on its own (torch-sim signature, as `cuda_neighbor_list`),
+and `batched_neighbor_list` uses it for `mps` tensors.
+
+Limitations: the search is float32 (Apple GPUs have no float64), with the engine's own geometry as the pair
+test, so a pair within about a float32 rounding of the cutoff can be listed or not where the float64 host
+list decides the other way (such an edge carries no weight). Each receiver's edges are in ascending
+(sender, image shift). There is no Metal counts-only graph (`prepare_graph_counts` raises): it exists for the
+per-tile edge regeneration of tiled CUDA plans, and the Metal engine is not tiled; `set_cell_list` raises for
+the same reason. Graph replay and checkpointing are not implemented on Metal.
 
 ### CUDA counts-only prepared graphs
 
