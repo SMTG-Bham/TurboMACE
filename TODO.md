@@ -663,8 +663,9 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   sizes `bin_start`) or a read.
 - #118 round 2 (17 November; `bench/baselines/cuda-rebuild-r2-2026-11-17/`, the issue is closed with its targets
   not met). Kept: the graph check read with the device build's last copies (`TM_GRAPH_CHECK`) and the skin reference
-  as views of the search's table (`TM_SKIN_TABLE`), together 0.2-0.6% faster (bit-identical). Host window 1.00-1.18
-  ms on main, about 0.05 ms less now (not below 1 ms for the 256-structure relaxation). What a rebuild costs in wall
+  as views of the search's table (`TM_SKIN_TABLE`), together 0.1-1.3% faster on the median of nine runs
+  (bit-identical; the ranges overlap main's in five of seven cases). Host window 1.00-1.18 ms on main, about
+  0.05 ms less now (not below 1 ms for the 256-structure relaxation). What a rebuild costs in wall
   time (CUDA events at every evaluation): relaxation 2.4 (fp32 L-BFGS NoCell) to 7.2 ms (fp64 FIRE ExpCell) per skin
   rebuild, of which the host window is 25-40%; the rest is the engine's first call on the new list (runs directly:
   3.66 ms against 1.46 for a replay, fp32 FIRE, synchronised) and the second (captures the graph: 2.90 ms). MD of 64
