@@ -505,6 +505,8 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
     CK(cub::DeviceScan::ExclusiveSum(tmp, tb, cnt, g.row_ptr.p, int(N + 1), st));
   }
   g.receiver = DBuf<int32_t>();
+  if (E.regen_once_mode && g.sender.p && !g.sender_keep.p) g.sender_keep = std::move(g.sender);  // (TM_REGEN_ONCE: reused)
+  if (E.regen_once_mode && g.ishp.p && !g.ishp_keep.p) g.ishp_keep = std::move(g.ishp);
   g.sender = DBuf<int32_t>();
   g.edge_perm = DBuf<int32_t>();
   g.send_edges32 = DBuf<int32_t>();
@@ -1180,6 +1182,8 @@ void CudaEngineImpl::materialise_edges() {
       E.regen_active = c;
     }
   } restore{*this, save_max, save_rows, save_active};
+  if (!g.sender.p && g.sender_keep.p) g.sender = std::move(g.sender_keep);  // (TM_REGEN_ONCE: the last call's buffers)
+  if (!g.ishp.p && g.ishp_keep.p) g.ishp = std::move(g.ishp_keep);
   g.sender.ensure(size_t(std::max<int64_t>(Ne, 1)));
   geometry_error.ensure(1);
   DBuf<int> wide;
@@ -1187,7 +1191,7 @@ void CudaEngineImpl::materialise_edges() {
   int err = 0;
   CK(cudaMemsetAsync(geometry_error.p, 0, sizeof(int), stream));
   for (int enc = 0; enc < 3; ++enc) {
-    g.ishp = DBuf<uint8_t>();
+    if (enc > 0) g.ishp = DBuf<uint8_t>();
     g.ish8 = DBuf<int8_t>();
     g.ish32 = DBuf<int32_t>();
     if (enc == 0) g.ishp.ensure(size_t(std::max<int64_t>(Ne, 1)));
