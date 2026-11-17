@@ -707,6 +707,16 @@ def test_dispersion_matches_cpu_engine(kind, on_card):
     runs = [MD(m, ensemble=NVE(), timestep=1.0, seed=3, log_interval=5).run(
         [(gr + benz).copy()], temperature=300, steps=10)[0] for m in (g, cpu)]
     assert not runs[0].failed and np.abs(runs[0].atoms.positions - runs[1].atoms.positions).max() < 1e-5
+    if g._d3_card is not None:  # a slightly strained cell keeps the card's lists (the host engine's reuse rule)
+        g.compute(si)
+        n0 = g._d3_card.stats["rebuilds"]
+        for k in (1, 2):
+            st_ = si.copy()
+            st_.set_cell(si.cell.array * (1 + 0.001 * k), scale_atoms=True)
+            r, c = g.compute(st_), cpu.compute(st_)
+            assert abs(r["energy"] - c["energy"]) < TOL_E * len(st_)
+            assert np.abs(r["stress"] - c["stress"]).max() < TOL_E
+        assert g._d3_card.stats["rebuilds"] == n0
 
 
 def test_torch_op_energy_gradient(model):

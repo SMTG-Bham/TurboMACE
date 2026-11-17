@@ -301,8 +301,8 @@ def clusters_of(x: np.ndarray, size: int = 64) -> List[np.ndarray]:
 
 
 def image_sites(x: np.ndarray, cell: np.ndarray, pbc: np.ndarray, reach: float) -> Tuple[np.ndarray, np.ndarray]:
-    """Atoms and periodic images within ``reach`` (bohr) of the atoms' bounding box: (atom index, Cartesian
-    image shift) per site; the atoms themselves come first."""
+    """Atoms and periodic images within ``reach`` (bohr) of the atoms' bounding box: (atom index, integer image
+    vector n, the site being x + n cell) per site; the atoms themselves come first."""
     N = len(x)
     if not np.any(pbc) or N == 0:
         return np.arange(N), np.zeros((N, 3))
@@ -330,7 +330,7 @@ def image_sites(x: np.ndarray, cell: np.ndarray, pbc: np.ndarray, reach: float) 
                 if keep.any():
                     idx = np.flatnonzero(keep)
                     atoms.append(idx)
-                    shifts.append(np.broadcast_to(sh, (len(idx), 3)))
+                    shifts.append(np.broadcast_to(np.array([a, b, cc], np.float64), (len(idx), 3)))
     return np.concatenate(atoms), np.concatenate(shifts)
 
 
@@ -411,15 +411,15 @@ class GaudiD3:
         slot_of = np.empty(N, np.int64)
         slot_of[slot_atom[real]] = np.flatnonzero(real)
         reach = max(self.cn_cut, self.pair_cut) + self.skin
-        site_atom, site_shift = image_sites(x, cell, pbc, reach)
+        site_atom, site_img = image_sites(x, cell, pbc, reach)
         # sites ordered by element, then spatially (grid order) for locality
-        y = x[site_atom] + site_shift
+        y = x[site_atom] + site_img @ cell
         el = sp[site_atom]
         h = max(reach / 3.0, 1.0)
         cells = np.floor((y - y.min(0)) / h).astype(np.int64)
         lin = (cells[:, 0] * (cells[:, 1].max() + 1) + cells[:, 1]) * (cells[:, 2].max() + 1) + cells[:, 2]
         o = np.lexsort((lin, el))
-        site_atom, site_shift, y, el = site_atom[o], site_shift[o], y[o], el[o]
+        site_atom, site_img, y, el = site_atom[o], site_img[o], y[o], el[o]
         grid = _Grid(y, h)
         lists = {}
         for name, cut in (("cn", self.cn_cut + self.skin), ("pair", self.pair_cut + self.skin)):
@@ -438,7 +438,8 @@ class GaudiD3:
             ent = np.concatenate(ents) if ents else np.zeros(0, np.int64)
             lists[name] = (ptr.astype(np.int32), ent.astype(np.int32))
         st.update(N=N, G=G, Npad=Npad, slot_atom=slot_atom, real=real, slot_of=slot_of, site_atom=site_atom,
-                  site_shift=site_shift, lists=lists, x0=x.copy(), cell0=np.array(cell), pbc0=np.array(pbc),
+                  site_img=site_img, lists=lists, x0=x.copy(), cell0=np.array(cell), pbc0=np.array(pbc),
+                  inv0=np.linalg.inv(cell) if np.any(pbc) else None,
                   sp=present[sp], present=present, Ns=len(site_atom))
         sl_sp = np.zeros(Npad, np.int64)
         sl_sp[real] = sp[slot_atom[real]]
@@ -471,12 +472,27 @@ class GaudiD3:
         self.stats["rebuilds"] += 1
 
     def _stale(self, st: dict, x, sp, cell, pbc) -> bool:
+        """Whether the lists must be rebuilt: the host engine's rule (NeighborCache), which keeps them under a
+        changing cell: rebuild unless 2 u + eps R < skin, with u measured from the reference positions deformed
+        affinely with the cell, eps = |C0^-1 C - 1| (Frobenius) and R the largest cutoff plus the skin."""
         if "x0" not in st or st["N"] != len(x) or not np.array_equal(st["sp"], sp):
             return True
-        if not (np.array_equal(st["pbc0"], pbc) and np.array_equal(st["cell0"], cell)):
+        if not np.array_equal(st["pbc0"], pbc) or not self.skin > 0:
             return True
-        u = x - st["x0"]
-        return 2.0 * float(np.sqrt(np.einsum("ij,ij->i", u, u).max(initial=0.0))) >= self.skin
+        x0, eps = st["x0"], 0.0
+        if st["inv0"] is not None:
+            if not np.isfinite(cell).all():
+                return True
+            spacing = 1.0 / np.linalg.norm(np.linalg.inv(cell), axis=0)  # distances between lattice planes
+            if np.any(pbc & (self.skin >= 2.0 * spacing)):
+                return True
+            T = st["inv0"] @ cell
+            eps = float(np.linalg.norm(T - np.eye(3)))
+            x0 = x0 @ T
+        u = x - x0
+        reach = max(self.cn_cut, self.pair_cut) + self.skin
+        d = 2.0 * float(np.sqrt(np.einsum("ij,ij->i", u, u).max(initial=0.0))) + eps * reach
+        return not d < self.skin
 
     def _kernel(self, which: str, present: np.ndarray) -> int:
         """Kernel ``which`` specialised on the model species ``present`` (sorted)."""
@@ -556,7 +572,7 @@ class GaudiD3:
         if rec is None:
             rec = st["rec"] = np.zeros((Ns_b, REC_W), np.float32)
             rec[:Ns, _RID] = st["sr"]
-        rec[:Ns, _RX:_RZ + 1] = x[st["site_atom"]] + st["site_shift"]
+        rec[:Ns, _RX:_RZ + 1] = x[st["site_atom"]] + st["site_img"] @ cell_b
         dX = b.get(f"d3{k}_X", X.nbytes)
         dR = b.get(f"d3{k}_REC", rec.nbytes)
         rt.h2d(X, dX)

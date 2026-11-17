@@ -64,7 +64,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   without D3); 6,912 atoms 238.7 → 72.6 ms (33.7 ms without). The acceptance target of #191 (at most 10% over
   the step) is not met: with the default 60 bohr pair cutoff each atom has about 11,000 pairs, so D3 is as
   much work as the network.
-- **Tests.** `test_dispersion_matches_cpu_engine` runs D3 on the card, D3 on the host and D4.
+- **Cell changes.** Sites are stored as atoms plus integer image vectors, and the lists are kept under a
+  changing cell by the host engine's rule (rebuild unless 2u + ε R < skin, u from the affinely deformed
+  reference positions), so cell relaxations and NPT do not rebuild them every call.
+- **Tests.** `test_dispersion_matches_cpu_engine` runs D3 on the card (with a strained cell that keeps the
+  lists), D3 on the host and D4.
 - **Native.** `turbomace._core.d3_reference_tables(numbers)` exports the D3 reference tables for device ports.
 
 ### Gaudi2: `MultiHPU`, batches across a node's cards (#157)
