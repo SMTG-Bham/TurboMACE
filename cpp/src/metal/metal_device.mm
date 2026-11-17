@@ -65,14 +65,16 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       return b;
     };
     auto sl = [](id<MTLBuffer> b, MetalBufferRef r) { return Slice{b, r.offset}; };
-    auto hostp = [](id<MTLBuffer> b, MetalBufferRef r) { return static_cast<const char*>([b contents]) + r.offset; };
+    auto hostp = [](id<MTLBuffer> b, MetalBufferRef r) -> const char* {
+      return b ? static_cast<const char*>([b contents]) + r.offset : nullptr;  // nil: an empty edge list
+    };
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
     id<MTLBuffer> bpos = buf(positions, "positions", size_t(N) * 12, true);
     id<MTLBuffer> bsp = buf(species, "species", size_t(N) * 4, true);
     id<MTLBuffer> bsy = buf(system, "system", size_t(N) * 4, true);
-    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, true);
-    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, true);
-    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, true);
+    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, Ne > 0);
+    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, Ne > 0);
+    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, Ne > 0);
     id<MTLBuffer> ben = buf(energy, "energy", size_t(S) * 4, true);
     id<MTLBuffer> bfo = need_forces ? buf(forces, "forces", size_t(N) * 12, true) : nil;
     id<MTLBuffer> bvi = need_virial ? buf(virial, "virial", size_t(S) * 36, true) : nil;
