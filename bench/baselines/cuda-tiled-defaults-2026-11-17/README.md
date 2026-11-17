@@ -6,8 +6,9 @@ that ran before stops running or gets slower.
 
 - **Hardware:** one A100-SXM4-80GB, 16 cores and 240 GB of host memory of an Ice Lake node (BlueBEAR, 17 November 2026).
 - **Code:** branch `cuda-tiled-default-105` on main `f88cec06`: `6536f8bc` (jobs 62004341 and 62004343), `21e1b5f5`
-  (jobs 62011809 and 62019956; it adds the rule that graphs from 2^31 edges are never materialised, and test changes)
-  and `6e7c0d25` (job 62021574; it adds the repeat with stored edges described under "At the capacity limit").
+  (jobs 62011809 and 62019956; it adds the rule that graphs from 2^31 edges are never materialised, and test changes),
+  `6e7c0d25` (job 62021574; it adds the repeat with stored edges described under "At the capacity limit") and
+  `b0a3f1f0` (job 62023581; the branch merged with main `b70d95b9`, the tree of the PR).
 - **Model and system:** MACE-OMAT-0 medium, spline radial functions (`spline_tol=1e-7`), rattled periodic SrTiO3.
 - **Runs:** every case once with the defaults (`-on`) and once with both switches off (`-off`), alternated.
   - `runs-<job>.jsonl`: `compute()` with forces and stress and a new neighbour list every call, `prof.py N PREC CALLS`
@@ -17,7 +18,7 @@ that ran before stops running or gets slower.
     `turbomace.relax` with a fixed cell, skin 0.02 A, a convergence limit that is not reached. The records hold the
     wall time, the drivers' out-of-memory retries (`oom_retries`) and workspace releases, the final energy and the sum
     of absolute positions, and the engine's memory report after the run.
-  - `a.sh` to `e.sh`, `common.sh`: the job scripts (`<project>` and `<home>` stand for local paths; the build
+  - `a.sh` to `f.sh`, `common.sh`: the job scripts (`<project>` and `<home>` stand for local paths; the build
     and environment helpers they call are not archived). The relaxations of `b.sh` failed on an error in the first
     `cap.py` (the optimizer passed by name), their records are left out, and `c.sh` repeats them with the `cap.py` here.
 
@@ -38,6 +39,9 @@ Energies, force sums and final positions are identical between the two runs of e
 | 7.5M fp64 | 41.64, 41.69, 41.76 | 41.72, 41.79, 41.81 | 60.0 GiB | nothing (host offload) |
 | 9.0M fp64 | 50.21, 50.10 | 50.01, 49.97 | 63.4 GiB | nothing (host offload) |
 | 11.1M fp64 | 70.83, 70.71 | 70.76, 70.67 | 70.1 GiB | nothing (host offload) |
+
+The merged tree `b0a3f1f0` repeats the 10.0M pair (job 62023581): 24.29, 24.30 s with both switches
+off and 22.80, 22.80 s with the defaults (4.39e5 atom-steps/s), 54.4 -> 73.0 GiB, the same energy and force sum.
 
 One call of the 12.0M run with the defaults took 31.03 s (the other two 29.83 and 29.88 s); it is not explained.
 
@@ -107,3 +111,7 @@ are inactive in them. Device memory after the run, off -> defaults: MD 10.0M 62.
   `TM_JIT=0 TM_GRAPH=0` path were not repeated on this commit.
 - `6e7c0d25` (job 62021574), with the repeat with stored edges and its test: the tiling, memory and rebuild-path tests
   49 passed. Nothing else was repeated on this commit.
+- `b0a3f1f0` (job 62023581), the branch merged with main `b70d95b9`: the tiling, memory and rebuild-path tests 49
+  passed on the default path and with `TM_JIT=0 TM_GRAPH=0`; `tests/md tests/relax` 494 passed, 6 skipped; CUDA suite
+  (`-m "cuda and not slow"`) 443 passed, 41 skipped, 1 failed
+  (`test_kernel_conv_fuse.py::test_cuda_fused_sender_matches[fp64]`, which fails on main).
