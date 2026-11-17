@@ -1,13 +1,14 @@
 """D3(BJ) dispersion on the Gaudi card (#191).
 
-The two-body D3(BJ) term with its coordination-number (CN) dependence runs as three model-specialised
-TPC kernels; the host keeps float64 only where it is cheap and per atom:
+The two-body D3(BJ) term with its coordination-number (CN) dependence runs as model-specialised TPC kernels,
+queued without a host round trip:
 
 1. ``cn``: the coordination number of every atom.
-2. Host: Gaussian reference weights w and dw/dCN from the CN, and their contractions with the reference
-   C6 table, U_i^(t)[b] = sum_a w_ia C6^(s_i t)[a][b] (and dU from dw), as the host engine does.
+2. ``weights``: Gaussian reference weights w and dw/dCN from the CN, and their contractions with the reference
+   C6 table, U_i^(t)[b] = sum_a w_ia C6^(s_i t)[a][b] (and dU from dw), as the host engine forms them;
+   ``wgather`` copies each site's weights into its record.
 3. ``pair``: energy, dE/dCN, gradient and virial of the pair term.
-4. ``rev``: the CN-mediated gradient and virial, sum over j of (g_i + g_j) dCN_ij/dr.
+4. ``gather`` and ``rev``: the CN-mediated gradient and virial, sum over j of (g_i + g_j) dCN_ij/dr.
 
 Layout. Atoms are grouped into spatially compact clusters of 64 (one per TPC vector; recursive bisection),
 so a kernel's lanes are the 64 atoms of one cluster and its loop runs over candidate sites: the atoms and
@@ -16,7 +17,7 @@ of the site so that the per-element constants and the cluster's U vectors are lo
 Every lane computes its own atom's full sums over its directed pairs, exactly like the host engine's
 owner rows, so there is no scatter. The lists are rebuilt when an atom has moved by half the skin or
 the cell changed, like the host engine's neighbour cache. Distances are float32 (positions in bohr);
-sums are float32 per atom and float64 over atoms.
+sums are float32 per atom (in blocks) and float64 over atoms.
 
 The three-body (ATM) term and D4 are not ported: :func:`supported` says whether a configuration can run
 here, and :class:`~turbomace.gaudi.model.GaudiModel` keeps the host path otherwise.
@@ -66,7 +67,7 @@ _RX, _RY, _RZ, _RID, _RW0, _RG = 0, 1, 2, 3, 4, 11  # x, y, z (bohr), atom slot 
 def _head(L: List[str], args: str, bp: bool = True) -> None:
     if bp:
         L.append("__local__ uchar256 bp[8];")
-    L += [f"void main({args}, int G, int per)",
+    L += [f"void main({args}, int G, int P)",
           "{",
           "const int5 s = get_index_space_offset();",
           "const int5 e = get_index_space_size() + s;",
@@ -75,10 +76,12 @@ def _head(L: List[str], args: str, bp: bool = True) -> None:
           "int5 cr = {0, 0, 0, 0, 0};"]
     if bp:
         L.append("for (int i = 0; i < 8; i++) { cr[1] = i; bp[i] = v_u8_ld_tnsr_b(cr, bpat); }")
+    # one member per (cluster g, part p of its site lists): a small system has too few clusters to fill the
+    # 24 TPCs, so each cluster's lists are split into P parts with partial outputs (row p, summed later)
     L += ["for (int m = s[0]; m < e[0]; m++) {",
-          "    const int g0 = m * per;",
-          "    const int g1 = g0 + per < G ? g0 + per : G;",
-          "    for (int g = g0; g < g1; g++) {",
+          "    const int g = m / P;",
+          "    const int p = m - g * P;",
+          "    {",
           "    c[0] = g * 64; c[1] = 0;",
           "    c[1] = 0; const float64 xi = v_f32_ld_tnsr_b(c, X);",
           "    c[1] = 1; const float64 yi = v_f32_ld_tnsr_b(c, X);",
@@ -96,8 +99,10 @@ def _site_loop(L: List[str], S: int, t: int, lanes: List[int], accs: List[str]) 
     block (:func:`_site_close`)."""
     from .gen_conv import y_broadcast
 
-    L += [f"    ci[0] = g * {S} + {t}; const int p0 = s_i32_ld_g((__global__ int*)gen_addr(ci, PTR));",
-          f"    ci[0] = g * {S} + {t + 1}; const int p1 = s_i32_ld_g((__global__ int*)gen_addr(ci, PTR));",
+    L += [f"    ci[0] = g * {S} + {t}; const int pa = s_i32_ld_g((__global__ int*)gen_addr(ci, PTR));",
+          f"    ci[0] = g * {S} + {t + 1}; const int pb = s_i32_ld_g((__global__ int*)gen_addr(ci, PTR));",
+          "    const int p0 = pa + ((pb - pa) * p) / P;",
+          "    const int p1 = pa + ((pb - pa) * (p + 1)) / P;",
           f"    for (int qb = p0; qb < p1; qb += {_BLOCK}) {{",
           f"    const int qe = qb + {_BLOCK} < p1 ? qb + {_BLOCK} : p1;",
           "    float64 " + ", ".join(f"b{a} = 0" for a in accs) + ";",
@@ -158,7 +163,7 @@ def generate_cn(S: int, rcov: np.ndarray, k_cn: float, cn2: float) -> str:
             f"        const float64 ok = v_f32_sel_leq_f32_b(r2, {_f(cn2)}, cf, 0.0f);",
             "        cn = cn + v_f32_sel_geq_f32_b(r2, 1.0e-12f, ok, 0.0f);"], ["cn"])
         _site_close(L, ["cn"])
-    L += ["    v_f32_st_tnsr(c, CN, cn);", "    }", "}", "}"]
+    L += ["    c[1] = p; v_f32_st_tnsr(c, CN, cn);", "    }", "}", "}"]
     return "\n".join(L) + "\n"
 
 
@@ -214,13 +219,117 @@ def generate_pair(S: int, R: int, nref: List[int], r4r2: np.ndarray, a1: float, 
                    "        const float64 two = v_f32_sel_eq_f32_b(lid, s3, 0.0f, 2.0f);",
                    "        fx = fx - two * ex; fy = fy - two * ey; fz = fz - two * ez;"], accs)
         _site_close(L, accs)
-    L += ["    v_f32_st_tnsr(c, E, en);", "    v_f32_st_tnsr(c, GC, gc);"]
+    L += ["    c[1] = p; v_f32_st_tnsr(c, E, en);", "    v_f32_st_tnsr(c, GC, gc);"]
     for k, v in enumerate(("fx", "fy", "fz")):
-        L.append(f"    c[1] = {k}; v_f32_st_tnsr(c, F, {v});")
+        L.append(f"    c[1] = {k} * P + p; v_f32_st_tnsr(c, F, {v});")
     for k, v in enumerate(("vxx", "vyy", "vzz", "vyz", "vxz", "vxy")):
-        L.append(f"    c[1] = {k}; v_f32_st_tnsr(c, V, {v});")
+        L.append(f"    c[1] = {k} * P + p; v_f32_st_tnsr(c, V, {v});")
     L += ["    }", "}", "}"]
     return "\n".join(L) + "\n"
+
+
+def generate_weights(S: int, R: int, nref: List[int], nr: int) -> str:
+    """Reference weights w_a and dw_a/dCN of every lane's atom from its CN, and their contractions with the C6
+    table, U[t R + b] = sum_a w_a C6[s_i, t, a, b] (DU from dw), as the host engine forms them. Each lane's
+    references come from CNR [Npad, R] (unused ones far away, so their weight is 0) and its C6 blocks from C6L
+    [Npad, S R R] (row (t R + a) R + b). The Gaussians are exp(-4 (d_a^2 - d_min^2)): the same normalised
+    weights as exp(-4 d_a^2), without the float32 underflow (a bulk metal's CN is ~11 above its references).
+    ``nr``: the most references of a present element. Outputs W [Npad, 8] (w, zero-padded), U, DU [Npad, S R]."""
+    L = ["// Generated by turbomace/gaudi/d3.py: D3 reference weights and C6 contractions.",
+         "void main(tensor CN, tensor CNR, tensor C6L, tensor W, tensor U, tensor DU, int G, int per, int P)",
+         "{",
+         "const int5 s = get_index_space_offset();",
+         "const int5 e = get_index_space_size() + s;",
+         "int5 c = {0, 0, 0, 0, 0};",
+         "for (int m = s[0]; m < e[0]; m++) {",
+         "    const int g0 = m * per;",
+         "    const int g1 = g0 + per < G ? g0 + per : G;",
+         "    for (int g = g0; g < g1; g++) {",
+         "    c[0] = g * 64; c[1] = 0;",
+         "    float64 cn = 0;",
+         "    for (int p = 0; p < P; p++) { c[1] = p; cn = cn + v_f32_ld_tnsr_b(c, CN); }"]
+    for a in range(nr):
+        L += [f"    c[1] = {a}; const float64 d{a} = cn - v_f32_ld_tnsr_b(c, CNR);",
+              f"    const float64 q{a} = d{a} * d{a};"]
+    mn = "q0"
+    for a in range(1, nr):
+        L.append(f"    const float64 mn{a} = v_f32_sel_less_f32_b(q{a}, {mn}, q{a}, {mn});")
+        mn = f"mn{a}"
+    L.append(f"    const float64 qmin = {mn};")
+    for a in range(nr):
+        L += [f"    const float64 gs{a} = exp_f32(-4.0f * (q{a} - qmin));",
+              f"    const float64 ex{a} = -8.0f * d{a} * gs{a};"]  # d gauss / dCN
+    L += ["    const float64 nrm = " + " + ".join(f"gs{a}" for a in range(nr)) + ";",
+          "    const float64 dnrm = " + " + ".join(f"ex{a}" for a in range(nr)) + ";",
+          "    const float64 inv = 1.0f / nrm;"]
+    for a in range(nr):
+        L += [f"    const float64 w{a} = gs{a} * inv;",
+              f"    const float64 dw{a} = ex{a} * inv - gs{a} * dnrm * inv * inv;",
+              f"    c[1] = {a}; v_f32_st_tnsr(c, W, w{a});"]
+    for a in range(nr, 8):
+        L.append(f"    c[1] = {a}; v_f32_st_tnsr(c, W, 0.0f * cn);")
+    for t in range(S):
+        for b in range(nref[t]):
+            us, ds = [], []
+            for a in range(nr):
+                row = (t * R + a) * R + b
+                L.append(f"    c[1] = {row}; const float64 k{t}_{a}_{b} = v_f32_ld_tnsr_b(c, C6L);")
+                us.append(f"w{a} * k{t}_{a}_{b}")
+                ds.append(f"dw{a} * k{t}_{a}_{b}")
+            L += [f"    c[1] = {t * R + b}; v_f32_st_tnsr(c, U, {' + '.join(us)});",
+                  f"    v_f32_st_tnsr(c, DU, {' + '.join(ds)});"]
+    L += ["    }", "}", "}"]
+    return "\n".join(L) + "\n"
+
+
+def generate_psum() -> str:
+    """Kernel Y[i] = sum over p of X[i, p] (the per-part partial dE/dCN). Arguments: X [Npad, P], Y [Npad];
+    scalars G (clusters), per, P."""
+    L = [
+        "// Generated by turbomace/gaudi/d3.py: sum of per-part partial outputs.",
+        "void main(tensor X, tensor Y, int G, int per, int P)",
+        "{",
+        "const int5 s = get_index_space_offset();",
+        "const int5 e = get_index_space_size() + s;",
+        "int5 c = {0, 0, 0, 0, 0};",
+        "for (int m = s[0]; m < e[0]; m++) {",
+        "    const int g0 = m * per;",
+        "    const int g1 = g0 + per < G ? g0 + per : G;",
+        "    for (int g = g0; g < g1; g++) {",
+        "    c[0] = g * 64;",
+        "    float64 a = 0;",
+        "    for (int p = 0; p < P; p++) { c[1] = p; a = a + v_f32_ld_tnsr_b(c, X); }",
+        "    c[1] = 0; v_f32_st_tnsr(c, Y, a);",
+        "    }",
+        "}",
+        "}"]
+    return "\n".join(L) + "\n"
+
+
+def generate_wgather() -> str:
+    """REC lanes _RW0.. = W row of each site's atom (one vector load and one store per site).
+    Arguments: SR [Ns] (slot, i32), W [Npad, 8]; REC [REC_W, Ns] updated in place. Index space: chunks of ``per``
+    sites, G sites."""
+    return "\n".join([
+        "// Generated by turbomace/gaudi/d3.py: reference weights of every site's atom into its record.",
+        "void main(tensor SR, tensor W, tensor REC, int G, int per)",
+        "{",
+        "const int5 s = get_index_space_offset();",
+        "const int5 e = get_index_space_size() + s;",
+        "int5 ci = {0, 0, 0, 0, 0};",
+        "int5 cw = {0, 0, 0, 0, 0};",
+        f"int5 co = {{{_RW0}, 0, 0, 0, 0}};",
+        "for (int m = s[0]; m < e[0]; m++) {",
+        "    const int q0 = m * per;",
+        "    const int q1 = q0 + per < G ? q0 + per : G;",
+        "    for (int q = q0; q < q1; q++) {",
+        "        ci[0] = q; cw[1] = s_i32_ld_g((__global__ int*)gen_addr(ci, SR));",
+        # lanes 0..7: the slot's weights (lanes past the row read 0); stored from lane _RW0 they also clear
+        # the dE/dCN lane, which generate_gather fills later
+        "        co[1] = q; v_f32_st_tnsr(co, REC, v_f32_ld_tnsr_b(cw, W));",
+        "    }",
+        "}",
+        "}"]) + "\n"
 
 
 def generate_gather() -> str:
@@ -271,9 +380,9 @@ def generate_rev(S: int, rcov: np.ndarray, k_cn: float, cn2: float) -> str:
             "        vyz = vyz + dy * ez; vxz = vxz + dx * ez; vxy = vxy + dx * ey;"], accs)
         _site_close(L, accs)
     for k, v in enumerate(("fx", "fy", "fz")):
-        L.append(f"    c[1] = {k}; v_f32_st_tnsr(c, F, {v});")
+        L.append(f"    c[1] = {k} * P + p; v_f32_st_tnsr(c, F, {v});")
     for k, v in enumerate(("vxx", "vyy", "vzz", "vyz", "vxz", "vxy")):
-        L.append(f"    c[1] = {k}; v_f32_st_tnsr(c, V, 0.5f * {v});")
+        L.append(f"    c[1] = {k} * P + p; v_f32_st_tnsr(c, V, 0.5f * {v});")
     L += ["    }", "}", "}"]
     return "\n".join(L) + "\n"
 
@@ -388,7 +497,13 @@ class GaudiD3:
         self._sys: Dict[int, dict] = {}
         self._kern: Dict[tuple, int] = {}
         self._bpat = None
+        self._eye = None
         self.stats = {"rebuilds": 0, "evaluations": 0}
+
+    def _eye8(self) -> int:
+        if self._eye is None:
+            self._eye = self.buf.put("d3_eye8", np.eye(8, dtype=np.float32))
+        return self._eye
 
     def reset(self) -> None:
         """Forget every system's lists (after the owner freed its workspace buffers)."""
@@ -463,7 +578,12 @@ class GaudiD3:
             up[f"ptr_{name}"], up[f"ent_{name}"] = ptr, entp
         srp = np.zeros(Ns_b, np.int32)
         srp[:len(sr)] = sr
-        up.update(lid=lid, rci=rci, q=q, sr=srp)
+        # per-slot reference CNs (unused references far away: zero weight) and C6 blocks, for generate_weights
+        R = self.R
+        cnr = np.where(np.arange(R)[None, :] < self.nref[present][sl_sp][:, None], self.cnref[present][sl_sp], 1.0e4)
+        c6l = self.c6[np.ix_(present, present)][sl_sp].reshape(Npad, S * R * R)  # [slot, (t R + a) R + b]
+        up.update(lid=lid, rci=rci, q=q, sr=srp, cnr=np.ascontiguousarray(cnr.T, np.float32),
+                  c6l=np.ascontiguousarray(c6l.T, np.float32))
         st["addr"] = {}
         for k, a in up.items():
             d = self.buf.get(f"d3{st['key']}_{k}", a.nbytes)
@@ -507,31 +627,16 @@ class GaudiD3:
                                     self.a2, self.s6, self.s8, self.pair_cut ** 2)
             elif which == "gather":
                 src = generate_gather()
+            elif which == "psum":
+                src = generate_psum()
+            elif which == "wgather":
+                src = generate_wgather()
+            elif which == "weights":
+                src = generate_weights(S, self.R, [int(n) for n in self.nref[present]], int(self.nref[present].max()))
             else:
                 src = generate_rev(S, self.rcov[present], self.k_cn, self.cn_cut ** 2)
             k = self._kern[key] = self.rt.kernel(src)
         return k
-
-    def _weights(self, cn: np.ndarray, sp: np.ndarray):
-        """Reference weights w, dw/dCN [n, R] (float64) as the host engine, from coordination numbers cn."""
-        R = self.R
-        cnref = self.cnref[sp]  # [n, R]
-        valid = np.arange(R)[None, :] < self.nref[sp][:, None]
-        delta = cn[:, None] - cnref
-        with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
-            gauss = np.where(valid, np.exp(-4.0 * delta * delta), 0.0)
-            norm = gauss.sum(1)
-            dg = np.where(valid, 8.0 * (cnref - cn[:, None]) * gauss, 0.0)
-            dnorm = dg.sum(1)
-            inv = 1.0 / norm
-            w = gauss * inv[:, None]
-            dw = dg * inv[:, None] - gauss * (dnorm * inv * inv)[:, None]
-        bad = ~np.isfinite(w)
-        if bad.any():  # the host engine's rule: all weight on the references with the largest CN
-            mx = np.where(valid, cnref, -np.inf).max(1, keepdims=True)
-            w = np.where(bad, np.where(valid & (cnref == mx), 1.0, 0.0), w)
-        dw = np.where(np.isfinite(dw), dw, 0.0)
-        return w, dw
 
     # ------------------------------------------------------------------ evaluation
     def evaluate(self, key: int, positions: np.ndarray, species: np.ndarray, cell: np.ndarray, pbc: np.ndarray,
@@ -543,8 +648,8 @@ class GaudiD3:
 
     def launch(self, key: int, positions: np.ndarray, species: np.ndarray, cell: np.ndarray, pbc: np.ndarray,
                forces: bool = True, virial: bool = True, node_energy: bool = False) -> tuple:
-        """First part of :meth:`evaluate`: (re)builds the lists, runs the CN kernel and the host weights
-        (one synchronisation) and queues the pair and CN-reverse kernels; :meth:`finish` collects the results.
+        """First part of :meth:`evaluate`: (re)builds the lists when needed, uploads the positions and queues every
+        kernel (nothing waits for the card); :meth:`finish` collects the results.
         Every device buffer is allocated here, so work queued between the two (the network's step) is not
         disturbed by allocations."""
         rt, R = self.rt, self.R
@@ -577,56 +682,65 @@ class GaudiD3:
         dR = b.get(f"d3{k}_REC", rec.nbytes)
         rt.h2d(X, dX)
         rt.h2d(rec, dR)
-        space, sc = [G], [G, 1]
-        # 1. coordination numbers
-        dCN = b.get(f"d3{k}_CN", Npad * 4)
-        E_cn, E_pair = st["E_cn"], st["E_pair"]
+        # members: (cluster, part of its site lists); enough parts that small systems fill the card's 24 TPCs
+        P = max(1, min(32, -(-96 // G)))
+        space, sc = [G * P], [G, P]
         bp = ([64, 8], "f32")
+        E_cn, E_pair = st["E_cn"], st["E_pair"]
+        # 1. coordination numbers (partial per part, summed by the weights kernel)
+        dCN = b.get(f"d3{k}_CN", Npad * P * 4)
         nd = rt.node(self._kernel("cn", present), space, sc,
                      [([Npad, 3], "f32"), ([Npad], "f32"), ([REC_W, Ns_b], "f32"), ([E_cn], "i32"),
-                      ([G * S + 1], "i32"), bp, ([Npad], "f32")], 6)
+                      ([G * S + 1], "i32"), bp, ([Npad, P], "f32")], 6)
         rt.launch(nd, [dX, A["rci"], dR, A["ent_cn"], A["ptr_cn"], self._bpat, dCN])
-        cn = rt.d2h(dCN, np.empty(Npad, np.float32)).astype(np.float64)
-        # 2. weights and their contractions (host, float64); the sites' weights go into their records
-        slot_sp = st["slot_sp"]
-        w, dw = self._weights(cn, present[slot_sp])
-        c6 = self.c6[np.ix_(present, present)][slot_sp]  # [Npad, S, R, R]
-        U = np.einsum("na,ntab->tbn", w, c6).reshape(S * R, Npad).astype(np.float32)
-        DU = np.einsum("na,ntab->tbn", dw, c6).reshape(S * R, Npad).astype(np.float32)
-        rec[:Ns, _RW0:_RW0 + R] = w[st["sr"]]
-        dU, dDU = b.get(f"d3{k}_U", U.nbytes), b.get(f"d3{k}_DU", DU.nbytes)
-        rt.h2d(U, dU)
-        rt.h2d(DU, dDU)
-        rt.h2d(rec, dR)
-        # 3. pair term
-        dE, dGC = b.get(f"d3{k}_E", Npad * 4), b.get(f"d3{k}_GC", Npad * 4)
-        dF, dV = b.get(f"d3{k}_F", Npad * 12), b.get(f"d3{k}_V", Npad * 24)
+        # 2. reference weights and their C6 contractions (generate_weights), the weights as rows per slot (an
+        # exact transposing GEMM) and into every site's record (generate_wgather): no host round trip
+        dW, dU, dDU = b.get(f"d3{k}_W", Npad * 32), b.get(f"d3{k}_U", Npad * S * R * 4), b.get(f"d3{k}_DU", Npad * S * R * 4)
+        nd = rt.node(self._kernel("weights", present), [G], [G, 1, P],
+                     [([Npad, P], "f32"), ([Npad, R], "f32"), ([Npad, S * R * R], "f32"), ([Npad, 8], "f32"),
+                      ([Npad, S * R], "f32"), ([Npad, S * R], "f32")], 3)
+        rt.launch(nd, [dCN, A["cnr"], A["c6l"], dW, dU, dDU])
+        dWr = b.get(f"d3{k}_Wr", Npad * 32)
+        rt.launch(rt.gemm(Npad, 8, 8, True, False), [dW, self._eye8(), dWr])
+        per_s = max(1, -(-Ns // (24 * 16)))
+        nd = rt.node(self._kernel("wgather", present), [-(-Ns // per_s)], [Ns, per_s],
+                     [([Ns_b], "i32"), ([8, Npad], "f32"), ([REC_W, Ns_b], "f32")], 2)
+        rt.launch(nd, [A["sr"], dWr, dR])
+        # 3. pair term (partial outputs per part: rows p, k P + p)
+        dE, dGC = b.get(f"d3{k}_E", Npad * P * 4), b.get(f"d3{k}_GC", Npad * P * 4)
+        dF, dV = b.get(f"d3{k}_F", Npad * P * 12), b.get(f"d3{k}_V", Npad * P * 24)
         nd = rt.node(self._kernel("pair", present), space, sc,
                      [([Npad, 3], "f32"), ([Npad], "f32"), ([Npad], "f32"), ([Npad, S * R], "f32"),
                       ([Npad, S * R], "f32"), ([REC_W, Ns_b], "f32"), ([E_pair], "i32"), ([G * S + 1], "i32"), bp,
-                      ([Npad], "f32"), ([Npad], "f32"), ([Npad, 3], "f32"), ([Npad, 6], "f32")], 9)
+                      ([Npad, P], "f32"), ([Npad, P], "f32"), ([Npad, 3 * P], "f32"), ([Npad, 6 * P], "f32")], 9)
         rt.launch(nd, [dX, A["q"], A["lid"], dU, dDU, dR, A["ent_pair"], A["ptr_pair"], self._bpat, dE, dGC, dF, dV])
         need_grad = forces or virial
         dF2 = dV2 = None
         if need_grad:
-            # 4. dE/dCN of each site's atom into its record, then the CN-mediated derivatives
-            per = max(1, -(-Ns // (24 * 16)))
-            nd = rt.node(self._kernel("gather", present), [-(-Ns // per)], [Ns, per],
+            # 4. dE/dCN summed over the parts, into each site's record, then the CN-mediated derivatives
+            dG = b.get(f"d3{k}_Gs", Npad * 4)
+            nd = rt.node(self._kernel("psum", present), [G], [G, 1, P], [([Npad, P], "f32"), ([Npad], "f32")], 1)
+            rt.launch(nd, [dGC, dG])
+            nd = rt.node(self._kernel("gather", present), [-(-Ns // per_s)], [Ns, per_s],
                          [([Ns_b], "i32"), ([Npad], "f32"), ([REC_W, Ns_b], "f32")], 2)
-            rt.launch(nd, [A["sr"], dGC, dR])
-            dF2, dV2 = b.get(f"d3{k}_F2", Npad * 12), b.get(f"d3{k}_V2", Npad * 24)
+            rt.launch(nd, [A["sr"], dG, dR])
+            dF2, dV2 = b.get(f"d3{k}_F2", Npad * P * 12), b.get(f"d3{k}_V2", Npad * P * 24)
             nd = rt.node(self._kernel("rev", present), space, sc,
                          [([Npad, 3], "f32"), ([Npad], "f32"), ([Npad], "f32"), ([REC_W, Ns_b], "f32"),
-                          ([E_cn], "i32"), ([G * S + 1], "i32"), bp, ([Npad, 3], "f32"), ([Npad, 6], "f32")], 7)
-            rt.launch(nd, [dX, A["rci"], dGC, dR, A["ent_cn"], A["ptr_cn"], self._bpat, dF2, dV2])
-        return (st, forces, virial, node_energy, dE, dF, dV, dF2, dV2)
+                          ([E_cn], "i32"), ([G * S + 1], "i32"), bp, ([Npad, 3 * P], "f32"), ([Npad, 6 * P], "f32")], 7)
+            rt.launch(nd, [dX, A["rci"], dG, dR, A["ent_cn"], A["ptr_cn"], self._bpat, dF2, dV2])
+        return (st, forces, virial, node_energy, P, dE, dF, dV, dF2, dV2)
 
     def finish(self, h: tuple) -> dict:
         """Results of a :meth:`launch` (waits for the card)."""
-        st, forces, virial, node_energy, dE, dF, dV, dF2, dV2 = h
+        st, forces, virial, node_energy, P, dE, dF, dV, dF2, dV2 = h
         rt, N, Npad = self.rt, st["N"], st["Npad"]
         need_grad = forces or virial
-        e = rt.d2h(dE, np.empty(Npad, np.float32)).astype(np.float64)
+
+        def parts(addr, k):  # [k, Npad] float64: the per-part partial outputs summed
+            return rt.d2h(addr, np.empty((k, P, Npad), np.float32)).astype(np.float64).sum(1)
+
+        e = parts(dE, 1)[0]
         real, atom = st["real"], st["slot_atom"][st["real"]]
         out = {"energy": float(e[real].sum()) * HARTREE}
         if node_energy:
@@ -634,10 +748,8 @@ class GaudiD3:
             ne[atom] = e[real] * HARTREE
             out["node_energy"] = ne
         if need_grad:
-            g = (rt.d2h(dF, np.empty((3, Npad), np.float32)).astype(np.float64)
-                 + rt.d2h(dF2, np.empty((3, Npad), np.float32)))
-            v = (rt.d2h(dV, np.empty((6, Npad), np.float32)).astype(np.float64)
-                 + rt.d2h(dV2, np.empty((6, Npad), np.float32)))
+            g = parts(dF, 3) + parts(dF2, 3)
+            v = parts(dV, 6) + parts(dV2, 6)
             if forces:
                 f = np.empty((N, 3))
                 f[atom] = -g[:, real].T * (HARTREE / BOHR)

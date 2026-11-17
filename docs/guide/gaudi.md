@@ -138,14 +138,14 @@ atom-steps/s).
   calculator and the MD/relax drivers.
   - **D3(BJ) without the three-body term runs on the card** (`turbomace/gaudi/d3.py`): coordination numbers,
     the pair term and the CN-mediated gradient as TPC kernels over 64-atom clusters and per-element site
-    lists (rebuilt when an atom moves by half the dispersion skin); the reference weights are formed on the
-    host in float64. It matches the host engine to about 1e-7 eV/atom and 2e-7 eV/Å.
+    lists (kept until an atom moves by half the dispersion skin, allowing for cell strain), with no host round
+    trip. It matches the host engine to about 1e-7 eV/atom and 2e-7 eV/Å.
   - D4, and D3 with the three-body (ATM) term, are evaluated on the host in float64 (the CPU engine's native
     code) on a thread while the card runs the network. `GaudiModel(..., dispersion_on_card=False)` or
     `TM_GAUDI_D3=host` keeps D3 on the host too.
   - Cost per `compute` call, MP-0 medium + D3(BJ) with the default cutoffs, Cu fcc (gaudi002, shared node):
-    864 atoms 16.5 ms on the card against 40.6 ms on the host (6.1 ms without D3); 6,912 atoms 72.6 against
-    238.7 ms (33.7 ms without). With the default 60 bohr (31.8 Å) pair cutoff every atom has about 11,000
+    108 atoms 5.2 ms on the card against 10.5 ms on the host (2.4 ms without D3); 864 atoms 14.6 against
+    42.6 ms (6.6 ms without); 6,912 atoms 67.3 against 274.2 ms (34.0 ms without). With the default 60 bohr (31.8 Å) pair cutoff every atom has about 11,000
     pairs in a dense metal, so D3 costs about as much as the network at these sizes; a shorter
     `cutoff={"disp2": ...}` cuts it with the cube of the radius.
 - One card per process (`MultiHPU` for several). `memory_report()` lists the device buffers and `release_workspace()` frees the

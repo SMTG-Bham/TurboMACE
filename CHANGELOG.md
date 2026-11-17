@@ -58,10 +58,15 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   lane broadcasts replaced a dozen scattered scalar loads (145 → 88 ms). Kernels using two special functions
   (exp with rsqrt) overflowed the TPC's LUT cache and ran ~4x slower; rsqrt is now a bit-pattern seed and three
   Newton steps (88 → 36 ms). Partial sums per block of 128 sites keep the float32 energy within 1e-7 eV/atom.
+- **No host round trip.** The reference weights, their C6 contractions and each site's weights are formed on
+  the card too (`generate_weights`, `generate_wgather`), so a call queues every D3 kernel before the network's
+  step. Each cluster's site lists are split into parts (partial outputs summed on the card or the host), so
+  small systems fill the 24 TPCs (D3 alone at 108 atoms 6.5 → 2.6 ms).
 - **Accuracy** against the float64 host engine: about 1e-7 eV/atom, 2e-7 eV/Å and 1e-8 eV/Å³ in stress (bulk
   Cu, a Cu(111) slab with benzene, an open molecule).
-- **Timings** per `compute` call, MP-0 medium + D3(BJ), Cu fcc, gaudi002: 864 atoms 40.6 → 16.5 ms (6.1 ms
-  without D3); 6,912 atoms 238.7 → 72.6 ms (33.7 ms without). The acceptance target of #191 (at most 10% over
+- **Timings** per `compute` call, MP-0 medium + D3(BJ), Cu fcc, gaudi002, host D3 → card D3: 108 atoms
+  10.5 → 5.2 ms (2.4 ms without D3); 864 atoms 42.6 → 14.6 ms (6.6 ms without); 6,912 atoms 274.2 → 67.3 ms
+  (34.0 ms without). The acceptance target of #191 (at most 10% over
   the step) is not met: with the default 60 bohr pair cutoff each atom has about 11,000 pairs, so D3 is as
   much work as the network.
 - **Cell changes.** Sites are stored as atoms plus integer image vectors, and the lists are kept under a
