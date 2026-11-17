@@ -266,7 +266,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       });
     }
     for (auto& op : E.ops)
-      if (auto* r = dynamic_cast<MRadialOp*>(op.get())) r->R.locate_edges(hg, Ne);
+      if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) r->R.locate_edges(hg, Ne);
     polar_begin_call(E, positions);
     const double host_ms = prof ? ms(t_host0, now()) : 0.0;
 

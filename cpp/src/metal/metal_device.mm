@@ -116,7 +116,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
              g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv);
     for (auto& op : E.ops)
-      if (auto* r = dynamic_cast<MRadialOp*>(op.get())) {
+      if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) {
         MRadial& R = r->R;
         R.loc_idx.ensure(size_t(Ne));
         R.loc_t.ensure(size_t(Ne));

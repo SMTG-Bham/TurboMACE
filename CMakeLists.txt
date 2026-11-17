@@ -226,7 +226,7 @@ if(TM_WITH_METAL)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
   set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
                        cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm
-                       cpp/src/metal/metal_polar.mm)
+                       cpp/src/metal/metal_radial_exact.mm cpp/src/metal/metal_polar.mm)
   target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
   set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
