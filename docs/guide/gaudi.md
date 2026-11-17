@@ -24,7 +24,11 @@ relaxed = Relaxation(model, cell=NoCell()).run(structures, fmax=0.02)
 
 The batched drivers and the torch-sim wrapper call `GaudiModel.compute_torch`, which takes CPU tensors:
 positions, velocities and the integrator stay in host memory, and each step sends the neighbour graph to
-the card (only edges inside r_max; the grouping is reused until the skin list is rebuilt). With torch-sim,
+the card (the grouping is reused until the skin list is rebuilt). Skin lists of fewer than 2^17 listed edges
+(about 1,500 atoms of a dense solid with MP-0 medium) keep their edges on the card from one rebuild to the
+next and form each step's edge vectors and spline locations there from the atoms' displacements, so a step
+uploads only the displacements (`TM_GAUDI_DGEO=0`, or `model.device_geometry = False`, turns this off). Larger
+lists send only the edges inside r_max, compacted on the host. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 
@@ -99,6 +103,7 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 | `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default next to the kernel cache) |
 | `TM_NL_TIMING=1` | Print the phases of the host neighbour search |
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
+| `TM_GAUDI_DGEO=0` | Skin lists: edge geometry on the host for every list size (default: on the card below 2^17 listed edges, #167) |
 | `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 

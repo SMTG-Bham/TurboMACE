@@ -21,6 +21,28 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: skin-list edge geometry on the card (#167)
+
+- **What it does.** A Verlet-skin list (ASE calculator, batched drivers, torch-sim) with fewer than 2^17 listed
+  edges keeps its topology on the card from one rebuild to the next. Each step uploads only the atoms'
+  displacements since the rebuild. The card forms vec = vec0 + u[rcv] − u[snd], the spline locations and the R1
+  backward's strided copy (`_upload_dgeo`; kernels `generate_dvec_rows`, `generate_spline_loc` and two exact
+  GEMMs). A replayed MD step has no host edge work left.
+- **Edges.** Every listed edge stays in the graph. Edges between r_max and r_max + skin contribute exactly zero:
+  the host path with and without live compaction is bitwise the same.
+- **Precision.** The reference vectors are stored as float32 plus their rounding error, so a vector is rounded
+  once. t comes from r − k h. Against the fp64 CPU engine the forces are within about 3e-6 eV/Å, against 9e-7
+  on the host path (r is formed in float32 on the card). Energies are within 3e-8 eV/atom on both.
+- **Speed** (ASE velocity Verlet, MP-0 medium, same process, alternating blocks): 108 atoms 2.24 → 2.08 ms per
+  step, 864 atoms 7.75 → 6.44 ms. The #167 target of 4.5 ms at 864 atoms is not met. The card's step grows
+  by the 27% more edges, and Python/ASE overhead remains.
+- **Size gate.** Above 2^17 listed edges the host's live compaction stays (10,976 atoms: 67.3 ms on the host
+  path, 76.7 ms with every skin edge on the card). On-card live compaction is the open part of #167.
+- **Switch.** `TM_GAUDI_DGEO=0` or `model.device_geometry = False`. It is off for models with host terms that
+  read the call's edge vectors (ZBL, density sums) and for element-pair radials.
+- **Tests.** `test_skin_device_geometry` covers R0 (108 atoms) and R1 with the Z path (864 atoms), across
+  list rebuilds and cell changes, against the host geometry.
+
 ### Gaudi2: D3(BJ) dispersion on the card (#191)
 
 - **What it does.** With `dispersion=tm.Dispersion(model="d3", ...)` and no three-body term, `GaudiModel`

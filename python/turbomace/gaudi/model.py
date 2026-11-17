@@ -1077,6 +1077,10 @@ class GaudiModel:
     # launch plans (see _step) below this many edges. 7 November, A/B medians: 108 atoms 3.49 -> 2.60 ms,
     # 864 atoms 7.5 -> 6.5 ms; 2916 atoms (227k edges) +1.5%, 6912 +1%, 10976 +0.3% (bound by the card)
     PLAN_MAX_EDGES = 1 << 17
+    # skin lists with fewer listed edges form their geometry on the card (#167): their steps replay launch plans,
+    # so the host's per-step edge work was most of the step. Larger lists keep live compaction on the host: every
+    # skin edge on the card costs more kernel time than the host work saves (10,976 atoms: 76.7 against 67.3 ms)
+    DGEO_MAX_EDGES = 1 << 17
     PLAN_CACHE = 8
     FUSE_AFTER = 2  # replays of a plan key before its segments are fused into recipes (fuse_plans)
     FUSE_WAIT_MAX = 64  # replays to wait for the key's prefetched recipes before fusing anyway (#166)
@@ -1224,6 +1228,11 @@ class GaudiModel:
         if lmax > 3:
             raise NotImplementedError("harmonics above l = 3 are not supported by the Gaudi backend")
         self.k_geo = rt.kernel(gen_geom.generate_geometry(lmax)[0])
+        # skin lists: edge geometry formed on the card from the atoms' displacements (#167, _upload_dgeo); not with
+        # host terms that read this call's edge vectors (ZBL, density sums) or element-pair radial rows
+        self.device_geometry = (os.environ.get("TM_GAUDI_DGEO", "1") != "0" and not self.host_ops
+                                and not self.edge_sums and not self.pair_radial)
+        self._k_dg = None
         if radial_path not in ("auto", "R0", "R1"):
             raise ValueError("radial_path must be 'auto', 'R0' or 'R1'")
         self.radial_path, self.r1_budget, self.lmax = radial_path, int(r1_budget), lmax
@@ -1442,6 +1451,9 @@ class GaudiModel:
             if topo.get("shift_src") is not shifts:  # shifts in stored order (sequential reads)
                 topo["sh"] = np.ascontiguousarray(np.asarray(shifts, np.float64).reshape(-1, 3)[topo["order"]])
                 topo["shift_src"] = shifts
+                topo.pop("dg", None)  # new image shifts (a changed cell): the card's reference vectors too
+            if self.device_geometry and E < self.DGEO_MAX_EDGES:
+                return perm, species, (self._dgeo_host(topo, pos, N), N, E, species, False)
             if self.live_edges:
                 rptr = self._pinned("rptr", N + 1, np.int32)
                 E = self.rt.graph_live(1, topo, pos, topo["sh"], self.h, self.n_int, self.r_max, {"rptr": rptr})
@@ -1475,6 +1487,8 @@ class GaudiModel:
         vectors for the virial ``dV6``). Large arrays go up asynchronously from pinned memory. With
         ``defer_sender`` the sender grouping is computed by :meth:`_sender_arrays`, called once the
         forward pass is queued."""
+        if out.get("_dgeo"):
+            return self._upload_dgeo(out, N, E, species)
         rptr = out["rptr"]
         self._hg = (out, N, E)  # host graph arrays of this call (density and host terms)
         self._rc_cache = {}  # radial columns of this call (_radial_col)
@@ -1563,6 +1577,130 @@ class GaudiModel:
         self._to_rows(v6s, self.dV6, E, 6)
         if self._s1:
             rt.wait(0, _EV_FWD)  # the forward needs the receiver arrays and spline intervals
+
+    def _dgeo_host(self, topo: dict, pos: np.ndarray, N: int) -> dict:
+        """Host part of the device geometry of a skin list (#167): every listed edge stays in the graph (edges
+        beyond r_max meet zero radial values; no live compaction), and this call needs only the atoms'
+        displacements since the reference positions, written to a pinned [N, 4] array. The reference (positions
+        x0 and the float32 edge vectors at x0, stored order) is set when the topology or its shifts change."""
+        dg = topo.get("dg")
+        if dg is None:
+            E = topo["E"]
+            Eb = self.edge_bucket(E)
+            # reference vectors in float64, stored as float32 (lanes 0..2) plus its rounding error (lanes 8..10)
+            v0 = np.zeros((Eb, 16), np.float32)
+            vec = pos[topo["rs"]] - pos[topo["ss"]] + topo["sh"]
+            v0[:E, :3] = vec
+            v0[:E, 8:11] = vec - v0[:E, :3]
+            v0[E:, 0] = 2.0 * self.r_max  # pad edges: beyond r_max, sender and receiver 0
+            rs, ss = np.zeros(Eb, np.int32), np.zeros(Eb, np.int32)
+            rs[:E], ss[:E] = topo["rs"], topo["ss"]
+            esp = np.zeros(Eb, np.int32)
+            if self._z_any:
+                esp[:E] = topo["elem"][topo["ss"]]
+            sedge = np.zeros(Eb, np.int32)
+            sedge[:E] = topo["sedge_f"]
+            dg = topo["dg"] = {"_dgeo": True, "x0": pos.copy(), "E": E, "Eb": Eb, "v0": v0, "rs": rs, "ss": ss,
+                               "esp": esp, "sedge": sedge, "rptr": topo["rptr_f"], "sptr": topo["sptr_f"],
+                               "chunks": balanced_chunks(topo["rptr_f"], self.n_chunks),
+                               "schunks": balanced_chunks(topo["sptr_f"], self.n_chunks), "on_card": None}
+        u = self._pinned("dg_u", 4 * N, np.float32).reshape(N, 4)
+        u[:, :3] = pos - dg["x0"]
+        u[:, 3] = 0.0
+        dg["u"] = u
+        return dg
+
+    def _upload_dgeo(self, dg: dict, N: int, E: int, species: np.ndarray) -> None:
+        """:meth:`_upload` for a skin list with the geometry on the card (#167). The topology arrays go up once per
+        topology (constant uploads, outside launch plans); each call uploads the displacements u and forms
+        vec = vec0 + u[rcv] - u[snd] (generate_dvec_rows, rows of 4, then a transposing GEMM), the spline
+        locations and, for the R1 path, their strided copy (a permutation GEMM), so a replayed MD step needs no
+        host edge work."""
+        b, rt = self.buf, self.rt
+        Eb = dg["Eb"]
+        self._hg = None
+        self._rc_cache = {}
+        nchunks = self._nchunks.get(N)
+        if nchunks is None:
+            nchunks = self._nchunks[N] = balanced_chunks(np.arange(N + 1, dtype=np.int32), self.n_chunks)
+        chunks, schunks = dg["chunks"], dg["schunks"]
+        self._host_chunks, self._host_rptr = chunks, dg["rptr"]
+        self.g = {"N": N, "E": Eb, "E_real": E, "nch": len(chunks) - 1, "nnch": len(nchunks) - 1,
+                  "snch": len(schunks) - 1}
+        if self.node_inputs:
+            self._node_input_host(N)
+        self.dNchunks = self._put_async("nchunks", nchunks)
+        self.dSpc = self._put_async("spc", species.astype(np.int32))
+        self.dChunks = self._put_async("chunks", chunks)
+        self._s1, self._snd_event, self._late, self._pending, self._strided_pending = False, False, False, None, 0
+        self._up = None
+        E16 = -(-Eb // 1024) * 1024
+        nblk16 = E16 // 16
+        blocks = self._blocks16.get(nblk16)
+        if blocks is None:
+            blocks = self._blocks16[nblk16] = np.unique(np.linspace(0, nblk16, self.n_chunks + 1).astype(np.int32))
+        self.g.update(E16=E16, nblk=len(blocks) - 1)
+        # topology arrays: once per topology, into buffers of their own (other calls do not overwrite them)
+        static = {"v0": dg["v0"], "rs": dg["rs"], "snd": dg["ss"], "rptr": dg["rptr"], "sedge": dg["sedge"],
+                  "sptr": dg["sptr"], "schunks": schunks, "blocks16": blocks}
+        if self._z_any:
+            static["esp"] = dg["esp"]
+        addr = {k: b.get("dg_" + k, max(a.nbytes, 4)) for k, a in static.items()}
+        if dg["on_card"] != addr:  # first call of this topology, or its buffers moved
+            for k, a in static.items():
+                rt.h2d_const(np.ascontiguousarray(a), addr[k])
+            dg["on_card"] = addr
+        self.dRptr, self.dSnd, self.dSedge, self.dSptr = addr["rptr"], addr["snd"], addr["sedge"], addr["sptr"]
+        self.dSchunks, self.dBlocks = addr["schunks"], addr["blocks16"]
+        if self._z_any:
+            self.dEsp = addr["esp"]
+        k1, k2, k3 = self._dgeo_kernels()
+        dU = self._put_async("dg_u", dg["u"])
+        v4 = b.get("dg_v4", 16 * Eb)
+        per = max(1, -(-Eb // (24 * 16)))
+        rt.launch(rt.node(k1, [-(-Eb // per)], [Eb, per], [([16, Eb], "f32"), ([Eb], "i32"), ([Eb], "i32"),
+                                                            ([4, N], "f32"), ([4, Eb], "f32")], 4),
+                  [addr["v0"], addr["rs"], addr["snd"], dU, v4])
+        self.dVec = b.get("vec", 16 * Eb)  # [4, Eb]: rows x, y, z (the [E, 3] layout) and a zero row
+        rt.launch(rt.gemm(4, 4, Eb, False, True), [self._eye(4), v4, self.dVec])
+        self.dErow, self.dEt = b.get("erow", 4 * E16), b.get("et", 4 * E16)
+        erowf = b.get("dg_erowf", 4 * E16)
+        G = E16 // 64
+        per = max(1, -(-G // (24 * 16)))
+        rt.launch(rt.node(k2, [-(-G // per)], [G, per], [([Eb, 3], "f32"), ([E16], "i32"), ([E16], "f32"),
+                                                         ([E16], "f32")], 1),
+                  [self.dVec, self.dErow, self.dEt, erowf])
+        self._choose_radial()
+        if any(c.r1 for c in self.conv_list):  # the R1 backward's strided order (tmg_strided_slots)
+            P = self._perm16()
+            fs = b.get("dg_erowf_s", 4 * E16)
+            self.dErowS, self.dEtS = b.get("erow_s", 4 * E16), b.get("et_s", 4 * E16)
+            rt.launch(rt.gemm(nblk16, 16, 16, True, False), [erowf, P, fs])
+            rt.launch(rt.gemm(nblk16, 16, 16, True, False), [self.dEt, P, self.dEtS])
+            rt.launch(rt.node(k3, [-(-G // per)], [G, per], [([E16], "f32"), ([E16], "i32")], 1), [fs, self.dErowS])
+        Gv = -(-Eb // 64)
+        per = max(1, -(-Gv // (24 * 16)))
+        self._eg = ([-(-Gv // per)], [Gv, per])
+        Ys, v6s = b.get("Ys", 16 * Eb * 4), b.get("v6s", 6 * Eb * 4)
+        self.dY, self.dV6 = b.get("Y", 16 * Eb * 4), b.get("v6", 6 * Eb * 4)
+        rt.launch(rt.node(self.k_geo, *self._eg, [([Eb, 3], "f32"), ([Eb, 16], "f32"), ([Eb, 6], "f32")], 1),
+                  [self.dVec, Ys, v6s])
+        self._to_rows(Ys, self.dY, Eb, 16)
+        self._to_rows(v6s, self.dV6, Eb, 6)
+
+    def _dgeo_kernels(self):
+        if self._k_dg is None:
+            self._k_dg = (self.rt.kernel(gen_geom.generate_dvec_rows()[0]),
+                          self.rt.kernel(gen_geom.generate_spline_loc(1.0 / self.h, self.n_int)[0]),
+                          self.rt.kernel(gen_geom.generate_f32_to_i32()[0]))
+        return self._k_dg
+
+    def _perm16(self) -> int:
+        """Device copy of gen_geom.strided_permutation (a constant)."""
+        a = self._eyes.get("perm16")
+        if a is None:
+            a = self._eyes["perm16"] = self.buf.put("perm16", gen_geom.strided_permutation())
+        return a
 
     def wait_snd(self) -> None:
         """Make stream 0 wait for the sender upload (once per graph); before any kernel that reads snd."""

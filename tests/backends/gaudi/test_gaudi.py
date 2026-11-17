@@ -335,6 +335,7 @@ def test_skin_topology_reuse_bitwise(model):
 
     m1 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
     m1.live_edges = False
+    m1.device_geometry = False  # the host geometry path (test_skin_device_geometry checks the card's)
     m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
     m0.reuse_topology = False
     traj = []
@@ -350,14 +351,18 @@ def test_skin_topology_reuse_bitwise(model):
     assert np.array_equal(traj[0][0], traj[1][0]) and np.array_equal(traj[0][1], traj[1][1])
 
 
-def test_skin_live_edges(model):
-    """Live-edge compaction of a reused skin list (the default): only edges inside r_max reach the card,
-    which matches keeping every listed edge to float32 rounding, on reused and rebuilt lists."""
+def test_skin_live_edges():
+    """Live-edge compaction of a reused skin list on the host path (the default above DGEO_MAX_EDGES): only
+    edges inside r_max reach the card, which matches keeping every listed edge to float32 rounding, on reused
+    and rebuilt lists."""
     from turbomace.ase import TurboMACECalculator
     from turbomace.gaudi import GaudiModel
 
+    model = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    model.device_geometry = False
     m0 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
     m0.live_edges = False
+    m0.device_geometry = False
     assert model.live_edges
     base = atoms_of("mp0_864")[0]
     a, b = base.copy(), base.copy()
@@ -373,6 +378,46 @@ def test_skin_live_edges(model):
         assert abs(a.get_potential_energy() - b.get_potential_energy()) / n < 1e-7
         assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-7
     assert model.g["E_real"] < len(model._topo["order"])  # skin edges were dropped
+
+
+@pytest.mark.parametrize("case", ["mp0_ops_108", "mp0_864"])
+def test_skin_device_geometry(model, case):
+    """Skin lists below DGEO_MAX_EDGES form their edge geometry on the card from the atoms' displacements (#167):
+    every listed edge stays in the graph. MD at 1500 K across list rebuilds, then cell changes, match the host
+    geometry path (live compaction) to float32 rounding. 108 atoms run the R0 radial path, 864 atoms R1 with the
+    Z path."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+
+    host = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    host.device_geometry = False
+    assert model.device_geometry
+    a = atoms_of(case)[0]
+    n = len(a)
+    MaxwellBoltzmannDistribution(a, temperature_K=1500, rng=np.random.default_rng(5))
+    a.calc = TurboMACECalculator(model, skin=0.3)
+    b = a.copy()
+    b.calc = TurboMACECalculator(host, skin=0.3)
+    dyn = VelocityVerlet(a, 2.0 * units.fs)
+
+    def same():
+        b.positions, b.cell = a.positions, a.cell
+        assert abs(a.get_potential_energy() - b.get_potential_energy()) / n < 1e-7
+        assert np.abs(a.get_forces() - b.get_forces()).max() < 2e-5
+        assert np.abs(a.get_stress() - b.get_stress()).max() < 1e-7
+
+    for _ in range(25):
+        dyn.run(1)
+        same()
+    assert a.calc.neighbors.n_builds >= 2  # rebuilt at least once
+    assert "dg" in model._topo and model.g["E_real"] == len(model._topo["order"])  # every listed edge, on the card
+    for k in range(3):  # cell changes keep the list (new image shifts): the card's reference vectors follow
+        a.set_cell(a.cell.array * (1.0 + 0.004 * (k + 1)), scale_atoms=True)
+        same()
 
 
 def test_batch_atom_buckets(model):
