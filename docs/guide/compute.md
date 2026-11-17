@@ -204,8 +204,8 @@ elements in the structure. `spline_tol` sets their accuracy (smaller values give
 is in {doc}`../performance` ("CPU engine", exact against splines); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
 If the tables for the elements present would exceed `spline_mem_budget` (by default 2 GiB on the
-CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the CPU and CUDA fall
-back to the exact radial functions and emit a `TurboMACEWarning`; Metal raises an error. This can
+CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
+back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
 MACE-OMAT-0).
 

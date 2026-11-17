@@ -66,7 +66,7 @@ TurboMACE is tested against mace-torch as the reference: in float64 it agrees to
 foundation models (MACE-MP-0, MACE-OMAT-0, MACE-OFF23) and synthetic models of every supported architecture
 are covered on CPU and CUDA; Metal is validated on synthetic models. Polar models with long-range
 electrostatics (MACE-POLAR-1-S and synthetic `PolarMACE` models) agree with mace-torch at rounding level in
-float64 with the exact radial MLP, on the CPU and CUDA. See
+float64 with the exact radial MLP, on the CPU and CUDA, and run on Metal in fp32. See
 [accuracy and validation](docs/accuracy.md) for the details and known limits.
 
 The AMD HIP backend is experimental: it is qualified on one GPU type (MI210) with synthetic models, runs

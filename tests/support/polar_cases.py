@@ -120,3 +120,49 @@ def graph_inputs(o, atoms_list):
               total_spins=[at.info.get("total_spin", 1.0) for at in atoms_list],
               external_fields=[at.info.get("external_field", [0.0, 0.0, 0.0]) for at in atoms_list])
     return g, kw
+
+
+def check(at, ref, res, tol_e, tol_f, tol_s, rel=False):
+    n = len(at)
+    se = max(1.0, abs(float(ref["energy"][0])) / n) if rel else 1.0
+    sf = max(1.0, float(np.abs(ref["forces"]).max())) if rel else 1.0
+    de = abs(float(res["energy"][0]) - float(ref["energy"][0])) / n
+    df = float(np.abs(res["forces"] - ref["forces"]).max())
+    assert de <= tol_e * se, (at.get_chemical_formula(), de)
+    assert df <= tol_f * sf, (at.get_chemical_formula(), df)
+    if all(at.pbc):
+        st = res["dE_dstrain"][0] / abs(np.linalg.det(at.cell.array))
+        ss = max(1.0, float(np.abs(ref["stress"]).max())) if rel else 1.0
+        ds = float(np.abs(st - ref["stress"][0]).max())
+        assert ds <= tol_s * ss, (at.get_chemical_formula(), ds)
+
+
+def check_multipoles(o, res, tol):
+    """Charges, Cartesian atomic dipoles and total dipoles against mace-torch, relative to the magnitudes."""
+    dc = o["density_coefficients"]
+    p = dc[:, [3, 1, 2]] if dc.shape[1] == 4 else np.zeros((len(dc), 3))  # [q, p_y, p_z, p_x]
+    assert res["dipoles"].shape == p.shape
+    for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"])):
+        scale = max(1.0, float(np.abs(ref).max()))
+        assert float(np.abs(res[k] - ref).max()) <= tol * scale, (k, float(np.abs(res[k] - ref).max()), scale)
+
+
+def check_multipoles_alone(tm, g, kw, o, res, precision):
+    """The multipoles of one structure against mace-torch, the same with and without gradients (they are kept to
+    the end of the call either way)."""
+    # fp32: up to 1.2e-5 of the magnitudes from mace-torch (charge equilibration in the field steps)
+    check_multipoles(o, res, 1e-10 if precision == "fp64" else 5e-5)
+    assert res["dipole"].shape == (1, 3)
+    e_only = tm.compute_graph(g, forces=False, virial=False, **kw)
+    for k in ("charges", "dipoles", "dipole"):
+        assert np.array_equal(e_only[k], res[k]), k
+
+
+def check_multipoles_batch(res, single, ats, precision):
+    """A batch gives each system the multipoles it gets alone."""
+    sys_of = np.repeat(np.arange(len(ats)), [len(at) for at in ats])
+    rel = 1e-11 if precision == "fp64" else 1e-4  # fp32: the batch sorts the atoms of all systems together
+    for s, r in enumerate(single):
+        for k, got in (("charges", res["charges"][sys_of == s]), ("dipoles", res["dipoles"][sys_of == s]),
+                       ("dipole", res["dipole"][s:s + 1])):
+            assert np.abs(got - r[k]).max() <= rel * max(1.0, float(np.abs(r[k]).max())), (s, k)

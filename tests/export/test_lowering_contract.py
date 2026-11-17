@@ -52,7 +52,7 @@ def test_fusion_matches_frozen_cases_without_mutating_input(case, readonly):
         assert all(not array.flags.writeable for call in calls for params in call[3:] for array in params.values())
 
 
-def test_explicit_fusion_overrides_environment_and_metal_default(monkeypatch):
+def test_explicit_fusion_overrides_environment_and_metal_fuses_by_default(monkeypatch):
     program = all_ops_program()
     monkeypatch.setenv("TM_NL_FUSE", " 0 ")
     off, _ = lower(program, engine_cls=Recorder)
@@ -65,10 +65,10 @@ def test_explicit_fusion_overrides_environment_and_metal_default(monkeypatch):
         pass
 
     monkeypatch.setattr(_core, "MetalEngine", MetalRecorder, raising=False)
-    metal, _ = lower(program, engine_cls=MetalRecorder)
-    forced, _ = lower(program, engine_cls=MetalRecorder, fuse=True)
-    assert "gate" in [call[0] for call in metal.ops]
-    assert "nl_gate" in [call[0] for call in forced.ops]
+    metal, _ = lower(program, engine_cls=MetalRecorder)  # the Metal engine has nl_gate too
+    unfused, _ = lower(program, engine_cls=MetalRecorder, fuse=False)
+    assert "nl_gate" in [call[0] for call in metal.ops]
+    assert "gate" in [call[0] for call in unfused.ops]
 
 
 def test_arbitrary_callable_engine_protocol_and_options():

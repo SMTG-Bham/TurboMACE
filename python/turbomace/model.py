@@ -227,14 +227,16 @@ class TurboMACE:
         path uploads inputs and returns float64 outputs; an experimental capability-gated ROCm resident path is separate.
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly (CPU, CUDA and HIP). Metal only supports ``"spline"``.
+        the radial MLP directly (every backend; on Metal the convolutions keep their model-specialised
+        kernels, but the MLP is evaluated for every edge on each call and its values and r derivatives take
+        16 bytes per edge per radial output column).
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
         for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
-        Above it the CPU, CUDA and HIP fall back to the exact MLP (with a warning) and Metal raises an error.
+        Above it every backend falls back to the exact MLP (with a warning).
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -283,8 +285,7 @@ class TurboMACE:
     Raises
     ------
     ValueError
-        If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
-        on Metal.
+        If ``device``, ``radial`` or ``precision`` is invalid.
     RuntimeError
         If a CUDA device is requested but the package was built without CUDA support,
         or the optional HIP extension is missing or cannot be loaded.
@@ -338,8 +339,6 @@ class TurboMACE:
         if self.is_metal:
             if not _core.has_metal:
                 raise RuntimeError("turbomace was built without Metal support (macOS only)")
-            if radial != "spline":
-                raise ValueError("the Metal backend evaluates radial functions from spline tables")
             if precision != "fp32":
                 raise ValueError("the Metal backend computes in float32 (Apple GPUs have no float64): "
                                  "pass precision='fp32'")
@@ -377,8 +376,6 @@ class TurboMACE:
         from .polar import is_polar
 
         self.is_polar = is_polar(program)
-        if self.is_polar and self.is_metal:
-            raise ValueError("polar (long-range electrostatic) models run on the CPU and CUDA backends, not Metal")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -1031,9 +1028,15 @@ class TurboMACE:
 
         if not self.is_cuda:
             q, p = self._polar_multipoles(N)
+            # Metal resident (MPS) tensors: float64 on the host, returned like the other outputs (float32 on MPS)
+            pos, sys_ = (positions.detach().cpu().double(), system.cpu()) if positions.device.type == "mps" \
+                else (positions, system)
             q, p = torch.from_numpy(q), torch.from_numpy(p)
-            return {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
-                _system_sums(torch.addcmul(p, q[:, None], positions).numpy(), system.numpy(), S))}
+            out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
+                _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+            if positions.device.type == "mps":
+                out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
+            return out
         f64 = dict(dtype=torch.float64, device=positions.device)
         stream = torch.cuda.current_stream(positions.device).cuda_stream
         q, D = torch.empty(N, **f64), torch.empty((S, 3), **f64)
