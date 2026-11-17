@@ -15,7 +15,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 | | |
 | --- | --- |
 | Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
-| Devices | CUDA (on the GPU), CPU and explicit HIP host-array correction (float64, OpenMP; MI210-qualified). Not Metal: `ValueError`. |
+| Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
 
@@ -104,9 +104,21 @@ The short-range MACE graph does not describe the whole geometry, so `compute_gra
 booleans) when dispersion is configured, and optionally `total_charges`. Leaving them out raises
 `ValueError`. See {doc}`compute` for these interfaces. `dE_dstrain` in the result includes the correction.
 
+## Metal
+
+`load(program, device="metal", precision="fp32", dispersion=Dispersion(...))` evaluates MACE on the Apple GPU and
+adds the float64 host D3/D4 correction to its outputs, in every front end: `compute`, `compute_graph`,
+`compute_torch` (CPU tensors and resident float32 `mps` tensors), the torch op, the ASE calculator, torch-sim on
+`device="mps"`, `relax` and `md`. On host arrays and CPU tensors the outputs stay float64 and the correction is
+exactly the CPU model's. On `mps` tensors it is computed on the host from the float32 positions as given
+(one host copy of the positions) and added to the float32 outputs; `cells` and `pbc` may be host arrays or
+`mps` tensors. The host correction runs on the CPU threads (`OMP_NUM_THREADS`), not overlapped with the GPU
+evaluation, and the host D4 limits below apply.
+
 ## Limits
 
-- **Metal:** not supported yet (`ValueError` at load).
+- **Metal:** MACE runs on the Apple GPU in float32 and the correction on the host in float64 (see below). It
+  is not computed on the GPU.
 - **Large D4 systems on the CPU:** the CPU keeps the EEQ charge-model matrix in memory. Below 1024 atoms it
   solves it by dense LU (`8 (N+1)^2` bytes, `N^3` time); from 1024 atoms by MINRES on a packed symmetric
   copy (about `4 N^2` bytes, `N^2` time per iteration, see below). Building the matrix and the charge
