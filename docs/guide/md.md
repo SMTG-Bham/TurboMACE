@@ -387,6 +387,15 @@ them; the cure is a smaller time step. On CUDA the speed is read with the skin c
 sync; a chunk whose last step is too fast is taken again one step at a time from its start, so the
 failing step is the one of `TM_MD_SYNC=1`.
 
+With `domains=` the same limit applies (the same constant): the ranks combine the largest `|v| dt` with
+the neighbour-list skin check they already reduce every step, so every rank stops at the same step,
+before anything of that step is written (checkpoints and trajectory files stay at the last good step).
+`MD(..., domains=)` returns `failed=True` with a warning naming the step and the reason;
+`turbomace.domain_decomposition.run_md` raises `FloatingPointError`, as it does for non-finite
+values. A non-finite energy, force or position, or a cell move the domains cannot follow, also ends a
+`domains=` run as failed. Before this test, the 3 fs box above ran over one and two domains to
+1e13-1e17 K with `failed=False`.
+
 ## Constraints
 
 Fixed atoms, rigid bonds (RATTLE), fixed lines and planes, springs and external forces work in NVE
