@@ -106,9 +106,14 @@ def _site_loop(L: List[str], S: int, t: int, lanes: List[int], accs: List[str]) 
           f"    for (int qb = p0; qb < p1; qb += {_BLOCK}) {{",
           f"    const int qe = qb + {_BLOCK} < p1 ? qb + {_BLOCK} : p1;",
           "    float64 " + ", ".join(f"b{a} = 0" for a in accs) + ";",
+          # software pipelined: the next site's id and record load while this one is computed (the load chain
+          # id -> record -> broadcasts was the critical path)
+          "    ci[0] = qb; cr[1] = s_i32_ld_g((__global__ int*)gen_addr(ci, ENT));",
+          "    float64 nrec = v_f32_ld_tnsr_b(cr, REC);",
           "    for (int q = qb; q < qe; q++) {",
-          "        ci[0] = q; cr[1] = s_i32_ld_g((__global__ int*)gen_addr(ci, ENT));",
-          "        const float64 rec = v_f32_ld_tnsr_b(cr, REC);"]
+          "        const float64 rec = nrec;",
+          "        ci[0] = q + 1 < qe ? q + 1 : q; cr[1] = s_i32_ld_g((__global__ int*)gen_addr(ci, ENT));",
+          "        nrec = v_f32_ld_tnsr_b(cr, REC);"]
     L += ["        " + x for x in y_broadcast("rec", lanes, "s")]
     L += ["        const float64 dx = s0 - xi, dy = s1 - yi, dz = s2 - zi;",
           "        const float64 r2 = dx * dx + dy * dy + dz * dz;"]
