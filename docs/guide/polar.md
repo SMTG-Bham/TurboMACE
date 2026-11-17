@@ -125,7 +125,8 @@ the same bits.
 - On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
   too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
-  backward pass (about a dozen synchronisations per call for a two-step model), and the k-space and real-space
+  backward pass (15 polar ops in a two-step model with the local electron energy: 15 synchronisations per
+  energy call, up to 30 with forces), and the k-space and real-space
   sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.

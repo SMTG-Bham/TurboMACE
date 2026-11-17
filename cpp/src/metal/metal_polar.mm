@@ -12,9 +12,11 @@
 //
 // Every op submits the work encoded so far and waits for it (flush) before it reads the float32 buffers, in the
 // forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded.
-// TODO(perf): one GPU sync per polar op and pass (about 12 per call for a two-step model). dot_uvu, scale_uvu
-// and node_mlp could run on the GPU if their float32 rounding keeps the equilibrated charges within the fp32
-// targets; lr_feat / lr_energy k-space sums could use host float64 phase tables with GPU GEMMs.
+// TODO(perf): one GPU sync per polar op and pass: a two-step model with the local electron energy has 15 polar
+// ops (4 dot_uvu, 3 fukui, 3 node_mlp, 2 lr_feat, 2 scale_uvu, 1 lr_energy), so 15 syncs per energy call and up
+// to 30 with forces. Running dot_uvu / scale_uvu / node_mlp in float32 on the GPU is not an option: the CPU fp32
+// build breached the 2e-5 eV/atom gate that way (charge normalisation amplifies their rounding; docs/accuracy.md).
+// The lr_feat / lr_energy k-space sums could use host float64 phase tables with GPU GEMMs.
 
 #include "metal_engine_impl.h"
 
@@ -120,8 +122,6 @@ std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& 
   if (!op) fail("polar op '" + kind + "' is not available");
   return std::make_unique<MPolarOp>(std::move(op));
 }
-
-bool polar_needs_positions(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
 
 void polar_begin_call(MetalEngineImpl& E, const double* positions) {
   if (!E.polar) return;

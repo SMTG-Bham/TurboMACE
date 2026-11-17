@@ -141,3 +141,24 @@ def test_metal_polar_contracts(cases):
     with pytest.raises(ValueError, match="molecule-in-box"):
         met2.compute_graph(g_m, **kw_m)
     _against_cpu([at], cpu2.compute_graph(g, **kw), met2.compute_graph(g, **kw))
+
+
+def test_metal_polar_torchsim_mps(cases):
+    """torch-sim on MPS hands the cells, periodic flags, charge and spin of the state to a polar model."""
+    ts = pytest.importorskip("torch_sim")
+    from turbomace import load
+    from turbomace.torchsim import TorchSimModel
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs torch MPS")
+    _, prog, _, _, ats = cases["dipoles"]
+    met = load(prog, device="metal", precision="fp32")
+    model = TorchSimModel(met, dtype=torch.float32)
+    for at in ats[:2]:  # crystal, molecule
+        a = at.copy()
+        a.info.update(at.info, external_field=[0.0, 0.0, 0.0])  # torch-sim states carry no field
+        st = ts.io.atoms_to_state([a], device=torch.device("mps"), dtype=torch.float32)
+        st.charge = torch.tensor([a.info["total_charge"]], dtype=torch.float32, device="mps")
+        st.spin = torch.tensor([a.info["total_spin"]], dtype=torch.float32, device="mps")
+        want = float(met.compute(a)["energy"])
+        assert abs(float(model(st)["energy"][0]) - want) <= 1e-5 * max(len(a), abs(want))

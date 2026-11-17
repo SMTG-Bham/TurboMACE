@@ -454,7 +454,6 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times);
 // metal_polar.mm
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p);  // nullptr: not a polar op
-bool polar_needs_positions(const MetalEngineImpl& E);
 void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
 void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
 void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
