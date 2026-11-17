@@ -691,8 +691,8 @@ class TurboMACE:
         or a callable of the search's edge count that decides after the count pass.
 
         With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
-        graph is counts-only when the last call here was tiled without the host offload (and about this size: a tiled plan
-        regenerates), or when
+        graph is counts-only when the last call here was tiled (and about this size: a tiled plan regenerates; with the
+        host offload too since #105 round 2, ``TM_COUNTS_OFFLOAD=0`` for the earlier rule), or when
         the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
         (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
         regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
@@ -708,10 +708,13 @@ class TurboMACE:
         try:
             rep = self.engine.memory_report()
             n_prev = int(rep.get("n_nodes", 0))
-            # (not with the host offload: there the tile choice sits on a knife edge of free memory, 25M atoms 8k-row tiles
-            # became 4k-row ones from a few hundred MB, +3%, and the saved 2.5 s are 3% of 90 s)
+            # Also with the host offload (#105 round 2; TM_COUNTS_OFFLOAD=0: not there, as before). It was left out when
+            # 25M atoms went from 8k-row to 4k-row tiles with it (+3%); on main e140c456 the stored path also runs 4k-row
+            # tiles there, and the counts-only graph saves the stored list and graph build: 25.4M atoms fp32 91.7 ->
+            # 89.6 s per call, same tiles, same results (job 61983920).
+            offload_ok = os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
             if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
-                    and not getattr(self.engine, "host_offload_active", False)):
+                    and (offload_ok or not getattr(self.engine, "host_offload_active", False))):
                 return True
         except Exception:  # noqa: BLE001 - no history
             pass
