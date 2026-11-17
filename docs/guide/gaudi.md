@@ -38,7 +38,7 @@ displacements and velocities resident on the card. Each step does:
 
 It updates `atoms` in place and returns `(step, E_pot, E_kin)` entries. It follows ASE's `VelocityVerlet` to 2e-7 Å
 over 100 steps and is 8–22% faster per step (864 and 108 atoms). It needs a model and list size that use the device
-geometry (above), and raises `ValueError` otherwise. With torch-sim,
+geometry (above) and no dispersion or charge/spin features, and raises `ValueError` otherwise. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 

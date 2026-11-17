@@ -9,7 +9,8 @@ come back to the host, the skin list is rebuilt from x0 + u and u restarts from 
 
 Units are ASE's (positions in A, velocities in A / ASE time, masses in amu, energies in eV); timestep in fs.
 Only skin lists that use the device geometry qualify (``GaudiModel.device_geometry`` and fewer than
-``DGEO_MAX_EDGES`` listed edges); anything else raises ``ValueError``.
+``DGEO_MAX_EDGES`` listed edges), without dispersion or per-structure features (charge, spin); anything else
+raises ``ValueError``.
 """
 from __future__ import annotations
 
@@ -62,6 +63,10 @@ def nve(model, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_
 
     if steps < 0 or not timestep > 0 or not skin > 0:
         raise ValueError("steps must be >= 0, timestep and skin > 0")
+    if model.dispersion is not None or model.node_inputs:
+        # the force step here is the network alone: dispersion terms and per-structure features (charge, spin)
+        # are added by compute()'s wrappers, which this loop does not go through
+        raise ValueError("md_nve does not support dispersion corrections or charge/spin-conditioned models yet")
     if not model.device_geometry:
         raise ValueError("this model does not use the device geometry (#167): ZBL, density sums, pair radials or "
                          "TM_GAUDI_DGEO=0")

@@ -441,6 +441,12 @@ def test_md_nve_on_card(model):
     e_tot = [ep + ek for _, ep, ek in log]
     assert len(log) == 4 and max(e_tot) - min(e_tot) < 2e-3 * len(a)
     assert abs(e_tot[-1] - (b.get_potential_energy() + b.get_kinetic_energy())) < 1e-4 * len(a)
+    import turbomace as tm
+    from turbomace.gaudi import GaudiModel
+
+    d3 = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), dispersion=tm.Dispersion(model="d3", method="pbe"))
+    with pytest.raises(ValueError, match="dispersion"):  # its forces would silently lack the correction
+        d3.md_nve(a, 1)
 
 
 def test_batch_atom_buckets(model):
