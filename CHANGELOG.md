@@ -356,6 +356,14 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   |ΔE| ≤ 6e-9 eV/atom, |ΔF| ≤ 2.5e-6 eV/Å, stress 2e-9.
 - **Tests.** `tests/backends/gaudi/test_gaudi_domains.py` checks 2 domains on 2 cards against the fp64 CPU engine,
   and `receiver_limit` on the CPU list.
+- **Speed.**
+  - **`pin_rank(rank, size)`** (`turbomace.gaudi.multi`) binds each rank to its own cores and sizes its thread
+    pools. Unpinned, 8 ranks spent 1.4 of 1.8 s per call in oversubscribed gloo copies.
+  - **Host staging** now uses pinned buffers, and owners add ghost gradients per direction instead of with
+    `np.add.at`. On 131k atoms on 8 cards, a call went from 1.78 to 0.27 s.
+  - **Measured** (Cu fcc, gaudi003): 131,072 atoms take 0.69 s on 1 card, then 1.31× / 1.97× / 2.49× on
+    2 / 4 / 8 cards. 442,368 atoms take 1.09 s on 4 cards and 0.75 s on 8. 1,048,576 atoms take 1.68 s on
+    8 cards (6.2e5 atoms/s), against a single-card limit of about 256k.
 
 ### Gaudi2: device-resident NVE, first step (#168)
 

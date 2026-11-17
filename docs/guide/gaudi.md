@@ -132,14 +132,20 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 cards, one process per card, with a `GaudiModel` per process and gloo for the exchanges (#178):
 
 ```python
+import os
+from turbomace.gaudi.multi import pin_rank
+
+rank, size = int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])
+pin_rank(rank, size)                                 # first: this rank's cores, thread pools sized to them
+
 import torch.distributed as dist
 from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid
 from turbomace.gaudi import GaudiModel
 
 dist.init_process_group("gloo")                      # one process per card (RANK, WORLD_SIZE, MASTER_*)
-tm = GaudiModel("model.tmace", card=dist.get_rank())
-grid = Grid(atoms.cell.array, dist.get_world_size(), tm.r_max)
-own = DistributedAtoms.from_replicated(atoms, grid, dist.get_rank(), "cpu")
+tm = GaudiModel("model.tmace", card=rank)
+grid = Grid(atoms.cell.array, size, tm.r_max)
+own = DistributedAtoms.from_replicated(atoms, grid, rank, "cpu")
 res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces on this rank's atoms, stress
 ```
 
@@ -149,12 +155,30 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
   receives (`GaudiModel.set_halo`). After that conv's backward, the ghost rows' gradients go back to their
   owners and are added. Only owned atoms get an energy seed (`set_owned_rows`); forces on ghosts go back to
   their owners at the end, as on CUDA.
-- **Accuracy.** A rattled 2,048-atom Cu cell on 2, 4 and 8 cards matches one card to 6e-9 eV/atom, 2.5e-6 eV/Å
-  and 2e-9 eV/Å³ (gaudi003, MP-0 medium).
+- **Pin each rank to its own cores.** `turbomace.gaudi.multi.pin_rank(rank, size)` binds the process to its
+  share (`cpu_shares`, one CPU per core) and sizes OpenMP, BLAS and torch thread pools to it. Without it, eight
+  ranks each ran thread pools over all 152 CPUs. A call on 131k atoms then took 1.8 s, 1.4 s of it in
+  oversubscribed copies in the gloo exchange, against 0.28 s pinned.
+- **Accuracy.** Domain decomposition matches one card on rattled Cu cells, 2,048 atoms on 2, 4 and 8 cards
+  and 131,072 atoms on 2, 4 and 8. The worst cases over all runs are 6e-9 eV/atom, 2.5e-6 eV/Å and
+  2e-9 eV/Å³ (gaudi003, MP-0 medium).
+- **Speed** (Cu fcc, energy, forces and stress per call, maximum over ranks; gaudi003, job 1762763):
+
+  | Atoms | 1 card | 2 cards | 4 cards | 8 cards |
+  |---|---|---|---|---|
+  | 131,072 | 0.69 s | 0.53 s (1.31×) | 0.35 s (1.97×) | 0.28 s (2.49×) |
+  | 442,368 | does not fit | | 1.09 s | 0.75 s |
+  | 1,048,576 | does not fit | | | 1.68 s (6.2e5 atoms/s) |
+
+  A domain also holds its ghosts. At 131k atoms on 8 cards that is 13k ghosts for 16k owned atoms; at 1M it is
+  48k for 131k. So small structures on many cards gain less.
+- **Capacity.** One card's limit is about 256k atoms of a dense metal (#176). Eight cards run 1.05M atoms with
+  179k atoms per card, ghosts included.
 - **Current limits.**
-  - Exchanges go through host memory (a download and an upload of the whole conv input per exchange).
-  - Launch plans are off while a halo is set.
-  - MD and relaxation through `domains=` are not tried on Gaudi yet.
+  - Exchanges go through pinned host memory: one download and one upload of the conv input per exchange, and
+    a sync before each.
+  - Launch plans are off while a halo is set; they only apply below 2^17 edges anyway.
+  - The `domains=` entry points of `MD` and `Relaxation` still require CUDA.
 
 ## Environment variables
 

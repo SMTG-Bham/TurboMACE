@@ -43,6 +43,9 @@ def test_cpu_neighbour_list_receiver_limit():
 def _rank(rank, size, port, cards, model, out):
     os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
     import torch.distributed as dist
+    from turbomace.gaudi.multi import pin_rank
+
+    pin_rank(rank, size)  # each rank on its own cores (oversubscribed host copies otherwise)
     from turbomace.domain_decomposition import (
         Comm,
         DistributedAtoms,

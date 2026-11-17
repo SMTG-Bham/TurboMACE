@@ -33,7 +33,7 @@ import numpy as np
 
 from ..multi_gpu import MultiGPU, split_by_work
 
-__all__ = ["MultiHPU", "assigned_cards", "cpu_shares"]
+__all__ = ["MultiHPU", "assigned_cards", "cpu_shares", "pin_rank"]
 
 
 def assigned_cards() -> int:
@@ -91,6 +91,21 @@ def cpu_shares(cpus: Sequence[int], k: int, root: str = "/sys/devices/system/cpu
         cores = [core[:1] for core in cores]
     return [sorted(c for core in cores[len(cores) * i // k: len(cores) * (i + 1) // k] for c in core)
             for i in range(k)]
+
+
+def pin_rank(rank: int, size: int) -> list:
+    """Bind this process to its share of the job's cores (:func:`cpu_shares`, one CPU per core) and size its thread
+    pools to it: ``OMP_NUM_THREADS`` and the BLAS counts, and torch's if torch is imported. For one process per
+    card on one node (domain decomposition, #178): with every rank's pools on all CPUs, 8 ranks on gaudi003 spent
+    1.4 of 1.8 s per call in oversubscribed host copies. Call it before the work starts; returns the share."""
+    share = cpu_shares(sorted(os.sched_getaffinity(0)), int(size))[int(rank)]
+    os.sched_setaffinity(0, share)
+    n = str(len(share))
+    os.environ.update(OMP_NUM_THREADS=n, OPENBLAS_NUM_THREADS=n, MKL_NUM_THREADS=n)
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        torch.set_num_threads(len(share))
+    return share
 
 
 def _worker(conn, card: int, program, model_kwargs: dict) -> None:
