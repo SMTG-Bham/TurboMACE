@@ -456,7 +456,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **Scaling to 8 cards** (gaudi003, 152 CPUs, MP-0 medium; against one card with 19 cores): 64 × 864 atoms
   2.03× / 3.79× / 8.04× on 2 / 4 / 8 cards; 16 × 864 2.30× / 4.23× / 6.26×; 256 × 108 2.28× / 3.93× / 5.68×;
   32 × 108 1.74× / 2.37× / 3.10×; 20-step relaxations of 24 mixed Cu cells 1.96× / 3.46× / 6.09×. Above N× on N
-  cards because one card is ~20% faster per atom on 7–14k-atom shares than on 28–55k-atom batches. Results are
+  cards where a share is 8 cells of 864 atoms: one card runs 8 of them in 46 ms but 16 in 113 ms (cause not yet
+  known). Results are
   bitwise those of one card except where a share takes another path (a single structure, the R0 radial path below
   `R1_MIN_EDGES`, device geometry in relaxations), at rounding level (≤5e-6 eV, ≤7e-7 eV/Å).
 

@@ -112,9 +112,10 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   With 9 cores per card (an `-c 18`-per-card booking) the figures are within ~10% of these. One-shot `compute`
   of the 24 mixed cells: 2.00×, 2.24×, 6.04× (292 → 48 ms); repeated calls on the same single structure reuse its
   list, so one-structure shares (12 mixed cells on 8 cards) are not a fair measure.
-- **Why more than N× on N cards.** One card is fastest per atom on batches of about 7–14k atoms (1.5e5 atoms/s on
-  864-atom cells) and about 20% slower on 28–55k atoms, so the cards' shares of a large batch run faster per atom
-  than the whole batch on one card.
+- **Why more than N× on N cards.** One card's time is not proportional to the batch. For 864-atom cells, 8 take
+  46 ms, 16 take 113 ms, 32 take 213 ms and 64 take 455–473 ms (one card, 19 cores, steady over 40 calls; the cause
+  of the jump from 8 to 16 is not known yet). A pool whose shares are 8 such cells gains from that: 64 × 864 on
+  8 cards is 8.04×, and 16 × 864 on 2 cards 2.30×.
 - **Results.** Each card's share gives bitwise the result it gives on one card when it takes the same paths as the
   whole batch. They differ at rounding level (up to 5e-6 eV, 7e-7 eV/Å) when a share is a single structure (the
   one-structure graph path), falls below `R1_MIN_EDGES` (radial path R0 instead of R1) or below `DGEO_MAX_EDGES`
