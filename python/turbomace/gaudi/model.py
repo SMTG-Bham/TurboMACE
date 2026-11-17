@@ -1131,6 +1131,11 @@ class GaudiModel:
         if self.pair_radial:
             factorise, radial_path = False, "R0"
         table, self.h = spline_table(self.program, n_int)
+        # whether the radial functions and their slope vanish at r_max (the cutoff envelope): edges beyond it then
+        # contribute exactly nothing, which keeping every skin edge on the card relies on (#167)
+        scale = max(float(np.abs(table[:, 0]).max()), 1e-300)
+        self._radial_zero_at_cut = bool(np.abs(table[-1].sum(0)).max() <= 1e-7 * scale and np.abs(
+            table[-1, 1] + 2 * table[-1, 2] + 3 * table[-1, 3]).max() <= 1e-7 * scale)
         self._dens_tab = {o.attrs["col"]: table[:, :, o.attrs["col"]].copy()
                           for o in self.program.ops if o.op == "edge_sum"}
         # sampled rows of the stored (float32) table, for spline_error
@@ -1229,9 +1234,10 @@ class GaudiModel:
             raise NotImplementedError("harmonics above l = 3 are not supported by the Gaudi backend")
         self.k_geo = rt.kernel(gen_geom.generate_geometry(lmax)[0])
         # skin lists: edge geometry formed on the card from the atoms' displacements (#167, _upload_dgeo); not with
-        # host terms that read this call's edge vectors (ZBL, density sums) or element-pair radial rows
+        # host terms that read this call's edge vectors (ZBL, density sums), element-pair radial rows, or radial
+        # functions that do not vanish at r_max (every skin edge stays in the graph)
         self.device_geometry = (os.environ.get("TM_GAUDI_DGEO", "1") != "0" and not self.host_ops
-                                and not self.edge_sums and not self.pair_radial)
+                                and not self.edge_sums and not self.pair_radial and self._radial_zero_at_cut)
         self._k_dg = None
         if radial_path not in ("auto", "R0", "R1"):
             raise ValueError("radial_path must be 'auto', 'R0' or 'R1'")

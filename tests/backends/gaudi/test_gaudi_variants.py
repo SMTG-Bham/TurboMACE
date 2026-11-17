@@ -275,3 +275,46 @@ def test_mace_omol_on_card():
         r, c = g.compute(at, stress=False), cpu.compute(at, stress=False)
         assert abs(r["energy"] - c["energy"]) < TOL_E * len(at)
         assert np.abs(r["forces"] - c["forces"]).max() < TOL_F
+
+
+@pytest.mark.parametrize("name,C", [("residual", 64), ("corr2_lmax2", 64), ("scalar_only", None), ("embedding", 64),
+                                    ("one_layer", None), ("gaussian_basis", 64), ("three_layers", 64)])
+def test_skin_device_geometry_variants(name, C):
+    """Skin lists with the edge geometry on the card (#167) against the host geometry path, on architectures with
+    other harmonics orders, padded channels, joint embeddings and no Z path: MD at 1500 K across list rebuilds.
+    corr2_lmax2 also covers the harmonic rows past lmax 2, which were left as stale device memory (NaN at random
+    steps on the host path)."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+    from support.helpers import sample_structures
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi.model import GaudiModel
+
+    prog = _program(name, C)
+    dev, host = GaudiModel(prog), GaudiModel(prog)
+    host.device_geometry = False
+    at = next(a for a in sample_structures() if a.pbc.all())
+    at = at.repeat((2, 2, 2)) if len(at) < 32 else at.copy()
+    n = len(at)
+    MaxwellBoltzmannDistribution(at, temperature_K=1500, rng=np.random.default_rng(7))
+    at.calc = TurboMACECalculator(dev, skin=0.3)
+    ref = at.copy()
+    ref.calc = TurboMACECalculator(host, skin=0.3)
+    dyn = VelocityVerlet(at, 2.0 * units.fs)
+    for _ in range(20):
+        dyn.run(1)
+        ref.positions = at.positions
+        assert abs(at.get_potential_energy() - ref.get_potential_energy()) <= max(1e-6 * n, 1e-6 * abs(ref.get_potential_energy()))
+        assert np.abs(at.get_forces() - ref.get_forces()).max() <= max(2e-5, 1e-5 * np.abs(ref.get_forces()).max())
+    assert at.calc.neighbors.n_builds >= 2
+    assert dev._topo is not None and "dg" in dev._topo  # the card path ran
+
+
+@pytest.mark.parametrize("name", ["density", "agnesi_zbl", "soft_transform", "no_apply_cutoff", "nonlinear"])
+def test_device_geometry_off_for_host_terms(name):
+    """Models whose host terms read the call's edge vectors (density sums, ZBL) or with element-pair radial rows keep
+    the host geometry path (#167)."""
+    from turbomace.gaudi.model import GaudiModel
+
+    assert not GaudiModel(_program(name)).device_geometry

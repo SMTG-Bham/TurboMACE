@@ -116,6 +116,10 @@ def generate_geometry(lmax: int = 3) -> Tuple[str, Dict]:
                 expr = " + ".join(f"{_ref(e)} * {_f(cf)}" for cf, e in terms)
             L.append(f"    c[1] = {col}; v_f32_st_tnsr(c, Ys, {expr});")
             col += 1
+    # below lmax 3 the rows past the model's harmonics are zero: the conv kernels load an edge's 16 harmonics as
+    # one vector, and stale device memory there (a NaN pattern times a zero coefficient) made results NaN at random
+    for k in range(col, 16):
+        L.append(f"    c[1] = {k}; v_f32_st_tnsr(c, Ys, 0.0f * ux);")
     L += ["    }", "}", "}"]
     return "\n".join(L) + "\n", {"n_y": col}
 
