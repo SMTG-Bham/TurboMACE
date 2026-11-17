@@ -386,7 +386,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         boolean, or a ``constrain_centroid`` variable that is not a :class:`~turbomace.pimd.CartesianCV` or
         :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
-        For a structure with ASE constraints, a polar model, or a model on the Metal backend.
+        For a structure with ASE constraints or a polar model.
     """
     import torch
 

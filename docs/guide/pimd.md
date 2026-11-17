@@ -70,10 +70,29 @@ Structures must be isolated (no periodic direction) or fully periodic. The cell 
 are not supported: a constrained structure raises `NotImplementedError` (remove them with
 `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
-the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models must run on
-the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar models (long-range electrostatics) are
-not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
+the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
+the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported. Dispersion-corrected
+models (D3, D4 with `atoms.info["total_charge"]`) work where the backend supports dispersion: every bead gets its
 walker's cell, periodicity and charge.
+
+### Metal models
+
+A model loaded with `device="metal", precision="fp32"` evaluates the bead forces in float32 on the Apple GPU,
+while the ring-polymer state, the integrator, the thermostat and the biases stay in float64 on the CPU (the
+model reads and writes the host arrays through unified memory). `pimd`, `bead_energies` and the drivers built
+on them (`rpmd`, `isotope_fep`, `rpmd_rate`, `umbrella`) accept such a model. Microbatches, shared centroid lists (`TM_PIMD_CENTROID=1`),
+biases and checkpoints work as on the CPU, and Metal runs are deterministic: a rerun or a restart gives the same
+trajectory bit for bit. Over 20 steps of a crystal and a molecule (P = 4), Metal beads stay within 3e-9 Å and the
+potential within 2e-7 eV of the CPU fp64 run. Limits:
+
+- the Metal model's own limits apply: fp32 and spline radial functions only, no polar models, and dispersion as
+  {doc}`dispersion` documents it;
+- an out-of-memory error is not retried with smaller microbatches (only CUDA does that): set `max_atoms` for
+  calls that do not fit;
+- the half steps run eagerly, without CUDA graphs or speculative chunks (`TM_PIMD_SYNC` defaults to 1, as on the CPU);
+- a checkpoint records the model's device and precision, so a run started on the CPU or CUDA cannot be continued
+  with a Metal model (or the reverse): the restart raises `ValueError`. Start a new `checkpoint_dir`, with
+  `initial_beads` from the last frame if needed.
 
 ### Shared centroid neighbour lists
 
@@ -685,5 +704,8 @@ The tests check the following (see {doc}`../accuracy`):
 - **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
   gives the classical kinetic energy.
 - **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.
+- **Metal:** bead energies, forces and strain derivatives of a crystal, a molecule and a lone atom match the CPU
+  engine within the spline targets (1e-6 eV/atom, 1e-5 eV/A), in one call or one call per system, with per-bead
+  or centroid lists; a 20-step run follows the CPU trajectory and restarts exactly (`tests/pimd/test_pimd_metal.py`).
 - **i-PI:** statistical agreement for the same potential (harmonic trap, and a water molecule with MACE-OFF23
   small); i-PI is used as a black-box reference.
