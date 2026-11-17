@@ -138,40 +138,70 @@ void MetalEngine::node_output(int id, double* out, const std::vector<int>& cols)
 // graph (host sort on neighbour-list change), op preparation and value buffers
 namespace metal_impl {
 
-void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
+// the host-sorted graph of these arrays becomes the engine's (stage_graph on a rebuild, prepare_graph)
+void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                      const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
+  build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
+                   receiver);
+  g.owned = false;
+  g.host_edges = true;
+  g.device_built = false;
+  g.N = N;
+  g.E = Ne;
+  g.S = S;
+  g.sender.upload(hg.sender);
+  g.receiver.upload(hg.receiver);
+  g.row_ptr.upload(hg.row_ptr);
+  g.send_ptr.upload(hg.send_ptr);
+  g.send_edges.upload(hg.send_edges);
+  adopt_nodes(E, nl_version);
+}
+
+// node arrays of the new graph (hg.species, hg.elem_ptr, hg.system), its version, and the elements it adds
+void adopt_nodes(MetalEngineImpl& E, int64_t nl_version) {
+  MGraph& g = E.g;
+  const Graph& hg = E.hg;
+  g.elem_ptr_h = hg.elem_ptr;
+  g.species.upload(hg.species);
+  g.dev_ready = false;
+  ++E.epoch;
+  E.version = nl_version;
+  // elements present in this graph extend the prepared set
+  std::vector<int32_t> need = E.present;
+  for (int el = 0; el < E.n_elements; ++el)
+    if (hg.elem_ptr[size_t(el) + 1] > hg.elem_ptr[size_t(el)] &&
+        !std::binary_search(E.present.begin(), E.present.end(), el))
+      need.push_back(el);
+  if (need.size() != E.present.size()) {
+    std::sort(need.begin(), need.end());
+    E.present = need;
+    E.prepared = false;
+  }
+}
+
+bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int64_t nl_version) {
+  const MGraph& g = E.g;
+  return g.owned && nl_version >= 0 && nl_version == E.version && N == g.N && Ne == g.E && S == g.S;
+}
+
+void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version,
+                 bool owned) {
+  MGraph& g = E.g;
   {
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
-    const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S;
-    if (rebuild) {
-      build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
-                       receiver);
-      g.N = N;
-      g.E = Ne;
-      g.S = S;
-      g.elem_ptr_h = hg.elem_ptr;
-      g.species.upload(hg.species);
-      g.sender.upload(hg.sender);
-      g.receiver.upload(hg.receiver);
-      g.row_ptr.upload(hg.row_ptr);
-      g.send_ptr.upload(hg.send_ptr);
-      g.send_edges.upload(hg.send_edges);
-      g.dev_ready = false;
-      ++E.epoch;
-      E.version = nl_version;
-      // elements present in this graph extend the prepared set
-      std::vector<int32_t> need = E.present;
-      for (int el = 0; el < E.n_elements; ++el)
-        if (hg.elem_ptr[size_t(el) + 1] > hg.elem_ptr[size_t(el)] &&
-            !std::binary_search(E.present.begin(), E.present.end(), el))
-          need.push_back(el);
-      if (need.size() != E.present.size()) {
-        std::sort(need.begin(), need.end());
-        E.present = need;
-        E.prepared = false;
-      }
+    if (owned) {  // no edge arrays: the graph prepare_graph / prepare_graph_search built for this version
+      if (!stage_owned(E, N, Ne, S, nl_version))
+        fail("no edge arrays: pass sender, receiver and shifts, or prepare the graph of this version, atom count "
+             "and system count first (prepare_graph)");
+      if (E.cells_S != S) fail("an engine-owned graph needs the cells of the call (set_cells, [n_systems, 3, 3])");
+    } else {
+      g.owned = false;  // explicit edges replace the graph the engine owned
+      const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
+                           g.device_built;
+      if (rebuild) adopt_host_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
     }
     if (!E.prepared) {
       E.spline_err = 0.0;
@@ -220,7 +250,21 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     const auto t_host0 = now();
 
     E.outputs_ready = false;
-    stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
+    // no edge arrays: the engine-owned graph of this version (prepare_graph*), its shifts from the image indices
+    const bool owned = sender == nullptr && receiver == nullptr && shifts == nullptr && Ne > 0;
+    stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version, owned);
+    if (owned) {  // the float64 shifts of the owned graph from its image indices and the cells, in the caller's
+      ensure_host_edges(E);  // edge order (edge_perm), as an explicit call passes them; kept while graph and cells
+      if (E.owned_shifts_epoch != E.epoch || E.owned_shifts_cells != E.cells64) {  // repeat (fixed-cell runs)
+        E.owned_shifts.resize(size_t(3 * Ne));
+        double* sh = E.owned_shifts.data();
+        const int64_t* ep = E.edge_perm.data();
+        par_for(Ne, [&](int64_t e) { owned_shift(E, e, sh + 3 * ep[e]); });
+        E.owned_shifts_epoch = E.epoch;
+        E.owned_shifts_cells = E.cells64;
+      }
+      shifts = E.owned_shifts.data();
+    }
 
     // Forces and the virial are float64 sums on the host by default. TM_GPU_FORCES=1 computes them on the GPU in
     // float32 instead (as the zero-copy path does): no measurable gain up to 14k atoms (host post-processing is

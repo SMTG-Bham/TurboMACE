@@ -156,6 +156,16 @@ def test_metal_mps_tensors_with_dispersion(program, kind):
     close(res["energy"].cpu().double().numpy(), on_mps[0]["energy"], 1e-6)
     with pytest.raises(ValueError, match="cells and pbc"):
         tm.compute_torch(*args)
+    # an engine-owned graph (the GPU search, #391) with float32 mps cells: the same dispersion-corrected results
+    from turbomace import next_graph_version
+
+    v = next_graph_version()
+    cells_m = torch.as_tensor(np.asarray(cells), dtype=torch.float32, device=dev)
+    tm.prepare_graph_search(args[0], args[1], args[2], np.asarray(cells), np.asarray(pbcs), g.n_systems, v)
+    owned = tm.compute_torch(*args[:3], None, None, None, g.n_systems, v, node_energy=True, cells=cells_m,
+                             pbc=np.asarray(pbcs), total_charges=q)
+    for k in keys:
+        close(owned[k].cpu().double().numpy(), on_mps[0][k], 2e-5)
 
 
 @mps

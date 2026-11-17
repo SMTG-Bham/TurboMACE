@@ -559,7 +559,7 @@ class TurboMACE:
 
     @_hip_serialized
     def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
-        """CPU, CUDA and experimental ROCm: own a neighbour list and its integer image indices.
+        """CPU, CUDA, Metal and experimental ROCm: own a neighbour list and its integer image indices.
 
         Later :meth:`compute_torch` calls with the same ``version`` (and atom and system counts) may pass
         ``sender=receiver=shifts=None`` and the current ``cells``: the engine reads none of the caller's edge
@@ -578,6 +578,11 @@ class TurboMACE:
             Number of systems ``S``.
         version : int
             Graph version (``next_graph_version()``), non-negative.
+
+        On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
+        the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
+        (resident MPS calls) or in float64 on the host. :meth:`prepare_graph_search` builds the graph with the GPU
+        neighbour search instead.
         """
         if self.is_hip:
             from ._hip_torch import prepare_graph
@@ -586,7 +591,7 @@ class TurboMACE:
         import torch
 
         if self.is_metal:
-            raise ValueError("prepare_graph needs a CUDA or CPU model")
+            return self._metal_prepare_graph(species, system, sender, receiver, image_shifts, n_systems, version)
         if not self.is_cuda:  # the CPU engine keeps the graph and the image indices on the host
             N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
             arrays = []
@@ -625,6 +630,101 @@ class TurboMACE:
         self._prepared = (int(version), N, E, S)
         self._prepared_counts = False
 
+    def _metal_prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems, version):
+        import torch
+
+        N, E, S = int(species.shape[0]), int(sender.shape[0]), int(n_systems)
+        dev = species.device if isinstance(species, torch.Tensor) else None
+        if dev is None or dev.type not in ("cpu", "mps"):
+            raise ValueError("species must be a contiguous int32 CPU or mps tensor")
+        for name, t, shape in (("species", species, (N,)), ("system", system, (N,)), ("sender", sender, (E,)),
+                               ("receiver", receiver, (E,)), ("image_shifts", image_shifts, (E, 3))):
+            if not (isinstance(t, torch.Tensor) and t.device == dev and t.dtype == torch.int32
+                    and t.is_contiguous() and t.shape == shape):
+                raise ValueError(f"{name} must be a contiguous int32 tensor of shape {shape} on {dev}")
+        if int(version) < 0:
+            raise ValueError("prepare_graph needs a non-negative graph version")
+        if S < 0 or (N and S == 0) or S > np.iinfo(np.int32).max:
+            raise ValueError("n_systems must be positive for nonempty positions and fit int32")
+        if dev.type == "mps":
+            torch.mps.synchronize()  # the engine reads the buffers in place
+        self._prepared = None
+        self.engine.prepare_graph(N, E, S, *(_metal_ref(t) for t in (species, system, sender, receiver,
+                                                                      image_shifts)), int(version))
+        self._prepared = (int(version), N, E, S)
+        self._prepared_counts = False
+
+    def prepare_graph_search(self, positions, species, system, cells, pbc, n_systems: int, version: int,
+                             cutoff=None):
+        """Metal: build the engine's graph with the neighbour search on the Apple GPU (#391).
+
+        A cell-list search (:func:`turbomace.neighbors.metal_neighbor_list`, float32) runs in the engine's node
+        order and its output is the engine's graph: the receiver CSR comes from its count pass, the senders and
+        integer image indices from its fill pass, and the sender transpose is sorted on the GPU, so no edge array is
+        copied, sorted or validated on the host. Later :meth:`compute_torch` calls with the same ``version`` pass
+        ``sender=receiver=shifts=None`` and the current ``cells``, as after :meth:`prepare_graph`.
+
+        Parameters
+        ----------
+        positions : torch.Tensor
+            ``(N, 3)``: float32 on ``mps`` (read in place) or float64 on the CPU (rounded to float32 for the
+            search).
+        species, system : torch.Tensor
+            int32 ``(N,)`` on the CPU or ``mps``.
+        cells : array_like
+            Row-vector cells ``(S, 3, 3)`` of the search (ignored along non-periodic axes).
+        pbc : array_like
+            Periodic flags ``(S, 3)`` or ``(3,)``.
+        n_systems : int
+            Number of systems ``S``.
+        version : int
+            Graph version (``next_graph_version()``), non-negative.
+        cutoff : float, optional
+            List cutoff; default the model's ``r_max`` (pass ``r_max + skin`` for a Verlet list).
+
+        Returns
+        -------
+        int
+            The number of edges.
+        """
+        import torch
+
+        from .neighbors import _metal_search_args
+
+        if not self.is_metal:
+            raise ValueError("prepare_graph_search needs a Metal model (CUDA: batched_neighbor_list + prepare_graph)")
+        if not (isinstance(positions, torch.Tensor) and positions.ndim == 2 and positions.shape[1] == 3
+                and positions.device.type in ("cpu", "mps")):
+            raise ValueError("positions must be an (N, 3) CPU or mps tensor")
+        N, S = int(positions.shape[0]), int(n_systems)
+        for name, t in (("species", species), ("system", system)):
+            if not (isinstance(t, torch.Tensor) and t.dtype == torch.int32 and t.is_contiguous()
+                    and t.shape == (N,) and t.device.type in ("cpu", "mps")):
+                raise ValueError(f"{name} must be a contiguous int32 CPU or mps tensor of shape ({N},)")
+        if int(version) < 0:
+            raise ValueError("prepare_graph_search needs a non-negative graph version")
+        if S <= 0 and N:
+            raise ValueError("n_systems must be positive for nonempty positions")
+        cell_np = np.ascontiguousarray((cells.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cells)
+                                        else np.asarray(cells, dtype=np.float64))).reshape(-1, 3, 3)
+        if cell_np.shape[0] != S:
+            raise ValueError(f"cells must have shape ({S}, 3, 3)")
+        pbc_np = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool).reshape(-1, 3)
+        if pbc_np.shape[0] == 1 and S != 1:
+            pbc_np = np.repeat(pbc_np, S, axis=0)
+        if pbc_np.shape != (S, 3):
+            raise ValueError(f"pbc must have shape (3,) or ({S}, 3)")
+        cutoff = float(self.r_max if cutoff is None else cutoff)
+        if species.device.type == "mps" or system.device.type == "mps":
+            torch.mps.synchronize()
+        _, _, total_bins, ref, sys_h, tab, _keep = _metal_search_args(positions, cell_np, pbc_np, cutoff, system)
+        self._prepared = None
+        E = self.engine.prepare_graph_search(N, S, total_bins, ref, sys_h, tab, cutoff, _metal_ref(species),
+                                             int(version))
+        self._prepared = (int(version), N, int(E), S)
+        self._prepared_counts = False
+        return int(E)
+
     def set_cell_list(self, cells: dict):
         """Hand the engine the cell list of the CUDA neighbour search that built the prepared graph (the
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
@@ -632,6 +732,9 @@ class TurboMACE:
         each tile's in the same order (#35)."""
         if self.is_hip:
             raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
+        if self.is_metal:
+            raise NotImplementedError("Metal engines keep their edges (no per-tile edge regeneration); a cell list "
+                                      "is not needed")
         import torch
 
         if self._prepared is None:
@@ -657,6 +760,11 @@ class TurboMACE:
         """
         if self.is_hip:
             raise NotImplementedError("HIP counts-only graphs are not implemented; use compute_graph")
+        if self.is_metal:
+            raise NotImplementedError(
+                "Metal has no counts-only graph: it exists so that fully tiled CUDA plans can regenerate every "
+                "tile's edges from the cell list instead of storing them, and the Metal engine is not tiled; use "
+                "prepare_graph_search (the GPU search builds the stored graph without host edge arrays)")
         import torch
 
         if not self.is_cuda:
@@ -782,7 +890,8 @@ class TurboMACE:
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
-            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion:
+            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
+            ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
             correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
@@ -882,10 +991,10 @@ class TurboMACE:
         real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
         # a graph the engine owns (prepare_graph, #32): no edge arrays, the cells form the shifts
         owned = (sender is None and receiver is None and shifts is None)
-        if owned and not (not self.is_metal and self._prepared is not None and self._prepared[0] == int(version)
+        if owned and not (self._prepared is not None and self._prepared[0] == int(version)
                           and self._prepared[1] == int(positions.shape[0]) and self._prepared[3] == S):
             raise ValueError("sender, receiver and shifts may be None only for the version, atom count and "
-                             "system count of the last prepare_graph call on a CUDA or CPU model")
+                             "system count of the last prepare_graph call")
         image_shifts = owned or (not self.is_metal and isinstance(shifts, torch.Tensor)
                                  and shifts.dtype == torch.int32)
         tensors = (("positions", positions, real), ("species", species, torch.int32),
@@ -909,7 +1018,7 @@ class TurboMACE:
         if not owned and sender.ndim != 1:
             raise ValueError("sender must have shape (E,)")
         N, E = positions.shape[0], (self._prepared[2] if owned else sender.shape[0])
-        if not owned and not self.is_metal:
+        if not owned:
             self._prepared = None  # these edge arrays replace the graph the engine owned
             self._prepared_counts = False
         big = np.iinfo(np.int32).max
@@ -924,7 +1033,13 @@ class TurboMACE:
                 continue
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
-        if image_shifts:  # integer image indices: the engine forms the vectors from the cells (#31)
+        if image_shifts and self.is_metal:  # owned graph: the engine forms the shifts from the cells (#391)
+            if not (isinstance(cells, torch.Tensor) and cells.is_contiguous() and cells.shape == (S, 3, 3)
+                    and ((cells.device.type == "cpu" and cells.dtype == torch.float64)
+                         or (cells.device.type == "mps" and cells.dtype == torch.float32))):
+                raise ValueError("an engine-owned Metal graph needs cells as a contiguous (n_systems, 3, 3) tensor: "
+                                 "float64 on the CPU or float32 on mps")
+        elif image_shifts:  # integer image indices: the engine forms the vectors from the cells (#31)
             if not (isinstance(cells, torch.Tensor) and cells.device == expected_device
                     and cells.dtype == torch.float64 and cells.is_contiguous() and cells.shape == (S, 3, 3)):
                 raise ValueError("int32 image shifts need cells as a contiguous float64 (n_systems, 3, 3) tensor "
@@ -948,6 +1063,12 @@ class TurboMACE:
             F = torch.empty((N, 3), dtype=real, device=dev) if forces else None
             W = torch.empty((S, 3, 3), dtype=real, device=dev) if virial else None
         NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
+        if self.is_metal and owned:  # the cells that form the shifts of the owned graph
+            if cells.device.type == "mps":
+                torch.mps.synchronize()
+                self.engine.set_cells_f32(S, _metal_ref(cells))
+            else:
+                self.engine.set_cells(S, cells.numpy())
         if on_mps:
             torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
             disp = None
@@ -996,7 +1117,10 @@ class TurboMACE:
                 self.engine.check_geometry()
         else:
             np_ = lambda t: None if t is None else t.numpy()  # noqa: E731
-            if self.is_metal or self.is_hip:
+            if self.is_metal and owned:  # the engine-owned graph: no edge arrays
+                self.engine.compute_owned(positions.numpy(), species.numpy(), system.numpy(), E, S, int(version),
+                                          forces, virial, energy.numpy(), np_(F), np_(W), np_(NE))
+            elif self.is_metal or self.is_hip:
                 self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                     sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
                                     forces, virial, energy.numpy(), np_(F), np_(W), np_(NE))
@@ -1612,6 +1736,14 @@ class TurboMACE:
         if single:
             out = {k: (v[0] if k in ("energy", "stress", "dipole") else v) for k, v in out.items()}
         return out
+
+
+def _metal_ref(t):
+    """A tensor as the Metal binding reads it: ``(MTLBuffer handle, byte offset)`` of an ``mps`` tensor, or the
+    numpy view of a CPU tensor (both host-visible on Apple silicon)."""
+    if t.device.type == "mps":
+        return (t.untyped_storage().data_ptr(), t.storage_offset() * t.element_size())
+    return t.numpy()
 
 
 def _system_sums(x, system, S):

@@ -1,6 +1,7 @@
 // Metal backend: the resident-MPS-tensor path (compute_device: float32 geometry, spline location, energies,
 // forces and virial as GPU kernels from kernels.hpp::kDevice) and its device graph (see metal_engine_impl.h).
 
+#include "graph_kernels.hpp"
 #include "metal_engine_impl.h"
 
 namespace turbomace {
@@ -10,9 +11,12 @@ namespace metal_impl {
 // shader library, permutations, per-system lists and float32 edge buffers of the device kernels
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S) {
   MGraph& g = E.g;
+  E.dvec.ensure(size_t(3 * Ne));
+  E.dunit.ensure(size_t(3 * Ne));
+  E.dgvec.ensure(size_t(3 * Ne));
   if (!E.dlib) {
       std::ostringstream src;
-      src << metal_src::kDevice;
+      src << metal_src::kDevice << metal_src::kGraphGeom;
       std::string t = src.str();
       const std::string head = "typedef float fp;\n";  // the spherical harmonics go after the typedef
       t.insert(t.find(head) + head.size(), metal_src::kSph);
@@ -21,6 +25,11 @@ void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S) {
     if (!g.dev_ready) {  // permutations and per-system lists for the device kernels
       const Graph& hg = E.hg;
       g.node_perm32.upload(E.node_perm);
+      if (!g.host_edges) {  // a GPU-built graph (metal_graph.mm): its edge lists are built there too
+        sys_edge_lists_device(E);
+        g.dev_ready = true;
+        return;
+      }
       g.edge_perm32.upload(E.edge_perm);
       std::vector<int32_t> snp(size_t(S + 1), 0), sep(size_t(S + 1), 0), sn_list(static_cast<size_t>(N)), se_list(static_cast<size_t>(Ne));
       for (int64_t j = 0; j < N; ++j) snp[size_t(hg.system[size_t(j)]) + 1]++;
@@ -38,9 +47,6 @@ void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S) {
       g.sys_edges.upload(se_list);
       g.dev_ready = true;
     }
-    E.dvec.ensure(size_t(3 * Ne));
-    E.dunit.ensure(size_t(3 * Ne));
-    E.dgvec.ensure(size_t(3 * Ne));
 }
 
 }  // namespace metal_impl
@@ -69,12 +75,14 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       return b ? static_cast<const char*>([b contents]) + r.offset : nullptr;  // nil: an empty edge list
     };
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
+    // no edge arrays: the engine-owned graph of this version (prepare_graph*, metal_graph.mm)
+    const bool owned = !sender.handle && !receiver.handle && !shifts.handle && Ne > 0;
     id<MTLBuffer> bpos = buf(positions, "positions", size_t(N) * 12, true);
     id<MTLBuffer> bsp = buf(species, "species", size_t(N) * 4, true);
     id<MTLBuffer> bsy = buf(system, "system", size_t(N) * 4, true);
-    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, Ne > 0);
-    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, Ne > 0);
-    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, Ne > 0);
+    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, Ne > 0 && !owned);
+    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, Ne > 0 && !owned);
+    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, Ne > 0 && !owned);
     id<MTLBuffer> ben = buf(energy, "energy", size_t(S) * 4, true);
     id<MTLBuffer> bfo = need_forces ? buf(forces, "forces", size_t(N) * 12, true) : nil;
     id<MTLBuffer> bvi = need_virial ? buf(virial, "virial", size_t(S) * 36, true) : nil;
@@ -87,7 +95,8 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
           fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0);
       compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hostp(bsp, species)),
               reinterpret_cast<const int32_t*>(hostp(bsy, system)), reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
-              reinterpret_cast<const int32_t*>(hostp(brc, receiver)), sh.data(), nl_version, need_forces, need_virial,
+              reinterpret_cast<const int32_t*>(hostp(brc, receiver)), owned ? nullptr : sh.data(), nl_version,
+              need_forces, need_virial,
               en.data(), need_forces ? fo.data() : nullptr, need_virial ? vi.data() : nullptr,
               bne ? ne.data() : nullptr);
       auto put = [&](id<MTLBuffer> b, MetalBufferRef r, const std::vector<double>& v) {
@@ -102,19 +111,36 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       return;
     }
 
+    static const bool timing = env_flag("TM_TIMING");
+    const auto t_host0 = std::chrono::steady_clock::now();
     stage_graph(E, N, Ne, S, reinterpret_cast<const int32_t*>(hostp(bsp, species)),
                 reinterpret_cast<const int32_t*>(hostp(bsy, system)),
                 reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
-                reinterpret_cast<const int32_t*>(hostp(brc, receiver)), nl_version);
-    validate_geometry(E, N, Ne, reinterpret_cast<const float*>(hostp(bpos, positions)),
-                      reinterpret_cast<const float*>(hostp(bsh, shifts)), true);
+                reinterpret_cast<const int32_t*>(hostp(brc, receiver)), nl_version, owned);
+    // explicit edges: validated on the host; an owned graph's geometry is checked on the GPU (k_geom_img) and an
+    // invalid edge or atom raises the host validation's message after the call (check_owned_geometry)
+    if (!owned)
+      validate_geometry(E, N, Ne, reinterpret_cast<const float*>(hostp(bpos, positions)),
+                        reinterpret_cast<const float*>(hostp(bsh, shifts)), true);
     ensure_device_graph(E, N, Ne, S);
     const int nY = int(E.values[0].cols);
     const int L_ = E.sh_lmax;
     const MBuf<float>& Yv = E.values[0].data;
     const MBuf<float>& rv = E.values[1].data;
-    E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
-             g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv);
+    if (owned) {
+      E.geo_bad.ensure(2);
+      E.geo_bad.p()[0] = E.geo_bad.p()[1] = INT32_MAX;
+      // beyond every cutoff of the model: an invalid edge gets no weight while the call completes
+      const float r_safe = float(4.0 * E.r_max + 16.0);
+      E.run_1d(E.pso("k_geom_pos", E.dlib), N, L(N), sl(bpos, positions), E.geo_bad);
+      E.run_1d(E.pso("k_geom_img", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), E.cells32, g.node_perm32,
+               g.node_sys, g.sender, g.receiver, g.img, E.dvec, E.dunit, rv, Yv, E.geo_bad, F(r_safe));
+    } else {
+      E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
+               g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv);
+    }
+    const double host_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_host0).count();
     for (auto& op : E.ops)
       if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) {
         MRadial& R = r->R;
@@ -146,7 +172,14 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       if (need_forces) E.run_1d(E.pso("k_zero"), 3 * N, sl(bfo, forces), L(3 * N));
       if (need_virial) E.run_1d(E.pso("k_zero"), 9 * S, sl(bvi, virial), L(9 * S));
     }
+    const auto t_gpu0 = std::chrono::steady_clock::now();
     E.flush();
+    if (owned) check_owned_geometry(E, N, reinterpret_cast<const float*>(hostp(bpos, positions)));
+    if (timing)
+      fprintf(stderr, "metal device timing: host-prep %.2f ms (%s graph) | commit+wait %.2f ms (GPU busy %.2f ms)\n",
+              host_ms, owned ? "owned" : "explicit",
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_gpu0).count(),
+              E.last_gpu_ms);
     if (prof) {
       for (auto& [n, t] : times) fprintf(stderr, "metal %-18s %8.3f ms\n", n.c_str(), t);
     }

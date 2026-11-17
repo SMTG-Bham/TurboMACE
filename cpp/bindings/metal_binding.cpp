@@ -117,4 +117,121 @@ void bind_metal_engine(nb::module_& m) {
           nb::arg("receiver"), nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"),
           nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy").noconvert(),
           nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
+
+  // ---- Metal device graph (#391): engine-owned graphs and the GPU neighbour search (metal_graph.mm). Index arrays
+  // are NumPy int32 arrays or (buffer handle, byte offset) pairs of MPS tensors, read in place (unified memory).
+  auto host_i32 = [](nb::handle h, size_t n, const char* what) -> const int32_t* {
+    if (h.is_none()) {
+      if (n) throw nb::value_error((std::string(what) + ": missing array").c_str());
+      return nullptr;
+    }
+    if (nb::isinstance<nb::tuple>(h)) return static_cast<const int32_t*>(MetalEngine::contents(buffer_ref(h), n * 4));
+    I32 a = nb::cast<I32>(h, false);
+    if (a.size() != n) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+    return a.data();
+  };
+  using U8 = nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu>;
+  auto nl_input = [](int64_t N, int64_t S, int64_t total_bins, nb::handle positions, const I32& system, const U8& table,
+                     double cutoff, bool self_interaction) {
+    if (N < 0 || S < 0) throw nb::value_error("sizes must be nonnegative");
+    if (system.size() != size_t(N)) throw nb::value_error("system must have shape [N]");
+    if (table.size() != size_t(S) * 240) throw nb::value_error("table must hold one 240-byte row per system");
+    MetalNlInput in;
+    in.n_atoms = N;
+    in.n_systems = S;
+    in.total_bins = total_bins;
+    if (nb::isinstance<nb::tuple>(positions)) {
+      in.positions = buffer_ref(positions);
+    } else {
+      F64 p = nb::cast<F64>(positions, false);
+      if (p.size() != size_t(3 * N)) throw nb::value_error("positions must have shape [N, 3]");
+      in.positions_host = p.data();
+    }
+    in.system = system.data();
+    in.table = table.data();
+    in.cutoff = cutoff;
+    in.self_interaction = self_interaction;
+    return in;
+  };
+  nb::handle cls = nb::type<MetalEngine>();
+  auto method = [&cls](const char* name, auto&& f, auto&&... extra) {
+    nb::setattr(cls, name, nb::cpp_function(std::forward<decltype(f)>(f), nb::scope(cls), nb::name(name),
+                                            nb::is_method(), extra...));
+  };
+  method("prepare_graph", [host_i32](MetalEngine& e, int64_t N, int64_t E, int64_t S, nb::handle species,
+                                     nb::handle system, nb::handle sender, nb::handle receiver,
+                                     nb::handle image_shifts, int64_t version) {
+    if (N < 0 || E < 0 || S < 0) throw nb::value_error("sizes must be nonnegative");
+    const int32_t* sp = host_i32(species, size_t(N), "species");
+    const int32_t* sy = host_i32(system, size_t(N), "system");
+    const int32_t* sn = host_i32(sender, size_t(E), "sender");
+    const int32_t* rc = host_i32(receiver, size_t(E), "receiver");
+    const int32_t* im = host_i32(image_shifts, size_t(3 * E), "image_shifts");
+    nb::gil_scoped_release release;
+    e.prepare_graph(N, E, S, sp, sy, sn, rc, im, version);
+  });
+  method("prepare_graph_search", [host_i32, nl_input](MetalEngine& e, int64_t N, int64_t S, int64_t total_bins,
+                                                      nb::handle positions, I32 system, U8 table, double cutoff,
+                                                      nb::handle species, int64_t version) {
+    MetalNlInput in = nl_input(N, S, total_bins, positions, system, table, cutoff, false);
+    const int32_t* sp = host_i32(species, size_t(N), "species");
+    nb::gil_scoped_release release;
+    return e.prepare_graph_search(in, sp, version);
+  });
+  method("set_cells", [](MetalEngine& e, int64_t S, F64 cells) {
+    if (S < 0 || cells.size() != size_t(9 * S)) throw nb::value_error("cells must have shape [S, 3, 3]");
+    e.set_cells(S, cells.data());
+  });
+  method("set_cells_f32", [](MetalEngine& e, int64_t S, nb::handle cells) {
+    if (S < 0) throw nb::value_error("n_systems must be nonnegative");
+    e.set_cells_f32(S, static_cast<const float*>(MetalEngine::contents(buffer_ref(cells), size_t(36 * S))));
+  });
+  method("owns_graph", [](const MetalEngine& e, int64_t version) { return e.owns_graph(version); });
+  method("release_graph", [](MetalEngine& e) { e.release_graph(); });
+  method(
+      "compute_owned",
+      [](MetalEngine& e, F64 pos, I32 species, I32 system, int64_t n_edges, int64_t n_systems, int64_t nl_version,
+         bool need_forces, bool need_virial, F64 energy, nb::object forces, nb::object virial, nb::object node_energy) {
+        // compute() on the graph prepare_graph / prepare_graph_search built: no edge arrays
+        if (pos.ndim() != 2 || pos.shape(1) != 3) throw nb::value_error("positions must have shape [N, 3]");
+        const size_t N = pos.shape(0);
+        if (n_edges <= 0 || n_systems <= 0) throw nb::value_error("an owned graph has edges and systems");
+        const size_t S = size_t(n_systems);
+        require_shape(species, {N}, "species", "[N]");
+        require_shape(system, {N}, "system", "[N]");
+        require_shape(energy, {S}, "energy", "[S]");
+        F64 f, v, ne;
+        if (!forces.is_none()) f = require_output(forces, {N, 3}, "forces", "[N, 3]");
+        if (!virial.is_none()) v = require_output(virial, {S, 3, 3}, "virial", "[S, 3, 3]");
+        if (!node_energy.is_none()) ne = require_output(node_energy, {N}, "node_energy", "[N]");
+        nb::gil_scoped_release release;
+        e.compute(int64_t(N), n_edges, n_systems, pos.data(), species.data(), system.data(), nullptr, nullptr, nullptr,
+                  nl_version, need_forces, need_virial, energy.data(), f.is_valid() ? f.data() : nullptr,
+                  v.is_valid() ? v.data() : nullptr, ne.is_valid() ? ne.data() : nullptr);
+      },
+      nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("n_edges"), nb::arg("n_systems"),
+      nb::arg("nl_version"), nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy").noconvert(),
+      nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
+
+  // the GPU cell-list search on its own (turbomace.neighbors.metal_neighbor_list)
+  nb::class_<MetalNeighborSearch>(m, "MetalNeighborSearch")
+      .def(nb::init<int>(), nb::arg("device") = 0)
+      .def("count",
+           [nl_input](MetalNeighborSearch& s, int64_t N, int64_t S, int64_t total_bins, nb::handle positions,
+                      I32 system, U8 table, double cutoff, bool self_interaction) {
+             MetalNlInput in = nl_input(N, S, total_bins, positions, system, table, cutoff, self_interaction);
+             nb::gil_scoped_release release;
+             return s.count(in);
+           })
+      .def("fill",
+           [](MetalNeighborSearch& s, nb::handle sender, nb::handle receiver, nb::handle shifts) {
+             nb::gil_scoped_release release;
+             s.fill(buffer_ref(sender), buffer_ref(receiver), buffer_ref(shifts));
+           })
+      .def("fill_host", [](MetalNeighborSearch& s, I32 sender, I32 receiver, I32 shifts) {
+        if (shifts.size() != 3 * sender.size() || receiver.size() != sender.size())
+          throw nb::value_error("sender [E], receiver [E] and shifts [E, 3]");
+        nb::gil_scoped_release release;
+        s.fill_host(sender.data(), receiver.data(), shifts.data());
+      });
 }
