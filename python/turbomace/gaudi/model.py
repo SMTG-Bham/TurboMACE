@@ -1110,6 +1110,11 @@ class GaudiModel:
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
         self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
+        self._halo = None  # domain decomposition (#178): set_halo's rows, buffers and exchange, for one call
+        self._halo_rows = None  # (send rows, ghost rows, owned-node seed mask) in the device's node order
+        self._n_owned = None  # set_owned_rows: atoms 0..n_owned-1 are owned, the rest ghosts (energy seed)
+        self._halo_perm = None  # input order of the device's real nodes for the current domain-decomposed call
+        self._prepared = None  # prepare_graph: (species, system, sender, receiver, image shifts, S, version)
         self.reuse_topology = True
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
         self.program = split_wide_convs(pad_channels(program if isinstance(program, Program) else Program.load(program)))
@@ -2038,6 +2043,7 @@ class GaudiModel:
         """Forward (and backward) queued on the card. Returns the per-node energies (float64, sorted order)
         without ``need_grad``, else a function returning them once the stream is synchronised."""
         rt, b, N = self.rt, self.buf, self.g["N"]
+        self._halo_rows = None if self._halo_perm is None else self._halo_device_rows(self._halo_perm)
         vals = self._species_values(species)
         for c in self.conv_list:
             c.z = c.has_z and not c.r1 and self._sv_P <= gen_conv.Z_MAX_ELEMENTS
@@ -2048,6 +2054,8 @@ class GaudiModel:
             if c.r1:  # R depends on the geometry only: its GEMM rides inside an earlier conv kernel
                 c.queue_radial()
         for kind, op, obj, x in self.steps:
+            if self._halo is not None and kind in ("fused", "conv") and x not in self.species_vals:
+                self._halo_forward(x, vals[x])  # ghost rows of the conv input from their owners (#178)
             if kind in ("fused", "conv", "symcon", "linear"):
                 vals[op.output] = obj.forward_dev(vals[x])
             elif kind == "add":
@@ -2110,6 +2118,11 @@ class GaudiModel:
                         continue
                     value = float(op.attrs["scale"]) if k < n_scaled else 1.0
                     dst = b.get(f"seed{k}", N * 4)
+                    if self._halo_rows is not None:  # domain decomposition: ghosts get no energy seed (#178)
+                        rt.sync()
+                        rt.h2d((self._halo_rows[2] * value).astype(np.float32), dst)
+                        acc(name, dst)
+                        continue
                     kf = self._kcache.get(("fill", value))
                     if kf is None:
                         kf = self._kcache[("fill", value)] = rt.kernel(gen_node.generate_fill(value))
@@ -2123,6 +2136,8 @@ class GaudiModel:
                 continue
             if kind in ("fused", "conv"):
                 acc(x, obj.backward_dev(g, x not in self.species_vals))
+                if self._halo is not None and x not in self.species_vals:
+                    self._halo_backward(x, grads[x])  # ghost rows' gradients to their owners (#178)
             elif kind in ("symcon", "linear"):
                 acc(x, obj.backward_dev(g))
             elif kind == "add":
@@ -2445,7 +2460,7 @@ class GaudiModel:
         uploads do not enter the plan and buffers that grow during it are kept for the plan (#166). Results are
         bitwise those of the normal path."""
         rt = self.rt
-        if not (self.plans and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
+        if not (self.plans and self._halo is None and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
             return self._evaluate(species, need_grad)
         with rt.dry():
@@ -2708,6 +2723,132 @@ class GaudiModel:
     def set_present_elements(self, elements) -> None:
         """No-op: the element-only values are evaluated (and cached) per element set when first needed."""
 
+    # ------------------------------------------------------------------ domain decomposition (#178)
+    halo_host = True  # set_halo takes host tensors (DomainSystem passes them instead of device pointers)
+    halo_dtype = "float32"  # the features exchanged per layer
+
+    @property
+    def halo_width(self) -> int:
+        """Values per atom of the widest conv input exchanged per layer (sizes DomainSystem's buffers)."""
+        w = [sum((2 * l + 1) * C for C, l in self.bmeta[x]) for kind, _, _, x in self.steps
+             if kind in ("fused", "conv") and x not in self.species_vals]
+        return max(w, default=1)
+
+    def set_owned_rows(self, n_owned: int, n_total: int) -> None:
+        """Atoms ``0 .. n_owned-1`` of the next graphs are this domain's own, the rest ghosts: only owned atoms get
+        an energy seed, so forces on ghosts are the owned atoms' energy derivatives, for their owners to add."""
+        self._n_owned = int(n_owned)
+
+    def prepare_graph(self, species, system, sender, receiver, shifts, n_systems: int, version: int) -> None:
+        """Keep a graph (int32 image indices as ``shifts``, used with ``cells``) for :meth:`compute_torch` calls
+        that pass ``sender = receiver = shifts = None`` with the same ``version`` (DomainSystem)."""
+        import torch
+
+        sh = shifts if isinstance(shifts, torch.Tensor) else torch.as_tensor(np.asarray(shifts))
+        if sh.is_floating_point():  # the CPU neighbour list returns float image indices
+            sh = torch.round(sh).to(torch.int64)
+        self._prepared = (species, system, sender, receiver, sh, int(n_systems), int(version))
+
+    def set_halo(self, send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, exchange) -> None:
+        """Exchange ghost rows with the neighbouring domains during the next calls (until :meth:`clear_halo`).
+
+        ``send_idx``: owned atoms to send, direction by direction (``send_off`` offsets); ``recv_idx``: the ghost
+        atoms, direction by direction (``recv_off``). Before every conv whose input is not a species value, the
+        send rows of its input go into ``sendbuf`` (rows of ``w`` values, ``w`` a column chunk) and
+        ``exchange(0, w)`` must leave the ghosts' rows in ``recvbuf``; after that conv's backward, the ghost rows'
+        gradients go into ``sendbuf`` (by ``recv_off``) and ``exchange(1, w)`` must leave the owners' share in
+        ``recvbuf`` (by ``send_off``), which is added to the owned rows (the ghost rows are then zeroed).
+        The buffers are float32 host tensors or arrays."""
+        def host(t, dtype):
+            return t.detach().cpu().numpy().astype(dtype, copy=False) if hasattr(t, "detach") else np.asarray(t, dtype)
+
+        sb = sendbuf.numpy() if hasattr(sendbuf, "numpy") else np.asarray(sendbuf)
+        rb = recvbuf.numpy() if hasattr(recvbuf, "numpy") else np.asarray(recvbuf)
+        if sb.dtype != np.float32 or rb.dtype != np.float32:
+            raise TypeError("set_halo needs float32 exchange buffers")
+        self._halo = {"send_idx": host(send_idx, np.int64), "recv_idx": host(recv_idx, np.int64), "sendbuf": sb,
+                      "recvbuf": rb, "exchange": exchange, "send_off": list(send_off), "recv_off": list(recv_off)}
+
+    def clear_halo(self) -> None:
+        self._halo = None
+        self._halo_rows = None
+        self._halo_perm = None
+
+    def _halo_device_rows(self, perm: np.ndarray):
+        """(send rows, ghost rows, owned seed mask over the device nodes) for the current graph: input atom i is
+        device node ``sel[inv[i]]`` (element-sorted order, then node padding)."""
+        N = self.g["N"]
+        inv = np.empty(len(perm), np.int64)
+        inv[perm] = np.arange(len(perm))
+        dev = inv if self._node_sel is None else np.asarray(self._node_sel, np.int64)[inv]
+        n_own = self._n_owned if self._n_owned is not None else len(perm)
+        mask = np.zeros(N, np.float32)
+        mask[dev[:n_own]] = 1.0
+        if self._halo is None:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64), mask
+        return dev[self._halo["send_idx"]], dev[self._halo["recv_idx"]], mask
+
+    def _halo_blocks(self, name: str, host: np.ndarray):
+        """Views [N, 2l+1, C] of a node value's blocks in a host copy of its device layout (TPC order [C, N*(2l+1)]:
+        the C channels of each (node, m) row are contiguous)."""
+        N, out = self.g["N"], []
+        for b, (C, l) in enumerate(self.bmeta[name]):
+            o = self._boff(name, b)
+            out.append(host[o:o + C * N * (2 * l + 1)].reshape(N, 2 * l + 1, C))
+        return out
+
+    def _halo_rows_of(self, blocks, rows):
+        """[len(rows), width] float32: the given nodes' values, block by block."""
+        return np.concatenate([v[rows].reshape(len(rows), v.shape[1] * v.shape[2]) for v in blocks], axis=1)
+
+    def _halo_move(self, kind: int, rows_out: np.ndarray, n_in: int) -> np.ndarray:
+        """Send ``rows_out`` [n, W] through the exchange in column chunks that fit the buffers; [n_in, W] back."""
+        h = self._halo
+        sb, rb = h["sendbuf"], h["recvbuf"]
+        n_out, W = rows_out.shape
+        cw = max(1, min(W, min(sb.size, rb.size) // max(n_out, n_in, 1)))
+        back = np.empty((n_in, W), np.float32)
+        for c0 in range(0, W, cw):
+            w = min(cw, W - c0)
+            sb[:n_out * w] = rows_out[:, c0:c0 + w].reshape(-1)
+            h["exchange"](kind, w)
+            back[:, c0:c0 + w] = rb[:n_in * w].reshape(n_in, w)
+        return back
+
+    def _halo_forward(self, name: str, addr: int) -> None:
+        """Fill the ghost rows of conv input ``name`` (device buffer ``addr``) from their owners."""
+        rt = self.rt
+        send_rows, ghost_rows, _ = self._halo_rows
+        rt.sync()
+        host = np.empty(self._size(name), np.float32)
+        rt.d2h(addr, host)
+        blocks = self._halo_blocks(name, host)
+        got = self._halo_move(0, self._halo_rows_of(blocks, send_rows), len(ghost_rows))
+        c0 = 0
+        for v in blocks:
+            _, d, C = v.shape
+            v[ghost_rows] = got[:, c0:c0 + d * C].reshape(len(ghost_rows), d, C)
+            c0 += d * C
+        rt.h2d(host, addr)
+
+    def _halo_backward(self, name: str, addr: int) -> None:
+        """Send the ghost rows of the gradient of conv input ``name`` to their owners, add what comes back to the
+        owned rows (an atom sent in several directions gets each share), then zero the ghost rows."""
+        rt = self.rt
+        send_rows, ghost_rows, _ = self._halo_rows
+        rt.sync()
+        host = np.empty(self._size(name), np.float32)
+        rt.d2h(addr, host)
+        blocks = self._halo_blocks(name, host)
+        back = self._halo_move(1, self._halo_rows_of(blocks, ghost_rows), len(send_rows))
+        c0 = 0
+        for v in blocks:
+            _, d, C = v.shape
+            np.add.at(v, send_rows, back[:, c0:c0 + d * C].reshape(len(send_rows), d, C))
+            v[ghost_rows] = 0.0
+            c0 += d * C
+        rt.h2d(host, addr)
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True, features=None,
                       node_energy: bool = False, *, check_geometry: bool = False, cells=None, pbc=None,
@@ -2727,7 +2868,9 @@ class GaudiModel:
         if features is not None and not self.node_inputs:
             raise ValueError("features given to a model without a joint embedding")
         if sender is None or receiver is None or shifts is None:
-            raise NotImplementedError("engine-owned graphs (sender=receiver=shifts=None) are not supported on hpu")
+            if self._prepared is None or (version >= 0 and self._prepared[6] != version):
+                raise ValueError("compute_torch without edges needs prepare_graph with the same version first")
+            _, _, sender, receiver, shifts, _, _ = self._prepared
 
         def host(t, dtype):
             a = t.detach().cpu().numpy() if isinstance(t, torch.Tensor) else np.asarray(t)
@@ -2865,6 +3008,8 @@ class GaudiModel:
         if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
             raise ValueError("inconsistent positions, species, system or edge array lengths")
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
+        # device rows of the owned atoms and of the halo, made in _run once the device graph (self.g) exists
+        self._halo_perm = perm if (self._halo is not None or self._n_owned is not None) else None
         if self.node_inputs:
             self.set_features(sys_[perm], S, features)
         job = None
@@ -2917,6 +3062,7 @@ class GaudiModel:
 
     def _finish(self, perm, sp, up, system, cells, pbcs, forces, stress, node_energy, single, disp=None):
         B = len(cells)
+        self._halo_perm = None  # ASE/batch path: every node seeded (no domain decomposition)
         self._feat_sys = system  # sorted order, real nodes (joint embedding)
         job = None
         if disp is not None:  # host D3/D4, input atom order, overlapped with the card's step

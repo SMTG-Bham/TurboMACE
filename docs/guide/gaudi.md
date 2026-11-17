@@ -126,6 +126,36 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   `GaudiModel.release_workspace()` between very different batch sizes (`MultiHPU` has no call for it yet), or
   start a new pool.
 
+### Several cards: one structure (domain decomposition)
+
+`turbomace.domain_decomposition.DomainSystem` (see {doc}`large-systems`) runs one periodic structure over several
+cards, one process per card, with a `GaudiModel` per process and gloo for the exchanges (#178):
+
+```python
+import torch.distributed as dist
+from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid
+from turbomace.gaudi import GaudiModel
+
+dist.init_process_group("gloo")                      # one process per card (RANK, WORLD_SIZE, MASTER_*)
+tm = GaudiModel("model.tmace", card=dist.get_rank())
+grid = Grid(atoms.cell.array, dist.get_world_size(), tm.r_max)
+own = DistributedAtoms.from_replicated(atoms, grid, dist.get_rank(), "cpu")
+res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces on this rank's atoms, stress
+```
+
+- **How.** Each rank holds its domain's atoms and ghosts (atoms of the neighbouring domains within one cutoff).
+  Edges go into owned atoms only. Before every conv whose input is not an element embedding, `GaudiModel`
+  downloads that input, sends the owned rows the neighbours hold as ghosts, and uploads the ghost rows it
+  receives (`GaudiModel.set_halo`). After that conv's backward, the ghost rows' gradients go back to their
+  owners and are added. Only owned atoms get an energy seed (`set_owned_rows`); forces on ghosts go back to
+  their owners at the end, as on CUDA.
+- **Accuracy.** A rattled 2,048-atom Cu cell on 2, 4 and 8 cards matches one card to 6e-9 eV/atom, 2.5e-6 eV/Å
+  and 2e-9 eV/Å³ (gaudi003, MP-0 medium).
+- **Current limits.**
+  - Exchanges go through host memory (a download and an upload of the whole conv input per exchange).
+  - Launch plans are off while a halo is set.
+  - MD and relaxation through `domains=` are not tried on Gaudi yet.
+
 ## Environment variables
 
 | Variable | Effect |

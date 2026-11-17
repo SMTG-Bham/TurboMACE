@@ -114,7 +114,7 @@ class DomainSystem:
         numbers = torch.cat([at.numbers, recv_num])
         N = n_own + n_gh
         large = N >= _RELEASE_ATOMS
-        if large and self._release_needed(dev):
+        if large and (dev.type != "cuda" or self._release_needed(dev)):
             tm.engine.release_workspace()
         cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=dev)[None].contiguous()
         # ghosts carry the images across split axes; axes with one domain stay periodic
@@ -136,7 +136,7 @@ class DomainSystem:
         if cells:
             tm.set_cell_list(cells)
         del cells
-        if large:
+        if large and dev.type == "cuda":
             torch.cuda.empty_cache()
         self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
         self._set_halo()
@@ -169,7 +169,9 @@ class DomainSystem:
         tm, dev = self.tm, self.atoms.device
         width = int(tm.engine.halo_width)
         rows = int(max(self.send_off[-1], self.recv_off[-1], 1))
-        dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
+        hd = getattr(tm.engine, "halo_dtype", None)  # Gaudi (#178): float32 features in host buffers
+        dtype = (getattr(torch, hd) if isinstance(hd, str) else
+                 torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64)
         cols = width
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
             per_row = rows * torch.empty(0, dtype=dtype).element_size()
@@ -187,14 +189,18 @@ class DomainSystem:
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
 
+        cuda = dev.type == "cuda"
+
         def exchange(kind: int, w: int):
-            torch.cuda.synchronize(dev)
+            if cuda:
+                torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
             if kind == 0:  # owned rows to the neighbours, ghost rows from them
                 comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
             else:  # ghost rows' gradients back to their owners
                 comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
-            torch.cuda.synchronize(dev)
+            if cuda:
+                torch.cuda.synchronize(dev)
             self._wait += time.perf_counter() - t0
 
         self._exchange = exchange  # installed in the engine for each compute call only (compute)
@@ -284,16 +290,23 @@ class DomainSystem:
         tm = self.tm
         sendbuf, recvbuf = self._bufs
         # the halo lives only for this call: the model can be used elsewhere in between
-        tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
-                           self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(sendbuf.numel()),
-                           self._exchange)
+        if getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
+            tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
+                               recvbuf, self._exchange)
+        else:
+            tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
+                               self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(),
+                               int(sendbuf.numel()), self._exchange)
         dev = self.pos.device
-        torch.cuda.synchronize(dev)
+        cuda = dev.type == "cuda"
+        if cuda:
+            torch.cuda.synchronize(dev)
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, node_energy=True, cells=self.cell_t)
-            torch.cuda.synchronize(dev)
+            if cuda:
+                torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()
         self._busy += time.perf_counter() - t0 - self._wait  # this rank's own work, not the waits for others

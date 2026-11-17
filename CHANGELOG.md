@@ -338,6 +338,25 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: one structure over several cards, domain decomposition (#178)
+
+- **Halo hooks in `GaudiModel`.** `set_halo` / `clear_halo` (host buffers and an exchange callback),
+  `set_owned_rows` (energy seed on owned atoms only), `prepare_graph` (a graph kept for `compute_torch` without
+  edges), `halo_width` and `halo_dtype`.
+  - **Forward.** Before every conv whose input is not an element embedding, the input's owned rows go to the
+    neighbours, and the ghost rows come back into the device buffer.
+  - **Backward.** After that conv's backward, the ghost rows' gradients go to their owners, are added, and the
+    ghost rows are zeroed.
+  - **Plans.** Launch plans are bypassed while a halo is set.
+  - **Layout.** Node values are TPC `[C, N*(2l+1)]`, so each (node, m) row has its C channels contiguous.
+- **`DomainSystem` on Gaudi.** The model's host path takes host tensors instead of device pointers, the
+  `torch.cuda` calls only run for CUDA devices, and the buffers are float32. The CPU neighbour list now applies
+  `receiver_limit`; it used to be ignored there.
+- **Accuracy.** A rattled 2,048-atom Cu cell on 2, 4 and 8 cards (grids 1×1×2, 1×2×2, 2×2×2) matches one card:
+  |ΔE| ≤ 6e-9 eV/atom, |ΔF| ≤ 2.5e-6 eV/Å, stress 2e-9.
+- **Tests.** `tests/backends/gaudi/test_gaudi_domains.py` checks 2 domains on 2 cards against the fp64 CPU engine,
+  and `receiver_limit` on the CPU list.
+
 ### Gaudi2: device-resident NVE, first step (#168)
 
 - **What it does.** `GaudiModel.md_nve(atoms, steps, timestep, skin, log_interval)` (`gaudi/md_device.py`) runs
