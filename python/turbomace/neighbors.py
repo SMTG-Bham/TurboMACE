@@ -673,7 +673,7 @@ def metal_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interacti
         raise ValueError("positions must be an mps or CPU tensor")
     if positions.ndim != 2 or positions.shape[1] != 3:
         raise ValueError("positions must have shape (N, 3)")
-    cell_np = np.ascontiguousarray(cell.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cell)
+    cell_np = np.ascontiguousarray(cell.detach().cpu().to(torch.float64).numpy() if torch.is_tensor(cell)
                                    else np.asarray(cell, dtype=np.float64))
     if cell_np.shape == (3, 3):
         cell_np = cell_np[None]
@@ -973,7 +973,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             return None, None, None, None
         return snd, rcv, (sysidx.to(torch.int32).index_select(0, snd) if with_system else None), shift
     if dev.type == "mps":  # the Metal search: int32 outputs on the device (no float64 there)
-        cell_np = np.ascontiguousarray(cell.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cell)
+        cell_np = np.ascontiguousarray(cell.detach().cpu().to(torch.float64).numpy() if torch.is_tensor(cell)
                                        else np.asarray(cell, dtype=np.float64)).reshape(-1, 3, 3)
         pbc_np = np.asarray(torch.as_tensor(pbc).cpu().numpy(), dtype=bool).reshape(-1, 3)
         if pbc_np.shape[0] == 1 and n_systems != 1:

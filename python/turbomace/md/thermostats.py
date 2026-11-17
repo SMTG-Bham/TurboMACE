@@ -50,6 +50,7 @@ class Langevin(Thermostat):
     """
 
     stages = (Stage.MID,)
+    mps_state = True
     params = ("friction",)
     graph_safe = True
 
@@ -88,6 +89,7 @@ class Bussi(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -121,6 +123,7 @@ class Berendsen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -256,6 +259,7 @@ class Andersen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("collision_frequency",)
 
     def __init__(self, collision_frequency: float = 0.01):
@@ -311,6 +315,7 @@ class GJF(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
@@ -371,6 +376,7 @@ class VECLangevin(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}
 

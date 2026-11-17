@@ -705,7 +705,7 @@ class TurboMACE:
             raise ValueError("prepare_graph_search needs a non-negative graph version")
         if S <= 0 and N:
             raise ValueError("n_systems must be positive for nonempty positions")
-        cell_np = np.ascontiguousarray((cells.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cells)
+        cell_np = np.ascontiguousarray((cells.detach().cpu().to(torch.float64).numpy() if torch.is_tensor(cells)
                                         else np.asarray(cells, dtype=np.float64))).reshape(-1, 3, 3)
         if cell_np.shape[0] != S:
             raise ValueError(f"cells must have shape ({S}, 3, 3)")

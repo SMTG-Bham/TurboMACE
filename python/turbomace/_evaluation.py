@@ -22,7 +22,7 @@ class BatchedEvaluator:
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
-                 reserve=None, reserve_bytes=0, forces=True):
+                 reserve=None, reserve_bytes=0, forces=True, node_energy=False):
         tm = self.model
         if rebuild or batch.nl is None:
             batch.nl = None
@@ -45,6 +45,8 @@ class BatchedEvaluator:
         kw.update(extra)
         if out is not None:
             kw["out"] = (out[0], out[1], out[2] if virial else None)
+        if node_energy:  # per-atom energies (the float32 Metal state sums its log rows from them in float64)
+            kw["node_energy"] = True
         if reserve is not None:
             reserve.update(batch, batch.n_atoms, reserve_bytes)
         return tm.compute_torch(

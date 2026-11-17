@@ -177,6 +177,18 @@ elsewhere from run to run); `TM_REFILL_RULE=timed` restores the measured rule.
 The defaults are the right choice nearly always. `results, stats = relaxation.run(structures, return_stats=True)`
 shows what happened.
 
+On a Metal model, a run whose engine calls hold at least 6144 atoms (192 with `BFGS` or `CellAwareBFGS`) keeps its
+state (positions, cells, forces and the optimiser's state) on the GPU as float32 `mps` tensors, which the engine reads
+and writes in place; smaller runs keep float64 state on the CPU. An optimiser step is many small operations (FIRE with
+`ExpCell`: about 300 GPU kernels, 6 ms, against 1 ms on the CPU), so the GPU state pays off for large structures, and
+early for the dense inverse Hessian of BFGS. MACE-MP-0 medium on an M1 Max, ms per step with the CPU and the GPU
+state: FIRE with `ExpCell` 1728 atoms 22.4 and 26.5, 8000 atoms 99.1 and 96.9; `LBFGS` 8000 atoms 98.6 and 93.5;
+`BFGS` 512 atoms 15.2 and 10.5, 1728 atoms 101.8 and 32.3. `FIRE`, `FIRE2`, `LBFGS`, `BFGS`, `MDMin`, `GradientDescent`, `CellAwareBFGS` and every cell
+filter are covered; line searches, preconditioned optimisers, `GPMin`, `RFO`, `TrustRegionQuasiNewton`, constraints
+and polar models keep the CPU state. Energies are summed in float64 from per-atom values. `TM_METAL_STATE=cpu` always
+keeps the CPU state; `TM_METAL_STATE=mps` uses the GPU state at any size and raises `NotImplementedError` for a run it
+does not cover.
+
 ## Constraints
 
 Constraints set on the structures with ASE (`FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane`,
