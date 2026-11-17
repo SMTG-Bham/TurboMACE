@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#387): MD with `domains=` now stops a run whose atoms move more than 10 A in one step, the test #382 gave
+the batched driver (the same constant and reason, imported from it). Before, such a run with finite energies ran to
+its end: 216 H2O with MACE-MP-0 medium at 3 fs with hydrogen mass repartitioning reached 1e13-1e17 K over one and two
+domains with `failed=False` (`MD(..., domains=)`) or a normal return (`run_md`). The ranks put the largest `|v| dt`
+into the reduction of the skin check they already make every step (no extra communication or host sync), so every
+rank stops at the same step, before anything of that step is written: `MD(..., domains=)` returns `failed=True` with
+a warning naming the step and the reason, `run_md` raises `FloatingPointError` as for non-finite values. The same
+water box now stops at step 38 (one domain) and 41 (two domains); `run_md` at step 39. Healthy runs are bit-identical
+to before (log, positions, velocities, rebuilds; one to three ranks, `MD` and `run_md`; runs with time-based `balance`
+are not repeatable on main either and were not compared); speed unchanged within run-to-run noise (-0.1% to +1.4%).
+
 Unreleased (#382): `MD` now fails a structure whose atoms outrun the integrator while its energies and forces stay
 finite. Before, a structure failed only on a non-finite energy or force, or when its positions went beyond 1e7 A and
 the neighbour search raised. In the #364 runs, 216 H2O with MACE-MP-0 medium (fp32, A100) at 3 fs with hydrogen mass
