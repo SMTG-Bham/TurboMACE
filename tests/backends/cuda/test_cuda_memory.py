@@ -203,3 +203,29 @@ def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
         tm.compute(at, forces=True, stress=True)
     assert len(cached) == 3
     assert cached[1] <= cached[0] and cached[2] <= cached[0], cached
+
+
+def test_counts_graph_with_host_offload(monkeypatch):
+    """A large compute() after a tiled call takes the counts-only graph also when that call used the host offload
+    (#105 round 2: the capacity limit, where it saves the stored list and graph build); TM_COUNTS_OFFLOAD=0 restores the
+    earlier rule (decide from the free memory after the count pass)."""
+    import types
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from turbomace.model import TurboMACE
+
+    class Engine:
+        host_offload_active = True
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "tile_rows_active": 4096}
+
+    model = types.SimpleNamespace(is_cuda=True, device="cuda", engine=Engine())
+    monkeypatch.delenv("TM_COUNTS_GRAPH", raising=False)
+    monkeypatch.delenv("TM_COUNTS_OFFLOAD", raising=False)
+    assert TurboMACE._counts_graph(model, 1 << 21, True) is True
+    monkeypatch.setenv("TM_COUNTS_OFFLOAD", "0")
+    assert callable(TurboMACE._counts_graph(model, 1 << 21, True))
+    Engine.host_offload_active = False
+    assert TurboMACE._counts_graph(model, 1 << 21, True) is True

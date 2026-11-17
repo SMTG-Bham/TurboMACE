@@ -187,6 +187,10 @@ struct DGraph {
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
   DBuf<int32_t> edge_perm_keep;
+  // regenerate once (TM_REGEN_ONCE, #105 round 2): the materialised senders and packed image shifts of the last
+  // counts-only graph, kept across the next counts-only build so materialise_edges reuses them (no cudaMalloc per call)
+  DBuf<int32_t> sender_keep;
+  DBuf<uint8_t> ishp_keep;
   int shift_width = -1;
   cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
 };
@@ -425,6 +429,16 @@ struct CudaEngineImpl {
   // (set_cell_list), fully tiled plans drop the stored senders and image shifts and rebuild each tile's in the
   // same order whenever a pass needs them (tile_edges).
   int regen_mode = -1;  // -1: when tile lists are built lazily (memory is tight), 0 never, 1 always
+  // Regenerate once (TM_REGEN_ONCE, #105 round 2): a call that would regenerate a counts-only graph's edges in every
+  // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
+  // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
+  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
+  // 0 off (default), 1 when it fits, 2 always (tests).
+  int regen_once_mode = [] {
+    const char* e = std::getenv("TM_REGEN_ONCE");
+    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 0;
+  }();
+  bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
@@ -540,12 +554,19 @@ struct CudaEngineImpl {
       values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
       values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
     }
-    if (on)
-      for (int v : ts.keep)
-        values[size_t(v)].data.p =
-            keep_glob[size_t(v)] + (std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end()
-                                        ? (cur_tile & 1) * hk_rows * values[size_t(v)].width()  // host keep: ring slot
-                                        : gv.n0 * values[size_t(v)].width());
+    if (on) {
+      const size_t ti = size_t(&ts - tsegs.data());
+      const bool dev = hk_dev_tile(ti, size_t(cur_tile));  // device keep: the tile's own block (#105 round 2)
+      for (int v : ts.keep) {
+        const auto h = std::find(ts.hkeep.begin(), ts.hkeep.end(), v);
+        if (h != ts.hkeep.end() && dev)
+          values[size_t(v)].data.p = hk_dev_at(ti, size_t(cur_tile), ts.hk_off[size_t(h - ts.hkeep.begin())], gv.N);
+        else
+          values[size_t(v)].data.p =
+              keep_glob[size_t(v)] + (h != ts.hkeep.end() ? (cur_tile & 1) * hk_rows * values[size_t(v)].width()  // host keep: ring slot
+                                                          : gv.n0 * values[size_t(v)].width());
+      }
+    }
     for (int v : ts.proxied) {
       values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
       if (ts.g_off[size_t(v)] >= 0)
@@ -598,6 +619,9 @@ struct CudaEngineImpl {
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
     g.edge_perm_keep = DBuf<int32_t>();
+    g.sender_keep = DBuf<int32_t>();
+    g.ishp_keep = DBuf<uint8_t>();
+    hk_dev = DBuf<fp>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})
       *b = DBuf<int32_t>();
@@ -695,7 +719,28 @@ struct CudaEngineImpl {
   std::vector<std::vector<char>> hk_sel_l;       // [layer][tile]: copied
   std::vector<std::vector<int64_t>> hk_rowoff_l;  // [layer][tile]: rows of the layer's copied tiles before it
   std::vector<int64_t> hk_base_l;                 // [layer]: elements before the layer's region
-  void hk_select();           // after the tiles are built: hk_sel_l, hk_rowoff_l, hk_base_l, hk_need
+  // Device keep (TM_TILE_DEV_KEEP=1, #105 round 2): tiles of host-keep layers the pinned budget left to replay keep the
+  // same values in device memory left free by the plan (hk_dev, laid out like the pinned buffer). They are written and
+  // read in place (tile_bind binds the tile's block instead of the ring slot), so no copies, and they skip the conv
+  // chain in the replay as host-kept tiles do. Same values, so bit-identical at a fixed tile size.
+  int hk_dev_mode = [] {
+    const char* e = std::getenv("TM_TILE_DEV_KEEP");
+    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 0;
+  }();
+  int64_t hk_dev_budget = 0;                       // bytes this call may use (choose_hk_dev)
+  std::vector<std::vector<char>> hk_dsel_l;        // [layer][tile]: kept in device memory
+  std::vector<std::vector<int64_t>> hk_drowoff_l;  // [layer][tile]: rows of the layer's device-kept tiles before it
+  std::vector<int64_t> hk_dbase_l;                 // [layer]: elements before the layer's region of hk_dev
+  int64_t hk_dev_need = 0, hk_dev_tiles = 0;       // elements and tiles (all layers) of the selection
+  DBuf<fp> hk_dev;
+  int64_t choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool hk_dev_tile(size_t ti, size_t t) const {
+    return hk_run && ti < hk_dsel_l.size() && t < hk_dsel_l[ti].size() && hk_dsel_l[ti][t];
+  }
+  fp* hk_dev_at(size_t ti, size_t t, int64_t off, int64_t nt) const {
+    return hk_dev.p + hk_dbase_l[ti] + hk_drowoff_l[ti][t] * tsegs[ti].hk_w + nt * off;
+  }
+  void hk_select();           // after the tiles are built: hk_sel_l, hk_rowoff_l, hk_base_l, hk_need (and hk_dsel_l ...)
   bool hk_plan = false;      // plan (and estimate) with host keep
   bool hk_run = false;       // this call copies (not under stream capture)
   int64_t hk_rows = 0;       // rows of a ring slot (the plan's tile rows)

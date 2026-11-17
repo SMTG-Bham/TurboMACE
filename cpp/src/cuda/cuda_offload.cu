@@ -578,6 +578,10 @@ void CudaEngineImpl::hk_select() {
   hk_rowoff_l.assign(tsegs.size(), {});
   hk_base_l.assign(tsegs.size(), 0);
   hk_need = 0;
+  hk_dsel_l.assign(tsegs.size(), {});
+  hk_drowoff_l.assign(tsegs.size(), {});
+  hk_dbase_l.assign(tsegs.size(), 0);
+  hk_dev_need = hk_dev_tiles = 0;
   if (tiles.empty()) return;
   std::vector<size_t> order;
   double all = 0.0;
@@ -619,6 +623,32 @@ void CudaEngineImpl::hk_select() {
     hk_base_l[l] = base;
     base += rows_l[l] * tsegs[l].hk_w;
   }
+  // device keep (TM_TILE_DEV_KEEP, #105 round 2): the tiles left to replay, in the same layer order, while the device
+  // budget lasts; a layer's device-kept blocks follow each other in hk_dev
+  double drem = double(hk_dev_budget);
+  int64_t dbase = 0;
+  for (size_t l : order) {
+    hk_dbase_l[l] = dbase;
+    hk_dsel_l[l].assign(tiles.size(), 0);
+    hk_drowoff_l[l].assign(tiles.size(), 0);
+    const double row_b = double(tsegs[l].hk_w) * sizeof(fp);
+    int64_t rows = 0;
+    for (size_t t = 0; t < tiles.size() && drem > 0; ++t) {
+      const int64_t nt = tiles[t].n1 - tiles[t].n0;
+      hk_drowoff_l[l][t] = rows;
+      if (!hk_sel_l[l][t] && double(nt) * row_b <= drem) {
+        hk_dsel_l[l][t] = 1;
+        rows += nt;
+        drem -= double(nt) * row_b;
+        ++hk_dev_tiles;
+      }
+    }
+    dbase += rows * tsegs[l].hk_w;
+  }
+  hk_dev_need = dbase;
+  if (env_flag("TM_DEBUG") && hk_dev_budget > 0)
+    fprintf(stderr, "tile device keep: %lld tiles, %.2f GiB of a %.2f GiB budget\n", (long long)hk_dev_tiles,
+            double(hk_dev_need) * sizeof(fp) / 1073741824.0, double(hk_dev_budget) / 1073741824.0);
   if (env_flag("TM_DEBUG"))
     for (size_t l : order) {
       int64_t n = 0;

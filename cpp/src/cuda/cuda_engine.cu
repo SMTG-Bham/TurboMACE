@@ -977,6 +977,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));  // host keep (W2): host memory, not device
   m["tile_host_keep_tiles"] = E.hk_copied;  // tiles copied to host memory in the last call (all layers)
+  m["tile_device_keep"] = bytes(E.hk_dev);  // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory
+  m["tile_device_keep_tiles"] = E.hk_run ? E.hk_dev_tiles : 0;  // tiles kept there in the last call (all layers)
+  m["graph_edges_kept"] = bytes(g.sender_keep) + bytes(g.ishp_keep);  // (TM_REGEN_ONCE: between calls)
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -1322,6 +1325,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
+    // regenerate once (TM_REGEN_ONCE, #105 round 2): the edges materialised here instead of regenerated in every pass;
+    // the tile lists stay lazy (the plan was chosen for them)
+    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();
+      E.regen_want = false;
+    } else if (g.sender_keep.p || g.ishp_keep.p) {
+      g.sender_keep = DBuf<int32_t>();
+      g.ishp_keep = DBuf<uint8_t>();
+    }
+    // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory for the tiles the host keep's budget leaves to replay
+    E.hk_dev_budget = E.hk_plan ? E.choose_hk_dev(N, Ne, grads, E.active_tile_rows) : 0;
     host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     // per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): decided after the tiling and checkpoint
@@ -1677,6 +1691,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
         const bool hk_here = hkk && E.hk_tile(size_t(ti), me);
+        const bool hk_skip_here = hk_here || (hkk && E.hk_dev_tile(size_t(ti), me));  // (device keep: read in place)
         if (hkk && me + 1 < E.tiles.size() && E.hk_tile(size_t(ti), me + 1)) {
           if (me >= 1) CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[4 + ((me + 1) & 1)], 0));  // tile me - 1 done
           hk_fetch(me + 1);
@@ -1715,7 +1730,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         prof.end();
         if (hk_here) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[2 + (me & 1)], 0));
         for (int j : ts.replay) {
-          if (hk_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
+          if (hk_skip_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
           prof.begin("tile replay " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
           E.ops[size_t(j)]->forward(E);
           prof.end();

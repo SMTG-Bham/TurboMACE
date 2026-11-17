@@ -327,14 +327,19 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
   tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
-  memory to it.
+  memory to it. Two opt-in switches use the device memory such a call leaves free (#105 round 2,
+  `bench/baselines/cuda-tiled-r2-2026-11-17/`, same results): `TM_REGEN_ONCE=1` materialises the edges once per call
+  instead of regenerating them in every pass, and `TM_TILE_DEV_KEEP=1` keeps the tiles the host-keep budget leaves to
+  replay in device memory. 10.0 million atoms (main `e140c456` alternated with the branch): 24.5 s per call by default,
+  23.0 s with both (4.34e5 atom-steps/s; 73 instead of 54 GiB of device memory), 22.5 s (4.45e5) with
+  `TM_TILE_HOST_SHARE=0.5` as well.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
   host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
   medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
   million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
   speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
   first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
-  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
+  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). From the second call `compute()` builds the counts-only graph here too (#105 round 2, `TM_COUNTS_OFFLOAD=0` for the stored list): 25.4 million atoms fp32 91.7 -> 89.8 s per call (2.83e5 atom-steps/s), 13.0 million fp64 96.3 -> 95.2 s, three calls in a row (`bench/baselines/cuda-tiled-r2-2026-11-17/`). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
   for that much host memory.
   An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
   guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only

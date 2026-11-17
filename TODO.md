@@ -230,6 +230,35 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB) 23.2 s (4.32e5), left as an option because it doubles the pinned
       memory. Open from #105: 4.5e5 at 10.0M atoms. Not started: several tiles per host sync or a device-side tile
       loop, fixed-shape tiles for CUDA-graph capture, a planner that chooses from measured cost.
+      Round 8 (#105 round 2, CHANGELOG; `bench/baselines/cuda-tiled-r2-2026-11-17/`, profile in `profile/`). Profile of
+      main `e140c456` (job 61977414): 10.0M atoms fp32 24.5 s per call, the device busy 23.80 of 23.85 s (idle 51 ms;
+      629 host syncs; 19 cudaMalloc, 2.8 ms; outside the engine 0.42 s: setup 156 ms, neighbour search 187 ms, results
+      57 ms); kernels: conv receiver 8.9 s, conv forward 6.2 s (612 forward + 375 replayed tiles), linears 3.0 s, edge
+      regeneration 1.14 s (four passes), dE/dH sum 1.1 s; replay 2.6 s (layer 0 all 306 tiles 1.7 s, layer 1 the 68
+      tiles the host keep leaves 0.9 s); host-keep copies 4.9 s on their own stream, hidden. 25.4M fp32 91.7 s: busy
+      88.0 s, host gaps 3.4 s (arena cudaMalloc after the release 1.3 s, Python setup 0.6 s), 1.1M kernel launches
+      with 1.5 s of short gaps (4k-row tiles), the offload's row copy 7.8 s on its own stream, regeneration 3.5 s.
+      Done: the counts-only graph after host-offload calls (25.4M 91.7 -> 89.8 s, 13.0M fp64 96.3 -> 95.2 s),
+      `TM_REGEN_ONCE` and `TM_TILE_DEV_KEEP` (opt-in, 10.0M 24.5 -> 23.0 s; 22.5 s with `TM_TILE_HOST_SHARE=0.5`, 4.45e5).
+      Recommendation: make the two opt-in switches the default (bit-identical; they use device memory the default
+      leaves free, 73 instead of 54 GiB at 10M atoms, and keep 300 bytes per atom for the next search and 3 GiB free).
+      Tried and not kept: (a) the node arena mapped with CUDA virtual memory (512 MiB chunks) and trimmed from its end
+      instead of released before the neighbour search (`TM_ARENA_VMM`, `trim_workspace`; patch in the #105 round-2 notes):
+      25.4M atoms with the stored list 91.6/91.7 -> 92.5/92.7 s (mapping 78 GB in chunks is slower than one cudaMalloc),
+      with the counts-only graph 89.5-89.6 (released) vs 89.6-89.8 s (trimmed), job 61983920; (b) 64k-row tiles at 10M
+      atoms 24.22 s against 24.33-24.36 (-0.5%, rounding-level), at 12M no gain (job 61978201). Measured, not attempted:
+      (c) Morton-sorted atoms (a spatial key within each species): distinct senders per tile 6.95 -> 4.02 per row at
+      10M/32k rows, 9.72 -> 5.15 at 25.4M/4k (`tstats.py`), calls 24.35 -> 24.05 s (-1.3%) and 91.5 -> 91.2 s (-0.4%)
+      with the atoms sorted in Python; the graph-build key belongs to #109; (d) tiles per host sync / a device-side tile
+      loop: the 629 syncs per call leave the device idle 51 ms of 23.85 s at 10M, 165 ms before the lists' k_runs at
+      25.4M (0.2%); (e) fixed-shape tiles for graph capture: launch gaps 75 ms (0.3%) at 32k-row tiles, so not pursued
+      (1.5 s at 25.4M's 4k-row tiles, where the lazy tile lists' per-tile host sync rules out capture as it stands); (f) the
+      remaining node_div/edge_sum replay of host-kept tiles: 0.11 s per call at 10M (0.45%), less than keeping their
+      inputs would cost in kept tiles; (g) a planner from measured cost: forcing the alternatives (`TM_TILE_KEEP`,
+      `TM_TILE_HOST`, `TM_H_OFFLOAD`, `TM_TILE_GROW`, 16k/64k rows, untiled) at 2M, 4M, 10M and 12M atoms found the
+      automatic choice the fastest feasible one within its memory policy (only more host memory, or the device memory
+      the opt-in switches use, is faster; job 61978201). Still open: 4.5e5 at 10M with default settings; the arena
+      allocation and the 1.5 s of launch gaps at 25M.
 - [ ] Tiled capacity after the host offload (W1 follow-up, `engine.host_offload`): the node arena is 3.01 KB/atom
       fp32 at the limit (3.07 before the best-of-four placement), peaking in layer 1's forward (its input 0.5, layer
       2's input H 2.0 being written, the skip connection 0.5); 25.6M atoms of SrTiO3 fit on an A100-80. Done: the
