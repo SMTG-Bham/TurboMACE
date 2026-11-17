@@ -187,6 +187,10 @@ struct DGraph {
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
   DBuf<int32_t> edge_perm_keep;
+  // regenerate once (TM_REGEN_ONCE, #105 round 2): the materialised senders and packed image shifts of the last
+  // counts-only graph, kept across the next counts-only build so materialise_edges reuses them (no cudaMalloc per call)
+  DBuf<int32_t> sender_keep;
+  DBuf<uint8_t> ishp_keep;
   int shift_width = -1;
   cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
 };
@@ -393,7 +397,9 @@ struct CudaEngineImpl {
     // to pinned host memory per tile in the forward and back in the backward; tiles whose copy runs skip the
     // replayed ops in hk_skip (the conv chain producing them), the others replay everything into the ring
     std::vector<int> hkeep, hk_skip;
-    std::vector<int64_t> hk_off;  // per hkeep value: elements into hk_host
+    std::vector<int64_t> hk_off;  // per hkeep value: elements into the layer's row block (a tile row holds hk_w values)
+    int64_t hk_w = 0;             // widths of the layer's hkeep values summed
+    double hk_cost = 0.0;         // widths of the ops its host keep lets a tile skip (ranks layers for a partial keep)
     std::vector<int64_t> d_off, g_off;  // per value: offset of its tile buffer (-1: none)
     std::vector<int64_t> d_off_b;       // local values: data buffer in the backward pass (replayed values)
     // local gradients zeroed (offset, width) just before the backward of op j inside a tile, and the op
@@ -423,6 +429,16 @@ struct CudaEngineImpl {
   // (set_cell_list), fully tiled plans drop the stored senders and image shifts and rebuild each tile's in the
   // same order whenever a pass needs them (tile_edges).
   int regen_mode = -1;  // -1: when tile lists are built lazily (memory is tight), 0 never, 1 always
+  // Regenerate once (TM_REGEN_ONCE, #105 round 2): a call that would regenerate a counts-only graph's edges in every
+  // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
+  // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
+  // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
+  // 0 off (default), 1 when it fits, 2 always (tests).
+  int regen_once_mode = [] {
+    const char* e = std::getenv("TM_REGEN_ONCE");
+    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 0;
+  }();
+  bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
@@ -538,12 +554,19 @@ struct CudaEngineImpl {
       values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
       values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
     }
-    if (on)
-      for (int v : ts.keep)
-        values[size_t(v)].data.p =
-            keep_glob[size_t(v)] + (std::find(ts.hkeep.begin(), ts.hkeep.end(), v) != ts.hkeep.end()
-                                        ? (cur_tile & 1) * hk_rows * values[size_t(v)].width()  // host keep: ring slot
-                                        : gv.n0 * values[size_t(v)].width());
+    if (on) {
+      const size_t ti = size_t(&ts - tsegs.data());
+      const bool dev = hk_dev_tile(ti, size_t(cur_tile));  // device keep: the tile's own block (#105 round 2)
+      for (int v : ts.keep) {
+        const auto h = std::find(ts.hkeep.begin(), ts.hkeep.end(), v);
+        if (h != ts.hkeep.end() && dev)
+          values[size_t(v)].data.p = hk_dev_at(ti, size_t(cur_tile), ts.hk_off[size_t(h - ts.hkeep.begin())], gv.N);
+        else
+          values[size_t(v)].data.p =
+              keep_glob[size_t(v)] + (h != ts.hkeep.end() ? (cur_tile & 1) * hk_rows * values[size_t(v)].width()  // host keep: ring slot
+                                                          : gv.n0 * values[size_t(v)].width());
+      }
+    }
     for (int v : ts.proxied) {
       values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
       if (ts.g_off[size_t(v)] >= 0)
@@ -596,6 +619,9 @@ struct CudaEngineImpl {
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
     g.edge_perm_keep = DBuf<int32_t>();
+    g.sender_keep = DBuf<int32_t>();
+    g.ishp_keep = DBuf<uint8_t>();
+    hk_dev = DBuf<fp>();
     for (auto* b : {&h_slot, &h_owner, &h_stamp, &h_miss, &h_midx, &h_free, &h_fidx, &h_flist, &h_csp, &h_csnd, &h_cnt,
                     &h_head, &h_mrow})
       *b = DBuf<int32_t>();
@@ -648,6 +674,9 @@ struct CudaEngineImpl {
     return e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   uint32_t tile_keep = 0;  // bit k: tiled segment k keeps instead of replaying
+  // set while the forward pass runs a tiled layer's ops tile by tile (not replays): exact radial views then compute
+  // the weights only, without dW/dr, which only the backward passes read (TM_REX_VALUES, #113)
+  bool rex_values = false;
   int64_t keep_key[5] = {-1, -1, -1, -1, -1};
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
@@ -663,7 +692,7 @@ struct CudaEngineImpl {
     return e && *e ? (std::string(e) == "0" ? 0 : 1) : -1;
   }();
   // Budget (round 5 follow-up): pinned bytes of the automatic mode, TM_TILE_HOST_MB (MiB, may be fractional) or by
-  // default a quarter of the host memory this process can still use (host_available: MemAvailable and the cgroup
+  // default a quarter of the host memory this process can still use (TM_TILE_HOST_SHARE: another share) (host_available: MemAvailable and the cgroup
   // limits, plus what the host keep already holds). As many tiles as fit are copied (hk_frac_run, then whole tiles
   // checked against the bytes, hk_select); under a quarter of the tiles the host keep is off. TM_TILE_HOST_FRAC
   // given explicitly (hk_frac >= 0) and TM_TILE_HOST=1 (fraction 1) ignore the budget but not the safety floor (4 GiB
@@ -676,12 +705,42 @@ struct CudaEngineImpl {
     const char* e = std::getenv("TM_TILE_HOST_MB");
     return e && *e ? std::max(0.0, std::atof(e)) : -1.0;
   }();
+  // Share of the usable host memory the automatic budget takes (TM_TILE_HOST_SHARE, #105). The default stays a quarter:
+  // half keeps about twice the tiles (10.0M atoms fp32 in a 240 GB job: 24.4 -> 23.0 s per call) for twice the pinned
+  // memory (59 -> 119 GiB), which is the caller's choice to make.
+  double hk_share = [] {
+    const char* e = std::getenv("TM_TILE_HOST_SHARE");
+    return e && *e ? std::min(1.0, std::max(0.0, std::atof(e))) : 0.25;
+  }();
   double hk_frac_run = 1.0;   // fraction of the tiles to copy this call (choose_hkeep)
   int64_t hk_cap = -1;        // most pinned bytes this call may use (-1: no cap)
-  int64_t hk_wtot = 0;        // host-kept values' widths summed over all layers (a copied row holds this many)
-  std::vector<char> hk_sel;   // per tile: copied (hk_select)
-  std::vector<int64_t> hk_rowoff;  // per tile: rows of the copied tiles before it (its host block starts there)
-  void hk_select();           // after the tiles are built: hk_sel, hk_rowoff, hk_need
+  // Per host-keep layer (tseg index; tiled-speed round): its copied tiles, spread evenly over the tiles, the layers taking
+  // the budget in order of replay saved per kept byte (hk_select); its rows sit in one region of the pinned buffer.
+  std::vector<std::vector<char>> hk_sel_l;       // [layer][tile]: copied
+  std::vector<std::vector<int64_t>> hk_rowoff_l;  // [layer][tile]: rows of the layer's copied tiles before it
+  std::vector<int64_t> hk_base_l;                 // [layer]: elements before the layer's region
+  // Device keep (TM_TILE_DEV_KEEP=1, #105 round 2): tiles of host-keep layers the pinned budget left to replay keep the
+  // same values in device memory left free by the plan (hk_dev, laid out like the pinned buffer). They are written and
+  // read in place (tile_bind binds the tile's block instead of the ring slot), so no copies, and they skip the conv
+  // chain in the replay as host-kept tiles do. Same values, so bit-identical at a fixed tile size.
+  int hk_dev_mode = [] {
+    const char* e = std::getenv("TM_TILE_DEV_KEEP");
+    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 0;
+  }();
+  int64_t hk_dev_budget = 0;                       // bytes this call may use (choose_hk_dev)
+  std::vector<std::vector<char>> hk_dsel_l;        // [layer][tile]: kept in device memory
+  std::vector<std::vector<int64_t>> hk_drowoff_l;  // [layer][tile]: rows of the layer's device-kept tiles before it
+  std::vector<int64_t> hk_dbase_l;                 // [layer]: elements before the layer's region of hk_dev
+  int64_t hk_dev_need = 0, hk_dev_tiles = 0;       // elements and tiles (all layers) of the selection
+  DBuf<fp> hk_dev;
+  int64_t choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool hk_dev_tile(size_t ti, size_t t) const {
+    return hk_run && ti < hk_dsel_l.size() && t < hk_dsel_l[ti].size() && hk_dsel_l[ti][t];
+  }
+  fp* hk_dev_at(size_t ti, size_t t, int64_t off, int64_t nt) const {
+    return hk_dev.p + hk_dbase_l[ti] + hk_drowoff_l[ti][t] * tsegs[ti].hk_w + nt * off;
+  }
+  void hk_select();           // after the tiles are built: hk_sel_l, hk_rowoff_l, hk_base_l, hk_need (and hk_dsel_l ...)
   bool hk_plan = false;      // plan (and estimate) with host keep
   bool hk_run = false;       // this call copies (not under stream capture)
   int64_t hk_rows = 0;       // rows of a ring slot (the plan's tile rows)
@@ -695,17 +754,19 @@ struct CudaEngineImpl {
   int64_t hk_key[6] = {-1, -1, -1, -1, -1, -1};
   bool hk_chosen = false;
   bool choose_hkeep(int64_t N, int64_t Ne, bool grads, int64_t rows);
-  bool hk_tile(size_t t) const {  // tile t's rows are copied (hk_select)
-    return hk_run && t < hk_sel.size() && hk_sel[t];
+  bool hk_tile(size_t ti, size_t t) const {  // layer ti's tile t is copied (hk_select)
+    return hk_run && ti < hk_sel_l.size() && t < hk_sel_l[ti].size() && hk_sel_l[ti][t];
   }
   // tile t's block of value with width prefix `off` in the pinned buffer (tile rows nt; blocks follow each other)
-  fp* hk_at(size_t t, int64_t off, int64_t nt) const { return hk_host + hk_rowoff[t] * hk_wtot + nt * off; }
+  fp* hk_at(size_t ti, size_t t, int64_t off, int64_t nt) const {
+    return hk_host + hk_base_l[ti] + hk_rowoff_l[ti][t] * tsegs[ti].hk_w + nt * off;
+  }
   // The pinned buffer is page-locked host memory (posix_memalign, first-touched by several threads, then
   // cudaHostRegister: about 5x faster than cudaHostAlloc, 0.3 s per GB). Above 4 GiB (and unless forced) it is
   // prepared on a background thread and the calls replay until it is ready.
   // Progressive preparation (#115, default for buffers above two chunks; TM_HK_PROGRESSIVE=0 prepares the whole buffer
   // before the call as before): the address range is reserved at once and hk_prog touches and registers it front to
-  // back in chunks of TM_HK_CHUNK_MB (default 1024) while the call runs. The copies fill the buffer front to back (tile
+  // back in chunks of TM_HK_CHUNK_MB (default 128) while the call runs. The copies fill the buffer front to back (tile
   // blocks follow each other), and each copy waits only until its own slice is ready (hk_wait). At 10.0M atoms fp32 the
   // whole-buffer preparation (59 GiB) was about 2.3 s of the first call.
   std::thread hk_prog;
@@ -716,6 +777,11 @@ struct CudaEngineImpl {
   double hk_touch_s = 0, hk_reg_s = 0;   // TM_DEBUG: zero-filling and registration time of hk_prog
   std::vector<std::pair<void*, size_t>> hk_regs;  // registered chunks (written by hk_prog, read after it is joined)
   void hk_wait(const void* end) const;   // block until [hk_host, end) is prepared
+  size_t hk_chunk_b = 0;                // chunk size of a progressive preparation (hk_chunked)
+  // one copy between the device and [host, host + bytes) of the pinned buffer on hk_stream; with hk_chunked, one
+  // cudaMemcpyAsync per registered chunk it touches: a range across two registrations is not one pinned range, and the
+  // copy fails with an invalid argument (#115: 64 and 128 MB chunks, 256 MB tile slices)
+  void hk_copy(void* dst, const void* src, size_t bytes, bool to_host) const;
   std::thread hk_thread;
   std::atomic<int> hk_state{0};  // background allocation: 0 none, 1 running, 2 done, 3 failed
   void* hk_pend = nullptr;
@@ -864,6 +930,15 @@ struct CudaEngineImpl {
     if (poisoned)
       throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
   }
+  // Every choice made from the free device memory (tile rows and host offload, checkpointing, offload at fixed tile
+  // rows, keep, tiled geometry, host keep, the conv gH buffer) is decided again on the next call. The choosers cache
+  // their decision by graph size, not by graph version, so without this a decision stays with every later graph of
+  // that size.
+  void forget_choices() {
+    choose_key[0] = ckpt_key[0] = keep_key[0] = hk_key[0] = geo_key[0] = h_key[0] = gh_key[0] = -1;
+    chosen_fallback = regrown = false;
+    last_free_after = -1;
+  }
   void abort_compute(cudaStream_t user) noexcept {
     // Error-path only: finish any active capture before freeing/reusing its allocations.
     if (gstream) {
@@ -882,7 +957,11 @@ struct CudaEngineImpl {
     drop_graph();
     version = -1;
     prepared = false;
+    rex_values = false;  // an error inside the tiled forward loop must not leave values-only views on (#113)
     plan_key[0] = -1;
+    // the choices of the failed call were made from the memory free then (another process, or a caller's tensors,
+    // may have held most of it) and did not fit: the next call chooses as a freshly loaded engine would (#371)
+    forget_choices();
     stream = user;
     if (blas) cublasSetStream(blas, user);
   }
@@ -945,6 +1024,7 @@ struct CudaRadial {
   bool view_full = true;  // this plan has a consumer outside every tiled segment
   DBuf<fp> Vm, dVm;
   int64_t stamp = 0, v_stamp = -1, v_e0 = -1, v_ne = -1, v_c0 = -1, v_c1 = -1, span = 0;
+  bool v_der = false;  // the held view has dW/dr too (a values-only view, TM_REX_VALUES, serves no backward pass)
   COp* owner = nullptr;
   explicit CudaRadial(const Params& p) : host(p) {}
 };
@@ -967,6 +1047,9 @@ void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
+// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
+// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)
+bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);

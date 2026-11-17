@@ -3,9 +3,9 @@
 A force request is the ring-polymer positions ``q`` ``[P, A, 3]``; the reply is ``energy [P, W]``, ``forces
 [P, A, 3]`` (minus the gradient of the energy, eV/Angstrom) and, on request, ``dE_dstrain [P, W, 3, 3]`` (the
 engine's strain derivative, ``+dE/d(strain)``; the virial in the ``sum r (x) F`` convention is its negative), all
-float64 on the model's device in request order. Each (bead, walker) pair is one system of the engine (rows
-``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples beads or walkers, and
-its batching, tiling and memory management are used unchanged.
+float64 on the model's device (the CPU for a Metal model) in request order. Each (bead, walker) pair is one system
+of the engine (rows ``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples
+beads or walkers, and its batching, tiling and memory management are used unchanged.
 
 The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget ``max_atoms``.
 By default one microbatch holds everything, so the engine owns its graph between rebuilds (it tiles a call that
@@ -63,10 +63,11 @@ class BeadForces:
         tm = model if hasattr(model, "compute_torch") else as_model(model)
         if getattr(tm, "is_polar", False):
             raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
-        if getattr(tm, "is_metal", False):
-            raise NotImplementedError("path-integral runs need a CPU or CUDA model")
         self.tm = tm
-        self.kind = "cuda" if tm.is_cuda else "cpu"
+        # A Metal model takes the CPU path: float64 host tensors (the state stays on the CPU), explicit edges with
+        # Cartesian shifts (Metal has no engine-owned graph, see graph_inputs), evaluated in float32 on the GPU
+        # through unified memory. Only CUDA allocation failures halve a microbatch.
+        self.kind = "cuda" if tm.is_cuda else "metal" if getattr(tm, "is_metal", False) else "cpu"
         self.device = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
         if state.device != self.device:
             raise ValueError(f"the state is on {state.device}, the model on {self.device}")

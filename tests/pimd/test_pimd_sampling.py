@@ -53,11 +53,11 @@ def test_exact_finite_p_values_converge_to_quantum():
     assert q2[-1] == pytest.approx(quantum_q2(m, K_TRAP, T), rel=2e-5)
 
 
-@pytest.mark.parametrize("P", [1, 4, 16])
-def test_harmonic_trap_matches_exact_finite_p(P):
+def test_harmonic_trap_matches_exact_finite_p():
     """Bead variance, potential, both kinetic estimators, total energy, centroid variance and radius of gyration of
-    128 independent hydrogens in a harmonic trap match their exact finite-P values."""
-    T, m = 300.0, 1.008
+    128 independent hydrogens in a harmonic trap match their exact finite-P values (P = 16; P = 1 is sampled by
+    test_classical_langevin_kinetic_energy and integrated by test_classical_limit_is_velocity_verlet)."""
+    T, m, P = 300.0, 1.008, 16
     W, n = 16, 8
     steps, discard = 12000, 1000
     res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=steps,
@@ -72,28 +72,22 @@ def test_harmonic_trap_matches_exact_finite_p(P):
     tmp = np.mean([r.log["temperature"][d:] for r in res])
     assert pot == pytest.approx(per_atom_v, rel=0.025)
     assert kcv == pytest.approx(per_atom_v, rel=0.025)
-    assert kpr == pytest.approx(per_atom_v, rel=0.04 if P > 4 else 0.025)
+    assert kpr == pytest.approx(per_atom_v, rel=0.04)
     assert tot == pytest.approx(2 * per_atom_v, rel=0.025)
     assert tmp == pytest.approx(T, rel=0.02)
     f = discard // 20
     cent = np.concatenate([r.trajectory[f:] for r in res])
     assert np.mean(cent ** 2) == pytest.approx(c2, rel=0.03)
-    if P > 1:
-        rg2 = np.concatenate([r.rgyr[f:] ** 2 for r in res])
-        assert np.mean(rg2) == pytest.approx(3 * i2, rel=0.025)
-    else:
-        assert np.all(np.concatenate([r.rgyr for r in res]) == 0)
+    rg2 = np.concatenate([r.rgyr[f:] ** 2 for r in res])
+    assert np.mean(rg2) == pytest.approx(3 * i2, rel=0.025)
 
 
 def test_isotope_masses():
-    """Deuterium set by element (atomic numbers unchanged) has the exact finite-P energies of mass 2.014."""
-    T, P, W, n = 300.0, 8, 16, 8
+    """Deuterium set by element symbol keeps the atomic numbers; masses by array and by atomic number give the same
+    run (the sampled energies of isotopes are checked below and in test_pimd_isotopes.py)."""
+    P, n = 8, 8
     md = 2.01410178
-    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=10000,
-               thermostat=PILE(tau=20.0), seed=3, init="free", masses={"H": md}, log_interval=5)
-    kcv = np.mean([r.log["kinetic_cv"][200:] for r in res]) / n
-    assert kcv == pytest.approx(1.5 * K_TRAP * exact_q2(P, md, K_TRAP, T)[0], rel=0.025)
-    assert kcv < 1.5 * K_TRAP * exact_q2(P, 1.008, K_TRAP, T)[0] * 0.9  # lighter isotope: larger kinetic energy
+    res = pimd(hydrogens(2, n), HarmonicTrap(K_TRAP), beads=P, steps=20, seed=3, masses={"H": md})
     assert np.allclose(res[0].atoms.get_masses(), md) and (res[0].atoms.numbers == 1).all()
     by_array = pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=20, seed=3, masses=[np.full(n, md)])
     by_dict = pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=20, seed=3, masses={1: md})
@@ -513,17 +507,11 @@ def test_bcocb_splitting(tmp_path):
         pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, splitting="baoab")
 
 
-def test_cayley_step_samples_the_harmonic_trap(tmp_path):
-    """With the Cayley free ring step, PILE samples the exact finite-P energies of the harmonic trap at a 1 fs
-    timestep, and a restart refuses the other step (#139)."""
-    T, m, P, W, n = 300.0, 1.008, 32, 8, 8
-    res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=1.0, steps=3000, seed=3,
-               init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley")
-    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(P, m, K_TRAP, T)[0]
-    d = 120
-    assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
-    assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
-    assert res[0].config["free_ring"] == "cayley"
+def test_cayley_step_configuration(tmp_path):
+    """The Cayley free ring step is recorded in the configuration and a restart refuses the other step (#139; its
+    sampling of the harmonic trap is checked with the BCOCB splitting above)."""
+    res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=4, steps=2, free_ring="cayley")
+    assert res.config["free_ring"] == "cayley"
     pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, checkpoint_dir=tmp_path)
     with pytest.raises(ValueError, match="free_ring"):
         pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, free_ring="cayley")

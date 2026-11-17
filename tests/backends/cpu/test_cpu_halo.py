@@ -37,9 +37,10 @@ def _run(eng, g, version):
     return energy, forces, virial, node_e
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "one_layer", "nonlinear",
-                                  "att", "corr4", "per_layer_corr", "bias_readout_multihead", "hidden_l2"])
+# density: edge_sum and node_div; agnesi_zbl: zbl; nonlinear: nl_gate; att: edge_mlp's sender term; one_layer: no
+# exchange at all
+@pytest.mark.parametrize("name,precision", [("density", "fp64"), ("agnesi_zbl", "fp64"), ("nonlinear", "fp64"),
+                                            ("att", "fp64"), ("one_layer", "fp64"), ("att", "fp32")])
 def test_cpu_halo_matches_periodic(name, precision, variant_cases):
     from turbomace.model import TurboMACE
 
@@ -77,6 +78,121 @@ def test_cpu_halo_matches_periodic(name, precision, variant_cases):
         assert {r for r, _ in calls} == {0, 1} and max(c for _, c in calls) <= max_cols
     else:
         assert not calls
+
+
+_SWITCH_CASES = {  # name: (environment, thread counts)
+    "serial": ({"TM_HALO_PAR": "0", "TM_HALO_OVW": "0"}, (1, 4, 16)),
+    "new": ({}, (1, 4, 16)),
+    "par_only": ({"TM_HALO_OVW": "0"}, (4,)),
+    "ovw_only": ({"TM_HALO_PAR": "0"}, (4,)),
+}
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name", ["residual", "att", "density", "three_layers"])
+def test_cpu_halo_switches_byte_identical(tmp_path, name, precision, variant_cases):
+    """#312: the parallel halo exchange (TM_HALO_PAR) and first-writer overwrite under a halo (TM_HALO_OVW) give
+    the same bytes as the serial exchange with every gradient zeroed, at 1, 4 and 16 threads, each switch alone
+    and both, also without skipped ghosts (TM_SKIP_GHOSTS=0); each run starts from an arena a larger call left
+    stale, so a gradient row that is neither written nor zeroed shows. Every run also matches the periodic graph.
+    The thread counts must agree with each other wherever the serial path's do."""
+    import json
+    import subprocess
+    import sys
+
+    prog, _ = variant_cases(name)[0]
+    path = str(tmp_path / f"{name}.tmace")
+    prog.save(path)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "support",
+                          "halo_digest.py")
+
+    def digest(env, threads):
+        e = dict(os.environ, OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS="1", **env)
+        r = subprocess.run([sys.executable, script, path, precision], capture_output=True, text=True, env=e,
+                           timeout=600)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return json.loads(next(l for l in r.stdout.splitlines() if l.startswith("DIGEST "))[7:])
+
+    tol = 1e-10 if precision == "fp64" else 2e-5
+    for skip in ("1", "0"):
+        cases = _SWITCH_CASES if skip == "1" else {k: (v[0], (4,)) for k, v in _SWITCH_CASES.items()}
+        shas = {}
+        for case, (env, threads) in cases.items():
+            for t in threads:
+                d = digest(dict(env, TM_SKIP_GHOSTS=skip), t)
+                assert (d["owned_rows"] >= 0) == (skip == "1"), d
+                scale = max(1.0, d["fmax"])
+                assert d["dev"]["forces"] <= tol * scale and d["dev"]["virial"] <= tol * scale, (case, t, d)
+                shas[(case, t)] = d["sha"]
+        for t in {t for _, t in shas}:  # every switch setting gives the serial path's bytes at each thread count
+            assert len({s for (c, tt), s in shas.items() if tt == t}) == 1, (skip, t, shas)
+        # and is as thread-independent as the serial path (under TM_ISA=base the att model's serial path already
+        # differs between 1 and more threads, measured on main's code, so that is not asserted)
+        if len({s for (c, _), s in shas.items() if c == "serial"}) == 1:
+            assert len(set(shas.values())) == 1, (skip, shas)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_halo_model_num_threads(tmp_path, precision, variant_cases):
+    """#314 with #312: a model given its own thread count (TurboMACE.num_threads) in a process started with
+    OMP_NUM_THREADS=1 runs the halo call, including the parallel halo exchange, with that many threads and gives
+    the bytes of a process started with OMP_NUM_THREADS equal to it."""
+    import json
+    import subprocess
+    import sys
+
+    if not os.path.isdir("/proc/self/task"):
+        pytest.skip("counts threads through /proc/self/task (Linux)")
+    prog, _ = variant_cases("three_layers")[0]
+    path = str(tmp_path / "three_layers.tmace")
+    prog.save(path)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "support",
+                          "halo_digest.py")
+
+    def digest(omp, model_threads=None):
+        e = dict(os.environ, OMP_NUM_THREADS=str(omp), OPENBLAS_NUM_THREADS="1")
+        e.pop("TM_DIGEST_THREADS", None)
+        if model_threads:
+            e["TM_DIGEST_THREADS"] = str(model_threads)
+        r = subprocess.run([sys.executable, script, path, precision], capture_output=True, text=True, env=e,
+                           timeout=600)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return json.loads(next(l for l in r.stdout.splitlines() if l.startswith("DIGEST "))[7:])
+
+    one, four, model4 = digest(1), digest(4), digest(1, 4)
+    assert model4["sha"] == four["sha"], (model4, four)
+    assert model4["tasks"] >= one["tasks"] + 3, (model4["tasks"], one["tasks"])  # the team grew to 4 threads
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name", ["residual", "three_layers"])
+def test_cpu_halo_ghost_receiver_falls_back(tmp_path, name, precision, variant_cases):
+    """A ghost row that receives an edge breaks the owned-receivers assumption of TM_HALO_OVW (the conv's backward
+    would read a gradient row the overwrite leaves unwritten). The engine then zeroes every gradient for that graph,
+    so the default gives TM_HALO_OVW=0's bytes from a stale arena, and records a notice."""
+    import json
+    import subprocess
+    import sys
+
+    prog, _ = variant_cases(name)[0]
+    path = str(tmp_path / f"{name}.tmace")
+    prog.save(path)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "support",
+                          "halo_digest.py")
+
+    def digest(env):
+        e = dict(os.environ, OMP_NUM_THREADS="4", OPENBLAS_NUM_THREADS="1", **env)
+        e.pop("TM_SKIP_GHOSTS", None)
+        r = subprocess.run([sys.executable, script, path, precision, "ghost_edge"], capture_output=True, text=True,
+                           env=e, timeout=600)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return json.loads(next(l for l in r.stdout.splitlines() if l.startswith("DIGEST "))[7:])
+
+    old, new = digest({"TM_HALO_OVW": "0"}), digest({})
+    assert old["owned_rows"] >= 0 and new["owned_rows"] >= 0
+    assert new["sha"] == old["sha"]
+    assert any("ghost row of the domain halo receives edges" in n for n in new["notices"]), new["notices"]
+    assert not any("ghost row" in n for n in old["notices"]), old["notices"]
 
 
 def test_cpu_halo_rejects_bad_rows(variant_cases):

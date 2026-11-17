@@ -30,11 +30,26 @@ from .lowering import _f64, lower
 from .program import Program
 
 # compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host list is
-# faster. The GPU search (one-block prep, count, scan, fill; host preparation cached for repeated cells) costs about
-# 0.23 ms of host time per call, the host list 0.3-0.9 ms from 40 to 135 atoms, so with MACE-OMAT-0 medium the GPU list wins
-# from about 56 atoms (1.33 against 1.39 ms at Si 64 fp32) and the bench's small synthetic model is even (+0.5%, engine 0.28 ms);
-# the threshold stays at 128 until non-periodic structures (an extra host read) are measured there (W4 e2e-small, was ~0.9 ms of search)
+# faster. Measured on main at 71bf9685 with MACE-OMAT-0 medium fp32 on an A100 (#104, jobs 61914796 and 61915700; ms per
+# call, GPU list against host list): Si 64 1.34 against 1.21, SrTiO3 90 1.62 against 1.62, SrTiO3 135 1.61 against
+# 1.76, so the lists cross near 90-130 atoms depending on the density (the host list of #311 costs about half of what
+# it did when the threshold was set).
 _CUDA_NL_MIN_ATOMS = 128
+# With a non-periodic axis (molecules, clusters, slabs) the GPU search has no cached preparation (its bins follow the
+# extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to 135 atoms (cluster
+# 1.39 against 1.58 ms, 90-atom slab 1.27 against 1.57) and the GPU list from 320 (cluster 1.99 against 2.06, slab
+# 2.22 against 2.38). The atoms of such structures therefore count 1 / _CUDA_NL_OPEN_FACTOR towards the threshold
+# above: a call of them alone takes the GPU list from 256 atoms, a periodic cell with a few molecules beside it as before.
+_CUDA_NL_OPEN_FACTOR = 2
+
+
+def _cuda_gpu_list(atoms_list) -> bool:
+    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the two constants)."""
+    n_atoms = sum(len(a) for a in atoms_list)
+    if n_atoms < _CUDA_NL_MIN_ATOMS:
+        return False
+    n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
+    return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
@@ -133,7 +148,8 @@ def default_spline_budget(device: str = "cpu") -> int:
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
     ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, about 1.6x slower). Metal: 512 MiB."""
+    rarely the limit, and over budget the CPU falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0
+    medium, one Ice Lake socket). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch
@@ -211,28 +227,35 @@ class TurboMACE:
         path uploads inputs and returns float64 outputs; an experimental capability-gated ROCm resident path is separate.
     radial : str, optional
         ``"spline"`` (default) evaluates the radial functions from splines; ``"exact"`` evaluates
-        the radial MLP directly (CPU, CUDA and HIP). Metal only supports ``"spline"``.
+        the radial MLP directly (every backend; on Metal the convolutions keep their model-specialised
+        kernels, but the MLP is evaluated for every edge on each call and its values and r derivatives take
+        16 bytes per edge per radial output column).
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
         for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
-        Above it the CPU, CUDA and HIP fall back to the exact MLP (with a warning) and Metal raises an error.
+        Above it every backend falls back to the exact MLP (with a warning).
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
         engine when a new element shows up. Entries must be integer atomic numbers of elements
-        supported by the model, checked before being passed to the engine.
+        supported by the model, checked before being passed to the engine. On CUDA the spline
+        tables and kernels for these elements are then built during loading instead of in the
+        first call (``TM_PREPARE_AT_LOAD=0`` defers them to the first call).
     precision : str, optional
         ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP; not Metal).
+        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP/Metal).
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
+    num_threads : int, optional
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
+        :attr:`num_threads`.
 
     Attributes
     ----------
@@ -262,8 +285,7 @@ class TurboMACE:
     Raises
     ------
     ValueError
-        If ``device``, ``radial`` or ``precision`` is invalid, or ``radial="exact"`` is requested
-        on Metal.
+        If ``device``, ``radial`` or ``precision`` is invalid.
     RuntimeError
         If a CUDA device is requested but the package was built without CUDA support,
         or the optional HIP extension is missing or cannot be loaded.
@@ -278,7 +300,8 @@ class TurboMACE:
 
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
-                 precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None):
+                 precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None,
+                 num_threads: Optional[int] = None):
         from ._hip_backend import canonical_device
 
         self.device = canonical_device(str(device))
@@ -295,9 +318,6 @@ class TurboMACE:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
                 raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if self.device == "metal":
-                raise ValueError("dispersion is not available on the Metal backend yet; use device='cpu' "
-                                 "or device='cuda'")
             if self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
@@ -319,8 +339,6 @@ class TurboMACE:
         if self.is_metal:
             if not _core.has_metal:
                 raise RuntimeError("turbomace was built without Metal support (macOS only)")
-            if radial != "spline":
-                raise ValueError("the Metal backend evaluates radial functions from spline tables")
             if precision != "fp32":
                 raise ValueError("the Metal backend computes in float32 (Apple GPUs have no float64): "
                                  "pass precision='fp32'")
@@ -358,8 +376,6 @@ class TurboMACE:
         from .polar import is_polar
 
         self.is_polar = is_polar(program)
-        if self.is_polar and self.is_metal:
-            raise ValueError("polar (long-range electrostatic) models run on the CPU and CUDA backends, not Metal")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -386,6 +402,34 @@ class TurboMACE:
                                                       idx if self.is_cuda else "cpu")
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
+            prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
+            if prepare is not None and os.environ.get("TM_PREPARE_AT_LOAD", "1") not in ("0", ""):
+                # spline tables, coefficients and NVRTC kernels now, not in the first compute (#115)
+                prepare()
+                self._flush_notices()
+        if num_threads is not None:
+            self.num_threads = num_threads
+
+    @property
+    def num_threads(self) -> int:
+        """int: OpenMP threads of this model's CPU engine calls; ``0`` (the default) uses ``OMP_NUM_THREADS``.
+
+        Set it (or pass ``num_threads=`` to :func:`load`) to run this model's engine calls with that many threads
+        whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
+        calling thread for each call and restored afterwards, so other models, NumPy and torch keep their own.
+        Results are the same bits as a process started with ``OMP_NUM_THREADS`` equal to it. It covers the engine
+        call (graph build, spline tables, forward and backward), not the neighbour search of :meth:`compute` nor
+        dispersion, which follow ``OMP_NUM_THREADS``. CPU models only.
+        """
+        return int(getattr(self.engine, "num_threads", 0))
+
+    @num_threads.setter
+    def num_threads(self, n) -> None:
+        if self.is_cuda or self.is_hip or self.is_metal:
+            raise ValueError("num_threads applies to CPU models only")
+        if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 0:
+            raise ValueError("num_threads must be 0 (OMP_NUM_THREADS) or a positive integer")
+        self.engine.num_threads = int(n)
 
     @property
     def spline_error(self) -> float:
@@ -395,7 +439,8 @@ class TurboMACE:
         0.1 angstrom) are normalized by the sampled column maximum. Polynomial diagnostics
         use float64 arithmetic; backend evaluation roundoff is excluded. This is a sampled
         radial diagnostic, not a global bound or an energy/force error guarantee.
-        It is ``0.0`` before the first evaluation and when splines are not in use.
+        It is ``0.0`` before the engine is first prepared (in the first evaluation, or while
+        loading when ``elements`` are given on CUDA) and when splines are not in use.
         """
         return float(self.engine.spline_error)
 
@@ -570,8 +615,11 @@ class TurboMACE:
         try:
             self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
                                       receiver.data_ptr(), image_shifts.data_ptr(), int(version), stream)
-        except RuntimeError as exc:
-            if _is_oom(exc):
+        except Exception as exc:
+            # a failed build may have overwritten the owned graph (the device build reads its check at the end, #118):
+            # no call may take the earlier version without edge arrays any more
+            self._prepared = None
+            if isinstance(exc, RuntimeError) and _is_oom(exc):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
         self._prepared = (int(version), N, E, S)
@@ -640,8 +688,8 @@ class TurboMACE:
         or a callable of the search's edge count that decides after the count pass.
 
         With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
-        graph is counts-only when the last call here was tiled without the host offload (and about this size: a tiled plan
-        regenerates), or when
+        graph is counts-only when the last call here was tiled (and about this size: a tiled plan regenerates; with the
+        host offload too since #105 round 2, ``TM_COUNTS_OFFLOAD=0`` for the earlier rule), or when
         the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
         (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
         regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
@@ -657,10 +705,13 @@ class TurboMACE:
         try:
             rep = self.engine.memory_report()
             n_prev = int(rep.get("n_nodes", 0))
-            # (not with the host offload: there the tile choice sits on a knife edge of free memory, 25M atoms 8k-row tiles
-            # became 4k-row ones from a few hundred MB, +3%, and the saved 2.5 s are 3% of 90 s)
+            # Also with the host offload (#105 round 2; TM_COUNTS_OFFLOAD=0: not there, as before). It was left out when
+            # 25M atoms went from 8k-row to 4k-row tiles with it (+3%); on main e140c456 the stored path also runs 4k-row
+            # tiles there, and the counts-only graph saves the stored list and graph build: 25.4M atoms fp32 91.7 ->
+            # 89.6 s per call, same tiles, same results (job 61983920).
+            offload_ok = os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
             if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
-                    and not getattr(self.engine, "host_offload_active", False)):
+                    and (offload_ok or not getattr(self.engine, "host_offload_active", False))):
                 return True
         except Exception:  # noqa: BLE001 - no history
             pass
@@ -733,7 +784,9 @@ class TurboMACE:
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
             tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
-            device-to-host transfer. D4 requires all or no periodic directions per system.
+            device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
+            correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
+            and added to the float32 outputs.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
@@ -897,11 +950,23 @@ class TurboMACE:
         NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
         if on_mps:
             torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
+            disp = None
+            if self.dispersion is not None:
+                # host float64 D3/D4 from the (float32) positions as given, validated before the engine runs, then
+                # added to the float32 MPS outputs below (one host copy of the positions)
+                disp = (np.zeros(S), np.zeros((N, 3)) if forces else None,
+                        np.zeros((S, 3, 3)) if virial else None, np.zeros(N) if node_energy else None)
+                self._add_host_dispersion(positions.detach().cpu().numpy().astype(np.float64), species, system, S,
+                                          int(version), cells, pbc, atomic_numbers, total_charges, *disp)
             ref = lambda t: (0, 0) if t is None else (t.untyped_storage().data_ptr(),  # noqa: E731
                                                     t.storage_offset() * t.element_size())
             self.engine.compute_device(N, E, S, ref(positions), ref(species), ref(system), ref(sender),
                                        ref(receiver), ref(shifts), int(version), forces, virial,
                                        ref(energy), ref(F), ref(W), ref(NE))
+            if disp is not None:
+                for t, d in zip((energy, F, W, NE), disp):
+                    if t is not None:
+                        t.add_(torch.from_numpy(d).to(device=dev, dtype=real))
         elif self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
@@ -963,9 +1028,15 @@ class TurboMACE:
 
         if not self.is_cuda:
             q, p = self._polar_multipoles(N)
+            # Metal resident (MPS) tensors: float64 on the host, returned like the other outputs (float32 on MPS)
+            pos, sys_ = (positions.detach().cpu().double(), system.cpu()) if positions.device.type == "mps" \
+                else (positions, system)
             q, p = torch.from_numpy(q), torch.from_numpy(p)
-            return {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
-                _system_sums(torch.addcmul(p, q[:, None], positions).numpy(), system.numpy(), S))}
+            out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
+                _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+            if positions.device.type == "mps":
+                out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
+            return out
         f64 = dict(dtype=torch.float64, device=positions.device)
         stream = torch.cuda.current_stream(positions.device).cuda_stream
         q, D = torch.empty(N, **f64), torch.empty((S, 3), **f64)
@@ -1164,9 +1235,7 @@ class TurboMACE:
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
-        """CPU/HIP host-array models: add each system's host correction to NumPy outputs in place."""
-        if self.device == "metal":
-            raise ValueError("dispersion is not available on the Metal backend yet")
+        """CPU/HIP/Metal host-array models: add each system's host correction to NumPy outputs in place."""
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges)
@@ -1180,7 +1249,9 @@ class TurboMACE:
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
         pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
-        call, the neighbour list is built on the GPU and the batch is split into consecutive
+        call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
+        molecules, clusters or slabs), the
+        neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
         host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
@@ -1204,8 +1275,9 @@ class TurboMACE:
             failures shrink the batch further and group remaining structures by their species sets,
             restoring the original system and atom order in the returned outputs.
             A structure larger than the budget is evaluated on its
-            own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for calls
-            under 128 atoms on CUDA. HIP accepts an empty list and returns correctly shaped empty outputs.
+            own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
+            CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
+            structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
 
         Returns
         -------
@@ -1248,7 +1320,7 @@ class TurboMACE:
         atoms_list, single = _atoms_sequence(atoms_list)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda and sum(len(a) for a in atoms_list) >= _CUDA_NL_MIN_ATOMS:
+        if self.is_cuda and _cuda_gpu_list(atoms_list):
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
@@ -1401,6 +1473,11 @@ class TurboMACE:
         counts = np.fromiter((len(a) for a in atoms_list), dtype=np.int64, count=S)
         species = self.species_of(np.concatenate([a.numbers for a in atoms_list]))
         pos_np = np.ascontiguousarray(np.concatenate([a.positions for a in atoms_list]), dtype=np.float64)
+        if len(pos_np) >= _CUDA_RELEASE_CACHE_ATOMS:
+            # The last call's outputs sit in torch's cache. This call's inputs would be carved out of those blocks,
+            # and a block partly in use stays reserved through the empty_cache() below (0.57 GiB at 25.4M atoms,
+            # enough for the second call at the capacity limit to run out of memory, #115). Return them first.
+            torch.cuda.empty_cache()
         cell_np = np.ascontiguousarray(np.stack([a.cell.array for a in atoms_list]), dtype=np.float64)
         pbc_np = np.stack([a.pbc for a in atoms_list]).astype(bool)
         sys_np = np.repeat(np.arange(S, dtype=np.int64), counts)
@@ -1436,7 +1513,8 @@ class TurboMACE:
         snd, rcv, _, sh = batched_neighbor_list(pos, cell_np if packed else cell, pbc, self.r_max, system, S,
                                                compact=True, cells=cells, prep=prep, trusted_system=True,
                                                with_system=False,  # the engine forms the shifts from the int32 image
-                                               counts_only=counts_only)  # indices and the cells (#31)
+                                               counts_only=counts_only,  # indices and the cells (#31)
+                                               host_extent=(pos_np, counts))  # molecules, clusters, slabs (#104)
         marks("neighbour list")
         if not packed:
             species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
@@ -1602,7 +1680,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
-         spline_mem_budget: Optional[int] = None) -> TurboMACE:
+         spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -1630,8 +1708,12 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
-        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal); with
-        ``"hpu"`` it is evaluated on the host in float64 and added to the card's results.
+        ``Dispersion(model="d3", method="pbe", atm=False)``. On the GPU with CUDA; on the host (float64)
+        with CPU, Metal and HIP models. With ``"hpu"``, D3(BJ) without ATM runs on the card and D4 or ATM on the
+        host (float64).
+    num_threads : int, optional
+        CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
+        :attr:`TurboMACE.num_threads`.
 
     Returns
     -------
@@ -1667,4 +1749,5 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         # D3/D4 dispersion runs on the host in float64 and is added to the card's results (#191)
         return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, dispersion=dispersion)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget)
+                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
+                     num_threads=num_threads)

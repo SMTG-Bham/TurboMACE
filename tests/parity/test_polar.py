@@ -20,6 +20,9 @@ import numpy as np
 import pytest
 
 from support.polar_cases import CONFIGS, graph_inputs, oracle, oracle_skip, structures, with_inputs
+from support.polar_cases import check as _check
+from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
+from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
 
 _SKIP = oracle_skip()
 needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -45,21 +48,6 @@ def cases():
     return out
 
 
-def _check(at, ref, res, tol_e, tol_f, tol_s, rel=False):
-    n = len(at)
-    se = max(1.0, abs(float(ref["energy"][0])) / n) if rel else 1.0
-    sf = max(1.0, float(np.abs(ref["forces"]).max())) if rel else 1.0
-    de = abs(float(res["energy"][0]) - float(ref["energy"][0])) / n
-    df = float(np.abs(res["forces"] - ref["forces"]).max())
-    assert de <= tol_e * se, (at.get_chemical_formula(), de)
-    assert df <= tol_f * sf, (at.get_chemical_formula(), df)
-    if all(at.pbc):
-        st = res["dE_dstrain"][0] / abs(np.linalg.det(at.cell.array))
-        ss = max(1.0, float(np.abs(ref["stress"]).max())) if rel else 1.0
-        ds = float(np.abs(st - ref["stress"][0]).max())
-        assert ds <= tol_s * ss, (at.get_chemical_formula(), ds)
-
-
 @needs_oracle
 @pytest.mark.parametrize("name", list(CONFIGS))
 def test_reference_executor_against_mace(cases, name):
@@ -80,6 +68,8 @@ def test_reference_executor_against_mace(cases, name):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", list(CONFIGS))
 def test_cpu_engine_against_mace(cases, name, precision):
+    """Energies, forces, stress and (with and without gradients) mace-torch's atomic charges, atomic dipoles and total
+    dipole of every structure; a batch gives each system what it gets alone."""
     from turbomace import load
 
     _, prog, singles, batch, ats = cases[name]
@@ -91,6 +81,7 @@ def test_cpu_engine_against_mace(cases, name, precision):
         res = tm.compute_graph(g, node_energy=True, **kw)
         _check(at, o, res, *tol, rel=precision == "fp32")
         assert abs(res["node_energy"].sum() - res["energy"][0]) < 1e-9 * max(1.0, abs(res["energy"][0]))
+        _check_multipoles_alone(tm, g, kw, o, res, precision)
         single.append(res)
     # one batch of every structure: each system as when evaluated alone (to rounding: the batch sorts the atoms
     # of all systems together)
@@ -99,15 +90,15 @@ def test_cpu_engine_against_mace(cases, name, precision):
     rel = 1e-11 if precision == "fp64" else 1e-5
     for s, (at, r) in enumerate(zip(ats, single)):
         assert abs(res["energy"][s] - r["energy"][0]) <= rel * max(len(at), abs(r["energy"][0]))
+    _check_multipoles_batch(res, single, ats, precision)
 
 
 @needs_oracle
-@pytest.mark.parametrize("name", ["dipoles_scalar_field", "si_flags"])
-def test_cpu_fp32_batches_with_native_neighbors(cases, name):
+def test_cpu_fp32_batches_with_native_neighbors(cases):
     """Changing batch size/order must not amplify fp32 rounding through charge normalization."""
     from turbomace import load
 
-    _, prog, _, _, ats = cases[name]
+    _, prog, _, _, ats = cases["dipoles_scalar_field"]
     tm = load(prog, radial="exact", precision="fp32")
     singles = [tm.compute(at) for at in ats]
     # Native neighbour ordering differs from the oracle's; cross the row-block boundary too.
@@ -201,6 +192,7 @@ def test_cuda_against_cpu_and_mace(cases, name, precision):
     _, prog, singles, batch, ats = cases[name]
     cpu = load(prog, radial="exact", precision="fp64")
     gpu = load(prog, radial="exact", precision=precision, device="cuda")
+    single = []
     for at, o in singles + [(None, batch)]:
         atl = ats if at is None else [at]
         g, kw = graph_inputs(o, atl)
@@ -214,67 +206,19 @@ def test_cuda_against_cpu_and_mace(cases, name, precision):
         # deterministic run to run
         r_g2 = gpu.compute_graph(g, **kw)
         assert np.array_equal(r_g["forces"], r_g2["forces"]) and np.array_equal(r_g["energy"], r_g2["energy"])
-
-
-def _check_multipoles(o, res, tol):
-    """Charges, Cartesian atomic dipoles and total dipoles against mace-torch, relative to the magnitudes."""
-    dc = o["density_coefficients"]
-    p = dc[:, [3, 1, 2]] if dc.shape[1] == 4 else np.zeros((len(dc), 3))  # [q, p_y, p_z, p_x]
-    assert res["dipoles"].shape == p.shape
-    for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"])):
-        scale = max(1.0, float(np.abs(ref).max()))
-        assert float(np.abs(res[k] - ref).max()) <= tol * scale, (k, float(np.abs(res[k] - ref).max()), scale)
-
-
-@needs_oracle
-@pytest.mark.parametrize("device,precision", [("cpu", "fp64"), ("cpu", "fp32"),
-                                              pytest.param("cuda", "fp64", marks=pytest.mark.cuda),
-                                              pytest.param("cuda", "fp32", marks=pytest.mark.cuda)])
-@pytest.mark.parametrize("name", list(CONFIGS))
-def test_charges_and_dipoles_against_mace(cases, name, device, precision):
-    """compute_graph returns mace-torch's atomic charges, atomic dipoles and total dipole of every structure, with
-    and without gradients (the multipoles are kept to the end of the call either way); a batch gives each system
-    what it gets alone."""
-    if device == "cuda":
-        import torch
-
-        if not torch.cuda.is_available():
-            pytest.skip("no CUDA device")
-    from turbomace import load
-
-    _, prog, singles, batch, ats = cases[name]
-    tm = load(prog, radial="exact", device=device, precision=precision)
-    # fp32: up to 1.2e-5 of the magnitudes from mace-torch (charge equilibration in the field steps)
-    tol = 1e-10 if precision == "fp64" else 5e-5
-    single = []
-    for at, o in singles:
-        g, kw = graph_inputs(o, [at])
-        res = tm.compute_graph(g, **kw)
-        _check_multipoles(o, res, tol)
-        assert res["dipole"].shape == (1, 3)
-        e_only = tm.compute_graph(g, forces=False, virial=False, **kw)
-        for k in ("charges", "dipoles", "dipole"):
-            assert np.array_equal(e_only[k], res[k]), k
-        single.append(res)
-    g, kw = graph_inputs(batch, ats)
-    res = tm.compute_graph(g, **kw)
-    sys_of = np.repeat(np.arange(len(ats)), [len(at) for at in ats])
-    rel = 1e-11 if precision == "fp64" else 1e-4  # fp32: the batch sorts the atoms of all systems together
-    for s, r in enumerate(single):
-        for k, got in (("charges", res["charges"][sys_of == s]), ("dipoles", res["dipoles"][sys_of == s]),
-                       ("dipole", res["dipole"][s:s + 1])):
-            assert np.abs(got - r[k]).max() <= rel * max(1.0, float(np.abs(r[k]).max())), (s, k)
-    if device == "cuda":  # compute_torch: device tensors, the same bits run to run
-        import torch
-
-        t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device="cuda")  # noqa: E731
-        args = (t(g.positions, torch.float64), t(g.species, torch.int32), t(g.system, torch.int32),
-                t(g.sender, torch.int32), t(g.receiver, torch.int32), t(g.shifts, torch.float64), g.n_systems)
-        r1, r2 = tm.compute_torch(*args, **kw), tm.compute_torch(*args, **kw)
-        for k in ("charges", "dipoles", "dipole"):
-            assert r1[k].device.type == "cuda" and r1[k].dtype == torch.float64
-            assert torch.equal(r1[k], r2[k]), k
-            assert np.array_equal(r1[k].cpu().numpy(), res[k]), k
+        if at is not None:
+            _check_multipoles_alone(gpu, g, kw, o, r_g, precision)
+            single.append(r_g)
+    _check_multipoles_batch(r_g, single, ats, precision)
+    # compute_torch: device tensors, the multipoles the same bits run to run and as compute_graph's
+    t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device="cuda")  # noqa: E731
+    args = (t(g.positions, torch.float64), t(g.species, torch.int32), t(g.system, torch.int32),
+            t(g.sender, torch.int32), t(g.receiver, torch.int32), t(g.shifts, torch.float64), g.n_systems)
+    r1, r2 = gpu.compute_torch(*args, **kw), gpu.compute_torch(*args, **kw)
+    for k in ("charges", "dipoles", "dipole"):
+        assert r1[k].device.type == "cuda" and r1[k].dtype == torch.float64
+        assert torch.equal(r1[k], r2[k]), k
+        assert np.array_equal(r1[k].cpu().numpy(), r_g[k]), k
 
 
 @needs_oracle
@@ -302,14 +246,14 @@ def test_cuda_compute_large_batch(cases):
 
 
 @needs_oracle
-@pytest.mark.parametrize("which", [0, 1, 2])  # crystal, molecule, slab
-def test_finite_differences(cases, which):
-    """Forces of a few atoms and (for periodic cells) the strain derivative against central differences."""
+def test_finite_differences(cases):
+    """Forces of a few atoms and the strain derivative of the slab (k-space and the slab correction) against central
+    differences."""
     from turbomace import load
     from turbomace.neighbors import build_graph
 
     _, prog, singles, _, _ = cases["dipoles"]
-    at = singles[which][0]
+    at = singles[2][0]
     tm = load(prog, radial="exact")
 
     def run(a, forces=True):
@@ -443,7 +387,6 @@ def test_torchsim_model_matches_mace_torchsim(cases):
 
 @needs_oracle
 def test_contracts(cases):
-    import turbomace._core as core
     from turbomace import load
 
     _, prog, singles, _, _ = cases["dipoles"]
@@ -460,9 +403,6 @@ def test_contracts(cases):
     tm.engine.release_workspace()  # the multipoles of the last call are gone with the arena
     with pytest.raises(RuntimeError, match="node_output"):
         tm.engine.node_output(tm._rho_id, np.empty((len(at), 4)))
-    if getattr(core, "has_metal", False):
-        with pytest.raises(ValueError, match="Metal"):
-            load(prog, device="metal", precision="fp32")
     # molecule-in-box electrostatics are not implemented: an open system under mixed_periodic raises
     import copy
 

@@ -1,0 +1,11 @@
+{
+  "title": "CPU settings measured on main 30d33575 (#318): small structures, wait policy, thread scaling, two sockets, LAMMPS, host dispersion, atom order",
+  "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "same_engine": "main at e8e33df8 has the same CPU engine sources (git diff 30d33575 e8e33df8 -- cpp/src/cpu cpp/src/common cpp/include python/turbomace bench is empty); the only later change to them, made after this set was measured, is the cost text of the exact-radial fallback notice (kExactCostCpu, #372), which steers nothing",
+  "date": "2026-11-15",
+  "jobs": {"small-systems": 61846959, "threads": 61846960, "numa": 61846961, "lammps": 61846962, "dispersion": 61846963, "order": 61847093},
+  "dispersion": {
+    "rows": "dispersion/disp-61846963.jsonl",
+    "caption": "SrTiO3, energy, forces and virial, default cutoffs, `bench/dispersion_cpu.py`, one Ice Lake 8360Y socket of an exclusive node, main 30d33575 (job 61846963); the median of three rounds (a fresh process each) of the median of five warm calls of a persistent context. The MACE step is `model.compute` of MACE-OMAT-0 medium on the same structure (neighbour list included)."
+  }
+}

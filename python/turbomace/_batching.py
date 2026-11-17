@@ -112,10 +112,10 @@ def _element_groups(tm, dev, items):
 
     Normally one part holds every structure, with the tables built once for all the run's elements.
     Tables grow with the number of element pairs for models with pair-dependent radials (e.g.
-    MACE-OMAT-0), and the CUDA and Metal engines raise when they exceed the budget. Then the
-    structures are grouped by element set, greedily merging sets while the union still fits, and
-    the parts run one after another with their own tables (warned once). The CPU engine falls back
-    to the exact radial MLP with its own warning instead, so it is not split.
+    MACE-OMAT-0). An engine that raises when they exceed the budget has the structures grouped by
+    element set, greedily merging sets while the union still fits, and the parts run one after
+    another with their own tables (warned once). The CPU, CUDA and Metal engines fall back to the
+    exact radial MLP with their own warning instead, so their runs are not split.
     """
     if not items:
         return []
@@ -146,7 +146,7 @@ def _element_groups(tm, dev, items):
 
 
 def _tables_fit(tm, dev, elements):
-    """Whether the engine can build spline tables for ``elements`` (CUDA and Metal raise if not)."""
+    """Whether the engine can build spline tables for ``elements`` (an engine that raises over the budget)."""
     if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
         return True
     import torch

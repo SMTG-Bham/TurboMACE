@@ -95,7 +95,7 @@ python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda -
 ```
 
 mace-torch is timed over `repeat // 4` calls (at least two). With the default `--repeat 10` its first calls
-still include warm-up (258 ms instead of 34 ms for NaCl 64 on an RTX 4080 SUPER), so use `--repeat 20` or more.
+still include warm-up, so use `--repeat 20` or more.
 For an A/B of an engine change pass `--no-mace` and alternate the two builds.
 
 The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
@@ -170,9 +170,9 @@ output allocation and device completion. The e2e and ASE scopes also include hos
 No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
 
 The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
-124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. Its largest host-RSS
-increase is 11.687% (+286.234 MiB), paired with an 11.09x first-call improvement; GPU owned peaks match.
-Retain that tradeoff and the phased old-before-new cold schedule when citing these results.
+124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. The report gives the
+host-RSS and first-call figures and the phased old-before-new cold schedule; MI210 speed figures are not quoted
+here until they are measured again (#366).
 
 For HIP host-table changes, compare fresh-process `first_call_seconds` as well as
 `setup_seconds`, warmed wall time, atom-steps/s and peak RSS. The first call includes
@@ -206,8 +206,8 @@ peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a
 then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
 recovery require a separately controlled memory-pressure run. The
 [MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
-pressure4 and profile8 passes. Opt-in replay costs 10.881–13.104%; arena savings of 36.066% yield
-only 3.518–3.535% total-owned savings in exact mode and 27.554–28.238% in spline mode. Its typed-OOM
+pressure4 and profile8 passes. The report gives the replay
+cost and the memory saved. Its typed-OOM
 qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
 
 For the experimental resident cluster (#207/#217/#234/#233), retain one frozen qualified host baseline
@@ -254,6 +254,26 @@ limits. The optional profiler trace covers up to three calls per composition pat
 for the first selected case; use wall timings rather than CPU annotation spans
 for latency comparisons. The commands above match the sample counts in the
 [retained measurements](baselines/README.md#combined-dispersion-measurements).
+
+## Host (CPU) dispersion
+
+`bench/dispersion_cpu.py` times the host D3/D4 contexts alone (energy, forces and virial, default cutoffs,
+0.5 Å skin) on SrTiO3 supercells of `5 n^3` atoms:
+
+```bash
+OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_atm d4_noatm d4 --repeat 3
+```
+
+- Each row has the median warm call and one call with a neighbour-list rebuild per case (`d4` includes the
+  three-body term, `d4_noatm` does not), the context's diagnostics (`<case>_info`: triangle count, C6 table
+  bytes, charge solver, its iterations and matrix bytes) and the process's peak resident memory.
+- A/B of the host paths (#317): run one process per setting of `TM_ATM_SIMD=0`, `TM_C6_CACHE_MB=n` and
+  `TM_EEQ_MINRES=n` (listed in the [configuration reference](../docs/reference/configuration.md)), interleaved, on an
+  otherwise idle node with one socket pinned.
+- `TM_PROFILE=1` prints the stage times of every call and, for the vector three-body kernel, the time of its
+  passes summed over the threads.
+- The scalar three-body loop takes about 0.07 s per atom and thread at the default 40 bohr cutoff (minutes
+  per call at 2560 atoms on one thread): cap `--repeat` there.
 
 ## Workloads and timing scopes
 
@@ -503,6 +523,14 @@ reports of a single process per case (`bench.suite run`) always use it. The with
 worker does not decide anything: it cannot see the variation between processes (memory layout, page placement),
 which is the main source of noise between two builds.
 
+The two-mode 40-atom call seen before #297 (fp64 4.58 or 4.9 ms, fp32 2.72 or 2.90 ms at 16 threads, one mode per
+process) was caused by the unaligned arena and tables. It is not present on main: fresh processes at 40 atoms agree
+within 0.2-1.5% (#286, `baselines/cpu-small-systems-2026-11/small-systems.md`). `TM_ALIGN=0` brings the two modes back
+(fp64 4.22 or 4.36 ms; with `TM_CONV_RECV=0` as well, 4.57 or 4.97 ms), so to test the noise handling of a gate, or a
+change that touches the arena, time the small cases over many fresh processes with that switch. The noisy-case list of
+the #283 baseline (`baselines/icelake-cpu-controlled-2026-11/manifest.json`) was recorded before #297 and still lists
+the 40-atom cases.
+
 **Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
 above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
 restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
@@ -680,7 +708,15 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
 `docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in
 `docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
-`--check` fails if the committed tables do not match the archive.
+The CPU engine tables come from one set per CPU type (`--cpu-set`, repeatable; default the Ice Lake, Sapphire
+Rapids and Emerald Rapids sets `bench/baselines/*-cpu-controlled-2026-11-15/`): one directory per run of
+`scripts/cluster/cpu_gate.slurm` with its `base.json`, and a `manifest.json` that names the runs, the ISA module of
+each (`modules`), the run of the main table (`table_run`), the `radial="exact"` run (`exact_run`) and an optional
+`reference` report of an earlier set to compare with. A set that is absent gives no figures and a sentence that it
+follows. They become `docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine") and the CPU table at
+the end of the README block. `--codes-set` (rows of the comparison with other codes) gives
+`docs/_generated/cpu_codes.md`, `--advice-set` the dispersion table `docs/_generated/cpu_dispersion.md`, and
+`--cpu-relax` replaces the CPU rows of the relax/MD set. `--check` fails if the committed tables do not match the archives.
 
 ```bash
 python -m bench.compare_md --model synthetic:small --count 16 --steps 200

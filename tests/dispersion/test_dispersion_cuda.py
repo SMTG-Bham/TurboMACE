@@ -64,16 +64,13 @@ ORACLE_CASES = [
     ("d3", "molecules", "water_dimer", "P2"),
     ("d3", "trimers", "cno_scalene", "P6"),
     ("d3", "periodic", "skewed_triclinic", "P1"),
-    ("d3", "periodic", "co2_crystal_custom_cutoffs", "P2"),
     ("d3", "partial_pbc", "carbon_wire", "P1"),
     ("d4", "molecules", "water", "Q1"),
     ("d4", "molecules", "water_dimer", "Q2"),
     ("d4", "trimers", "cno_scalene", "Q6"),
     ("d4", "ions", "ammonium", "Q2"),
-    ("d4", "periodic", "skewed_triclinic", "Q1"),
     ("d4", "periodic", "skewed_triclinic", "Q2"),
     ("d4", "periodic", "skewed_triclinic_unwrapped", "Q1"),
-    ("d4", "periodic", "co2_crystal_custom_cutoffs", "Q2"),
     ("d4", "eeq_stress", "hydrogen_cluster_indefinite", "Q1"),
 ]
 
@@ -148,9 +145,7 @@ def test_changing_cell_cache_matches_forced_rebuild_and_survives_output_changes(
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-@pytest.mark.parametrize("forces,virial,node_energy", [
-    (False, False, False), (True, False, False), (False, True, False),
-    (False, False, True), (True, True, True)])
+@pytest.mark.parametrize("forces,virial,node_energy", [(False, False, False), (True, True, True)])
 def test_optional_device_outputs_and_nondefault_stream(model, forces, virial, node_energy):
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)

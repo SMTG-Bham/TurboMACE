@@ -46,6 +46,7 @@ else()
   set(BLA_VENDOR_SAVE ${BLA_VENDOR})
   find_package(BLAS REQUIRED)
   target_link_libraries(_core PRIVATE BLAS::BLAS)
+  target_link_libraries(_core PRIVATE ${CMAKE_DL_LIBS})  # blas.cpp: dladdr/dlsym find the BLAS at run time (#314)
 endif()
 
 # ---------------------------------------------------------------- OpenMP
@@ -92,7 +93,7 @@ if(TM_ISA_BUILD)
     target_compile_options(_core_${isa} PRIVATE
       $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas -march=x86-64-${isa} -mprefer-vector-width=256>)
     target_compile_definitions(_core_${isa} PRIVATE TM_MODULE_NAME=_core_${isa})
-    target_link_libraries(_core_${isa} PRIVATE BLAS::BLAS)
+    target_link_libraries(_core_${isa} PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
     if(OpenMP_CXX_FOUND)
       target_link_libraries(_core_${isa} PRIVATE OpenMP::OpenMP_CXX)
       target_compile_definitions(_core_${isa} PRIVATE TURBOMACE_OPENMP)
@@ -181,7 +182,7 @@ if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
   if(TURBOMACE_LAMMPS_MARCH)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
   endif()
-  target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS)
+  target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
   if(OpenMP_CXX_FOUND)
     target_link_libraries(turbomace_lammps PRIVATE OpenMP::OpenMP_CXX)
     target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_OPENMP)
@@ -224,7 +225,8 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
   set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
-                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm)
+                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm
+                       cpp/src/metal/metal_radial_exact.mm cpp/src/metal/metal_polar.mm)
   target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
   set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"

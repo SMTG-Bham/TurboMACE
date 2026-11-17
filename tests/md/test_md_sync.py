@@ -2,21 +2,18 @@
 
 The chunks are on by default only on CUDA; these tests force them on the CPU with ``TM_MD_SYNC`` so the undo and
 replay paths run against the Lennard-Jones stand-in (rebuilds inside a chunk, non-finite structures, callbacks,
-trajectories, NpT and stateful thermostats).
+trajectories, NpT and stateful thermostats). The golden trajectories are replayed with chunks in
+tests/md/test_ensembles_golden.py.
 """
-
-import os
 
 import numpy as np
 import pytest
 import torch
 
-from support.golden_cases import MD_CASES, assert_record_matches, md_record, md_structures
 from support.relax_helpers import LJModel, thermal_argon as argon
-from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, NoseHooverChain, MD
+from turbomace.md import NPT, NVE, NVT, CRescale, Langevin, NoseHooverChain, MD
 
 torch.set_default_dtype(torch.float64)
-HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "ensembles_golden")
 
 
 def _run(monkeypatch, n, *args, **kw):
@@ -39,30 +36,13 @@ def _same(a, b):
             assert np.array_equal(x.trajectory_steps, y.trajectory_steps)
 
 
-def test_golden_trajectories_with_speculative_chunks(monkeypatch):
-    """Every golden case of tests/md/test_ensembles_golden.py, recorded with one sync per step, with chunks."""
-    import importlib.util
-
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_ensembles_golden.py")
-    spec = importlib.util.spec_from_file_location("_golden", path)
-    golden = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(golden)
-    _md_new = golden._md_new
-
-    ref = np.load(os.path.join(HERE, "md.npz"))
-    for name in sorted(MD_CASES):
-        single, _ = _run(monkeypatch, 1, md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
-        res, st = _run(monkeypatch, 8, md_structures(), LJModel(), **MD_CASES[name], **_md_new()[name])
-        assert_record_matches(md_record(name, res), ref, name)
-        assert_record_matches(md_record(name, res), md_record(name, single), name, exact=True)
-        _same(res, single)
-        assert st.host_syncs < st.steps
+NPT_CR = NPT(Langevin(0.02), CRescale(pressure=0.05, compressibility=0.3, tau=200.0))
 
 
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.02)), NVT(Bussi(50.0)), NVT(NoseHooverChain(50.0)),
-                                      NPT(Langevin(0.02), CRescale(pressure=0.05, compressibility=0.3, tau=200.0))],
-                         ids=["nve", "langevin", "bussi", "nhc", "npt"])
-@pytest.mark.parametrize("greedy", [False, True], ids=["planned", "greedy"])
+@pytest.mark.parametrize("ensemble,greedy", [pytest.param(NVT(Langevin(0.02)), True, id="greedy-langevin"),
+                                             pytest.param(NVT(NoseHooverChain(50.0)), True, id="greedy-nhc"),
+                                             pytest.param(NPT_CR, True, id="greedy-npt"),
+                                             pytest.param(NPT_CR, False, id="planned-npt")])
 def test_rebuilds_inside_chunks_are_undone_and_replayed(monkeypatch, ensemble, greedy):
     """Rebuilds inside chunks (a small skin; ``greedy``: every chunk as long as allowed, so most hold a rebuild):
     the same trajectory, rebuild steps and logs as one sync per step."""

@@ -1,0 +1,28 @@
+{
+  "title": "Controlled Sapphire Rapids CPU set (#372, follow-up of #318): the #283 procedure on main 30d33575, the SrTiO3 matrix under the three ISA modules",
+  "date": "2026-11-16",
+  "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "same_engine": "main at f157c076 runs the same CPU engine: git diff 30d33575 f157c076 -- cpp/src/cpu cpp/src/common cpp/include is empty, and python/turbomace differs only by the TM_ISA warning text and a docstring (#318); the only later change to the CPU engine sources, made after this set was measured, is the cost text of the exact-radial fallback notice (kExactCostCpu, #372), which steers nothing",
+  "jobs": "job 61849855 (node bear-pg0202u08b), clean worktree of main 30d33575 built with the node type's own BEAR 2024a tree (reports: dirty false)",
+  "cpu_name": "Xeon Platinum 8480CL (Sapphire Rapids)",
+  "cpu_short": "Sapphire Rapids",
+  "hardware": "2 sockets x 56 cores, no SMT, BlueBEAR sapphire-shared; exclusive node, socket 0 pinned (`numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores OMP_PROC_BIND=close`)",
+  "model": "MACE-OMAT-0 medium (`omat.tmace`) on cubic SrTiO3 supercells of 40-10985 atoms",
+  "scope": "energy, forces and stress on a prebuilt graph (`bench.suite` scope `graph`)",
+  "method": "`scripts/cluster/cpu_gate.slurm` with `BASE=CAND` and `ENV_SH` set to the node type's software tree (the #283 procedure: 3 interleaved rounds, a fresh process per case, build and round, one socket pinned); each time is the median of the three round medians of the base side (`base.json`).",
+  "software": "BEAR 2024a tree of Sapphire Rapids (EL8-spr: GCC 13.3, OpenBLAS 0.3.27, Python 3.12.3), torch 2.14.1 and mace-torch from the project's shared pip environment, CPU-only build",
+  "runs": {
+    "srtio3-omat-v4": {"module": "v4", "isa_env": "TM_ISA unset (the automatic choice, v4)", "config": "cpu-real with SKIP=sweep and --model omat.tmace (20 cases)", "job": 61849855},
+    "srtio3-omat-v3": {"module": "v3", "isa_env": "TM_ISA=v3", "config": "as srtio3-omat-v4", "job": 61849855},
+    "srtio3-omat-base": {"module": "base", "isa_env": "TM_ISA=base", "config": "as srtio3-omat-v4", "job": 61849855}
+  },
+  "table_run": "srtio3-omat-v4",
+  "modules": [["srtio3-omat-v4", "v4"], ["srtio3-omat-v3", "v3"], ["srtio3-omat-base", "base"]],
+  "noisy_spread": 0.03,
+  "known_limits": [
+    "the node's one-minute load average was 53 when the job started (its previous job ending) and 2.6 or less from the second run on; the round medians of the first round are in line with the later rounds",
+    "16-thread fp32 calls at 40-1080 atoms vary from process to process by up to 14% (fp32 135 atoms: 5.07-5.82 ms); those cases are marked in the generated table",
+    "a few runs report up to 1.8 cores used by other processes on the exclusive node (system activity): see runs.jsonl",
+    "paths in the files are replaced by <project>, <worktree>, <bear-apps>, <home>, <user> and <account>"
+  ]
+}

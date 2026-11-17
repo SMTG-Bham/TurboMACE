@@ -114,6 +114,7 @@ void bind_host_dispersion(nb::module_& m) {
           nb::arg("numbers"), nb::arg("model"), nb::arg("parameters"), nb::arg("skin") = 0.5,
           nb::arg("charge") = 0., nb::arg("ewald") = "upstream", nb::arg("indices") = nb::none())
       .def_prop_ro("stats", &HostDispersionContext::stats)
+      .def_prop_ro("info", &HostDispersionContext::info)
       .def_prop_ro("size", &HostDispersionContext::size)
       .def_prop_ro("max_index", &HostDispersionContext::max_index)
       .def("set_charge", &HostDispersionContext::set_charge, nb::call_guard<nb::gil_scoped_release>())
@@ -138,7 +139,15 @@ void bind_host_dispersion(nb::module_& m) {
           "evaluate",
           &evaluate_context<HostDispersionContext>,
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
-          nb::arg("virial") = false, nb::arg("node_energy") = false);;
+          nb::arg("virial") = false, nb::arg("node_energy") = false);
+  m.def("_host_dispersion_options", &turbomace::host_dispersion_options);
+  // Testing hook (#317): the vector cube root of the host ATM kernel, as built for this module.
+  m.def("_host_dispersion_cbrt", [](DispersionF64 x) {
+    std::vector<double> out(x.size());
+    turbomace::host_dispersion_testing_cbrt(x.data(), out.data(), out.size());
+    const size_t count = out.size();
+    return as_array(std::move(out), {count});
+  });
   // D3 reference tables of the given elements (device ports such as the Gaudi backend).
   m.def(
       "d3_reference_tables",

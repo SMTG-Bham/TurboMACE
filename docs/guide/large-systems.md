@@ -151,7 +151,7 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, domains=grid,
 - `read_pdb` takes elements from columns 77-78 and the cell from the `CRYST1` record (required).
 - Atom ids are the input order. Positions are wrapped into the cell with image counters, so molecules stay
   whole in the unwrapped trajectory.
-- Conversion reads the file once (about 0.8 million atoms per second) and needs about 180 bytes per atom of
+- Conversion reads the file once and needs about 180 bytes per atom of
   temporary disk space. Masses are the standard ones unless you pass `masses={Z: mass}`.
 - Check that the model covers every element in the file before converting.
 

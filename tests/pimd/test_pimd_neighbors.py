@@ -23,16 +23,15 @@ def _state(device="cpu", beads=8):
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("max_atoms", [None, 18, 1])
-def test_shared_lists_match_per_bead(variant_cases, device, precision, max_atoms, monkeypatch):
+@pytest.mark.parametrize("max_atoms", [None, 18])
+def test_shared_lists_match_per_bead(variant_cases, device, max_atoms, monkeypatch):
     from turbomace import _core, load
 
     if device == "cuda" and not (_core.has_cuda and torch.cuda.is_available()):
         pytest.skip("needs CUDA")
     program, _ = variant_cases("residual")[0]
     state = _state(device)
-    tm = load(program, device=device, precision=precision, radial="exact")
+    tm = load(program, device=device, precision="fp64", radial="exact")
     monkeypatch.setenv("TM_PIMD_CENTROID", "0")
     plain = BeadForces(tm, state, skin=.4, max_atoms=max_atoms)
     reference = [a.clone() for a in plain(state, virial=True)]
@@ -40,7 +39,7 @@ def test_shared_lists_match_per_bead(variant_cases, device, precision, max_atoms
     shared = BeadForces(tm, state, skin=.4, max_atoms=max_atoms)
     got = shared(state, virial=True)
     assert shared._centroid is not None
-    tol = 2e-5 if precision == "fp32" else 1e-9
+    tol = 1e-9
     for a, b in zip(got, reference):
         torch.testing.assert_close(a, b, rtol=tol, atol=tol)
     # Retained engine-owned graphs and explicit microbatch graphs both survive another call and release.

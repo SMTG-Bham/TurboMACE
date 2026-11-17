@@ -12,6 +12,7 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
   sx-cap, sx-thr  Symmetrix-XL 0.1.1, execution_profile capacity / speed; scope ``ase`` only (no graph entry point)
   mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
+  ts-mt-cueq13  torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``; #123)
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
   ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
@@ -65,7 +66,7 @@ MODELS = {
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
        "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
-       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
+       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
 SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
 MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",

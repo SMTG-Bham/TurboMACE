@@ -57,7 +57,7 @@ from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_wor
 from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig
-from ..neighbors import skin_bound
+from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
@@ -113,6 +113,7 @@ class RelaxStats:
 
     steps: int = 0
     rebuilds: int = 0
+    skin: float = 0.0  # the Verlet skin of the last batch in Angstrom: the one given, or what "auto" chose
     refills: int = 0
     host_syncs: int = 0
     oom_retries: int = 0
@@ -470,8 +471,12 @@ class Relaxation(_SimulationConfig):
         cell; molecules and slabs). ``FrechetCell`` (``ExpCell`` with a ``cell_factor``), ``UnitCell`` (the
         deformation gradient as a linear variable) and ``StrainCell`` (symmetric strain, atoms at fixed
         fractional coordinates) take the same options. See :mod:`turbomace.relax.filters`.
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5).
+    skin : float or "auto", optional
+        Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
+        has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
+        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
+        saves most rebuilds; ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -519,7 +524,7 @@ class Relaxation(_SimulationConfig):
         *,
         optimizer=DEFAULT_OPTIMIZER,
         cell=DEFAULT_CELL,
-        skin=0.5,
+        skin="auto",
         max_atoms=None,
         max_systems=None,
         batching="auto",
@@ -541,8 +546,7 @@ class Relaxation(_SimulationConfig):
         ):
             raise ValueError("refill must be 'auto', 'eager' or a fraction in (0, 1]")
         _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
-        if not math.isfinite(skin) or skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        check_skin(skin)
         options = dict(
             optimizer=optimizer,
             cell=cell,
@@ -638,7 +642,7 @@ class Relaxation(_SimulationConfig):
                 cell=cell,
                 fmax=fmax,
                 steps=steps,
-                skin=skin,
+                skin=resolve_skin(skin, AUTO_SKIN_ATOMS, False),  # many atoms per rank: "auto" is 0.5
                 return_stats=return_stats,
                 domains=domains,
                 gather=gather,
@@ -780,6 +784,10 @@ class _BatchedRelaxRun:
         )
         self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
         self.stats.max_atoms = self.budget
+        # skin="auto" (#118): by the atoms of an engine call of this run (all of them, or a batch within the limits)
+        n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
+        self.skin = resolve_skin(self.skin, n_call, self.kind == "cuda")
+        self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
         evaluator = BatchedEvaluator(self.tm, self.structures, r_list, self.stats)

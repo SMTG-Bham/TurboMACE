@@ -14,7 +14,7 @@ import pytest
 from support.process_helpers import python_env, run_python
 
 import turbomace._core as core
-from support.helpers import (assert_spline_tables_used, load_spline_for_accuracy,
+from support.helpers import (assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy,
                      make_model, mace_oracle, sample_structures)
 from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import load
@@ -40,17 +40,21 @@ def _errors(o, r):
     return (de, df, ds), scale
 
 
+# spline mode differs from exact mode only in the radial op: the variants whose radial code differs (basis,
+# distance transform, cutoff, element-pair inputs, the radial's consumers), the others in exact mode only
+SPLINE_VARIANTS = ["residual", "density", "agnesi_zbl", "no_apply_cutoff", "nonlinear", "nonlinear_mixed",
+                   "gaussian_basis", "chebyshev_basis", "soft_transform", "att", "att_mixed"]
 # variants whose spline tables at spline_tol=1e-10 must store an error of at most 1e-10 (stored-table check)
-SPLINE_ERROR_VARIANTS = {"residual", "density", "agnesi_zbl", "no_apply_cutoff", "three_layers", "nonlinear",
-                         "nonlinear_mixed", "gaussian_basis", "soft_transform", "att", "att_mixed", "embedding"}
+SPLINE_ERROR_VARIANTS = set(SPLINE_VARIANTS) - {"chebyshev_basis"}
+CPU_CASES = ([pytest.param(name, "exact", (1e-10, 1e-9, 1e-10), id=f"{name}-exact") for name in VARIANTS]
+             + [pytest.param(name, "spline", (1e-6, 1e-5, 1e-6), id=f"{name}-spline") for name in SPLINE_VARIANTS])
 
 
-@pytest.mark.parametrize("mode,tols", [("exact", (1e-10, 1e-9, 1e-10)), ("spline", (1e-6, 1e-5, 1e-6))])
-@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("name,mode,tols", CPU_CASES)
 def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
-    """The CPU engine against mace-torch, exact MLP and spline radials, every variant (the unit-level parity
-    test of the CPU engine)."""
-    # spline mode is gated at spline_tol=1e-10, as in tests/backends/cpu/test_engine_cpu.py
+    """The CPU engine against mace-torch, exact MLP (every variant) and spline radials (the radial variants): the
+    unit-level parity test of the CPU engine."""
+    # spline mode is gated at spline_tol=1e-10
     cases = variant_cases(name, reference_forces=True)
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
         tm = load_spline_for_accuracy(prog) if mode == "spline" else load(prog, radial="exact")
@@ -66,18 +70,41 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
         qual.check("1 cpu parity", tag + " stress", ds, tols[2] * scale[2], "eV/A^3")
 
 
-@pytest.mark.parametrize("name", list(VARIANTS))
-def test_cpu_spline_at_the_default_tolerance_is_recorded(name, qual, variant_cases):
-    """Not gated: the error users get with ``spline_tol=1e-7``, for the table."""
-    cases = variant_cases(name, reference_forces=True)
-    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], cases):
-        tm = load(prog, radial="spline")
-        (de, df, ds), _ = _errors(o, engine_on_oracle_graph(tm, o))
-        assert_spline_tables_used(tm)
-        tag = f"{name}{'/' + str(head) if head else ''}"
-        qual.note("1 spline default tol", tag + " energy", de, "eV/atom")
-        qual.note("1 spline default tol", tag + " forces", df, "eV/A")
-        qual.note("1 spline default tol", tag + " stress", ds, "eV/A^3")
+# the default spline_tol=1e-7: the interpolation error users get; att's randomised model has outputs of order 1e5
+# whose cancellations amplify the spline error
+DEFAULT_TOL = {"residual": (5e-10, 6e-7, 1e-7), "agnesi_zbl": (5e-10, 6e-7, 1e-7), "att": (2e-8, 1e-6, 1.2e-6)}
+
+
+@pytest.mark.parametrize("name", list(DEFAULT_TOL))
+def test_cpu_spline_at_the_default_tolerance(name, qual, variant_cases):
+    """Spline tables at the default ``spline_tol=1e-7`` against mace-torch."""
+    (prog, o), = variant_cases(name)
+    tm = load(prog, radial="spline")
+    (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+    assert_spline_tables_used(tm)
+    tols = DEFAULT_TOL[name]
+    qual.check("1 spline default tol", name + " energy", de, tols[0] * scale[0], "eV/atom")
+    qual.check("1 spline default tol", name + " forces", df, tols[1] * scale[1], "eV/A")
+    qual.check("1 spline default tol", name + " stress", ds, tols[2] * scale[2], "eV/A^3")
+
+
+FP32_CASES = ([pytest.param(name, "exact", id=f"{name}-exact") for name in VARIANTS]
+              + [pytest.param(name, "spline", id=f"{name}-spline") for name in SPLINE_VARIANTS])
+
+
+@pytest.mark.parametrize("name,radial", FP32_CASES)
+def test_cpu_fp32_against_mace(name, radial, qual, variant_cases):
+    """The float32 CPU engine against mace-torch, every variant and head with the exact radial MLP and the radial
+    variants with spline tables (#23, V1). The tolerances scale with the outputs (2e-5 eV/atom, 2e-4 eV/A, 2e-5
+    eV/A^3 times max(1, |reference|)), as for CUDA fp32; chebyshev's forces and stress come from the
+    finite-difference-checked reference executor (mace-torch's Chebyshev basis has no autograd)."""
+    for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], variant_cases(name, reference_forces=True)):
+        tm = load(prog, precision="fp32", radial=radial)
+        (de, df, ds), scale = _errors(o, engine_on_oracle_graph(tm, o))
+        tag = f"{name}{'/' + str(head) if head else ''} {radial}"
+        qual.check("1 cpu fp32 parity", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
+        qual.check("1 cpu fp32 parity", tag + " forces", df, 2e-4 * scale[1], "eV/A")
+        qual.check("1 cpu fp32 parity", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
 
 
 def test_cpu_is_bitwise_deterministic(qual):
@@ -98,7 +125,9 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
     for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
-        a, b = engine_on_oracle_graph(cpu, o), engine_on_oracle_graph(gpu, o)
+        with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table (#294)
+            a = engine_on_oracle_graph(cpu, o)
+        b = engine_on_oracle_graph(gpu, o)
         assert_spline_tables_used(cpu)
         assert_spline_tables_used(gpu)
         tag = f"{name}{'/' + str(head) if head else ''}"
@@ -144,21 +173,28 @@ np.savez({out!r}, energy=r["energy"], forces=r["forces"], virial=r["dE_dstrain"]
 """
 
 
+_CHILD_RUNS = {}
+
+
 def _run_child(precision, **env_overrides):
-    tests = str(Path(__file__).resolve().parents[1])
-    with tempfile.TemporaryDirectory() as d:
-        out = os.path.join(d, "r.npz")
-        env = python_env(env_overrides, remove=("TM_PROFILE",))
-        run_python(_CHILD.format(tests=tests, precision=precision, out=out),
-                   env=env, options=("-W", "ignore"), timeout=300)
-        return dict(np.load(out))
+    """A fresh process per setting; the eager run (TM_GRAPH=0) is shared by the two tests below."""
+    key = (precision, tuple(sorted(env_overrides.items())))
+    if key not in _CHILD_RUNS:
+        tests = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r.npz")
+            env = python_env(env_overrides, remove=("TM_PROFILE", "TM_JIT", "TM_GRAPH"))
+            run_python(_CHILD.format(tests=tests, precision=precision, out=out),
+                       env=env, options=("-W", "ignore"), timeout=300)
+            _CHILD_RUNS[key] = dict(np.load(out))
+    return _CHILD_RUNS[key]
 
 
 @needs_gpu
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_jit_against_generic_kernels(precision, qual):
-    jit = _run_child(precision, TM_JIT="1", TM_GRAPH="0")
+    jit = _run_child(precision, TM_GRAPH="0")  # TM_JIT defaults to on
     generic = _run_child(precision, TM_JIT="0", TM_GRAPH="0")
     tol = 1e-9 if precision == "fp64" else 1e-3
     for k in jit:

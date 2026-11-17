@@ -2,10 +2,11 @@
 
 The target of step n is start + (end - start) clamp((n - hold) / steps, 0, 1), a function of the step number alone.
 Checks: the schedule arithmetic and its argument checks; a flat ramp reproduces a constant temperature bit for bit;
-the log's ``target_temperature`` follows the schedule; the measured temperature follows a ramp for the Langevin,
-Bussi, Berendsen, Nose-Hoover chain, Andersen, G-JF and VEC Langevin thermostats, and in NpT under the C-rescale,
-MTK, Melchionna and Langevin-piston barostats; structures with different ramps batched give their single runs
-(counter-based noise, to the stand-in's rounding); speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
+the log's ``target_temperature`` follows the schedule; the measured temperature follows a ramp for a thermostat that
+reads the target directly (Bussi) and one that caches values derived from it (Nose-Hoover chain, ``kt_cached`` as
+Langevin, Andersen, G-JF and VEC Langevin), and in NpT under the isotropic MTK barostat (masses N kT tau^2);
+structures with different ramps batched give their single runs (counter-based noise, to the stand-in's rounding);
+speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
 a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and runs under Langevin; the plateau is
 exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
 
@@ -17,8 +18,7 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
-from turbomace.md import (GJF, MD, MTK, NPT, NVT, Andersen, Berendsen, Bussi, CRescale, IsotropicMTK, Langevin,
-                          LangevinPiston, Melchionna, MelchionnaThermostat, NoseHooverChain, Ramp, VECLangevin)
+from turbomace.md import MD, NPT, NVT, Bussi, IsotropicMTK, Langevin, NoseHooverChain, Ramp
 
 torch.set_default_dtype(torch.float64)
 
@@ -49,11 +49,9 @@ def test_ramp_schedule_and_checks():
         MD(LJModel()).run([argon(), argon()], steps=1, temperature=[Ramp(1.0, 2.0)] * 3)
 
 
-@pytest.mark.parametrize("ens", [NVT(Langevin(0.02)), NVT(Bussi(tau=40.0)), NVT(NoseHooverChain(tau=40.0))],
-                         ids=repr)
-def test_flat_ramp_is_the_constant_temperature(ens):
+def test_flat_ramp_is_the_constant_temperature():
     """Ramp(T, T) installs no schedule: the run is the constant-temperature one, bit for bit."""
-    md = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=5, seed=3)
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3)
     a = md.run([argon(seed=1), argon(seed=2)], temperature=60.0, steps=30)
     b = md.run([argon(seed=1), argon(seed=2)], temperature=Ramp(60.0, 60.0, steps=10), steps=30)
     _same(a, b)
@@ -69,9 +67,7 @@ def test_logged_target_follows_the_schedule():
     assert np.allclose(r.log["target_temperature"], want, rtol=0, atol=1e-9), (r.log["target_temperature"], want)
 
 
-@pytest.mark.parametrize("thermo", [Langevin(0.05), Bussi(tau=40.0), Berendsen(tau=40.0), NoseHooverChain(tau=80.0),
-                                    Andersen(collision_frequency=0.02), GJF(friction=0.05), VECLangevin(friction=0.05)],
-                         ids=repr)
+@pytest.mark.parametrize("thermo", [Bussi(tau=40.0), NoseHooverChain(tau=80.0)], ids=repr)
 def test_measured_temperature_follows_a_ramp(thermo):
     """40 K -> 120 K over 1500 steps of 4 fs (6 ps), coupling times of 20-80 fs: the mean measured temperature over a
     window trails the target by about the coupling time, and ends at the final target."""
@@ -86,18 +82,11 @@ def test_measured_temperature_follows_a_ramp(thermo):
         assert abs(temp[sel].mean() / target[sel].mean() - 1) < 0.1, (lo, hi, temp[sel].mean(), target[sel].mean())
 
 
-@pytest.mark.parametrize("ens", [NPT(Bussi(tau=40.0), CRescale(pressure=0.05, compressibility=0.3, tau=200.0)),
-                                 NPT(Bussi(tau=40.0), IsotropicMTK(pressure=0.05, tau=400.0)),
-                                 NPT(Bussi(tau=40.0), MTK(pressure=0.05, tau=400.0)),
-                                 NPT(MelchionnaThermostat(tau=40.0),
-                                     Melchionna(pressure=0.05, compressibility=0.3, tau=200.0)),
-                                 NPT(GJF(friction=0.05),
-                                     LangevinPiston(pressure=0.05, compressibility=0.3, tau=500.0, friction=0.01))],
-                         ids=repr)
-def test_npt_temperature_follows_a_ramp(ens):
-    """The NpT ensembles under the same 40 K -> 120 K ramp as above (at 0.05 GPa): no run fails, the measured
-    temperature follows the target and the volume stays finite and positive."""
+def test_npt_temperature_follows_a_ramp():
+    """NpT with the isotropic MTK barostat (masses N kT tau^2) under the same 40 K -> 120 K ramp as above (at
+    0.05 GPa): no run fails, the measured temperature follows the target and the volume stays finite and positive."""
     ramp = Ramp(40.0, 120.0, steps=1500)
+    ens = NPT(Bussi(tau=40.0), IsotropicMTK(pressure=0.05, tau=400.0))
     res = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=5, seed=7, noise="hash").run(
         [argon((3, 3, 3), temperature=40.0, seed=s) for s in range(4)], temperature=ramp, steps=2000)
     assert not any(r.failed for r in res)
@@ -129,13 +118,12 @@ def test_batched_ramps_equal_single_runs():
             assert np.allclose(x.log[f], single.log[f], rtol=1e-9, atol=1e-10), f
 
 
-@pytest.mark.parametrize("ens", [NVT(Langevin(0.02)), NVT(Bussi(tau=40.0)), NVT(NoseHooverChain(tau=40.0))],
-                         ids=repr)
-def test_ramped_chunks_replay_bit_for_bit(monkeypatch, ens):
+def test_ramped_chunks_replay_bit_for_bit(monkeypatch):
     """TM_MD_SYNC=8 (speculative chunks, undone and replayed at rebuilds) against one sync per step."""
     def run(n):
         monkeypatch.setenv("TM_MD_SYNC", str(n))
-        return MD(LJModel(), ensemble=ens, timestep=6.0, log_interval=7, seed=2, skin=0.3).run(
+        md = MD(LJModel(), ensemble=NVT(NoseHooverChain(tau=40.0)), timestep=6.0, log_interval=7, seed=2, skin=0.3)
+        return md.run(
             [argon(seed=1, temperature=60.0), argon(seed=4, temperature=60.0)],
             temperature=[Ramp(60.0, 200.0, steps=50), Ramp(60.0, 10.0)], steps=80, return_stats=True)
     one, _ = run(1)
@@ -147,8 +135,6 @@ def test_ramped_chunks_replay_bit_for_bit(monkeypatch, ens):
 def test_ramp_to_zero_kelvin_is_rejected_where_masses_scale_with_kt():
     """Nose-Hoover chain and MTK masses are N kT tau^2: a ramp to (or from) 0 K would divide by zero on its last step,
     so the run refuses it up front; Langevin cools to 0 K."""
-    from turbomace.md import NPT, IsotropicMTK
-
     with pytest.raises(ValueError, match="end of a Ramp"):
         MD(LJModel(), ensemble=NVT(NoseHooverChain())).run([argon()], temperature=Ramp(60.0, 0.0), steps=2)
     with pytest.raises(ValueError, match="end of a Ramp"):
@@ -216,8 +202,7 @@ def synthetic():
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-@pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("langevin", "hash"), ("bussi", "torch")])
-def test_cuda_ramped_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
+def test_cuda_ramped_step_graph_is_bit_identical(synthetic, monkeypatch):
     """CUDA step graphs (TM_MD_GRAPH) with a moving target: the graphs compute the target from their device step
     counter, so they replay the eager chunks' ramped trajectory bit for bit (the fused Langevin kernel is not used)."""
     from support.helpers import sample_structures
@@ -229,10 +214,9 @@ def test_cuda_ramped_step_graph_is_bit_identical(synthetic, monkeypatch, name, n
     tm = load(synthetic, device="cuda", precision="fp64")
     monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
                         ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
-    ens = {"langevin": NVT(Langevin(0.05)), "bussi": NVT(Bussi(50.0))}[name]
     temps = [Ramp(300.0, 900.0, steps=60)] + [600.0] * (len(structures) - 1)
-    kw = dict(ensemble=ens, timestep=1.0, steps=80, temperature=temps, skin=0.3, log_interval=6, seed=4, noise=noise,
-              return_stats=True)
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=1.0, steps=80, temperature=temps, skin=0.3, log_interval=6, seed=4,
+              noise="torch", return_stats=True)
     monkeypatch.setenv("TM_MD_SYNC", "16")
     runs = {}
     for key, env in (("eager", {"TM_MD_GRAPH": "0"}), ("graph", {})):

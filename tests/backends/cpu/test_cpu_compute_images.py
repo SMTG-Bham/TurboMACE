@@ -26,9 +26,10 @@ def _engine_shifts(img, cell):
             + img[:, 2:3].astype(np.float64) * cell[2])
 
 
-@pytest.mark.parametrize("batch", [1, 3, 4])
-def test_build_graph_images_matches_cartesian_graph(batch):
-    atoms = _structures()[:batch] if batch < 4 else _structures()
+def test_build_graph_images_matches_cartesian_graph():
+    """The image indices are the integers behind the Cartesian shifts, and the engine's ``n0 c0 + n1 c1 + n2 c2``
+    gives ``S @ cell`` bit for bit for these structures."""
+    atoms = _structures()
     sp = lambda z: np.asarray(z, dtype=np.int32)  # noqa: E731
     g0, cells0, pbcs0 = build_graph(atoms, 4.0, sp)
     g1, cells1, pbcs1 = build_graph(atoms, 4.0, sp, images=True)
@@ -41,14 +42,12 @@ def test_build_graph_images_matches_cartesian_graph(batch):
     for c0, c1, p0, p1 in zip(cells0, cells1, pbcs0, pbcs1):
         np.testing.assert_array_equal(c0, c1)
         np.testing.assert_array_equal(p0, p1)
-    # the image indices are the integers behind the Cartesian shifts
     e0 = 0
     for at, cell in zip(atoms, cells1):
         i, j, S = _single_nl(at, 4.0, "native")
         e1 = e0 + len(i)
         np.testing.assert_array_equal(g1.shifts[e0:e1], S.astype(np.int32))
-        np.testing.assert_allclose(_engine_shifts(g1.shifts[e0:e1], cell), g0.shifts[e0:e1], rtol=0,
-                                   atol=4e-16 * max(1.0, np.abs(cell).max()) * max(1, np.abs(S).max()))
+        np.testing.assert_array_equal(_engine_shifts(g1.shifts[e0:e1], cell), g0.shifts[e0:e1])
         e0 = e1
     assert e0 == len(g1.sender)
 
@@ -84,13 +83,12 @@ def test_compute_graph_images_need_cells(variant_cases):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("batched", [False, True])
-def test_compute_images_vs_cartesian(variant_cases, monkeypatch, precision, batched):
+def test_compute_images_vs_cartesian(variant_cases, monkeypatch, precision):
     """Default path against ``TM_NL_IMAGES=0``: bit-identical, because the engine's ``n . cell`` equals ``S @ cell``
-    bit for bit for these cells (see test_compute_images_bit_identical_shifts)."""
+    bit for bit for these cells (see test_build_graph_images_matches_cartesian_graph)."""
     (prog, _), *_ = variant_cases("residual")
     tm = load(prog, precision=precision)
-    atoms = _structures() if batched else _structures()[0]
+    atoms = _structures()
     monkeypatch.setenv("TM_NL_IMAGES", "0")
     ref = tm.compute(atoms, forces=True, stress=True, node_energy=True)
     monkeypatch.delenv("TM_NL_IMAGES")
@@ -99,16 +97,3 @@ def test_compute_images_vs_cartesian(variant_cases, monkeypatch, precision, batc
         x, y = np.asarray(ref[k]), np.asarray(new[k])
         assert x.shape == y.shape
         assert np.array_equal(x, y), (k, float(np.abs(x - y).max()))  # bit-identical
-
-
-def test_compute_images_bit_identical_shifts():
-    """The engine forms ``n0 c0 + n1 c1 + n2 c2``; for the structures here that is bit for bit ``S @ cell``."""
-    sp = lambda z: np.asarray(z, dtype=np.int32)  # noqa: E731
-    atoms = _structures()
-    g0, cells, _ = build_graph(atoms, 4.0, sp)
-    g1, _, _ = build_graph(atoms, 4.0, sp, images=True)
-    e0 = 0
-    for at, cell in zip(atoms, cells):
-        e1 = e0 + len(_single_nl(at, 4.0, "native")[0])
-        np.testing.assert_array_equal(_engine_shifts(g1.shifts[e0:e1], cell), g0.shifts[e0:e1])
-        e0 = e1

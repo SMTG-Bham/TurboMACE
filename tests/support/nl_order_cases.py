@@ -5,6 +5,7 @@ The inputs are built from integers with exact float arithmetic, so they are the 
 so it also runs in an environment without the test dependencies).
 """
 
+import functools
 import hashlib
 import json
 
@@ -27,8 +28,9 @@ def _bcc(reps, a=3.5):
     return pos, np.diag(np.asarray(reps, dtype=np.float64) * a)
 
 
+@functools.cache
 def cases():
-    """name -> (positions, cell, pbc, cutoff)."""
+    """name -> (positions, cell, pbc, cutoff); one shared dict, so callers must not modify the arrays."""
     out = {}
     # cubic, unwrapped: every atom moved by 3.1 and every seventh atom by two more cells
     pos, cell = _bcc((8, 8, 8))

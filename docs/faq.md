@@ -76,13 +76,14 @@ HIP spline tables are built on host OpenMP threads, including with a GNU C++
 compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
 `TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
 
-The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records cold setup improvements
-and a passing fresh 124-case warm 3% gate. The largest measured host-RSS increase is 11.687%, paired
-with an 11.09x shorter first call; reserve host memory as well as CPU cores for parallel setup.
+The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
+3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
+the MI210 are left out until they are measured again (#366).
 
 ### fp64 or fp32?
 
-fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to
+fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is faster (1.3-2 times on GPUs; 1.5-1.8 times on
+the CPU for MACE-OMAT-0 medium on one Ice Lake socket, see {doc}`performance`) and agrees to
 about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
 relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
 
@@ -205,8 +206,10 @@ Only first derivatives are supported: remove `create_graph=True` and Hessian cal
 ### A structure comes back with `failed=True`
 
 In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, or if it alone does not fit in GPU memory. The
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model.
+leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
+step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
+rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
+MD that the time step is too large.
 
 ### Exporting fails
 
@@ -242,7 +245,8 @@ later process mostly reads them back.
 
 ### How often is the neighbour list rebuilt?
 
-The front ends build the list out to the cutoff plus `skin` (default 0.5 Å) and reuse it while no pair can
+The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
+`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
 have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
 the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
 

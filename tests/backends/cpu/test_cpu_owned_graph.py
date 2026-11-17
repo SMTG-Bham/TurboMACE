@@ -33,9 +33,8 @@ def _batch(tm, atoms, cutoff):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("name", ["residual", "att"])
-def test_owned_graph_matches_cartesian_shifts(variant_cases, precision, name):
-    (prog, _), *_ = variant_cases(name)
+def test_owned_graph_matches_cartesian_shifts(variant_cases, precision):
+    (prog, _), *_ = variant_cases("residual")
     tm = load(prog, precision=precision)
     atoms = sample_structures()
     pos, cell, sys32, species, snd, rcv, esys, sh = _batch(tm, atoms, tm.r_max + 0.5)

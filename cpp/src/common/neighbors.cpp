@@ -396,7 +396,7 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
   for (const auto& v : cand)
     for (const auto& q : v) head[q.bin + 1]++;
   for (int64_t k = 0; k < nbins; ++k) head[k + 1] += head[k];
-  std::vector<Hot> hot(size_t(head[nbins]));
+  std::vector<Hot> hot(static_cast<size_t>(head[nbins]));
   {
     std::vector<int64_t> cur(head.begin(), head.end() - 1);
     for (auto& v : cand) {

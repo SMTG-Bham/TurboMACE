@@ -24,18 +24,27 @@ from support.lammps_helpers import ALL, BAR, lammps_structure, lammps_variant, r
 pytestmark = pytest.mark.cuda
 
 
-def _model(tmp_path, kind="residual"):
+@pytest.fixture(scope="module")
+def model_path(tmp_path_factory):
+    """Path of the exported model of a kind, exported once per module and only when a test runs."""
     from support.helpers import make_model
     from support.model_cases import VARIANTS as MODELS
     from turbomace.export.mace_export import export_model
 
-    path = str(tmp_path / f"{kind}.tmace")
-    export_model(make_model(**MODELS[kind])).save(path)
-    return path
+    paths = {}
+
+    def get(kind="residual"):
+        if kind not in paths:
+            paths[kind] = str(tmp_path_factory.mktemp("models") / f"{kind}.tmace")
+            export_model(make_model(**MODELS[kind])).save(paths[kind])
+        return paths[kind]
+
+    return get
 
 
-def _check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more=""):
+def _check_single_point(tmp_path, variant, precision, model_path, kind="residual", ranks=(1, 2), more=""):
     PLUGIN, RUN, extra = lammps_variant(variant)
+    model = model_path(kind)
     extra = f"{extra} {more}".strip()
     from ase.io import write
     from turbomace import load
@@ -74,41 +83,92 @@ run 0
         assert np.abs(np.array(vals[2:8]) - p_ref).max() < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), n
 
 
-@pytest.mark.parametrize("variant", ALL)
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_lammps_matches_turbomace(tmp_path, precision, variant):
-    _check_single_point(tmp_path, variant, precision, _model(tmp_path))
+@pytest.mark.parametrize("variant,precision", [(v, "fp64") for v in ALL] + [("plain", "fp32"), ("cpu", "fp32")])
+def test_lammps_matches_turbomace(tmp_path, model_path, variant, precision):
+    _check_single_point(tmp_path, variant, precision, model_path)
 
 
-@pytest.mark.parametrize("ghbuf", ["no", "yes"])
-@pytest.mark.parametrize("variant", ["staged", "kk_staged", "cpu"])
-def test_lammps_ghbuf_keyword(tmp_path, variant, ghbuf):
+@pytest.mark.parametrize("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
+def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` (#121) turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way
     (rounding); the CPU engines accept it and ignore it."""
-    _check_single_point(tmp_path, variant, "fp64", _model(tmp_path), more=f"ghbuf {ghbuf}")
+    _check_single_point(tmp_path, variant, "fp64", model_path, more=f"ghbuf {ghbuf}")
 
 
 @pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
-def test_lammps_attention_model_matches_turbomace(tmp_path, variant):
+def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant):
     """An attention block reads its sender term (edge_mlp) as well as the conv features at ghosts: both are
     exchanged (two ranks: images on the device and MPI)."""
-    _check_single_point(tmp_path, variant, "fp64", _model(tmp_path, "att"))
+    _check_single_point(tmp_path, variant, "fp64", model_path, kind="att")
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cpu_profile_bit_identical(tmp_path, monkeypatch, precision, ranks):
+    """#312: TM_LAMMPS_PROFILE=1 prints each rank's engine time record (CPU engines) when the pair style is
+    destroyed, and changes no result bit: energies, per-atom energy sums, virial and forces over NVE steps with
+    neighbour-list rebuilds are the same text with and without it."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    from ase.io import write
+
+    model = _model(tmp_path)
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 2000.0 7 mom yes rot no
+timestep 0.0005
+fix nve all nve
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.17g
+thermo 7
+dump d all custom 10 f.dump id fx fy fz
+dump_modify d sort id format float %.17g
+run 40
+"""
+    rows, dumps, errs = {}, {}, {}
+    for prof in ("0", "1"):
+        monkeypatch.setenv("TM_LAMMPS_PROFILE", prof)
+        out, errs[prof] = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        lines = out.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+        rows[prof] = [l for l in lines[i + 1:] if l.split() and l.split()[0].isdigit()]
+        dumps[prof] = (tmp_path / "f.dump").read_text()
+        builds = [l for l in lines if "Neighbor list builds" in l]
+        assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    assert len(rows["1"]) >= 6
+    assert rows["0"] == rows["1"]
+    assert dumps["0"] == dumps["1"]
+    assert "turbomace lammps profile" not in errs["0"]
+    # one report per rank (mpirun may still interleave the ranks' lines, so count the reports in the text)
+    assert errs["1"].count(f"[turbomace lammps profile] {precision} calls ") == ranks, errs["1"][-2000:]
+    assert errs["1"].count(" halo ") >= ranks
 
 
 @pytest.mark.parametrize("variant", ALL)
-@pytest.mark.parametrize("ranks", [1, 2])  # one rank: ghost features moved locally; two: through MPI
-def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, ranks, variant):
-    """NVE with neighbour-list rebuilds every few steps (atoms migrate, the ghosts and the exchanged rows
-    change): the final forces equal turbomace.compute on the final positions."""
+def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, model_path, variant):
+    """NVE with neighbour-list rebuilds every few steps on two ranks (atoms migrate, the ghosts and the exchanged
+    rows, images of own rows and MPI peers, change): the final forces equal turbomace.compute on the final
+    positions."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     from ase import Atoms
     from ase.io import write
     from turbomace import load
 
-    model = _model(tmp_path)
+    model = model_path()
     atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
-    out = run_lammps(tmp_path, ranks, f"""units metal
+    out = run_lammps(tmp_path, 2, f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array

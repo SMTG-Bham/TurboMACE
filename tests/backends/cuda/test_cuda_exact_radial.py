@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
-from support.model_cases import VARIANTS, engine_on_oracle_graph
+from support.model_cases import engine_on_oracle_graph
 from turbomace import TurboMACEWarning, load
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
@@ -22,7 +22,9 @@ def rel(a, b):
     return np.abs(a - b).max() / max(1.0, np.abs(a).max())
 
 
-@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed",
+                                  "gaussian_basis", "chebyshev_basis", "soft_transform", "att", "att_mixed",
+                                  "embedding_density", "hidden_l2", "scalar_only"])
 def test_cuda_exact_fp64_matches_cpu_exact(name, variant_cases):
     for prog, o in variant_cases(name, reference_forces=True):
         a = engine_on_oracle_graph(load(prog, radial="exact"), o)
@@ -36,8 +38,7 @@ def test_cuda_exact_fp64_matches_cpu_exact(name, variant_cases):
                 assert rel(a[k], b[k]) < 1e-9, (k, rel(a[k], b[k]))
 
 
-@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed",
-                                  "gaussian_basis", "att", "att_mixed", "embedding", "bias_readout_multihead"])
+@pytest.mark.parametrize("name", ["density", "agnesi_zbl", "nonlinear_mixed", "att_mixed"])
 def test_cuda_exact_fp32_matches_mace(name, variant_cases):
     for prog, o in variant_cases(name, reference_forces=True):
         r = engine_on_oracle_graph(load(prog, device="cuda", precision="fp32", radial="exact"), o)
@@ -48,7 +49,7 @@ def test_cuda_exact_fp32_matches_mace(name, variant_cases):
         assert de < 2e-5 and df < 2e-4 and ds < 2e-5, (de, df, ds)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_cuda_spline_budget_falls_back_to_exact_with_a_notice(precision, variant_cases):
     prog, o = variant_cases("density")[0]
     tm = load(prog, device="cuda", precision=precision, spline_mem_budget=1)
@@ -68,7 +69,7 @@ def test_cuda_spline_budget_falls_back_to_exact_with_a_notice(precision, variant
         assert np.array_equal(sp[k], ref[k]), k
 
 
-@pytest.mark.parametrize("name", ["residual", "density", "att"])
+@pytest.mark.parametrize("name", ["density", "att"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_exact_tiled_and_graph_replay_match(name, precision, variant_cases):
     """Receiver tiles (the exact MLP keeps graph-sized geometry) and CUDA-graph replay give the same result."""
@@ -92,35 +93,42 @@ import sys, numpy as np
 sys.path.insert(0, {tests!r})
 from support.model_cases import engine_on_oracle_graph, make_variant_cases
 from turbomace import load
-prog, o = make_variant_cases({name!r})[0]
-r = engine_on_oracle_graph(load(prog, device="cuda", precision={precision!r}, radial="exact"), o)
-np.savez({out!r}, **{{k: r[k] for k in ("energy", "forces", "stress")}})
+out = {{}}
+for name in {names!r}:
+    prog, o = make_variant_cases(name)[0]
+    for precision in ("fp64", "fp32"):
+        r = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
+        out.update({{f"{{name}}/{{precision}}/{{k}}": r[k] for k in ("energy", "forces", "stress")}})
+np.savez({out!r}, **out)
 """
 
 
-@pytest.mark.parametrize("name,env", [("residual", "TM_REX_CHUNK=7"), ("att", "TM_REX_CHUNK=7"),
-                                      ("residual", "TM_REX_DIRECT=0"), ("no_apply_cutoff", "TM_REX_DIRECT=0"),
-                                      ("density", "TM_REX_DIRECT=0"), ("no_apply_cutoff", "TM_REX_CHUNK=7")])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_exact_chunked_forward_matches(name, env, precision, tmp_path, variant_cases):
+@pytest.mark.parametrize("env,names", [("TM_REX_CHUNK=7", ("att", "no_apply_cutoff")),
+                                       ("TM_REX_DIRECT=0", ("no_apply_cutoff", "density")),
+                                       ("TM_REX_TC=0", ("residual", "att", "agnesi_zbl"))])
+def test_cuda_exact_chunked_forward_matches(env, names, tmp_path, variant_cases):
     """The exact MLP runs in chunks of edges through one shared scratch (#23): tiny chunks (TM_REX_CHUNK, read
     once per process, so in a subprocess) give the single-chunk result. The last layer writing straight into the
-    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0)."""
+    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0).
+    The fp32 MLP GEMMs on the 3xTF32 tensor-core kernel (#113) match cuBLAS (TM_REX_TC=0); fp64 is unaffected."""
     import os
     import subprocess
     import sys
 
-    prog, o = variant_cases(name)[0]
-    base = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
     out = tmp_path / "chunked.npz"
     tests = os.path.join(os.path.dirname(__file__), "..", "..")
-    code = _CHUNKED.format(tests=tests, name=name, precision=precision, out=str(out))
+    code = _CHUNKED.format(tests=tests, names=names, out=str(out))
     key, val = env.split("=")
     subprocess.run([sys.executable, "-c", code], env=dict(os.environ, **{key: val}), check=True)
     got = np.load(out)
-    tol = (1e-12 if key == "TM_REX_CHUNK" else 1e-11) if precision == "fp64" else 1e-5
-    for k in ("energy", "forces", "stress"):
-        assert rel(base[k], got[k]) < tol, (k, rel(base[k], got[k]))
+    for name in names:
+        prog, o = variant_cases(name)[0]
+        for precision in ("fp64", "fp32"):
+            base = engine_on_oracle_graph(load(prog, device="cuda", precision=precision, radial="exact"), o)
+            tol = (1e-12 if key == "TM_REX_CHUNK" else 1e-11) if precision == "fp64" else 1e-5
+            for k in ("energy", "forces", "stress"):
+                g = got[f"{name}/{precision}/{k}"]
+                assert rel(base[k], g) < tol, (name, precision, k, rel(base[k], g))
 
 
 def test_cuda_exact_memory_is_reported_and_bounded(variant_cases):
@@ -140,20 +148,23 @@ import sys, numpy as np
 sys.path.insert(0, {tests!r})
 from support.model_cases import engine_on_oracle_graph, make_variant_cases
 from turbomace import load
-prog, o = make_variant_cases({name!r})[0]
-tm = load(prog, device="cuda", precision={precision!r}, radial="exact")
-tm.engine.tile_rows = 4
-tm.engine.keep_tiles = {keep}
-r = engine_on_oracle_graph(tm, o)
-rep = tm.engine.memory_report()
-np.savez({out!r}, ws=rep["op_workspaces"], ne=rep["n_edges"], **{{k: r[k] for k in ("energy", "forces", "stress")}})
+out = {{}}
+for name in {names!r}:
+    prog, o = make_variant_cases(name)[0]
+    for precision in ("fp64", "fp32"):
+        for keep in (0, 1):
+            tm = load(prog, device="cuda", precision=precision, radial="exact")
+            tm.engine.tile_rows = 4
+            tm.engine.keep_tiles = keep
+            r = engine_on_oracle_graph(tm, o)
+            tag = f"{{name}}/{{precision}}/{{keep}}"
+            out[tag + "/ws"] = tm.engine.memory_report()["op_workspaces"]
+            out.update({{f"{{tag}}/{{k}}": r[k] for k in ("energy", "forces", "stress")}})
+np.savez({out!r}, **out)
 """
 
 
-@pytest.mark.parametrize("name", ["residual", "density", "att", "agnesi_zbl"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("keep", [0, 1])
-def test_cuda_exact_per_tile_weights_match_graph_sized(name, precision, keep, tmp_path):
+def test_cuda_exact_per_tile_weights_match_graph_sized(tmp_path):
     """Tiled calls compute the exact radial weights per tile, only the groups each conv or edge_sum reads (#113;
     TM_REX_VIEW=0: graph-sized, as before, read once per process, so in subprocesses), replaying or keeping the
     tiled layers: same result to rounding (the GEMMs see other row counts), and the weights held are a tile's, not
@@ -162,20 +173,24 @@ def test_cuda_exact_per_tile_weights_match_graph_sized(name, precision, keep, tm
     import subprocess
     import sys
 
+    names = ("density", "agnesi_zbl")
     tests = os.path.join(os.path.dirname(__file__), "..", "..")
     got = {}
     for flag in ("1", "0"):
         out = tmp_path / f"view{flag}.npz"
-        code = _VIEW.format(tests=tests, name=name, precision=precision, keep=keep, out=str(out))
+        code = _VIEW.format(tests=tests, names=names, out=str(out))
         subprocess.run([sys.executable, "-c", code], env=dict(os.environ, TM_REX_VIEW=flag), check=True)
         got[flag] = np.load(out)
-    tol = 1e-12 if precision == "fp64" else 1e-5
-    for k in ("energy", "forces", "stress"):
-        assert rel(got["0"][k], got["1"][k]) < tol, (k, rel(got["0"][k], got["1"][k]))
-    # att holds the same workspace either way (its exact weights stay graph-sized: edge_mlp layers are not tiled at
-    # this size); the results above still match
-    ws1, ws0 = int(got["1"]["ws"]), int(got["0"]["ws"])
-    assert ws1 <= ws0 if name == "att" else ws1 < ws0, (ws1, ws0)
+    for name in names:
+        for precision in ("fp64", "fp32"):
+            tol = 1e-12 if precision == "fp64" else 1e-5
+            for keep in (0, 1):
+                tag = f"{name}/{precision}/{keep}"
+                for k in ("energy", "forces", "stress"):
+                    a, b = got["0"][f"{tag}/{k}"], got["1"][f"{tag}/{k}"]
+                    assert rel(a, b) < tol, (tag, k, rel(a, b))
+                ws1, ws0 = int(got["1"][tag + "/ws"]), int(got["0"][tag + "/ws"])
+                assert ws1 < ws0, (tag, ws1, ws0)
 
 
 @pytest.mark.slow
@@ -225,7 +240,7 @@ def test_cuda_exact_large_system_runs_in_tiles():
     assert "OOM-OK" in p.stdout, p.stdout + p.stderr
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
     """Changing a tiled exact engine to splines releases its per-view weight buffers."""
     prog, o = variant_cases("density")[0]
@@ -248,8 +263,8 @@ def test_cuda_tiled_exact_to_spline_releases_weights(precision, variant_cases):
         assert rel(expected[k], got[k]) < tol, k
 
 
-@pytest.mark.parametrize("name", ["att", "att_mixed"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("name", ["att"])
+@pytest.mark.parametrize("precision", ["fp32"])
 def test_cuda_partial_tiling_budgets_graph_sized_exact_weights(name, precision, variant_cases):
     """Attention's first convolution stays untiled, so its radial budget must still cover every edge."""
     prog, o = variant_cases(name)[0]

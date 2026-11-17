@@ -19,11 +19,10 @@ def _program(name):
     return export_model(make_model(**VARIANTS[name]))
 
 
-@pytest.mark.parametrize("name", NL)
-def test_lower_fuses_the_chain(name, monkeypatch):
+def test_lower_fuses_the_chain(monkeypatch):
     from turbomace.lowering import lower
 
-    prog = _program(name)
+    prog = _program("nonlinear_mixed")
     n_gate = sum(o.op == "gate" for o in prog.ops)
     assert n_gate > 0
     plain, ids0 = lower(prog, engine_cls=_Recorder, fuse=False)
@@ -100,3 +99,30 @@ def test_cuda_fused_matches_unfused(name, precision, monkeypatch):
         pytest.skip("needs CUDA build and device")
     _check(_both(name, "cuda", precision, monkeypatch, tile_rows=(7, 40)),
            1e-12 if precision == "fp64" else 2e-6)
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("name", NL)
+def test_metal_fused_matches_unfused(name, monkeypatch):
+    if not _core.has_metal:
+        pytest.skip("needs a Metal build")
+    _check(_both(name, "metal", "fp32", monkeypatch), 2e-6)
+
+
+@pytest.mark.metal
+def test_metal_lowers_nl_gate(monkeypatch):
+    if not _core.has_metal:
+        pytest.skip("needs a Metal build")
+    from turbomace import lowering
+
+    calls = []
+    real = _core.MetalEngine.add_op
+
+    class Spy(_core.MetalEngine):
+        def add_op(self, kind, *a):
+            calls.append(kind)
+            return real(self, kind, *a)
+
+    monkeypatch.delenv("TM_NL_FUSE", raising=False)
+    lowering.lower(_program("nonlinear"), engine_cls=Spy)
+    assert "nl_gate" in calls and "node_div" not in calls

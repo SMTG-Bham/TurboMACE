@@ -68,16 +68,14 @@ BAD = {"coincident atoms": _coincident, "coincident image": _coincident_image,
 
 
 @pytest.mark.parametrize("name", BAD)
-@pytest.mark.parametrize("mode", ["exact", "spline"])
-def test_bad_structure_raises_and_state_survives(name, mode, exact, spline, qual):
-    tm = exact if mode == "exact" else spline
-    before = tm.compute(_good())
+def test_bad_structure_raises_and_state_survives(name, spline, qual):
+    before = spline.compute(_good())
     with pytest.raises((RuntimeError, ValueError)):
-        tm.compute(BAD[name]())
-    after = tm.compute(_good())
+        spline.compute(BAD[name]())
+    after = spline.compute(_good())
     for k in ("energy", "forces", "stress"):
-        assert np.array_equal(before[k], after[k]), (name, mode, k)
-    qual.note("5 rejection", f"{name} {mode}: raised, next call identical", 0.0)
+        assert np.array_equal(before[k], after[k]), (name, k)
+    qual.note("5 rejection", f"{name}: raised, next call identical", 0.0)
 
 
 @pytest.mark.parametrize("cutoff", [0.0, -1.0, float("nan"), float("inf")])

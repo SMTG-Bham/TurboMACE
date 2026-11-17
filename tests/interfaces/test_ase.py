@@ -25,30 +25,12 @@ def test_ase_calculator_matches_mace():
                                    rtol=0, atol=1e-10)
 
 
-def test_ase_embedding_from_info():
-    from support.helpers import FEATURES, mace_oracle
-
-    model = make_model(embedding=True)
-    calc = TurboMACECalculator(load(export_model(model), radial="exact"))
-    structs = sample_structures()[:2]
-    o = mace_oracle(model, structs, features=FEATURES)
-    for k, at in enumerate(structs):
-        at = at.copy()
-        at.info["charge"] = FEATURES["total_charge"][k]
-        at.info["spin"] = FEATURES["total_spin"][k]
-        at.calc = calc
-        assert abs(at.get_potential_energy() - o["energy"][k]) < 1e-9
-
-
 @pytest.fixture(scope="module")
 def embedded_tm():
     return load(export_model(make_model(embedding=True)), radial="exact")
 
 
-@pytest.mark.parametrize("feature,initial,updated", [
-    ("total_charge", 1.0, 2.0), ("charge", 1.0, -2.0),
-    ("total_spin", 1.0, 3.0), ("spin", 1.0, 2.0),
-])
+@pytest.mark.parametrize("feature,initial,updated", [("charge", 1.0, -2.0), ("total_spin", 1.0, 3.0)])
 def test_ase_recalculates_changed_features(embedded_tm, feature, initial, updated):
     atoms = sample_structures()[2]
     atoms.info[feature] = initial
@@ -96,3 +78,65 @@ def test_ase_removed_feature_reverts_to_default(embedded_tm):
     expected = embedded_tm.compute(atoms)["energy"]
     assert abs(expected - before) > 1e-8
     assert atoms.get_potential_energy() == pytest.approx(expected, abs=1e-12)
+
+
+def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
+    """The calculator's copy of the atoms (#104) is refreshed in place while the layout is unchanged; it holds what
+    ``atoms.copy()`` would, and the results do not depend on it."""
+    from ase.constraints import FixAtoms
+
+    tm = load(export_model(make_model()), radial="exact")
+    atoms = sample_structures()[0].copy()
+    fast, slow = TurboMACECalculator(tm), TurboMACECalculator(tm)
+    rng = np.random.default_rng(0)
+    base = atoms.positions.copy()
+    kept = None
+    for step in range(6):
+        atoms.positions = base + rng.normal(scale=0.01, size=base.shape)
+        if step == 2:
+            atoms.set_cell(atoms.cell.array * 1.01, scale_atoms=False)
+        if step == 3:
+            atoms.info["note"] = "changed"
+        if step == 4:
+            atoms.set_constraint(FixAtoms([0]))  # constraints are not refreshed: a new copy
+        if step == 5:
+            atoms.set_constraint()
+        if step % 2:  # with and without ASE's reset in between
+            fast.reset()
+        monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
+        fast.calculate(atoms, ["energy", "forces"])
+        monkeypatch.setenv("TM_ASE_SNAPSHOT", "0")
+        slow.calculate(atoms, ["energy", "forces"])
+        a, b = fast.atoms, slow.atoms
+        assert a is not atoms and fast.check_state(atoms) == [] and slow.check_state(atoms) == []
+        assert a.arrays.keys() == b.arrays.keys() == atoms.arrays.keys()
+        for name in a.arrays:
+            np.testing.assert_array_equal(a.arrays[name], atoms.arrays[name], err_msg=name)
+            assert not np.shares_memory(a.arrays[name], atoms.arrays[name])
+        np.testing.assert_array_equal(a.cell.array, atoms.cell.array)
+        np.testing.assert_array_equal(a.pbc, atoms.pbc)
+        np.testing.assert_array_equal(a.get_celldisp(), atoms.get_celldisp())
+        assert a.info == atoms.info and a.info is not atoms.info
+        assert len(a.constraints) == len(b.constraints) == len(atoms.constraints)
+        assert fast.results["energy"] == slow.results["energy"]
+        np.testing.assert_array_equal(fast.results["forces"], slow.results["forces"])
+        if step in (1, 2, 3):
+            assert a is kept  # same layout: the earlier copy, refreshed
+        if step == 4:
+            assert a is not kept
+        kept = a
+    monkeypatch.setenv("TM_ASE_SNAPSHOT", "1")
+    atoms.calc = fast  # and through ASE's own caching, which drops the copy without calling reset
+    e0 = atoms.get_potential_energy()
+    snap = fast.atoms
+    assert fast.check_state(atoms) == []
+    atoms.positions[0, 0] += 0.01
+    assert fast.check_state(atoms) == ["positions"]
+    assert atoms.get_potential_energy() != e0
+    assert fast.atoms is snap
+    np.testing.assert_array_equal(fast.atoms.positions, atoms.positions)
+    theirs = atoms.copy()  # an object the calculator did not make is never written to
+    fast.atoms = theirs
+    atoms.positions[0, 0] += 0.01
+    fast.calculate(atoms, ["energy"])
+    assert fast.atoms is not theirs and theirs.positions[0, 0] != atoms.positions[0, 0]

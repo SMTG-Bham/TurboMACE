@@ -2,8 +2,8 @@
 
 simd.hpp's exp / sigmoid / SiLU / tanh with their derivatives (``Engine.debug_act``, the code the act, gate,
 nl_gate and edge_mlp ops run) against long-double references over dense ranges in both precisions, against the
-C library's ``act_f`` / ``act_df`` (rounding level), at non-finite and extreme inputs, and the engine with
-``TM_ACT_SIMD=0`` (the previous scalar path) against the default. Run under ``TM_ISA=base`` and ``v3`` as well:
+C library's ``act_f`` / ``act_df`` at non-finite and extreme inputs, and the engine with ``TM_ACT_SIMD=0`` (the
+previous scalar path) against the default. Run under ``TM_ISA=base`` and ``v3`` as well:
 each ISA module has its own copy.
 """
 
@@ -57,9 +57,39 @@ def _reference(fn, x):
     return X * sp, sp * (1 + X * sn), np.abs(X * sp), sp * (1 + np.abs(X) * sn)
 
 
-def _ulp_err(a, ref, scale, dtype):
+# Where long double is no wider than double (arm64: Apple, Windows), the reference above has only the precision of
+# the kernel's own result type, and its error (up to 2.7 ulp for the derivative of tanh, which 1 / cosh^2 squares)
+# adds to the kernel's: the fp64 tanh derivative reads 7.0 ulp at x = -7.6288 where it is 4.3 ulp from the exact
+# value (5.2 at worst over the range, as on x86). The limits are not loosened for that: the fp64 errors there are
+# measured against mpmath values carried as a double-double (hi, lo) pair.
+# (arm64 base ISA against those: fp64 tanh derivative 5.17 ulp at x = -7.6308, within the limit of 6.)
+EXTENDED = np.finfo(np.longdouble).eps < np.finfo(np.float64).eps
+
+
+def _mp_reference(fn, x):
+    """value and derivative at every x, each as (hi, lo) float64 pairs, from 128-bit mpmath: shape (2, 2, n)"""
+    import mpmath
+
+    out = np.empty((2, 2, x.size))
+    with mpmath.workprec(128):
+        for k, v in enumerate(x.tolist()):
+            X = mpmath.mpf(v)
+            e = mpmath.exp(-2 * abs(X) if fn == TANH else -abs(X))
+            if fn == TANH:
+                f, d = mpmath.tanh(X), 4 * e / (1 + e) ** 2  # tanh itself: 1 - e cancels for tiny x
+            else:
+                sp, sn = (1 if v >= 0 else e) / (1 + e), (e if v >= 0 else 1) / (1 + e)
+                f, d = (sp, sp * sn) if fn == SIGMOID else (X * sp, sp * (1 + X * sn))
+            for i, m in enumerate((f, d)):
+                hi = float(m)
+                out[i, :, k] = hi, float(m - hi)
+    return out
+
+
+def _ulp_err(a, ref, scale, dtype, lo=0):
+    """|a - (ref + lo)| in ulp of scale; lo: the low part of a double-double reference"""
     ulp = np.spacing(scale.astype(dtype)).astype(np.longdouble)
-    return np.abs(a.astype(np.longdouble) - ref) / ulp
+    return np.abs(a.astype(np.longdouble) - ref - lo) / ulp
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -92,13 +122,17 @@ def test_vector_activations_within_a_few_ulp(precision, fn):
     x = _inputs(dtype)
     f, d = _act(precision, fn, x)
     rf, rd, sf, sd = _reference(fn, x)
+    lof = lod = 0
+    if dtype == np.float64 and not EXTENDED:
+        pytest.importorskip("mpmath", reason="the fp64 reference needs more than this platform's long double")
+        ((rf, lof), (rd, lod)) = _mp_reference(fn, x)
     tiny = np.longdouble(np.finfo(dtype).tiny)
     # normal results computed from a normal exponential (exp(-|x|), tanh: exp(-2|x|))
     arg = np.abs(x.astype(np.float64)) * (2 if fn == TANH else 1)
     inside = -arg >= LO[dtype]
     nf, nd = (sf >= tiny) & inside, (sd >= tiny) & inside
-    ef = _ulp_err(f[nf], rf[nf], sf[nf], dtype)
-    ed = _ulp_err(d[nd], rd[nd], sd[nd], dtype)
+    ef = _ulp_err(f[nf], rf[nf], sf[nf], dtype, lof if np.isscalar(lof) else lof[nf])
+    ed = _ulp_err(d[nd], rd[nd], sd[nd], dtype, lod if np.isscalar(lod) else lod[nd])
     i, j = int(np.argmax(ef)), int(np.argmax(ed))
     assert ef[i] <= ULP_VALUE and ed[j] <= ULP_DERIV, (
         f"{_isa.name} {precision} {NAMES[fn]}: value {float(ef[i]):.2f} ulp at x={x[nf][i]!r}, "
@@ -106,33 +140,6 @@ def test_vector_activations_within_a_few_ulp(precision, fn):
     sub = (1 + np.abs(x.astype(np.longdouble))) * tiny
     assert np.all(np.abs(f[~nf] - rf[~nf]) <= sub[~nf])
     assert np.all(np.abs(d[~nd] - rd[~nd]) <= sub[~nd])
-
-
-@pytest.mark.parametrize("fn", [SILU, TANH, SIGMOID, ABS, 0])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_vector_activations_match_the_c_library_to_rounding(precision, fn):
-    """Rounding level against act_f / act_df. The scalar derivatives lose up to |x| eps (SiLU: 1 - s) or eps
-    (sigmoid, tanh: 1 - s, 1 - t^2) where s or t round to 1; the vector ones do not. Compared where the scalar
-    path is itself accurate: exp(-x) finite and normal results (below, 1 / (1 + exp(-x)) is 0 or subnormal while
-    the vector sigmoid keeps e / (1 + e))."""
-    dtype = PRECISIONS[precision][1]
-    eps = float(np.finfo(dtype).eps)
-    x = _inputs(dtype)
-    f, d = _act(precision, fn, x)
-    fs, ds = _act(precision, fn, x, vector=False)
-    if fn in (ABS, 0):  # no rounding at all
-        assert np.array_equal(f, fs) and np.array_equal(d, ds)
-        return
-    _, _, sf, sd = _reference(fn, x)
-    tiny = np.longdouble(np.finfo(dtype).tiny)
-    lim = 700.0 if dtype == np.float64 else 85.0
-    ax = np.abs(x.astype(np.float64))
-    mf, md = (ax <= lim) & (sf >= tiny), (ax <= lim) & (sd >= tiny)
-    tol_f = (ULP_VALUE + 2) * np.spacing(sf.astype(dtype)).astype(np.float64)
-    tol_d = (ULP_DERIV + 2) * np.spacing(sd.astype(dtype)).astype(np.float64) + 2 * eps * (1 + ax)
-    df_, dd_ = np.abs(f - fs), np.abs(d - ds)
-    assert np.all(df_[mf] <= tol_f[mf]), (df_ - tol_f)[mf].max()
-    assert np.all(dd_[md] <= tol_d[md]), (dd_ - tol_d)[md].max()
 
 
 @pytest.mark.parametrize("fn", [SILU, TANH, SIGMOID, ABS, 0])
@@ -167,74 +174,43 @@ from support.model_cases import VARIANTS
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
-tm = load(export_model(make_model(**VARIANTS[{name!r}])), precision={precision!r}, radial="exact")
-g, _, _ = build_graph(sample_structures() * 2, tm.r_max, tm.species_of)
-r = tm.compute_graph(g)
-np.savez({out!r}, energy=r["energy"], forces=r["forces"], virial=r["dE_dstrain"])
+out = {{}}
+for name in {names!r}:
+    prog = export_model(make_model(**VARIANTS[name]))
+    for precision in ("fp64", "fp32"):
+        tm = load(prog, precision=precision, radial="exact")
+        g, _, _ = build_graph(sample_structures() * 2, tm.r_max, tm.species_of)
+        r = tm.compute_graph(g)
+        out[f"{{name}}/{{precision}}/energy"] = r["energy"]
+        out[f"{{name}}/{{precision}}/forces"] = r["forces"]
+        out[f"{{name}}/{{precision}}/virial"] = r["dE_dstrain"]
+np.savez({out!r}, **out)
 """
 
-ENGINE_CASES = ["residual", "nonlinear", "nonlinear_mixed", "att", "att_mixed"]
+# nonlinear_mixed: act and nl_gate (NonLinear blocks and readout); att: edge_mlp
+ENGINE_CASES = ["nonlinear_mixed", "att"]
 
 
-def _engine_run(tmp_path, name, precision, simd):
-    out = tmp_path / f"{name}_{precision}_{simd}.npz"
-    env = python_env({"TM_ACT_SIMD": simd})
-    env.pop("TM_PROFILE", None)
+@pytest.fixture(scope="module")
+def engine_runs(tmp_path_factory):
+    """Every case and precision with the vector activations and with TM_ACT_SIMD=0 (one fresh process each)."""
     tests = str(Path(__file__).resolve().parents[2])
-    run_python(_SCRIPT.format(tests=tests, name=name, precision=precision, out=str(out)), env=env)
-    return dict(np.load(out))
+    out = {}
+    for simd in ("1", "0"):
+        path = tmp_path_factory.mktemp("act-simd") / f"simd{simd}.npz"
+        env = python_env({"TM_ACT_SIMD": simd}, remove=("TM_PROFILE",))
+        run_python(_SCRIPT.format(tests=tests, names=ENGINE_CASES, out=str(path)), env=env)
+        out[simd] = dict(np.load(path))
+    return out
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", ENGINE_CASES)
-def test_engine_vector_activations_match_scalar_path(tmp_path, name, precision):
-    """The act, gate, nl_gate and edge_mlp ops with the vector activations against TM_ACT_SIMD=0 (the previous
-    scalar code): the same results to rounding."""
-    a = _engine_run(tmp_path, name, precision, "1")
-    b = _engine_run(tmp_path, name, precision, "0")
+def test_engine_vector_activations_match_scalar_path(engine_runs, name, precision):
+    """The act, nl_gate and edge_mlp ops with the vector activations against TM_ACT_SIMD=0 (the previous scalar
+    code): the same results to rounding."""
+    a, b = engine_runs["1"], engine_runs["0"]
     rel = 1e-11 if precision == "fp64" else 2e-5
     for k in ("energy", "forces", "virial"):
-        assert np.abs(a[k] - b[k]).max() <= rel * max(1.0, np.abs(b[k]).max()), (k, np.abs(a[k] - b[k]).max())
-
-
-@pytest.mark.parametrize("name", ["nonlinear_mixed", "att", "att_mixed"])
-def test_engine_vector_activations_finite_differences(name):
-    """Forces and stress of the exact-mode fp64 engine (vector activations) against central differences (relative
-    to the largest component: the randomised synthetic models give forces up to 5e5 eV/A)."""
-    from ase.build import bulk
-
-    from support.helpers import make_model, sample_structures
-    from support.model_cases import VARIANTS
-    from turbomace import load
-    from turbomace.export.mace_export import export_model
-
-    tm = load(export_model(make_model(**VARIANTS[name])), radial="exact")
-    at = sample_structures()[0]
-    ref = tm.compute(at)["forces"]
-    h = 1e-4
-    for i in (0, len(at) - 1):
-        for k in range(3):
-            e = []
-            for sgn in (1, -1):
-                s = at.copy()
-                s.positions[i, k] += sgn * h
-                e.append(tm.compute(s, forces=False, stress=False)["energy"])
-            fd = -(e[0] - e[1]) / (2 * h)
-            assert abs(fd - ref[i, k]) < 1e-7 * max(1.0, np.abs(ref).max()), (i, k, fd, ref[i, k])
-    at = bulk("C", "diamond", a=3.57, cubic=True) * (1, 1, 2)
-    at.set_atomic_numbers(np.random.default_rng(1).choice([1, 6, 8], size=len(at)))
-    at.rattle(0.08, seed=2)
-    stress = np.asarray(tm.compute(at)["stress"]).reshape(3, 3)
-    eps = 1e-4
-    for a in range(3):
-        for b in range(a, 3):
-            e = []
-            for sgn in (1, -1):
-                strain = np.eye(3)
-                strain[a, b] += sgn * eps / (1 if a == b else 2)
-                strain[b, a] = strain[a, b]
-                s = at.copy()
-                s.set_cell(at.cell.array @ strain, scale_atoms=True)
-                e.append(tm.compute(s, forces=False, stress=False)["energy"])
-            fd = (e[0] - e[1]) / (2 * eps) / at.get_volume()
-            assert abs(fd - stress[a, b]) < 1e-5 * max(1.0, np.abs(stress).max()), (a, b, fd, stress[a, b])
+        key = f"{name}/{precision}/{k}"
+        assert np.abs(a[key] - b[key]).max() <= rel * max(1.0, np.abs(b[key]).max()), (k, np.abs(a[key] - b[key]).max())

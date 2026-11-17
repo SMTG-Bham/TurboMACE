@@ -51,8 +51,7 @@ def test_profile_records_stages_and_ops_that_add_up_to_the_call(precision, varia
     assert e.profile()["calls"] == 0
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_tm_profile_env_prints_op_lines_and_records(precision):
+def test_tm_profile_env_prints_op_lines_and_records():
     """TM_PROFILE=1 keeps its stderr lines ("fwd <op> <ms> ms", parsed by other tools) and turns the record on."""
     import os
     import re
@@ -64,7 +63,7 @@ def test_tm_profile_env_prints_op_lines_and_records(precision):
             "from support.helpers import make_model, sample_structures\n"
             "from turbomace.export.mace_export import export_model\n"
             "from turbomace import load\n"
-            f"tm = load(export_model(make_model()), precision={precision!r})\n"
+            "tm = load(export_model(make_model()))\n"
             "tm.compute(sample_structures())\n"
             "p = tm.engine.profile()\n"
             "print('RECORD', p['calls'], p['stages']['profile_output'] > 0)\n")
@@ -79,10 +78,9 @@ def test_tm_profile_env_prints_op_lines_and_records(precision):
     assert int(calls) >= 1 and printed == "True"
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_profile_energy_only_call_has_no_backward(precision, variant_cases):
+def test_profile_energy_only_call_has_no_backward(variant_cases):
     (prog, o), = variant_cases()
-    tm = load(prog, precision=precision)
+    tm = load(prog)
     tm.engine.set_profiling(True)
     snd, rcv = o["edge_index"]
     shifts = np.einsum("ei,eij->ej", o["unit_shifts"], o["cell"][o["batch"][snd]])

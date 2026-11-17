@@ -4,7 +4,6 @@ analytic Lennard-Jones model for the statistical tests."""
 
 import torch
 from ase import units
-from ase.calculators.calculator import Calculator, all_changes
 
 from turbomace.md import Stage, Thermostat
 from turbomace.md import _chain
@@ -90,30 +89,3 @@ class FastLJ:
             out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(
                 0, sysk, vec[:, :, None] * g[:, None, :])
         return out
-
-
-class FastLJCalculator(Calculator):
-    """:class:`FastLJ` as an ASE calculator (for ASE's MD classes as black-box oracles)."""
-
-    implemented_properties = ["energy", "forces", "stress"]
-
-    def __init__(self, **kw):
-        super().__init__()
-        self.model = FastLJ(**kw)
-
-    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
-        import numpy as np
-
-        from turbomace.neighbors import batched_neighbor_list
-
-        super().calculate(atoms, properties, system_changes)
-        pos = torch.from_numpy(np.array(atoms.positions, dtype=np.float64))
-        cell = torch.from_numpy(np.array(atoms.cell.array, dtype=np.float64))[None]
-        pbc = torch.from_numpy(np.array(atoms.pbc, dtype=bool))[None]
-        sysi = torch.zeros(len(atoms), dtype=torch.int64)
-        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, self.model.r_max, sysi, 1)
-        res = self.model.compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, sh.to(pos.dtype) @ cell[0], 1)
-        self.results["energy"] = float(res["energy"][0])
-        self.results["forces"] = res["forces"].numpy()
-        w = (res["dE_dstrain"][0] / atoms.get_volume()).numpy()
-        self.results["stress"] = np.array([w[0, 0], w[1, 1], w[2, 2], w[1, 2], w[0, 2], w[0, 1]])

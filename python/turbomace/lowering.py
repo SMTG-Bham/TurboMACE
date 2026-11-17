@@ -59,11 +59,10 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     spline_mem_budget : int, optional
         Maximum size in bytes of the spline tables (default 512 MiB here; :class:`~turbomace.model.TurboMACE`
         passes the per-device :func:`~turbomace.model.default_spline_budget`). If the tables would be
-        larger the CPU and CUDA engines fall back to the exact MLP with a warning.
+        larger the engines fall back to the exact MLP with a warning.
     fuse : bool, optional
         Fuse the ``node_div -> add -> gate`` chain of the NonLinear interaction block into one
-        ``nl_gate`` op (:func:`fuse_nl_gate`). The default fuses unless ``TM_NL_FUSE=0`` or the
-        engine is the Metal engine (which has no ``nl_gate``).
+        ``nl_gate`` op (:func:`fuse_nl_gate`). The default fuses unless ``TM_NL_FUSE=0``.
 
     Returns
     -------
@@ -78,8 +77,7 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
         If the program contains an op kind that cannot be lowered.
     """
     if fuse is None:
-        metal = getattr(_core, "MetalEngine", None)
-        fuse = _nl_fuse_enabled() and not (metal is not None and engine_cls is metal)
+        fuse = _nl_fuse_enabled()
     # Metadata and fusion share the native file reader's builder. Weight arrays retain the original
     # add_op protocol: normalize once, then let each engine binding copy only that op's parameters.
     description = json.dumps({"meta": program.meta, "ops": [op.to_json() for op in program.ops]})

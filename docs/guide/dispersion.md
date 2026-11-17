@@ -15,7 +15,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 | | |
 | --- | --- |
 | Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
-| Devices | CUDA (on the GPU), CPU and explicit HIP host-array correction (float64, OpenMP; MI210-qualified). Not Metal: `ValueError`. |
+| Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
 
@@ -104,17 +104,32 @@ The short-range MACE graph does not describe the whole geometry, so `compute_gra
 booleans) when dispersion is configured, and optionally `total_charges`. Leaving them out raises
 `ValueError`. See {doc}`compute` for these interfaces. `dE_dstrain` in the result includes the correction.
 
+## Metal
+
+`load(program, device="metal", precision="fp32", dispersion=Dispersion(...))` evaluates MACE on the Apple GPU and
+adds the float64 host D3/D4 correction to its outputs, in every front end: `compute`, `compute_graph`,
+`compute_torch` (CPU tensors and resident float32 `mps` tensors), the torch op, the ASE calculator, torch-sim on
+`device="mps"`, `relax` and `md`. On host arrays and CPU tensors the outputs stay float64 and the correction is
+exactly the CPU model's. On `mps` tensors it is computed on the host from the float32 positions as given
+(one host copy of the positions) and added to the float32 outputs; `cells` and `pbc` may be host arrays or
+`mps` tensors. The host correction runs on the CPU threads (`OMP_NUM_THREADS`), not overlapped with the GPU
+evaluation, and the host D4 limits below apply.
+
 ## Limits
 
-- **Metal:** not supported yet (`ValueError` at load).
+- **Metal:** MACE runs on the Apple GPU in float32 and the correction on the host in float64 (see below). It
+  is not computed on the GPU.
 - **Gaudi2 (`device="hpu"`):** D3(BJ) without ATM runs on the card in float32 (about 1e-7 eV/atom and
   2e-7 eV/Å from the float64 host code); D4 and ATM run on the host on a thread during the card's step.
   `TM_GAUDI_D3=host` keeps D3 on the host. See {doc}`gaudi`.
-- **Large D4 systems on the CPU:** the CPU solves the EEQ charges with a dense matrix, so memory grows as
-  `8 (N+1)^2` bytes and time as `N^3`. Above 10,000 atoms creating the context warns
-  (`TurboMACEWarning`); above half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises
-  `RuntimeError`. Use a CUDA model, which has an iterative solver, or D3.
-- **ATM on the CPU** with the default 40 bohr cutoff is the most expensive term; consider whether you need it.
+- **Large D4 systems on the CPU:** the CPU keeps the EEQ charge-model matrix in memory. Below 1024 atoms it
+  solves it by dense LU (`8 (N+1)^2` bytes, `N^3` time); from 1024 atoms by MINRES on a packed symmetric
+  copy (about `4 N^2` bytes, `N^2` time per iteration, see below). Building the matrix and the charge
+  gradient stay `N^2` per call. Above 10,000 atoms creating the context warns (`TurboMACEWarning`); above
+  half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises `RuntimeError`. Use a CUDA
+  model or D3 for systems of this size.
+- **ATM on the CPU** with the default 40 bohr cutoff is still the most expensive term (see the timings below);
+  consider whether you need it.
 - **CUDA synchronisation:** a corrected call checks its neighbour-list cache on the host, so it is not fully
   asynchronous and cannot be captured in your own CUDA graph. MACE's internal graph replay is unaffected.
 - **Derivatives:** first-order only through the torch op, as for MACE itself; cells and charges with
@@ -124,3 +139,36 @@ booleans) when dispersion is configured, and optionally `total_charges`. Leaving
 
 `model.dispersion_stats` reports per-system evaluations, rebuilds and allocations if you need to check that
 the neighbour-list reuse is working. On the CPU, `TM_PROFILE=1` prints the time of each dispersion stage.
+
+## CPU performance
+
+The CPU (host) terms mirror the CUDA kernels and agree with them within the parity tests' tolerances
+(`rtol=1e-10`, `atol=1e-11`). Three host-only paths (#317) make the expensive parts cheaper; each keeps the
+previous code behind a switch read when a context is created ({doc}`../reference/configuration`):
+
+- **Vector three-body (ATM) kernel** (`TM_ATM_SIMD=0` restores the scalar triangle loop): the triangles of
+  one (anchor, site) pair are screened and evaluated four at a time, with a vector cube root for the damping
+  (correctly rounded except within about `1e-8` ulp of a rounding boundary). The same triangles are
+  accepted; energies, forces and virials change at rounding level (the sums over a pair's triangles run in
+  four lanes).
+- **Per-atom-pair C6 table** for the vector kernel (`TM_C6_CACHE_MB`, default 256): the C6 products of every
+  ordered atom pair, `8 N^2` bytes for energies and `24 N^2` bytes with forces, built once per evaluation and
+  used while it fits the limit (with forces up to 3344 atoms by default; 157 MB at 2560 atoms). The table
+  holds exactly the values the kernel forms without it: the same bits.
+- **MINRES for the D4 charges** from 1024 atoms (`TM_EEQ_MINRES=n` moves the threshold, `0` keeps the dense
+  LU for every size): Jacobi-preconditioned MINRES on a packed symmetric matrix (half the memory of the LU's,
+  27 MB instead of 52 MB at 2560 atoms), the forward and the adjoint (force) solve. It refines until the
+  normwise backward error is at most `2^-48` (about 100 iterations at 2560 atoms) and raises if it cannot
+  reach `1e-13`. Charges, energies and forces agree with the LU to about `1e-12` relative, and the charges do
+  not depend on the thread count.
+
+As before, the per-thread buffers of the ATM term are reduced in thread order, so a given thread count gives
+the same bits on every run; different thread counts agree to rounding.
+
+Milliseconds per warm call on one Ice Lake socket of an exclusive node (generated by `python -m bench.report`):
+
+```{include} ../_generated/cpu_dispersion.md
+```
+
+At 2560 atoms D4 spends most of its time building the charge-model matrix and its gradient (both `N^2`), not in the
+solve.

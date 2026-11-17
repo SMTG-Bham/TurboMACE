@@ -136,7 +136,11 @@ differences of the energy. Per-atom energies of polar models include the electro
 total energy but differ from mace-torch's `node_energy`, which leaves those terms out. The atomic charges, atomic
 dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` and `dipole` to about 1e-13 of
 their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
-1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
+1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32. Metal (fp32, spline radial; its polar ops run on
+the host in float64 like the other engines') agrees with the CPU fp32 engine on the same graph to the fp32
+targets and on the synthetic models with mace-torch to about 9e-6 of the energy per atom, 3e-5 of the largest
+force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6);
+MACE-POLAR-1-S has not been run on Metal.
 
 The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
 including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
@@ -179,7 +183,7 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   {doc}`guide/multi-gpu` and {doc}`guide/large-systems` change only the summation order: about 1e-15
   relative in fp64 and 1e-6 in fp32.
 - **CUDA counts-only graph transitions.** `test_counts_graph_offload_switches_geometry_on_same_graph`
-  in `tests/backends/cuda/test_cuda_tiling.py` checks fp64/fp32 synthetic models through geometry modes
+  in `tests/backends/cuda/test_cuda_tiling.py` checks an fp32 synthetic model through geometry modes
   `1 -> 0 -> 1 -> 0` with one prepared graph version. After offload planning materialises edges, subsequent
   calls drop and restore them; energies, forces and virials must match stored-edge runs bit for bit in each
   matching geometry mode. This checks the graph lifecycle on small systems, not production-scale capacity.
@@ -281,11 +285,11 @@ the first ps discarded; errors are correlation-aware standard errors over the wa
 
 | Run | K_cv per H (D) atom (meV) | K_cv per O atom (meV) | g_OO first peak (A, height) | g_OH intermolecular (A, height) | g_HH (A, height) | bead-steps/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 | 4,195 |
-| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 | 8,790 |
-| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 | 9,181 |
-| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 | 8,522 |
-| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 | 8,849 |
+| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 |  |
+| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 |  |
+| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 |  |
+| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 |  |
+| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 |  |
 
 - **Kinetic energies.** Deep inelastic neutron scattering gives 143 +- 3 meV per proton at 300 K and 1 bar (Pantalei
   et al., Phys. Rev. Lett. 100, 177801 (2008), Table I). PIMD with q-TIP4P/F gives 14.28 kJ/mol (148 meV) per H and
@@ -300,9 +304,9 @@ the first ps discarded; errors are correlation-aware standard errors over the wa
 - **Isotope effect.** D2O is more structured than H2O (O-O peak 2.66 against 2.61, H-bond peak 1.20 against 1.13), D
   has 26% less kinetic energy than H, and O gains 4 meV in D2O (a heavier partner gives O a larger share of the
   stretch and bend zero-point motion).
-- **Cost and i-PI.** P = 32 runs 8,790 bead-steps/s (0.84 M atom-steps/s, fp64), so K_H to 0.1 meV takes about 10
-  GPU-minutes. i-PI on the same box and GPU with `turbomace-ipi` clients reaches 92 bead evaluations/s with one GPU
-  client, 160 with four, and 85 with four CPU clients: about 55 times fewer than the batched driver (#145).
+- **Cost and i-PI.** The throughput of these runs (bead-steps/s, and the i-PI rates with `turbomace-ipi` clients,
+  #145) was measured on a cluster that cannot be reached for the other figures of these pages; it is left out until
+  it is measured again (#368). The raw records stay in `bench/baselines/pimd-water-2026-11/`.
 
 The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
 executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with
@@ -334,7 +338,7 @@ errors you can meet:
 
 | Condition | Error |
 | --- | --- |
-| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 or `radial="exact"` on Metal | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 on Metal | `ValueError` |
 | An element the model was not trained on, in a structure or in `elements=` | `ValueError` |
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
@@ -342,15 +346,16 @@ errors you can meet:
 | Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
-| Spline tables over the memory budget on Metal | `RuntimeError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
-| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box) | `ValueError` |
 | A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it
-themselves and retry with smaller batches.
+themselves and retry with smaller batches. The next call chooses its memory plan (receiver tiles, host
+offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
+memory is free again it gives a fresh model's results bit for bit and at its speed.
 
 The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,

@@ -142,6 +142,10 @@ struct GateDev {
   int ns, S0, n_g, fs, fg;
   float cs, cg;
 };
+struct NlGateDev {
+  int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
+  float cs, cg, a, b;
+};
 struct ZblDev {
   float c[4];
   float a_exp, a_pref, r_cut;
@@ -199,6 +203,7 @@ struct MGraph {
 };
 
 struct MOp;
+struct MPolarHost;  // metal_polar.mm
 
 struct MetalEngineImpl {
   id<MTLDevice> dev = nil;
@@ -254,6 +259,12 @@ struct MetalEngineImpl {
   MBuf<float> grad_arena;  // storage of every value's gradient
   int64_t grad_arena_used = 0;
   id<MTLLibrary> dlib = nil;
+  // long-range (polar) models (metal_polar.mm): the host float64 engine of the polar ops, the PolarMACE
+  // harmonics frame (y, z, x) and the node values read back after a call (add_output)
+  std::shared_ptr<MPolarHost> polar;
+  bool sh_yzx = false;
+  std::vector<int> out_values;
+  bool outputs_ready = false;  // the last call completed (node_output)
 
   MValue& val(int id) { return values.at(size_t(id)); }
 
@@ -343,10 +354,17 @@ namespace metal_impl {
 
 using Eng = MetalEngineImpl;
 
+struct MRadialExact;  // metal_radial_exact.mm
+
 // Radial spline tables (built on the host by RadialOp). Every compute() locates each edge in the tables
 // in float64 and stores (row, t, 1/h) next to the table.
+// Exact mode (radial="exact", or the spline tables exceed the budget): the forward pass evaluates the radial
+// MLP per edge and writes row e of `table` as (value, d/dr, 0, 0) per column with (row e, t = 0, 1/h = 1),
+// so every consumer of the spline rows reads the exact values unchanged.
 struct MRadial {
   RadialOp host;
+  bool exact = false;
+  std::shared_ptr<MRadialExact> ex;
   MBuf<float> table;
   MBuf<int32_t> loc_idx;
   MBuf<float> loc_t, loc_ih;
@@ -403,6 +421,10 @@ inline MRadial* radial_of(Eng& E, int id) {
   return p;
 }
 
+// metal_radial_exact.mm: upload the MLP and report the fallback (prepare); evaluate it for every edge (forward)
+void exact_radial_prepare(MetalEngineImpl& E, MRadial& R);
+void exact_radial_forward(MetalEngineImpl& E, MRadial& R);
+
 struct MRadialOp : MOp {
   MRadial R;
   explicit MRadialOp(const Params& p) : R(p) {}
@@ -416,8 +438,11 @@ struct MRadialOp : MOp {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
-    if (!R.host.use_spline)
-      fail("the Metal backend needs radial spline tables: raise spline_mem_budget or spline_tol");
+    R.exact = !R.host.use_spline;
+    if (R.exact) {
+      exact_radial_prepare(E, R);
+      return;
+    }
     // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
     {
       const auto& src = R.host.table;
@@ -434,13 +459,22 @@ struct MRadialOp : MOp {
     }
     R.fill_sploc();
   }
-  void forward(Eng&) override {}
+  void forward(Eng& E) override {
+    if (R.exact) exact_radial_forward(E, R);
+  }
 };
 
 // metal_encode.mm
 std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p);
 bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, bool prof,
                     std::vector<std::pair<std::string, double>>& times);
+// metal_polar.mm
+std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p);  // nullptr: not a polar op
+void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
+void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
+void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
+void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
+                             const double* charge, const double* spin, const double* field);
 // metal_engine.mm
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                  const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);

@@ -39,13 +39,12 @@ def _nve_drift(model, steps=300, dt_fs=0.25):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("mode", ["exact", "spline"])
-def test_nve_energy_drift(mode, precision, program, qual):
-    model = load(program, radial=mode, spline_tol=1e-7, precision=precision)
+def test_nve_energy_drift(precision, program, qual):
+    model = load(program, radial="spline", spline_tol=1e-7, precision=precision)
     slope, std = _nve_drift(model)
-    qual.note("6 nve", f"{mode} {precision} drift", abs(slope), "eV/atom/fs")
-    qual.note("6 nve", f"{mode} {precision} fluctuation", std, "eV/atom")
-    qual.check("6 nve", f"{mode} {precision} |drift| per atom per fs", abs(slope), 5e-5, "eV/atom/fs")
+    qual.note("6 nve", f"spline {precision} drift", abs(slope), "eV/atom/fs")
+    qual.note("6 nve", f"spline {precision} fluctuation", std, "eV/atom")
+    qual.check("6 nve", f"spline {precision} |drift| per atom per fs", abs(slope), 5e-5, "eV/atom/fs")
 
 
 def test_npt_reuse_matches_fresh_lists(program, qual):

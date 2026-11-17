@@ -65,18 +65,42 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       return b;
     };
     auto sl = [](id<MTLBuffer> b, MetalBufferRef r) { return Slice{b, r.offset}; };
-    auto hostp = [](id<MTLBuffer> b, MetalBufferRef r) { return static_cast<const char*>([b contents]) + r.offset; };
+    auto hostp = [](id<MTLBuffer> b, MetalBufferRef r) -> const char* {
+      return b ? static_cast<const char*>([b contents]) + r.offset : nullptr;  // nil: an empty edge list
+    };
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
     id<MTLBuffer> bpos = buf(positions, "positions", size_t(N) * 12, true);
     id<MTLBuffer> bsp = buf(species, "species", size_t(N) * 4, true);
     id<MTLBuffer> bsy = buf(system, "system", size_t(N) * 4, true);
-    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, true);
-    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, true);
-    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, true);
+    id<MTLBuffer> bsn = buf(sender, "sender", size_t(Ne) * 4, Ne > 0);
+    id<MTLBuffer> brc = buf(receiver, "receiver", size_t(Ne) * 4, Ne > 0);
+    id<MTLBuffer> bsh = buf(shifts, "shifts", size_t(Ne) * 12, Ne > 0);
     id<MTLBuffer> ben = buf(energy, "energy", size_t(S) * 4, true);
     id<MTLBuffer> bfo = need_forces ? buf(forces, "forces", size_t(N) * 12, true) : nil;
     id<MTLBuffer> bvi = need_virial ? buf(virial, "virial", size_t(S) * 36, true) : nil;
     id<MTLBuffer> bne = buf(node_energy, "node_energy", size_t(N) * 4, false);
+
+    if (E.polar || E.sh_yzx) {  // polar models: float64 host geometry, forces and virial (metal_polar.mm)
+      const float* fp = reinterpret_cast<const float*>(hostp(bpos, positions));
+      const float* fs = reinterpret_cast<const float*>(hostp(bsh, shifts));
+      std::vector<double> pos(fp, fp + 3 * N), sh(fs ? fs : fp, fs ? fs + 3 * Ne : fp), en(static_cast<size_t>(S)),
+          fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0);
+      compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hostp(bsp, species)),
+              reinterpret_cast<const int32_t*>(hostp(bsy, system)), reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
+              reinterpret_cast<const int32_t*>(hostp(brc, receiver)), sh.data(), nl_version, need_forces, need_virial,
+              en.data(), need_forces ? fo.data() : nullptr, need_virial ? vi.data() : nullptr,
+              bne ? ne.data() : nullptr);
+      auto put = [&](id<MTLBuffer> b, MetalBufferRef r, const std::vector<double>& v) {
+        if (!b) return;
+        float* d = reinterpret_cast<float*>(static_cast<char*>([b contents]) + r.offset);
+        for (size_t i = 0; i < v.size(); ++i) d[i] = float(v[i]);
+      };
+      put(ben, energy, en);
+      put(bfo, forces, fo);
+      put(bvi, virial, vi);
+      put(bne, node_energy, ne);
+      return;
+    }
 
     stage_graph(E, N, Ne, S, reinterpret_cast<const int32_t*>(hostp(bsp, species)),
                 reinterpret_cast<const int32_t*>(hostp(bsy, system)),
@@ -92,7 +116,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     E.run_1d(E.pso("k_geom", E.dlib), Ne, L(Ne), I(L_), I(nY), sl(bpos, positions), sl(bsh, shifts), g.node_perm32,
              g.edge_perm32, g.sender, g.receiver, E.dvec, E.dunit, rv, Yv);
     for (auto& op : E.ops)
-      if (auto* r = dynamic_cast<MRadialOp*>(op.get())) {
+      if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) {
         MRadial& R = r->R;
         R.loc_idx.ensure(size_t(Ne));
         R.loc_t.ensure(size_t(Ne));

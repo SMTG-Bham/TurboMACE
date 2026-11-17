@@ -3,10 +3,8 @@
 import numpy as np
 import pytest
 
-from support.helpers import make_model, mace_oracle, sample_structures
 from support.model_cases import engine_on_oracle_graph
 from turbomace import TurboMACEWarning, _isa, load
-from turbomace.export.mace_export import export_model
 
 V3_FLAGS = _isa._V3
 V4_FLAGS = _isa._V4
@@ -72,26 +70,22 @@ def test_env_override(monkeypatch):
     assert _isa.select()[0] == "base"
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_variants_agree_with_base(monkeypatch, precision):
-    flags = _isa._cpu_flags()
-    model = make_model()
-    prog = export_model(model)
-    o = mace_oracle(model, sample_structures())
+def test_variants_agree_with_base(monkeypatch, variant_cases):
+    (prog, o), = variant_cases()
     base_name, base_mod = _isa.select("base")
-    monkeypatch.setattr(_isa, "cpu", base_mod)
-    ref = engine_on_oracle_graph(load(prog, precision=precision), o)
     tried = 0
-    for name in ("v3", "v4"):
-        sel, mod = _isa.select(name)
-        if sel != name:
-            continue  # not built, or this CPU cannot run it
-        monkeypatch.setattr(_isa, "cpu", mod)
-        res = engine_on_oracle_graph(load(prog, precision=precision), o)
-        tol = 1e-10 if precision == "fp64" else 2e-5
-        for k in ("energy", "forces", "stress"):
-            scale = max(1.0, np.abs(ref[k]).max())
-            assert np.abs(res[k] - ref[k]).max() < tol * scale, (name, k)
-        tried += 1
+    for precision, tol in (("fp64", 1e-10), ("fp32", 2e-5)):
+        monkeypatch.setattr(_isa, "cpu", base_mod)
+        ref = engine_on_oracle_graph(load(prog, precision=precision), o)
+        for name in ("v3", "v4"):
+            sel, mod = _isa.select(name)
+            if sel != name:
+                continue  # not built, or this CPU cannot run it
+            monkeypatch.setattr(_isa, "cpu", mod)
+            res = engine_on_oracle_graph(load(prog, precision=precision), o)
+            for k in ("energy", "forces", "stress"):
+                scale = max(1.0, np.abs(ref[k]).max())
+                assert np.abs(res[k] - ref[k]).max() < tol * scale, (precision, name, k)
+            tried += 1
     if not tried:
         pytest.skip("no ISA variant module built or supported on this CPU")

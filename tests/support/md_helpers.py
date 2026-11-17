@@ -1,4 +1,5 @@
-"""MD stand-ins shared by the thermostat tests: thermal fcc argon and a harmonic model with no neighbour pairs."""
+"""MD stand-ins shared by the thermostat and barostat tests: thermal fcc argon, a harmonic model with no neighbour
+pairs and an ideal gas."""
 
 import numpy as np
 import torch
@@ -39,3 +40,17 @@ class HarmonicModel:
         if virial:
             out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3))
         return out
+
+
+class IdealGasModel(HarmonicModel):
+    """No interactions: energy, forces and virial zero (no neighbour pairs either)."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True):
+        return {"energy": positions.new_zeros(n_systems), "forces": torch.zeros_like(positions),
+                "dE_dstrain": positions.new_zeros((n_systems, 3, 3))}

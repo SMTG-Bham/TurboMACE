@@ -3,7 +3,7 @@
 ``UnitLJModel`` has the evaluation interface of :meth:`turbomace.model.TurboMACE.compute_torch` (as
 ``relax_helpers.LJModel``); the potential is the plain 12-6 Lennard-Jones potential truncated at ``RC`` = 4 sigma, so
 the energies of compact clusters are the untruncated ones of the Cambridge Cluster Database (LJ7 -16.505384, LJ13
--44.326801). ``UnitLJCalculator`` is the same potential for ASE.
+-44.326801).
 """
 
 from types import SimpleNamespace
@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 from ase import Atoms
-from ase.calculators.calculator import Calculator, all_changes
 
 from support.relax_helpers import pair_graph_outputs
 
@@ -47,24 +46,6 @@ class UnitLJModel:
         self.calls += 1
         return pair_graph_outputs(unit_lj_energy, positions, system, sender, receiver, shifts, n_systems, forces,
                                   virial)
-
-
-class UnitLJCalculator(Calculator):
-    """The same potential for ASE (energy, forces), all pairs (non-periodic clusters only)."""
-
-    implemented_properties = ["energy", "forces"]
-
-    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
-        super().calculate(atoms, properties, system_changes)
-        x = np.array(atoms.positions, dtype=np.float64)
-        d = x[:, None, :] - x[None, :, :]
-        r2 = (d * d).sum(-1)
-        np.fill_diagonal(r2, np.inf)
-        inside = r2 < RC * RC
-        s6 = np.where(inside, r2 ** -3, 0.0)
-        self.results["energy"] = float(0.5 * (4 * (s6 * s6 - s6)).sum())
-        g = np.where(inside, (48 * s6 * s6 - 24 * s6) / r2, 0.0)  # -dE/dr / r per pair
-        self.results["forces"] = (g[:, :, None] * d).sum(1)
 
 
 def random_cluster(n, seed, radius=None, dmin=0.9):

@@ -25,10 +25,9 @@ def _structures():
 
 
 @pytest.mark.parametrize("sync", ["1", "8"])
-@pytest.mark.parametrize("ens", [NVE(), NVT(Langevin(0.02))], ids=repr)
-def test_runaway_structure_fails_alone(monkeypatch, sync, ens):
+def test_runaway_structure_fails_alone(monkeypatch, sync):
     monkeypatch.setenv("TM_MD_SYNC", sync)
-    md = MD(LJModel(), ensemble=ens, timestep=4.0, log_interval=5, seed=3, noise="hash")
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3, noise="hash")
     ok, wild = _structures()
     res = md.run([ok, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
     assert not res[0].failed and res[0].steps == 20
@@ -52,14 +51,13 @@ def test_other_errors_are_still_raised(monkeypatch):
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
-@pytest.mark.parametrize("graph", ["0", "1"])
-def test_cuda_runaway_structure_fails_alone(monkeypatch, graph):
-    """The same on a CUDA MACE engine (speculative chunks by default, with and without the step graphs)."""
+def test_cuda_runaway_structure_fails_alone():
+    """The same on a CUDA MACE engine (speculative chunks and step graphs, the defaults; the eager chunks run on the
+    CPU above with TM_MD_SYNC=8)."""
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
-    monkeypatch.setenv("TM_MD_GRAPH", graph)
     tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), device="cuda",
               precision="fp64")
     ok = [a for a in sample_structures() if a.pbc.all()][0] * (2, 2, 2)
@@ -95,6 +93,8 @@ def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
     from turbomace.md import Bussi
 
     monkeypatch.setenv("TM_MD_SYNC", sync)
+    # the velocity test of #382 would stop this structure at its first step; this test is about the neighbour search
+    monkeypatch.setattr("turbomace.md.driver._RUNAWAY_STEP", float("inf"))
     md = MD(LJModel(), ensemble=NVT(Bussi(100.0)), timestep=4.0, log_interval=1, seed=3, noise="hash")
     from ase import units
 

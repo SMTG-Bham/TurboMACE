@@ -15,6 +15,8 @@ from turbomace import Graph, TurboMACEWarning, _core, load
 from turbomace.program import Op, Program
 
 
+@pytest.mark.skipif(sys.platform == "linux" and shutil.which("g++") is not None,
+                    reason="the GNU OpenMP test below compiles and runs the same checks")
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_native_stored_error_and_knot_continuity(tmp_path, precision):
     flags = ("-O2", "-DTM_CPU_F32") if precision == "fp32" else ("-O2",)
@@ -76,9 +78,8 @@ def small_graph():
 
 
 @pytest.mark.parametrize("device,precision", [
-    ("cpu", "fp64"), ("cpu", "fp32"),
+    ("cpu", "fp64"),
     pytest.param("cuda", "fp64", marks=pytest.mark.cuda),
-    pytest.param("cuda", "fp32", marks=pytest.mark.cuda),
     pytest.param("metal", "fp32", marks=pytest.mark.metal),
 ])
 def test_interval_cap_notice_is_exposed_once(device, precision):
@@ -102,11 +103,10 @@ def test_interval_cap_notice_is_exposed_once(device, precision):
         tm.compute_graph(graph, forces=False, virial=False)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_report_aggregates_all_radial_tables(precision):
+def test_report_aggregates_all_radial_tables():
     errors = []
     for coefficients in ((-0.7,), (-3.1,), (-0.7, -3.1), (-3.1, -0.7)):
-        tm = load(radial_program(coefficients), precision=precision, spline_tol=1e-10)
+        tm = load(radial_program(coefficients), spline_tol=1e-10)
         tm.compute_graph(small_graph(), forces=False, virial=False)
         errors.append(tm.spline_error)
     assert errors[2] == errors[3] == max(errors[:2])

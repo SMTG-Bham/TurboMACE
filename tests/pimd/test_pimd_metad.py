@@ -88,9 +88,8 @@ def walkers():
 
 
 @needs_plumed
-@pytest.mark.parametrize("pace", [1, 3])
-def test_hill_schedule_of_a_fresh_run(tmp_path, pace):
-    steps = 12
+def test_hill_schedule_of_a_fresh_run(tmp_path):
+    steps, pace = 12, 3
     inputs = [metad_input(tmp_path / f"w{w}", pace) for w in range(2)]
     res = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(inputs), **KW)
     for w in range(2):

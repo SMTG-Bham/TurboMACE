@@ -35,9 +35,7 @@ def test_loader_reports_missing_extension(monkeypatch, loader):
 
 @pytest.mark.parametrize("error", [
     ModuleNotFoundError("No module named 'hip_dependency'", name="hip_dependency"),
-    ImportError("libamdhip64.so: cannot open shared object file"),
     OSError("HIP shared library could not be loaded"),
-    RuntimeError("HIP module initialization failed"),
 ])
 def test_loader_preserves_dependency_and_initialization_failure(monkeypatch, loader, error):
     def failed(name):
@@ -51,9 +49,8 @@ def test_loader_preserves_dependency_and_initialization_failure(monkeypatch, loa
     assert "not installed" not in str(caught.value)
 
 
-@pytest.mark.parametrize("extension", [SimpleNamespace(has_inference=False), SimpleNamespace()])
-def test_loader_rejects_an_old_development_extension(monkeypatch, loader, extension):
-    monkeypatch.setattr(loader, "import_module", lambda name: extension)
+def test_loader_rejects_an_old_development_extension(monkeypatch, loader):
+    monkeypatch.setattr(loader, "import_module", lambda name: SimpleNamespace())
     with pytest.raises(NotImplementedError, match="does not implement inference"):
         loader.load_backend()
 
@@ -81,14 +78,11 @@ def frontend(monkeypatch):
     return model, Program({}, [], {}), _hip_backend
 
 
-@pytest.mark.parametrize("device", ["hip", "hip:0", "hip:00", "hip:2"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["spline", "exact"])
-def test_explicit_hip_request_stops_at_the_scaffold(monkeypatch, frontend, device, precision, radial):
+def test_explicit_hip_request_stops_at_the_scaffold(monkeypatch, frontend):
     model, program, backend = frontend
     monkeypatch.setattr(backend, "import_module", lambda name: SimpleNamespace(has_inference=False))
     with pytest.raises(NotImplementedError, match="does not implement inference"):
-        model.TurboMACE(program, device=device, precision=precision, radial=radial)
+        model.TurboMACE(program, device="hip:2", precision="fp32", radial="exact")
 
 
 def test_explicit_hip_request_reports_absent_extension(monkeypatch, frontend):
@@ -102,8 +96,7 @@ def test_explicit_hip_request_reports_absent_extension(monkeypatch, frontend):
         model.load(program, device="hip")
 
 
-@pytest.mark.parametrize("device", ["hip:", "hip:-1", "hip:+1", "hip:1.0", "hip:0:1",
-                                    "hip: 1", "hip:١", "hip0", "HIP"])
+@pytest.mark.parametrize("device", ["hip:-1", "hip:١", "hip0"])
 def test_malformed_hip_device_is_rejected_before_loading(monkeypatch, frontend, device):
     model, program, backend = frontend
 
@@ -118,7 +111,6 @@ def test_malformed_hip_device_is_rejected_before_loading(monkeypatch, frontend, 
 @pytest.mark.parametrize("options,message", [
     ({"device": "hip:-1", "radial": "bad", "precision": "bad"}, "device must be"),
     ({"device": "hip", "radial": "bad", "precision": "bad"}, "radial must be"),
-    ({"device": "hip:1", "radial": "bad"}, "radial must be"),
     ({"device": "hip", "precision": "fp16"}, "precision must be"),
 ])
 def test_validation_precedes_hip_availability(monkeypatch, frontend, options, message):

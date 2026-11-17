@@ -7,6 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "linear_kernel.hpp"
 #include "ops_common.hpp"
 #include "polar_gemm.hpp"
 
@@ -68,6 +69,64 @@ struct LinearOp : Op {
     }
     bias_of.assign(ir_out.b.size(), -1);
     for (size_t i = 0; i < bias.size(); ++i) bias_of[size_t(bias[i].first)] = int(i);
+    kern_ = kernel_on();
+    for (const auto& v : by_out) kern_ = kern_ && v.size() <= size_t(lin::kMaxSrc);
+    for (const auto& v : by_in) kern_ = kern_ && v.size() <= size_t(lin::kMaxSrc);
+    if (kern_) {
+      bias_pk_.resize(bias.size());
+      for (size_t i = 0; i < bias.size(); ++i)
+        lin::pack_bias(bias[i].second.data(), ir_out.b[size_t(bias[i].first)].mul, bias_pk_[i]);
+    }
+  }
+  // Packed-weight kernel (linear_kernel.hpp, #302; TM_LIN_KERNEL=0: the OpenBLAS paths below). Each task of the
+  // task list writes its rows with one lin::gemm call over every path into its block: zero start, paths in order,
+  // then the bias (forward), or the old gradient added last unless this op is its first writer (backward). The
+  // arithmetic per output element does not depend on the row split, so the tasks are cut at any multiple of the
+  // kernel's row tile and the results are the same at every thread count (rounding-level against OpenBLAS).
+  // The weights of a (path, element) are packed on first use, forward and transposed, so models with many
+  // elements pack only the elements their graphs hold.
+  // Default per ISA build, never per size or thread count: on in the x86 builds with FMA where it was measured to be
+  // faster and as accurate as OpenBLAS; off (OpenBLAS) in the baseline x86-64 build, where without FMA every product
+  // is rounded on its own (fp32 stress against mace-torch 3.9e-7 -> 1.05e-6 on agnesi_zbl, the 1e-6 limit), and in
+  // builds that were not measured (other architectures). TM_LIN_KERNEL=1 / 0 forces it on / off.
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+  static constexpr bool kKernelDefault = true;   // v4 build
+#elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+  static constexpr bool kKernelDefault = true;   // v3 build
+#else
+  static constexpr bool kKernelDefault = false;  // base build, other architectures
+#endif
+  static bool kernel_on() {
+    static const bool on = [] {
+      const char* v = std::getenv("TM_LIN_KERNEL");
+      if (!v || !*v) return kKernelDefault;
+      return std::string(v) != "0";
+    }();
+    return on;
+  }
+  bool kern_ = false;
+  std::vector<lin::Packed> pk_[2];  // [0] backward (transposed), [1] forward: [path * n_el + element]
+  std::vector<lin::Packed> bias_pk_;
+  int n_w() const { return per_elem ? n_el : 1; }
+  void pack_used(const Graph& g, bool fwd) {  // serial, before the task loop
+    auto& P = pk_[fwd ? 1 : 0];
+    const int ne = n_w();
+    if (P.empty()) P.resize(paths.size() * size_t(ne));
+    auto pack = [&](int e) {
+      for (size_t k = 0; k < paths.size(); ++k) {
+        lin::Packed& d = P[k * size_t(ne) + size_t(e)];
+        if (!d.empty()) continue;
+        const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+        const real* Wk = W[k].data() + (per_elem ? int64_t(e) * mi * mo : 0);
+        if (fwd)
+          lin::pack_panels(Wk, mi, mo, mo, 1, d);
+        else
+          lin::pack_panels(Wk, mo, mi, 1, mo, d);
+      }
+    };
+    if (!per_elem) return pack(0);
+    for (size_t r = 0; r + 1 < g.elem_ptr.size(); ++r)
+      if (std::min(g.elem_ptr[r + 1], g.NA) > g.elem_ptr[r]) pack(int(r % size_t(g.n_el)));
   }
   std::vector<std::vector<int>> by_out, by_in;  // path ids writing each output block / reading each input block
   std::vector<int> bias_of;                     // output block -> index into bias, or -1
@@ -80,12 +139,13 @@ struct LinearOp : Op {
     v.kind = Kind::NodeFeat;
     v.ir = ir_out;
   }
-  // Task-parallel path (TM_LIN_TASKS, default on, more than one thread). One task = rows [r0, r1) of one written block (output block in
+  // Task-parallel path (OpenBLAS: TM_LIN_FIXED, else TM_LIN_TASKS with more than one thread; the kernel). One task = rows [r0, r1) of one written block (output block in
   // the forward pass, input block of dE/dx in the backward) within one element range: it runs every path into that
   // block in path order (forward: on its zeroed rows; backward: beta 0 on the first path when the gradient may be
   // overwritten, as before), then the bias. Each row is owned by one task and the split depends only on the
-  // row layout and the thread count, so results repeat bit for bit at a fixed thread count. All tasks of an op run in one dynamically
-  // scheduled region, so small row counts (40-320 atoms, per-element ranges) use every thread and the output
+  // row layout (OpenBLAS, TM_LIN_FIXED) or on the row layout and the thread count (packed kernel, whose bits do not
+  // depend on the split; OpenBLAS with TM_LIN_FIXED=0, which then repeats bit for bit only at a fixed thread count).
+  // All tasks of an op run in one dynamically scheduled region, so small row counts (40-320 atoms, per-element ranges) use every thread and the output
   // is not zero-filled on one thread first. The task lists are kept until N, NA, elem_ptr or the thread count change.
   struct LinTask {
     int blk, e;
@@ -100,6 +160,17 @@ struct LinearOp : Op {
   TaskList tl_[2];  // [0] backward, [1] forward
   static bool tasks_on() {
     static const bool on = [] { const char* v = std::getenv("TM_LIN_TASKS"); return !(v && std::string(v) == "0"); }();
+    return on;
+  }
+  // OpenBLAS path (TM_LIN_FIXED, default on): the tasks are cut as for kSplitThreads threads whatever the thread
+  // count, run at every thread count (one thread too), and with more than one thread always inside a parallel
+  // region, where OpenBLAS stays single-threaded. Every row is then computed by the same GEMM call at any thread
+  // count: OpenBLAS rounds a row differently depending on the call it is in, so the per-thread split (TM_LIN_FIXED=0:
+  // tasks cut per thread count, one gemm_rows call per path at one thread) changed the last bits with the thread
+  // count. The packed kernel's results never depend on the split; its tasks still follow the thread count.
+  static constexpr int kSplitThreads = 8;  // 8 and 16 measured (job 61776447): 8 costs less at one thread
+  static bool fixed_on() {
+    static const bool on = [] { const char* v = std::getenv("TM_LIN_FIXED"); return !(v && std::string(v) == "0"); }();
     return on;
   }
   const std::vector<LinTask>& tasks(const Graph& g, bool fwd) {
@@ -143,23 +214,27 @@ struct LinearOp : Op {
     }
     for (const auto& G : grp) total += double(G.b - G.a) * G.w;
     tasks_.clear();
-    // about three tasks per thread (none split at one thread), at least kMinRows rows each: with OpenBLAS 0.3.27
+    // about three tasks per thread (none split at one thread), at least kMinRows rows each. OpenBLAS: with 0.3.27
     // GEMMs of 16 rows and more mostly round as the whole block (SrTiO3 40/320 atoms bit for bit; the last fp32
-    // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster
-    constexpr int64_t kMinRows = 16;
+    // bits differ at 135/1080 atoms), so results match TM_LIN_TASKS=0 to rounding; 8-row chunks were no faster.
+    // Packed kernel: any split gives the same bits, so chunks of one row tile and up, cut at whole tiles.
+    const int64_t kMinRows = kern_ ? lin::kMR : 16, q = kern_ ? lin::kMR : 1;
+    if (!kern_ && fixed_on()) nt = kSplitThreads;  // the cut must not depend on the thread count
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
       const int64_t rows = G.b - G.a;
       int64_t nc = target > 0 ? int64_t(std::ceil(rows * G.w / target)) : 1;
       nc = std::max<int64_t>(1, std::min(nc, rows / kMinRows));
-      for (int64_t c = 0; c < nc; ++c)
-        tasks_.push_back({G.blk, G.e, G.a + rows * c / nc, G.a + rows * (c + 1) / nc});
+      auto cut = [&](int64_t c) { return c == nc ? rows : rows * c / nc / q * q; };
+      for (int64_t c = 0; c < nc; ++c) tasks_.push_back({G.blk, G.e, G.a + cut(c), G.a + cut(c + 1)});
     }
   }
   template <class F>
-  static void for_tasks(int64_t n, const F& f) {  // plain loop when one thread or one task (no region)
+  // plain loop when one thread, or one task unless `region` (a BLAS call must not run outside a region: OpenBLAS
+  // would start threads of its own)
+  static void for_tasks(int64_t n, const F& f, bool region = false) {
 #ifdef TURBOMACE_OPENMP
-    if (n > 1 && tm_max_threads() > 1) {
+    if ((n > 1 || (region && n > 0)) && tm_max_threads() > 1) {
 #pragma omp parallel for schedule(dynamic, 1)
       for (int64_t i = 0; i < n; ++i) f(i);
       return;
@@ -190,7 +265,7 @@ struct LinearOp : Op {
           for (int u = 0; u < Bo.mul; ++u) yr[u] += bv[u];
         }
       }
-    });
+    }, fixed_on());
   }
   void run_tasks_bwd(const std::vector<LinTask>& tasks_, const real* gy, real* gx, int64_t N, bool overwrite) {
     for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
@@ -205,7 +280,7 @@ struct LinearOp : Op {
                    overwrite && first ? 0.0 : 1.0, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul);
         first = false;
       }
-    });
+    }, fixed_on());
   }
   static void blas_serial() {  // OpenBLAS single-threaded: gemm_rows sets this on first use (as radial_host.hpp)
     static const bool once = [] {
@@ -215,16 +290,55 @@ struct LinearOp : Op {
     }();
     (void)once;
   }
-  // one thread: the per-path loop below (the same GEMM calls, nothing to split)
+  void kernel_fwd(const std::vector<LinTask>& tasks_, const real* x, real* y, int64_t N) {
+    const int ne = n_w();
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bo = ir_out.b[size_t(t.blk)];
+      lin::Src s[lin::kMaxSrc];
+      int ns = 0;
+      for (int k : by_out[size_t(t.blk)]) {
+        const auto& Bi = ir_in.b[size_t(paths[size_t(k)].first)];
+        s[ns++] = {x + N * Bi.off + t.r0 * Bi.mul, Bi.mul, pk_[1][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bi.mul};
+      }
+      const int bx = bias_of[size_t(t.blk)];
+      lin::gemm(s, ns, t.r1 - t.r0, Bo.mul, bx >= 0 ? bias_pk_[size_t(bx)].data() : nullptr,
+                y + N * Bo.off + t.r0 * Bo.mul, Bo.mul, false);
+    });
+  }
+  void kernel_bwd(const std::vector<LinTask>& tasks_, const real* gy, real* gx, int64_t N, bool overwrite) {
+    const int ne = n_w();
+    for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+      const LinTask& t = tasks_[size_t(i)];
+      const auto& Bi = ir_in.b[size_t(t.blk)];
+      lin::Src s[lin::kMaxSrc];
+      int ns = 0;
+      for (int k : by_in[size_t(t.blk)]) {
+        const auto& Bo = ir_out.b[size_t(paths[size_t(k)].second)];
+        s[ns++] = {gy + N * Bo.off + t.r0 * Bo.mul, Bo.mul, pk_[0][size_t(k) * size_t(ne) + size_t(t.e)].data(), Bo.mul};
+      }
+      lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul, !overwrite);
+    });
+  }
+  // OpenBLAS: the fixed task split (TM_LIN_FIXED); with TM_LIN_FIXED=0, at one thread or TM_LIN_TASKS=0 the per-path
+  // loop below
   void forward(Engine& eng, const Graph& g) override {
-    if (!tasks_on() || tm_max_threads() == 1) return forward_rows(eng, g);
+    if (kern_) {
+      pack_used(g, true);
+      return kernel_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N);
+    }
+    if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return forward_rows(eng, g);
     blas_serial();
     run_tasks_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N, g.NA);
   }
   void backward(Engine& eng, const Graph& g) override {
-    if (!tasks_on() || tm_max_threads() == 1) return backward_rows(eng, g);
     Value& X = eng.val(in[0]);
     if (!X.needs_grad) return;
+    if (kern_) {
+      pack_used(g, false);
+      return kernel_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
+    }
+    if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return backward_rows(eng, g);
     blas_serial();
     run_tasks_bwd(tasks(g, false), eng.val(out).grad.data(), X.grad.data(), g.N, ovw(0));
   }
@@ -312,6 +426,9 @@ struct PolarLinearOp : LinearOp {
     mixes.resize(paths.size() * size_t(per_elem ? n_el : 1));
     decltype(W)().swap(W);
     decltype(bias)().swap(bias);
+    // forward/backward below always run the double GEMMs: no packed-weight kernel (#302), drop its packed bias
+    kern_ = false;
+    decltype(bias_pk_)().swap(bias_pk_);
   }
   size_t workspace_bytes() const override {
     size_t b = (input.capacity() + output.capacity()) * sizeof(double);
@@ -482,8 +599,42 @@ struct GateOp : Op {
     cg = p.reals("csts")[1];
     const auto& gg = p.ints("gated");
     for (size_t k = 0; k + 2 < gg.size(); k += 3) gated.push_back({gg[k], gg[k + 1], gg[k + 2]});
+    // The backward writes every element of the input's gradient exactly once when the gated blocks are all
+    // the non-scalar blocks, each once, and their gate channels tile the gate slots: then the first writer
+    // of that gradient may store instead of accumulate (as NlGateOp does).
+    const int64_t S0 = ir_in.b[0].mul, ng = S0 - ns;
+    bool ok = ir_in.b[0].l == 0 && ng >= 0;
+    std::vector<char> blk(ir_in.b.size(), 0), slot(size_t(ng > 0 ? ng : 0), 0);
+    for (auto& gk : gated) {
+      if (!ok || gk[0] <= 0 || gk[0] >= int64_t(ir_in.b.size()) || blk[size_t(gk[0])]) { ok = false; break; }
+      blk[size_t(gk[0])] = 1;
+      const int64_t mul = ir_in.b[size_t(gk[0])].mul;
+      if (gk[2] < 0 || gk[2] + mul > ng) { ok = false; break; }
+      for (int64_t u = 0; u < mul && ok; ++u) {
+        if (slot[size_t(gk[2] + u)]) ok = false;
+        slot[size_t(gk[2] + u)] = 1;
+      }
+    }
+    for (size_t k = 1; ok && k < blk.size(); ++k) ok = blk[k] != 0;
+    for (size_t u = 0; ok && u < slot.size(); ++u) ok = slot[u] != 0;
+    full_cover = ok;
   }
+  bool full_cover = false;
+  // Per-thread scratch of the node loops (one slice per thread, a multiple of 16 reals apart): sized before the
+  // parallel region, indexed by tm_thread_id() inside it. Freed by release_workspace, counted in workspace_bytes.
+  std::vector<real> scr;
+  size_t scr_stride = 0;
+  real* scratch(size_t per_thread) {
+    scr_stride = (per_thread + 15) & ~size_t(15);
+    const size_t need = scr_stride * size_t(tm_max_threads());
+    if (scr.size() < need) scr.resize(need);
+    return scr.data();
+  }
+  real* slice(real* base) const { return base + scr_stride * size_t(tm_thread_id()); }
+  size_t workspace_bytes() const override { return scr.capacity() * sizeof(real); }
+  void release_workspace() override { std::vector<real>().swap(scr); }
   std::string name() const override { return "gate"; }
+  bool may_overwrite(int q) const override { return q == 0 && full_cover; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeFeat;
@@ -493,43 +644,54 @@ struct GateOp : Op {
     const real* x = eng.val(in[0]).data.data();
     real* y = eng.val(out).data.data();
     const int64_t N = g.N, S0 = ir_in.b[0].mul;
+    real* const base = scratch(size_t(S0 - ns));
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real* s = x + n * S0;  // block 0 is scalar: [N, 1, ns+ng]
-      thread_local std::vector<real> ga;
-      ga.resize(size_t(S0 - ns));
+      real* ga = slice(base);
       act_eval(fs, cs, s, y + n * ns, (real*)nullptr, ns);
-      act_eval(fg, cg, s + ns, ga.data(), (real*)nullptr, S0 - ns);  // each gate once
+      act_eval(fg, cg, s + ns, ga, (real*)nullptr, S0 - ns);  // each gate once
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
         const int64_t d = 2 * Bi.l + 1, mul = Bi.mul;
         const real* xb = x + N * Bi.off + n * d * mul;
         real* yb = y + N * Bo.off + n * d * mul;
-        const real* gb = ga.data() + gk[2];
+        const real* gb = ga + gk[2];
         for (int64_t m = 0; m < d; ++m)
           for (int64_t u = 0; u < mul; ++u) yb[m * mul + u] = xb[m * mul + u] * gb[u];
       }
     }
   }
+  // Per node: the scalar part, then each gated block over contiguous rows of channels (m outer, u inner):
+  // gx = gy * act_g(gate) and the channel sums of gy * x (in the order of m, as before) for the gate's gradient.
+  // The activation values and slopes of the gates are computed once per node. The first writer of the input's
+  // gradient stores (ovw) instead of accumulating.
   void backward(Engine& eng, const Graph& g) override {
     Value& X = eng.val(in[0]);
     if (!X.needs_grad) return;
     const real* x = X.data.data();
     real* gx = X.grad.data();
     const real* gy = eng.val(out).grad.data();
-    const int64_t N = g.N, S0 = ir_in.b[0].mul;
+    const int64_t N = g.N, S0 = ir_in.b[0].mul, ng = S0 - ns;
+    const bool set = ovw(0);
+    int64_t maxmul = 1;
+    for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
+    real* const base = scratch(size_t(ns + 2 * ng + maxmul));  // act_s'(scalars) | c_g act_g | c_g act_g' | acc
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real* s = x + n * S0;
       real* gs = gx + n * S0;
-      thread_local std::vector<real> ds, ag, dg;  // act_s'(scalars); c_g act_g, c_g act_g' of every gate
-      ds.resize(size_t(ns));
-      ag.resize(size_t(S0 - ns));
-      dg.resize(size_t(S0 - ns));
-      act_eval(fs, real(1), s, (real*)nullptr, ds.data(), ns);
-      act_eval(fg, cg, s + ns, ag.data(), dg.data(), S0 - ns);
-      for (int u = 0; u < ns; ++u) gs[u] += gy[n * ns + u] * cs * ds[size_t(u)];
+      real* ds = slice(base);
+      real* ag = ds + ns;
+      real* dg = ag + ng;
+      real* ac = dg + ng;
+      act_eval(fs, real(1), s, (real*)nullptr, ds, ns);
+      act_eval(fg, cg, s + ns, ag, dg, ng);
+      if (set)
+        for (int u = 0; u < ns; ++u) gs[u] = gy[n * ns + u] * cs * ds[u];
+      else
+        for (int u = 0; u < ns; ++u) gs[u] += gy[n * ns + u] * cs * ds[u];
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -537,15 +699,35 @@ struct GateOp : Op {
         const real* xb = x + N * Bi.off + n * d * mul;
         real* gxb = gx + N * Bi.off + n * d * mul;
         const real* gyb = gy + N * Bo.off + n * d * mul;
-        for (int64_t u = 0; u < mul; ++u) {
-          const real a = ag[size_t(gk[2] + u)], da = dg[size_t(gk[2] + u)];
-          real acc = 0;
+        const real* agb = ag + gk[2];
+        std::fill(ac, ac + mul, real(0));
+        if (set) {
           for (int64_t m = 0; m < d; ++m) {
-            gxb[m * mul + u] += gyb[m * mul + u] * a;
-            acc += gyb[m * mul + u] * xb[m * mul + u];
+            const real* gyr = gyb + m * mul;
+            const real* xr = xb + m * mul;
+            real* gxr = gxb + m * mul;
+            for (int64_t u = 0; u < mul; ++u) {
+              gxr[u] = gyr[u] * agb[u];
+              ac[u] += gyr[u] * xr[u];
+            }
           }
-          gs[ns + gk[2] + u] += acc * da;
+        } else {
+          for (int64_t m = 0; m < d; ++m) {
+            const real* gyr = gyb + m * mul;
+            const real* xr = xb + m * mul;
+            real* gxr = gxb + m * mul;
+            for (int64_t u = 0; u < mul; ++u) {
+              gxr[u] += gyr[u] * agb[u];
+              ac[u] += gyr[u] * xr[u];
+            }
+          }
         }
+        real* gg = gs + ns + gk[2];
+        const real* dgb = dg + gk[2];
+        if (set)
+          for (int64_t u = 0; u < mul; ++u) gg[u] = ac[u] * dgb[u];
+        else
+          for (int64_t u = 0; u < mul; ++u) gg[u] += ac[u] * dgb[u];
       }
     }
   }
@@ -593,12 +775,12 @@ struct NlGateOp : GateOp {
     real* y = eng.val(out).data.data();
     const int64_t N = g.N, S0 = ir_in.b[0].mul, ng = S0 - ns;
     const int r0 = rmap[0];
+    real* const base = scratch(size_t(S0 + ng));
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real inv = real(1) / (a * rho[n] + b);
-      thread_local std::vector<real> xs, ga;
-      xs.resize(size_t(S0));
-      ga.resize(size_t(ng));
+      real* const xs = slice(base);
+      real* const ga = xs + S0;
       const real* m0 = M.data.data() + n * S0;
       if (r0 >= 0) {
         const real* q0 = Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0;
@@ -606,15 +788,15 @@ struct NlGateOp : GateOp {
       } else {
         for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = m0[u] * inv;
       }
-      act_eval(fs, cs, xs.data(), y + n * ns, (real*)nullptr, ns);
-      act_eval(fg, cg, xs.data() + ns, ga.data(), (real*)nullptr, ng);
+      act_eval(fs, cs, xs, y + n * ns, (real*)nullptr, ns);
+      act_eval(fg, cg, xs + ns, ga, (real*)nullptr, ng);
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
         const int64_t d = 2 * Bi.l + 1, mul = Bi.mul, w = d * mul;
         const real* xb = M.data.data() + N * Bi.off + n * w;
         real* yb = y + N * Bo.off + n * w;
-        const real* gb = ga.data() + gk[2];
+        const real* gb = ga + gk[2];
         const int rj = rmap[size_t(gk[0])];
         if (rj >= 0) {
           const real* qb = Rs.data.data() + N * Rs.ir.b[size_t(rj)].off + n * w;
@@ -640,23 +822,24 @@ struct NlGateOp : GateOp {
     auto put = [](real* p, real v, bool set) { *p = set ? v : *p + v; };
     int64_t maxmul = 1;
     for (auto& gk : gated) maxmul = std::max<int64_t>(maxmul, ir_in.b[gk[0]].mul);
+    real* const base = scratch(size_t(2 * S0 + 2 * (S0 - ns) + 2 * maxmul));
     TM_PARALLEL_FOR
     for (int64_t n = 0; n < g.NA; ++n) {
       const real inv = real(1) / (a * rho[n] + b);
-      thread_local std::vector<real> xs, gxs, ag, dg, acc, rs;
-      xs.resize(size_t(S0));
-      gxs.resize(size_t(S0));
-      ag.resize(size_t(S0 - ns));
-      dg.resize(size_t(S0 - ns));
-      acc.resize(size_t(maxmul));
-      rs.assign(size_t(maxmul), real(0));  // per channel: sum of dE/dx * m1 / (a rho + b) over the gated blocks
+      real* const xs = slice(base);
+      real* const gxs = xs + S0;
+      real* const ag = gxs + S0;
+      real* const dg = ag + (S0 - ns);
+      real* const acc = dg + (S0 - ns);
+      real* const rs = acc + maxmul;
+      std::fill(rs, rs + maxmul, real(0));  // per channel: sum of dE/dx * m1 / (a rho + b) over the gated blocks
       const real* m0 = M.data.data() + n * S0;
       const int r0 = rmap[0];
       const real* q0 = r0 >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(r0)].off + n * S0 : nullptr;
       for (int64_t u = 0; u < S0; ++u) xs[size_t(u)] = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
-      act_eval(fs, real(1), xs.data(), (real*)nullptr, gxs.data(), ns);
+      act_eval(fs, real(1), xs, (real*)nullptr, gxs, ns);
       for (int u = 0; u < ns; ++u) gxs[size_t(u)] = gy[n * ns + u] * cs * gxs[size_t(u)];
-      act_eval(fg, cg, xs.data() + ns, ag.data(), dg.data(), S0 - ns);
+      act_eval(fg, cg, xs + ns, ag, dg, S0 - ns);
       for (auto& gk : gated) {
         const auto& Bi = ir_in.b[gk[0]];
         const auto& Bo = ir_out.b[gk[1]];
@@ -667,9 +850,9 @@ struct NlGateOp : GateOp {
         const int rj = rmap[size_t(gk[0])];
         const real* qb = rj >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
         real* grb = rj >= 0 && gr ? Rs.grad.data() + N * Rs.ir.b[size_t(rj)].off + n * w : nullptr;
-        const real* agb = ag.data() + gk[2];
-        real* ac = acc.data();
-        real* rr = rs.data();
+        const real* agb = ag + gk[2];
+        real* ac = acc;
+        real* rr = rs;
         std::fill(ac, ac + mul, real(0));
         for (int64_t m = 0; m < d; ++m) {  // contiguous over channels
           const real* xr = xb + m * mul;
@@ -954,14 +1137,30 @@ struct ZblOp : Op {
     V = pre * phi / r * env;
     dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
   }
+  // dV/dr of every edge, kept by the forward (the same evaluation the backward would repeat) so the backward is
+  // a streaming pass (as EdgeSumOp::dv)
+  std::vector<double> dvs;
+  bool dv_ok = false;
+  int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
+  size_t workspace_bytes() const override { return dvs.capacity() * sizeof(double); }
+  void release_workspace() override {
+    std::vector<double>().swap(dvs);
+    dv_ok = false;
+  }
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
-    TM_PARALLEL_FOR_DYN  // nodes are sorted by species: the short-range pairs cluster in a few blocks
+    if (int64_t(dvs.size()) < g.E) dvs.resize(size_t(g.E));
+    double* dd = dvs.data();
+    dv_ok = true;
+    dv_na = g.NA;
+    // nodes are sorted by species: the short-range pairs cluster in a few blocks
+    TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
     for (int64_t n = 0; n < g.NA; ++n) {
       double s = 0;
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
         edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
+        dd[e] = dV;
         s += V;
       }
       o[n] = real(s);
@@ -970,7 +1169,16 @@ struct ZblOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
     Value& rv = eng.val(in[0]);
-    TM_PARALLEL_FOR_DYN  // nodes are sorted by species: the short-range pairs cluster in a few blocks
+    if (dv_ok && dv_na == g.NA) {
+      dv_ok = false;
+      const double* dd = dvs.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e)
+          if (!skip || dd[e] != 0) rv.grad[e] += real(go[n] * dd[e]);
+      return;
+    }
+    TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))  // nodes are sorted by species
     for (int64_t n = 0; n < g.NA; ++n)
       for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
         double V, dV;
@@ -997,22 +1205,27 @@ struct EnergyOp : Op {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
   }
+  // One pass over the nodes (each node's sums in the order of the inputs, as the separate passes took them).
+  // Kept serial: it is under 0.4% of a call (#299), so a parallel region would cost more than it saves.
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     const int64_t NA = g.NA;  // skipped ghost rows (a domain's) carry no energy
-    for (int64_t n = 0; n < NA; ++n) o[n] = 0;
-    for (int64_t k = 0; k < n_scaled; ++k) {
-      const real* x = eng.val(in[k]).data.data();  // scalar per node (width 1)
-      for (int64_t n = 0; n < NA; ++n) o[n] += x[n];
-    }
     auto& final = eng.final_node_energy;
-    final.assign(size_t(g.N), 0.0);
-    for (int64_t n = 0; n < NA; ++n) final[n] = e0[g.species[n]] + scale * double(o[n]) + shift;
-    for (size_t k = size_t(n_scaled); k < in.size(); ++k) {
-      const real* x = eng.val(in[k]).data.data();
-      for (int64_t n = 0; n < NA; ++n) final[n] += double(x[n]);
-    }
-    for (int64_t n = 0; n < g.N; ++n) o[n] = real(final[n]);
+    if (int64_t(final.size()) != g.N) final.resize(size_t(g.N));
+    double* fin = final.data();
+    std::vector<const real*> xs(in.size());
+    for (size_t k = 0; k < in.size(); ++k) xs[k] = eng.val(in[k]).data.data();  // scalar per node (width 1)
+    const size_t ns = size_t(n_scaled), nk = in.size();
+    auto node = [&](int64_t n) {
+      real acc = 0;
+      for (size_t k = 0; k < ns; ++k) acc += xs[k][n];
+      double f = e0[g.species[n]] + scale * double(acc) + shift;
+      for (size_t k = ns; k < nk; ++k) f += double(xs[k][n]);
+      fin[n] = f;
+      o[n] = real(f);
+    };
+    for (int64_t n = 0; n < NA; ++n) node(n);
+    for (int64_t n = NA; n < g.N; ++n) fin[n] = 0, o[n] = 0;
   }
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();

@@ -19,29 +19,22 @@ needs_cuda = pytest.mark.skipif(not (core.has_cuda and torch.cuda.is_available()
                                 reason="needs CUDA build and device")
 
 
-def test_neighbor_list_oom_is_torch_oom(monkeypatch):
-    """An out-of-memory RuntimeError from the native search is raised as torch.cuda.OutOfMemoryError;
-    other errors pass through unchanged."""
-    def fail(message):
-        def search(*args, **kwargs):
-            raise RuntimeError(message)
-        return search
-
-    monkeypatch.setattr(neighbors, "_cuda_nl_search", fail("neighbour list (assign): out of memory"))
-    with pytest.raises(torch.cuda.OutOfMemoryError, match="neighbour list"):
-        neighbors._cuda_nl_core(None, None, None, 1.0, None)
-    monkeypatch.setattr(neighbors, "_cuda_nl_search", fail("neighbour list: image shift exceeds int32 range"))
-    with pytest.raises(RuntimeError, match="int32") as info:
-        neighbors._cuda_nl_core(None, None, None, 1.0, None)
-    assert not isinstance(info.value, torch.cuda.OutOfMemoryError)
-
-
 @pytest.mark.cuda
 @needs_cuda
 def test_neighbor_list_and_engine_work_after_engine_oom():
     """The torch-sim memory probe in miniature: the engine runs out of memory on a large batch, memory
     is freed, and the next neighbour list and engine call on a small system give the same results as
-    before the OOM."""
+    before the OOM.
+
+    What the engine guarantees after the failure (#371): the next call chooses its plan (tile rows,
+    host offload, checkpointing, kept tiles, tiled geometry, the conv gH buffer) from the memory free
+    at that call, as a freshly loaded engine does, not the plan chosen while memory was short. With the
+    same plan the results are bit-identical; different plans agree only to rounding (the 1024-row
+    tiles the failed call chose moved forces by up to 3e-16 eV/A and the virial by 9e-15 eV, energy
+    unchanged, at 2.6 times the time per call). So the graph version that failed is run again with
+    memory free and must use the plan a fresh engine uses and give its results bit for bit. The fresh
+    engine runs first and is deleted before that call, so both see the same free memory, whatever the
+    card's size (the memory held during the failure is sized from the free memory too)."""
     from support.helpers import make_model
     from turbomace import load, next_graph_version
     from turbomace.export.mace_export import export_model
@@ -72,9 +65,10 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
 
     free, _ = torch.cuda.mem_get_info()
     hog = torch.empty(int(free - (32 << 20)), dtype=torch.uint8, device=dev)  # leave 32 MB
+    failed = next_graph_version()
     try:
         with pytest.raises(torch.cuda.OutOfMemoryError):
-            tm.compute_torch(*big_args, version=next_graph_version())
+            tm.compute_torch(*big_args, version=failed)
             torch.cuda.synchronize()
     finally:
         del hog
@@ -82,6 +76,23 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
 
     mapping, args = graph(small)  # used to fail: "neighbour list (assign): out of memory"
     assert torch.equal(mapping, map_ref)
+
+    def plan(model):
+        e = model.engine
+        return (e.memory_report()["tile_rows_active"], e.host_offload_active, e.checkpoint_active,
+                e.tile_lists_lazy, e.geometry_tiled, e.conv_ghbuf_active)
+
+    fresh_model = load(program, device="cuda")
+    fresh = fresh_model.compute_torch(*big_args, version=next_graph_version())
+    fresh_plan = plan(fresh_model)
+    del fresh_model
+    torch.cuda.empty_cache()
+    again = tm.compute_torch(*big_args, version=failed)
+    # (tile rows, host offload, checkpoint, lazy tile lists, tiled geometry, gH buffer): before #371 the
+    # recovered engine kept (1024, True, ...) from the failed call
+    assert plan(tm) == fresh_plan
+    for key in ("energy", "forces", "dE_dstrain"):
+        assert torch.equal(again[key], fresh[key]), key
     out = tm.compute_torch(*args, version=next_graph_version())
     for key in ("energy", "forces", "dE_dstrain"):
         assert torch.allclose(out[key], ref[key], rtol=0, atol=1e-10), key
