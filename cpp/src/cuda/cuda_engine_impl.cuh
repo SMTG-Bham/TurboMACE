@@ -433,10 +433,10 @@ struct CudaEngineImpl {
   // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
   // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
   // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
-  // 0 off (default), 1 when it fits, 2 always (tests).
+  // 0 off, 1 when it fits (default; it was opt-in until the capacity runs of 17 November), 2 always (tests).
   int regen_once_mode = [] {
     const char* e = std::getenv("TM_REGEN_ONCE");
-    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 0;
+    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
@@ -723,9 +723,10 @@ struct CudaEngineImpl {
   // same values in device memory left free by the plan (hk_dev, laid out like the pinned buffer). They are written and
   // read in place (tile_bind binds the tile's block instead of the ring slot), so no copies, and they skip the conv
   // chain in the replay as host-kept tiles do. Same values, so bit-identical at a fixed tile size.
+  // On by default (TM_TILE_DEV_KEEP=0: off; it was opt-in until the capacity runs of 17 November).
   int hk_dev_mode = [] {
     const char* e = std::getenv("TM_TILE_DEV_KEEP");
-    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 0;
+    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 1;
   }();
   int64_t hk_dev_budget = 0;                       // bytes this call may use (choose_hk_dev)
   std::vector<std::vector<char>> hk_dsel_l;        // [layer][tile]: kept in device memory
