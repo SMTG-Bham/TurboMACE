@@ -136,7 +136,11 @@ differences of the energy. Per-atom energies of polar models include the electro
 total energy but differ from mace-torch's `node_energy`, which leaves those terms out. The atomic charges, atomic
 dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` and `dipole` to about 1e-13 of
 their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
-1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
+1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32. Metal (fp32, spline radial; its polar ops run on
+the host in float64 like the other engines') agrees with the CPU fp32 engine on the same graph to the fp32
+targets and on the synthetic models with mace-torch to about 9e-6 of the energy per atom, 3e-5 of the largest
+force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6);
+MACE-POLAR-1-S has not been run on Metal.
 
 The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
 including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
@@ -338,7 +342,7 @@ errors you can meet:
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
-| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box) | `ValueError` |
 | A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as

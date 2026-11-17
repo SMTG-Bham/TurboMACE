@@ -37,6 +37,19 @@ class MetalEngine {
   void set_input(int value_id, const std::vector<double>& v);
   std::string device_name() const;
 
+  // Long-range (polar) models, as on the CPU Engine: per-system inputs for the next calls (cells [S,3,3],
+  // pbc [S,3] as 0/1, total charge [S], spin multiplicity [S], external field [S,3]; null takes the default),
+  // the harmonics frame (y, z, x) of mace's PolarMACE, and node values read back after a call (add_output,
+  // node_output: out [N, width] or [N, cols.size()], float64, user atom order).
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);
+  void add_output(int value_id);
+  int64_t value_width(int value_id) const;
+  void node_output(int value_id, double* out, const std::vector<int>& cols = {}) const;
+  int64_t n_nodes() const;  // atoms of the last call
+  bool outputs_ready() const;  // the last call completed (node_output can read it)
+
   // positions [N,3], shifts [E,3] float64; outputs energy [S], forces [N,3], virial [S,3,3]
   // (sym sum vec (x) dE/dvec), node_energy [N] (nullable), all float64 in user atom order.
   void compute(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,

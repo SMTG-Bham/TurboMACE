@@ -872,6 +872,7 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "symcon") return std::make_unique<MSymcon>(p);
   if (kind == "edge_mlp") return std::make_unique<MEdgeMlp>(p);
   if (kind == "node_input") return std::make_unique<MNodeInput>(p);
+  if (auto op = make_polar_metal_op(kind, p)) return op;  // fukui, dot/scale_uvu, node_mlp, lr_feat, lr_energy
   fail("unknown op '" + kind + "'");
 }
 

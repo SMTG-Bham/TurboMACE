@@ -379,8 +379,6 @@ class TurboMACE:
         from .polar import is_polar
 
         self.is_polar = is_polar(program)
-        if self.is_polar and self.is_metal:
-            raise ValueError("polar (long-range electrostatic) models run on the CPU and CUDA backends, not Metal")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -1019,9 +1017,15 @@ class TurboMACE:
 
         if not self.is_cuda:
             q, p = self._polar_multipoles(N)
+            # Metal resident (MPS) tensors: float64 on the host, returned like the other outputs (float32 on MPS)
+            pos, sys_ = (positions.detach().cpu().double(), system.cpu()) if positions.device.type == "mps" \
+                else (positions, system)
             q, p = torch.from_numpy(q), torch.from_numpy(p)
-            return {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
-                _system_sums(torch.addcmul(p, q[:, None], positions).numpy(), system.numpy(), S))}
+            out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
+                _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+            if positions.device.type == "mps":
+                out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
+            return out
         f64 = dict(dtype=torch.float64, device=positions.device)
         stream = torch.cuda.current_stream(positions.device).cuda_stream
         q, D = torch.empty(N, **f64), torch.empty((S, 3), **f64)

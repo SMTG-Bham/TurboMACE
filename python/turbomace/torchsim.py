@@ -317,7 +317,7 @@ class TorchSimModel(ModelInterface):
                 c["dev_system32"], c["dev_sender"], c["dev_receiver"],
                 shifts.to(device=self._device, dtype=torch.float32), int(cell.shape[0]), c["version"],
                 forces=self._compute_forces, virial=self._compute_stress,
-                features=self._features(state))
+                features=self._features(state), **dispersion_inputs)
             cell = cell.to(device=self._device, dtype=torch.float32)
         else:
             res = self.tm.compute_torch(pos, c["species"], c["system32"],

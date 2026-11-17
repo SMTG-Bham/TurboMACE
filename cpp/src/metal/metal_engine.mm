@@ -104,6 +104,37 @@ double MetalEngine::spline_error() const { return impl->spline_err; }
 std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
 void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
 
+// long-range (polar) models (metal_polar.mm)
+void MetalEngine::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                                    const double* spin, const double* field) {
+  polar_set_system_inputs(*impl, S, cells, pbc, charge, spin, field);
+}
+void MetalEngine::set_sh_frame(bool yzx) { impl->sh_yzx = yzx; }
+void MetalEngine::add_output(int id) {
+  if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
+}
+int64_t MetalEngine::value_width(int id) const { return impl->val(id).width(); }
+int64_t MetalEngine::n_nodes() const { return impl->g.N; }
+bool MetalEngine::outputs_ready() const { return impl->outputs_ready; }
+void MetalEngine::node_output(int id, double* out, const std::vector<int>& cols) const {
+  const auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(id) + " is not an output (add_output)");
+  const MValue& v = impl->val(id);
+  const int64_t N = impl->g.N, w = v.width();
+  if (!impl->outputs_ready || v.data.n < size_t(N * w))
+    throw std::runtime_error("node_output: no values (no completed call)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  const float* d = v.data.p();
+  const int64_t* nperm = impl->node_perm.data();
+  for (int64_t j = 0; j < N; ++j)
+    for (int64_t c = 0; c < nc; ++c) out[nperm[j] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+}
+
 // graph (host sort on neighbour-list change), op preparation and value buffers
 namespace metal_impl {
 
@@ -188,13 +219,15 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     const auto t_host0 = now();
 
+    E.outputs_ready = false;
     stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
 
     // Forces and the virial are float64 sums on the host by default. TM_GPU_FORCES=1 computes them on the GPU in
     // float32 instead (as the zero-copy path does): no measurable gain up to 14k atoms (host post-processing is
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
-    const bool gpu_post = (need_forces || need_virial) && gpu_forces;
+    // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
+    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx;
     validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
 
@@ -208,6 +241,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const int64_t* nperm = E.node_perm.data();
       const int64_t* eperm = E.edge_perm.data();
       const int L_ = E.sh_lmax;
+      const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;
       par_for(Ne, [&](int64_t e) {
         const int64_t ue = eperm[e];
         const int64_t s = nperm[hg.sender[size_t(e)]], t = nperm[hg.receiver[size_t(e)]];
@@ -226,13 +260,14 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
             dunitp[3 * e + k] = float(v[k] * inv);
           }
         double Yl[kMaxY];
-        sph::eval<double>(L_, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
+        sph::eval<double>(L_, v[c0] * inv, v[c1] * inv, v[c2] * inv, Yl);  // (y, z, x) in the PolarMACE frame
         for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
         rp[e] = float(len);
       });
     }
     for (auto& op : E.ops)
       if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) r->R.locate_edges(hg, Ne);
+    polar_begin_call(E, positions);
     const double host_ms = prof ? ms(t_host0, now()) : 0.0;
 
     // ------------------------------------------------ forward (+ backward) on the GPU
@@ -253,6 +288,8 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     }
     const auto t_gpu0 = now();
     E.flush();
+    E.outputs_ready = true;
+    polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
     if (timing) {
@@ -303,18 +340,19 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const float* gY = E.values[0].grad.p();
       const float* gr = E.values[1].grad.p();
       const int L_ = E.sh_lmax;
+      const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;  // as in the forward
       par_for(Ne, [&](int64_t e) {
         double Yb[kMaxY], G[3 * kMaxY];
         const double r = hg.r[size_t(e)];
         double o[3] = {0, 0, 0};
         if (r > 0) {
-          sph::eval_grad<double>(L_, hg.unit[size_t(3 * e)], hg.unit[size_t(3 * e + 1)], hg.unit[size_t(3 * e + 2)],
-                                 1.0 / r, Yb, G);
-          for (int k = 0; k < nY; ++k) {
+          sph::eval_grad<double>(L_, hg.unit[size_t(3 * e + c0)], hg.unit[size_t(3 * e + c1)],
+                                 hg.unit[size_t(3 * e + c2)], 1.0 / r, Yb, G);
+          for (int k = 0; k < nY; ++k) {  // gradient in the harmonics' frame, mapped back to (x, y, z)
             const double w = gY[e * nY + k];
-            o[0] += w * G[3 * k];
-            o[1] += w * G[3 * k + 1];
-            o[2] += w * G[3 * k + 2];
+            o[c0] += w * G[3 * k];
+            o[c1] += w * G[3 * k + 1];
+            o[c2] += w * G[3 * k + 2];
           }
           for (int k = 0; k < 3; ++k) o[k] += double(gr[e]) * hg.unit[size_t(3 * e + k)];
         }
@@ -357,6 +395,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
               virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
             }
     }
+    polar_end_call(E, need_forces ? forces : nullptr, need_virial ? virial : nullptr);
     if (timing) fprintf(stderr, "host-post %.2f ms\n", ms(t_post0, now()));
     }
     if (prof) {

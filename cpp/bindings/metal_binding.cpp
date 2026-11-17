@@ -39,6 +39,36 @@ void bind_metal_engine(nb::module_& m) {
       .def_prop_ro("spline_error", &MetalEngine::spline_error)
       .def_prop_ro("notices", &MetalEngine::notices)
       .def_prop_ro("device_name", &MetalEngine::device_name)
+      // long-range (polar) models, as on the CPU Engine
+      .def(
+          "set_system_inputs",
+          [](MetalEngine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+            auto ptr = [S](const F64& a, int64_t w, const char* what) -> const double* {
+              if (a.size() == 0) return nullptr;
+              if (int64_t(a.size()) != S * w) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+              return a.data();
+            };
+            e.set_system_inputs(S, ptr(cells, 9, "cells"), ptr(pbc, 3, "pbc"), ptr(charge, 1, "total_charge"),
+                                ptr(spin, 1, "total_spin"), ptr(field, 3, "external_field"));
+          },
+          nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
+          nb::arg("external_field"))
+      .def("set_sh_frame", &MetalEngine::set_sh_frame, nb::arg("yzx"))
+      .def("add_output", &MetalEngine::add_output, nb::arg("id"))
+      .def("value_width", &MetalEngine::value_width, nb::arg("id"))
+      .def(
+          "node_output",
+          [](MetalEngine& e, int id, nb::object out, std::vector<int> cols) {
+            // an output (add_output) of the last call, written into out [N, width] (float64, user atom order),
+            // or its columns cols into out [N, len(cols)]
+            if (!e.outputs_ready()) throw std::runtime_error("node_output: no values (no completed call)");
+            const size_t N = size_t(e.n_nodes());
+            const size_t w = cols.empty() ? size_t(e.value_width(id)) : cols.size();
+            F64 o = require_output(out, {N, w}, "out", "[N, width] or [N, len(cols)]");
+            nb::gil_scoped_release release;
+            e.node_output(id, o.data(), cols);
+          },
+          nb::arg("id"), nb::arg("out"), nb::arg("cols") = std::vector<int>())
       .def(
           "compute_device",
           [](MetalEngine& e, int64_t N, int64_t E, int64_t S, nb::object pos, nb::object species, nb::object system,
