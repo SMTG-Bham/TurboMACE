@@ -751,8 +751,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     cells : dict, optional
         CUDA with ``compact``: filled with the cell list of the search (for ``engine.regen_edges``).
     receiver_limit : int, optional
-        CUDA with ``compact``: keep only edges whose receiver index is below it (a domain's owned atoms
-        first, ghosts after them); default all.
+        Keep only edges whose receiver index is below it (a domain's owned atoms first, ghosts after them);
+        default all. CUDA applies it with ``compact``; the CPU list filters after the search (#178).
     counts_only : bool, optional
         CUDA with ``compact`` and ``cells``: only count each atom's neighbours (no edge arrays, no fill pass); returns
         four ``None`` and puts the degrees in ``cells["counts"]`` (see ``_cuda_nl_search``).
@@ -830,9 +830,13 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             np.ascontiguousarray(pos[order]), np.ascontiguousarray(cells[:n_systems]),
             np.ascontiguousarray(pbcs[:n_systems] != 0, dtype=np.uint8), float(cutoff),
             np.ascontiguousarray(bounds, dtype=np.int64))
-        return (torch.from_numpy(order[i].astype(np.int32)), torch.from_numpy(order[j].astype(np.int32)),
-                torch.from_numpy(np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))),
-                torch.from_numpy(S.astype(np.float64)))
+        snd_, rcv_ = order[i], order[j]
+        esys_ = np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))
+        if receiver_limit >= 0:  # only edges into atoms 0 .. receiver_limit-1 (domain decomposition: no ghosts)
+            keep = rcv_ < receiver_limit
+            snd_, rcv_, esys_, S = snd_[keep], rcv_[keep], esys_[keep], S[keep]
+        return (torch.from_numpy(snd_.astype(np.int32)), torch.from_numpy(rcv_.astype(np.int32)),
+                torch.from_numpy(esys_), torch.from_numpy(S.astype(np.float64)))
     snd, rcv, esys, sh = [], [], [], []
     for s in range(n_systems):
         idx = order[bounds[s]:bounds[s + 1]]
@@ -848,10 +852,12 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     if not snd:
         e = np.zeros(0, dtype=np.int64)
         snd, rcv, esys, sh = [e], [e], [e], [np.zeros((0, 3))]
-    return (torch.from_numpy(np.concatenate(snd).astype(np.int32)),
-            torch.from_numpy(np.concatenate(rcv).astype(np.int32)),
-            torch.from_numpy(np.concatenate(esys)),
-            torch.from_numpy(np.concatenate(sh)))
+    snd, rcv, esys, sh = (np.concatenate(x) for x in (snd, rcv, esys, sh))
+    if receiver_limit >= 0:
+        keep = rcv < receiver_limit
+        snd, rcv, esys, sh = snd[keep], rcv[keep], esys[keep], sh[keep]
+    return (torch.from_numpy(snd.astype(np.int32)), torch.from_numpy(rcv.astype(np.int32)),
+            torch.from_numpy(esys), torch.from_numpy(sh))
 
 
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native",
