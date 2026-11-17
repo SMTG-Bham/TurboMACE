@@ -93,15 +93,37 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
   (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms.
-- **CPU shares.** Each worker gets a disjoint share of the caller's CPUs: its affinity, and `OMP_NUM_THREADS` and
-  the BLAS thread counts set to the share's size (`split_cpus=True`). Without that, two workers running every host
-  thread pool on all of a 16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667, gaudi003; results
-  identical).
-- **Scaling with the CPU shares** (2 cards against 1, 18 CPUs, MP-0 medium, gaudi002; results bitwise the same):
-  16 × 864 atoms 1.71×, a 20-step relaxation of 12 mixed Cu cells (256–4,000 atoms) 1.74×. Small batches gain
-  nothing (32 × 108 atoms: 0.84×, the IPC is about 2 ms against an 18 ms step). A one-shot `compute` of fresh
-  structures is limited by the host neighbour list, which each worker builds on its share of the CPUs (12 mixed
-  cells: 1.09×). Request enough CPUs for the cards, for example 9–18 per card. 4 and 8 cards are not measured yet.
+- **CPU shares.** Each worker gets a disjoint share of the caller's physical cores, one CPU per core
+  (`turbomace.gaudi.multi.cpu_shares`): its affinity, and `OMP_NUM_THREADS` and the BLAS thread counts set to the
+  share's size (`split_cpus=True`). Hyperthread siblings are never split between workers: Slurm on Sol hands out
+  whole cores, and siblings are numbered apart (`i` and `i + 76` on the Gaudi nodes), so the earlier contiguous
+  cut of the CPU numbers gave one worker the siblings of another's cores. Against that cut, the core split is
+  11–27% faster on 2 cards, 4–12% on 4 and 0–6% on 8 (gaudi003, job 1762763). Adding each core's second
+  hyperthread to its worker was never faster (level on uniform batches, 5–11% slower on relaxations). The
+  siblings left free also give the calling process room: confining the caller to the workers' CPUs made one-shot
+  `compute` of mixed cells 1.5–3.6× slower (24 mixed Cu cells on 8 cards 43 → 145 ms), whatever its own thread
+  counts, so do not pin the caller to exactly the workers' CPUs. Without any shares, two workers running every host thread pool on all of a
+  16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667). One card stops gaining CPUs at about 19 cores.
+- **Scaling** (MP-0 medium, gaudi003, all 8 cards and 152 CPUs, job 1762763; medians of 8 calls, relaxations of
+  3; against one card with 19 cores). Batches of equal structures: 64 × 864 atoms 2.03× on 2 cards, 3.79× on 4,
+  8.04× on 8 (478 → 60 ms); 16 × 864 2.30×, 4.23×, 6.26×; 256 × 108 2.28×, 3.93×, 5.68×; 32 × 108 1.74×, 2.37×,
+  3.10× (14 → 5 ms). 20-step relaxations of 24 mixed Cu cells (256–4,000 atoms, 34k atoms) 1.96×, 3.46×, 6.09×;
+  of 12 mixed cells 1.98×, 3.81×, 3.99× (the largest cell is a quarter of the atoms, so 4 cards is the limit).
+  With 9 cores per card (an `-c 18`-per-card booking) the figures are within ~10% of these. One-shot `compute`
+  of the 24 mixed cells: 2.00×, 2.24×, 6.04× (292 → 48 ms); repeated calls on the same single structure reuse its
+  list, so one-structure shares (12 mixed cells on 8 cards) are not a fair measure.
+- **Why more than N× on N cards.** One card is fastest per atom on batches of about 7–14k atoms (1.5e5 atoms/s on
+  864-atom cells) and about 20% slower on 28–55k atoms, so the cards' shares of a large batch run faster per atom
+  than the whole batch on one card.
+- **Results.** Each card's share gives bitwise the result it gives on one card when it takes the same paths as the
+  whole batch. They differ at rounding level (up to 5e-6 eV, 7e-7 eV/Å) when a share is a single structure (the
+  one-structure graph path), falls below `R1_MIN_EDGES` (radial path R0 instead of R1) or below `DGEO_MAX_EDGES`
+  in a relaxation (device geometry).
+- **Memory.** Device buffers grow to the largest batch a worker has seen and are kept. A worker that ran 64 × 864
+  atoms (86 GiB) then ran out of memory on 48 mixed Cu cells (68k atoms), which fit alone in a fresh process
+  (57 GiB); `compute` does not retry after the automatic `release_workspace`. Near the card's capacity, call
+  `GaudiModel.release_workspace()` between very different batch sizes (`MultiHPU` has no call for it yet), or
+  start a new pool.
 
 ## Environment variables
 

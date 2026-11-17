@@ -442,8 +442,23 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **Scaling, 2 cards against 1** (18 CPUs, MP-0 medium, gaudi002, after the per-worker CPU shares of 14cf438;
   results bitwise the same): 16 × 864 atoms 141.6 → 82.6 ms (1.71×); a 20-step relaxation of 12 mixed Cu cells
   1,523 → 878 ms (1.74×); 32 × 108 atoms 0.84× (IPC about 2 ms against an 18 ms step); a one-shot `compute` of the
-  12 mixed cells 1.09×, limited by the host neighbour list on each worker's half of the CPUs. 4 and 8 cards are
-  not measured yet.
+  12 mixed cells 1.09×, limited by the host neighbour list on each worker's half of the CPUs.
+- **CPU shares by physical core.** `turbomace.gaudi.multi.cpu_shares` gives each worker whole cores, one CPU per
+  core (sysfs `thread_siblings_list`; the contiguous cut of the CPU numbers stays as the fallback). The earlier cut
+  gave one worker the hyperthread siblings of another's cores whenever siblings are numbered apart, which on Sol is
+  every booking (whole cores; `i` and `i + 76`). gaudi003, job 1762763, against the earlier cut: 2 cards 11–27%
+  faster (relaxation of 24 mixed Cu cells 1,502 → 1,294 ms), 4 cards 4–12%, 8 cards 0–6%; with 18 CPUs per
+  card 2–13%. Giving each worker both hyperthreads of its cores was never faster (5–11% slower on
+  relaxations). The free siblings also leave the caller room: with the caller confined to the workers' CPUs,
+  one-shot `compute` of 24 mixed Cu cells on 8 cards took 145 instead of 43 ms (the caller's own thread counts at
+  1 did not help).
+  `tests/backends/gaudi/test_gaudi_multi_cpus.py` checks the split on fake topologies (no card needed).
+- **Scaling to 8 cards** (gaudi003, 152 CPUs, MP-0 medium; against one card with 19 cores): 64 × 864 atoms
+  2.03× / 3.79× / 8.04× on 2 / 4 / 8 cards; 16 × 864 2.30× / 4.23× / 6.26×; 256 × 108 2.28× / 3.93× / 5.68×;
+  32 × 108 1.74× / 2.37× / 3.10×; 20-step relaxations of 24 mixed Cu cells 1.96× / 3.46× / 6.09×. Above N× on N
+  cards because one card is ~20% faster per atom on 7–14k-atom shares than on 28–55k-atom batches. Results are
+  bitwise those of one card except where a share takes another path (a single structure, the R0 radial path below
+  `R1_MIN_EDGES`, device geometry in relaxations), at rounding level (≤5e-6 eV, ≤7e-7 eV/Å).
 
 ### Gaudi2: host dispersion overlapped with the card's step (#191)
 
