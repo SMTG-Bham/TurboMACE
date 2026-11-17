@@ -347,10 +347,17 @@ namespace metal_impl {
 
 using Eng = MetalEngineImpl;
 
+struct MRadialExact;  // metal_radial_exact.mm
+
 // Radial spline tables (built on the host by RadialOp). Every compute() locates each edge in the tables
 // in float64 and stores (row, t, 1/h) next to the table.
+// Exact mode (radial="exact", or the spline tables exceed the budget): the forward pass evaluates the radial
+// MLP per edge and writes row e of `table` as (value, d/dr, 0, 0) per column with (row e, t = 0, 1/h = 1),
+// so every consumer of the spline rows reads the exact values unchanged.
 struct MRadial {
   RadialOp host;
+  bool exact = false;
+  std::shared_ptr<MRadialExact> ex;
   MBuf<float> table;
   MBuf<int32_t> loc_idx;
   MBuf<float> loc_t, loc_ih;
@@ -407,6 +414,10 @@ inline MRadial* radial_of(Eng& E, int id) {
   return p;
 }
 
+// metal_radial_exact.mm: upload the MLP and report the fallback (prepare); evaluate it for every edge (forward)
+void exact_radial_prepare(MetalEngineImpl& E, MRadial& R);
+void exact_radial_forward(MetalEngineImpl& E, MRadial& R);
+
 struct MRadialOp : MOp {
   MRadial R;
   explicit MRadialOp(const Params& p) : R(p) {}
@@ -420,8 +431,11 @@ struct MRadialOp : MOp {
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
-    if (!R.host.use_spline)
-      fail("the Metal backend needs radial spline tables: raise spline_mem_budget or spline_tol");
+    R.exact = !R.host.use_spline;
+    if (R.exact) {
+      exact_radial_prepare(E, R);
+      return;
+    }
     // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
     {
       const auto& src = R.host.table;
@@ -438,7 +452,9 @@ struct MRadialOp : MOp {
     }
     R.fill_sploc();
   }
-  void forward(Eng&) override {}
+  void forward(Eng& E) override {
+    if (R.exact) exact_radial_forward(E, R);
+  }
 };
 
 // metal_encode.mm

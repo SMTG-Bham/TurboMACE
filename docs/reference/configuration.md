@@ -12,7 +12,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 | --- | --- | --- | --- |
 | `device` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, `"hip"`, `"hip:N"` | `"cpu"` | Backend. `"cuda"` / `"hip"` mean index 0; HIP is experimental. Metal needs a macOS build and `precision="fp32"`; `"mps"` is not accepted (use `"metal"`). |
 | `precision` | `"fp64"`, `"fp32"` | `"fp64"` | Precision of the network values and spline tables. Positions and outputs stay float64 (except resident Metal tensors). |
-| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (CPU, CUDA and HIP). |
+| `radial` | `"spline"`, `"exact"` | `"spline"` | Splined radial functions, or the radial network evaluated directly (every backend; float32 on Metal). |
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
@@ -162,7 +162,7 @@ the messages so far.
 | CPU | Spline tables over the memory budget | The exact radial network is used (slower: see "CPU engine" in {doc}`../performance` for the factor). |
 | CUDA | Spline tables over the memory budget | The exact radial network on the GPU (about 2x slower). Tiled convolutions and density sums compute per-tile weights; untiled consumers, including some layers of partially tiled attention models, still need graph-sized weights and can limit system size. The planner accounts for both. With receiver tiling off (`tile_rows = 0` and `auto_tile = False`, or `TM_REX_VIEW=0`) a system that cannot fit fails at once with an out-of-memory error that names the remedies. |
 | CUDA | Graph replay requested for a tiled gradient schedule with lazy sender lists, per-tile receiver blocks, or host-offload statistics under `TM_DEBUG` | Execute directly with the same memory plan and numerical work; warn once per model. `TM_GRAPH=0` does not warn. |
-| Metal | Spline tables over the memory budget | `RuntimeError`: raise `spline_mem_budget` or `spline_tol`. |
+| Metal | Spline tables over the memory budget | The exact radial network on the GPU, evaluated for every edge on each call; its values and r derivatives take 16 bytes per edge per radial output column. The convolutions keep their model-specialised kernels. |
 | CUDA | A layer is too large for the model-specialised kernels, or their compilation fails | Generic kernels, several times slower. |
 | Metal | A layer exceeds the specialisation limits or shader compilation fails | Generic kernels, slower. |
 | CPU | `TM_ISA` requests a module the CPU or build does not support | The baseline module: on an Ice Lake Xeon 8360Y it takes 1.6-2.2 times as long as the automatic `v4` (MACE-OMAT-0 medium, SrTiO3, 40-10985 atoms, 1 and 16 threads; "CPU engine on Ice Lake" in {doc}`../performance`). |
