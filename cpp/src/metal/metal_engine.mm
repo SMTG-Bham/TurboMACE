@@ -254,12 +254,16 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     const bool owned = sender == nullptr && receiver == nullptr && shifts == nullptr && Ne > 0;
     stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version, owned);
     if (owned) {  // the float64 shifts of the owned graph from its image indices and the cells, in the caller's
-      ensure_host_edges(E);  // edge order (edge_perm), as an explicit call passes them
-      E.owned_shifts.resize(size_t(3 * Ne));
-      double* sh = E.owned_shifts.data();
-      const int64_t* ep = E.edge_perm.data();
-      par_for(Ne, [&](int64_t e) { owned_shift(E, e, sh + 3 * ep[e]); });
-      shifts = sh;
+      ensure_host_edges(E);  // edge order (edge_perm), as an explicit call passes them; kept while graph and cells
+      if (E.owned_shifts_epoch != E.epoch || E.owned_shifts_cells != E.cells64) {  // repeat (fixed-cell runs)
+        E.owned_shifts.resize(size_t(3 * Ne));
+        double* sh = E.owned_shifts.data();
+        const int64_t* ep = E.edge_perm.data();
+        par_for(Ne, [&](int64_t e) { owned_shift(E, e, sh + 3 * ep[e]); });
+        E.owned_shifts_epoch = E.epoch;
+        E.owned_shifts_cells = E.cells64;
+      }
+      shifts = E.owned_shifts.data();
     }
 
     // Forces and the virial are float64 sums on the host by default. TM_GPU_FORCES=1 computes them on the GPU in

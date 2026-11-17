@@ -126,6 +126,9 @@ id<MTLComputePipelineState> MetalNlState::pso(const char* name) {
   NSError* err = nil;
   id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:f error:&err];
   if (!p) fail(std::string("pipeline ") + name + ": " + (err ? [[err localizedDescription] UTF8String] : "?"));
+  if (std::string(name) == "k_nl_pairs" && [p threadExecutionWidth] != 32)  // one SIMD-group of 32 per receiver
+    fail("the GPU neighbour search needs a SIMD width of 32 (this device has " +
+         std::to_string([p threadExecutionWidth]) + "); use the host neighbour list (TM_METAL_GRAPH=0)");
   psos[name] = p;
   return p;
 }

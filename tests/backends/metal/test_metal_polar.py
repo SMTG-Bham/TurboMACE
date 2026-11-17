@@ -114,6 +114,17 @@ def test_metal_polar_compute_and_mps_tensors(cases):
         assert torch.equal(r1[k], r2[k]), k
         got = r1[k].cpu().double().numpy()
         assert np.abs(got - ref[k]).max() <= 2e-4 * max(1.0, float(np.abs(ref[k]).max())), k
+    # an engine-owned graph (#391): the polar path on MPS falls back to the host compute() without edge arrays
+    from turbomace import next_graph_version
+
+    v = next_graph_version()
+    img = batch["batch"]["unit_shifts"].numpy()
+    met.prepare_graph(*args[1:5], t(img, torch.int32), g.n_systems, v)
+    owned = met.compute_torch(*args[:3], None, None, None, g.n_systems, v,
+                              **dict(kw, cells=torch.as_tensor(kw["cells"], dtype=torch.float64)))
+    for k in KEYS:
+        assert np.abs(owned[k].cpu().double().numpy() - r1[k].cpu().double().numpy()).max() <= \
+            2e-5 * max(1.0, float(np.abs(ref[k]).max())), k
 
 
 def test_metal_polar_contracts(cases):

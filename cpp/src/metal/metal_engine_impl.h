@@ -296,7 +296,8 @@ struct MetalEngineImpl {
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
   // engine-owned graph (metal_graph.mm): the cells of the calls on it, and the engine's own search
-  std::vector<double> cells64, owned_shifts;
+  std::vector<double> cells64, owned_shifts, owned_shifts_cells;  // owned_shifts: of graph epoch owned_shifts_epoch
+  int64_t owned_shifts_epoch = -1;                                 // and cells owned_shifts_cells (host calls)
   MBuf<float> cells32;
   int64_t cells_S = -1;
   std::unique_ptr<MetalNlState> nl;
