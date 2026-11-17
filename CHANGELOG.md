@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#387): MD with `domains=` now stops a run whose atoms move more than 10 A in one step, the test #382 gave
+the batched driver (the same constant and reason, imported from it). Before, such a run with finite energies ran to
+its end: 216 H2O with MACE-MP-0 medium at 3 fs with hydrogen mass repartitioning reached 1e13-1e17 K over one and two
+domains with `failed=False` (`MD(..., domains=)`) or a normal return (`run_md`). The ranks put the largest `|v| dt`
+into the reduction of the skin check they already make every step (no extra communication or host sync), so every
+rank stops at the same step, before anything of that step is written: `MD(..., domains=)` returns `failed=True` with
+a warning naming the step and the reason, `run_md` raises `FloatingPointError` as for non-finite values. The same
+water box now stops at step 38 (one domain) and 41 (two domains); `run_md` at step 39. Healthy runs are bit-identical
+to before (log, positions, velocities, rebuilds; one to three ranks, `MD` and `run_md`; runs with time-based `balance`
+are not repeatable on main either and were not compared); speed unchanged within run-to-run noise (-0.1% to +1.4%).
+
 Unreleased (#118, round 2): neighbour-list rebuilds of `turbomace.relax` and `turbomace.md` on CUDA are slightly
 cheaper, with bit-identical results, and where a rebuild's time goes is measured in wall time. The issue's targets are
 not met: the rebuild window stays at about 1.0-1.15 ms of host time in the 256-structure relaxation, and nothing here
