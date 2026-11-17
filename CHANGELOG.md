@@ -1,5 +1,21 @@
 # Changelog
 
+Unreleased (#382): `MD` now fails a structure whose atoms outrun the integrator while its energies and forces stay
+finite. Before, a structure failed only on a non-finite energy or force, or when its positions went beyond 1e7 A and
+the neighbour search raised. In the #364 runs, 216 H2O with MACE-MP-0 medium (fp32, A100) at 3 fs with hydrogen mass
+repartitioning heated to about 1e16 K and all 8 replicas ran 50 ps with `failed=False`. A structure now also fails
+when an atom moves more than 10 A in one step (`|v| dt`, read with the skin check at each host sync and at the end of
+the run), with a warning that names the reason; the rest of the batch goes on from the step before, and a speculative
+chunk that ends too fast is taken again step by step from its start, so the failing step is that of `TM_MD_SYNC=1`.
+The same 8 replicas now fail at steps 27-74 (2.3e4 to 8e8 K at the last completed step). Stable runs stay far below the
+limit: the largest per-step displacement over 3000 steps of 8 replicas was 0.098 A at 1 fs, 0.154 A at 2 fs with mass
+repartitioning, and 0.161 A for water heated to 5000 K at 0.5 fs; a 10 keV hydrogen recoil at 0.01 fs moves 0.14 A.
+The neighbour-search failure's warning now reads "blew up (positions non-finite or beyond 1e+07 A; the neighbour
+search raised ...)". Healthy runs are bit-identical to before with the same host syncs (CPU and A100, `TM_MD_SYNC` 1
+and 16, step graphs on); MD speed unchanged within 1.5% on the CPU and 0.05% on the A100.
+`tests/constraints/test_constraints_symmetry.py::test_npt_with_rigid_dimers_keeps_the_bonds` was itself such a run
+(50 GPa on a dilute dimer gas, T to 1e14 K) and now uses 0.5 GPa (the volume still falls by a third, bonds exact).
+
 Unreleased (#118): small-cell MD on CUDA is 4-22% faster per step by default. `turbomace.md`, `turbomace.relax` and
 the ASE calculator take `skin="auto"`, and small engine graphs are built on the device.
 
@@ -221,6 +237,7 @@ main at e8e33df8 has the same CPU engine sources) archived under `bench/baseline
   ASU Phoenix A100 (#368), the i-PI CPU rates, the PDB conversion rate, and the i7-12700 WSL2 gate reports from
   `docs/` (the reports stay under `bench/baselines/`). `bench/baselines/icelake-cpu.json` (a shared-node record) is
   removed. The Sapphire and Emerald Rapids sets and the 8480CL batched-relax rows are being measured and follow.
+
 Unreleased (#355): the CUDA exact radial weight upload (`upload_exact`) marks itself complete only after every upload that can fail, as the HIP translation already did; after a failed upload (out of memory) the next call uploaded nothing and ran with incomplete weights, now it retries. The HIP translation no longer calls `tc_gemm`, the 3xTF32 GEMM of #113 whose definition it removes with the NVIDIA linear kernels: its exact radial GEMMs take hipBLAS, the path `TM_REX_TC=0` selects on CUDA, and the declaration is removed so that a remaining call fails to compile. CUDA results are unchanged. Tests: the fault-injection harness runs the CUDA and HIP functions in fp32 and fp64 with a negative control, and the transpilation tests fail when generated HIP code references a CUDA function the HIP build does not define (the polar entry points of #355 are listed as known).
 
 Unreleased (#113): with `radial="exact"` in fp32 on CUDA, the radial network's GEMMs run on the 3xTF32 tensor-core kernel of the linear layers (`k_lin_tc2`) instead of cuBLAS fp32. MACE-OMAT-0 medium on an A100 80 GB (job 61829124, two rounds): 98,415 atoms 698 -> 636 ms per call (-8.9%), 1,080 atoms 8.0 -> 7.3 ms (-8.8%). The energy error against the fp64 engine goes from 0.9e-6 to 1.3e-6 eV/atom at 98k atoms; the fp32 parity tests against mace-torch pass unchanged. fp64 and the spline path are unchanged. `TM_REX_TC=0` restores cuBLAS (A/B).

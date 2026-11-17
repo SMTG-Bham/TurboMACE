@@ -45,7 +45,7 @@ order (one for a single `ase.Atoms`):
 | `log` | Structured array, one row per log step (below) |
 | `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
 | `energy` | Final potential energy (eV) |
-| `failed` | A non-finite energy or force stopped the structure, or its atoms ran away (positions non-finite or beyond 1e7 A, so the neighbour search failed; a warning quotes the error), or it alone did not fit on the GPU |
+| `failed` | The structure blew up and was stopped (see [Failures](#failures)), or it alone did not fit on the GPU |
 | `steps` | Steps completed |
 
 ## Main options
@@ -208,7 +208,7 @@ cold = [r.log["energy"][r.log["target_temperature"] == ladder[0]] for r in resul
   the group and the pair. With `noise="hash"` a group's trajectories are the same in any batch, on
   any device of a `MultiGPU` (which keeps each group on one device), and for any `TM_MD_SYNC`. A group
   always runs in one batch, even beyond `max_atoms` or `max_systems`; one that alone does not fit in
-  GPU memory finishes as failed (with a warning). A replica that fails (non-finite energy) leaves its
+  GPU memory finishes as failed (with a warning). A replica that fails (see [Failures](#failures)) leaves its
   group; the others go on exchanging among themselves.
 - **Continuing.** Pass `[r.atoms for r in results]` and
   `temperature=[r.log["target_temperature"][-1] for r in results]` with a new `seed` (see
@@ -353,7 +353,8 @@ memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True`
 `MDStats` with step counts, neighbour-list rebuilds, host syncs and wall time.
 
 On CUDA the steps run ahead of the host: the neighbour-list skin and non-finite values are checked on
-the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16). When a check fails
+the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16), the largest atom speed
+(see [Failures](#failures)) with the last of them. When a check fails
 inside such a run of steps, the steps from the failing one on are taken again one at a time
 (`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
 (`TM_MD_SYNC=1`). A chunk is also kept short when its per-step state copies (72 bytes per atom) would not fit in a quarter of the free device memory (16M atoms: no chunks). A `callback` still sees every log step.
@@ -361,6 +362,30 @@ For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator ha
 graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit. The single steps
 between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
 searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories). Chunks of batches up to 256 atoms are planned with a smaller safety factor (`TM_MD_PLAN_SAFETY`; fewer host synchronisations, same trajectories bit for bit).
+
+## Failures
+
+A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a
+warning that names the reason; the other structures of its batch go on from the step before, unchanged.
+A structure fails when
+
+- an evaluation gives a non-finite energy or force;
+- its positions are non-finite or farther than 1e7 Å from the origin, so the neighbour search fails;
+- an atom moves more than 10 Å in one step (`|v| dt`, the velocity read after the first half kick of
+  each step and at the end of the run). This catches runs whose energies and forces stay finite while
+  the atoms outrun the integrator: 216 water molecules with MACE-MP-0 at 3 fs with hydrogen mass
+  repartitioning went from 300 K to 1e13 K in 80 steps with finite energies.
+
+The 10 Å limit is fixed and holds for every ensemble (NVE and `Contour` included, where there is no
+target temperature). No stable run comes near it: over 3000 steps of 8 water boxes (MACE-MP-0) the
+largest displacement in one step was 0.098 Å at 1 fs and 0.154 Å at 2 fs with mass repartitioning,
+and 0.161 Å for water heated to 5000 K at 0.5 fs; a 10 keV hydrogen recoil at a 0.01 fs step moves
+0.14 Å, the fastest hydrogen of 10^12 Maxwell-Boltzmann draws at 10,000 K 0.7 Å in 1 fs. The unstable
+3 fs boxes were stopped 27-74 steps in. An atom that
+moves farther than any MACE cutoff in one step crosses its neighbours without the integrator seeing
+them; the cure is a smaller time step. On CUDA the speed is read with the skin check at each host
+sync; a chunk whose last step is too fast is taken again one step at a time from its start, so the
+failing step is the one of `TM_MD_SYNC=1`.
 
 ## Constraints
 

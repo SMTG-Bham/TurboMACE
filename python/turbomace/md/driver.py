@@ -82,8 +82,9 @@ class MDResult:
     energy : float
         Final potential energy in eV (NaN if ``failed``).
     failed : bool
-        A non-finite energy or force stopped the structure, or it alone did not fit in device
-        memory.
+        The structure blew up: a non-finite energy or force, positions non-finite or beyond 1e7 Angstrom,
+        or an atom moving more than 10 Angstrom in one step (``|v| dt``; finite energies do not save such
+        a run). Also set when it alone did not fit in device memory. A warning names the reason.
     steps : int
         Steps completed.
     log : numpy.ndarray
@@ -918,9 +919,14 @@ class _BatchedMDRun:
         sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
+        # #382: an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
+        # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
+        # as with one sync per step.
+        dt = self.cfg["dt"]
+        replay_to = 0
         while b.step < steps:
             k = 1
-            if speculate and not single:
+            if speculate and not single and b.step >= replay_to:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
                 if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
@@ -949,7 +955,7 @@ class _BatchedMDRun:
                 vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
                 status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
                 self.stats.host_syncs += 1
-                if math.isfinite(status[1]):
+                if math.isfinite(status[1]) and not _too_fast(float(status[2]), dt):
                     rebuild = not status[0] < self.cfg["skin"]
                     try:
                         self.evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
@@ -981,8 +987,8 @@ class _BatchedMDRun:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
                     continue
-                # the evaluation before this step was not finite: back to before it, the eager step below drops
-                # the structures that went bad
+                # the evaluation before this step was not finite, or an atom moves too fast: back to before it, the
+                # eager step below drops the structures that went bad
                 sg.restore(b, 0)
                 if gst0 is not None:
                     b.gen.set_state(gst0)
@@ -1006,10 +1012,16 @@ class _BatchedMDRun:
                     b.bad = _bad_of(b)
                 parts = [flag.to(f64), b.bad.sum().to(f64)]
                 if speculate:
-                    parts += [bound, torch.linalg.vector_norm(b.vel, dim=1).amax()]
+                    parts.append(bound)
+                parts.append(_vmax(b))
                 status = torch.stack(parts).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
                 if status[1] > 0:  # the last evaluation was not finite: drop those structures, go on
+                    outcome = "bad"
+                    break
+                if _too_fast(float(status[-1]), dt):  # an atom outruns any integrator (#382): drop, go on
+                    b.bad = b.bad | _fast_of(b, dt)
+                    b.runaway_error = _fast_reason(float(status[-1]), dt)
                     outcome = "bad"
                     break
                 nxt = b.step + 1
@@ -1063,6 +1075,8 @@ class _BatchedMDRun:
                             self.stats.host_syncs += 1
                             fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                       and math.isfinite(status[2 * j + 1]))), None)
+                            if fail is None and _too_fast(float(status[2 * k]), dt):
+                                fail, replay_to = 0, step0 + k
                             if fail is not None:
                                 break
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
@@ -1109,6 +1123,7 @@ class _BatchedMDRun:
             snaps, checks = [], []
             probe = b.energy.sum() + b.forces.sum()  # the evaluation before the chunk, checked at its first step
             fail = None
+            step0 = b.step
             try:
                 for i in range(k):
                     snaps.append(self.snap_of(b))
@@ -1123,6 +1138,8 @@ class _BatchedMDRun:
                         self.stats.host_syncs += 1
                         fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                   and math.isfinite(status[2 * j + 1]))), None)
+                        if fail is None and _too_fast(float(status[2 * k]), dt):
+                            fail, replay_to = 0, step0 + k
                         if fail is not None:
                             break
                     probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
@@ -1211,7 +1228,8 @@ class _BatchedMDRun:
             if not bool(runaway.any()):
                 raise
             b.bad = runaway
-            b.runaway_error = f"{type(exc).__name__}: {exc}"
+            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
+                               f"{type(exc).__name__}: {exc}")
             raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
@@ -1241,8 +1259,7 @@ class _BatchedMDRun:
         if reason is not None and failed:
             import warnings
 
-            warnings.warn(f"MD: structure(s) {failed} blew up (positions non-finite or beyond {_RUNAWAY_DIST:g} A) "
-                          f"and finish as failed; the neighbour search raised {reason}")
+            warnings.warn(f"MD: structure(s) {failed} blew up ({reason}) and finish as failed")
         for it in reversed(keep):
             self.queue.appendleft(it)
 
@@ -1361,8 +1378,16 @@ class _BatchedMDRun:
     def harvest(self, b):
         if b.bad is None:
             b.bad = _bad_of(b)
-        bad = b.bad.cpu().numpy()  # also completes the queued host copies
+        # the last step's second half kick is after its check: the final velocities too (#382)
+        flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()  # also completes the host copies
         self.stats.host_syncs += 1
+        bad = flags[0] | flags[1]
+        if flags[1].any():
+            import warnings
+
+            warnings.warn(f"MD: structure(s) {[it.index for j, it in enumerate(b.items) if flags[1][j]]} blew up "
+                          f"(an atom moves more than {_RUNAWAY_STEP:g} A per step at the last step, with finite "
+                          "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
         e, f = b.energy.cpu().numpy(), b.forces.cpu().numpy()
         W = b.W.cpu().numpy() if b.W is not None else None
@@ -1454,6 +1479,37 @@ def _runaway_of(b):
     p = b.pos
     far = (~torch.isfinite(p)).any(1) | (p.abs().amax(1) > _RUNAWAY_DIST)
     return integ.system_sum(far.to(torch.float64), b.segments, b.S) > 0
+
+
+# An atom that moves farther than this (Angstrom) in one step, |v| dt at a step's check, marks a structure that blew up
+# although its energies and forces stay finite (#382: 216 H2O, MP-0 medium fp32, 3 fs with H at 3.024 amu reached
+# 1e16 K and finished with failed=False; with this test the 8 replicas stop 27-74 steps in). Stable water moved no atom
+# more than 0.16 A per step (1 fs; 2 fs with mass repartitioning; 5000 K at 0.5 fs); a 10 keV hydrogen recoil at
+# 0.01 fs moves 0.14 A, the fastest hydrogen of 1e12 Maxwell draws at 10,000 K 0.7 A in 1 fs. A displacement larger
+# than any MACE cutoff in one step is beyond what an integrator follows.
+_RUNAWAY_STEP = 10.0
+
+
+def _vmax(b):
+    """The largest atom speed of the batch (0-d device tensor; 0 for a batch without atoms)."""
+    v = torch.linalg.vector_norm(b.vel, dim=1)
+    return v.amax() if v.numel() else v.new_zeros(())
+
+
+def _too_fast(vmax, dt):
+    """Host test of a synced ``vmax``: some atom moves farther than ``_RUNAWAY_STEP`` per step (or is not finite)."""
+    return not (vmax * dt <= _RUNAWAY_STEP)
+
+
+def _fast_of(b, dt):
+    """Per system: an atom moves farther than ``_RUNAWAY_STEP`` per step (``|v| dt``) or its velocity is not finite."""
+    fast = ~(torch.linalg.vector_norm(b.vel, dim=1) * dt <= _RUNAWAY_STEP)
+    return integ.system_sum(fast.to(torch.float64), b.segments, b.S) > 0
+
+
+def _fast_reason(vmax, dt):
+    return (f"an atom moved {vmax * dt:.3g} A in one step, more than {_RUNAWAY_STEP:g} A, with finite energies and "
+            "forces: the time step is too large for this system")
 
 
 def _bad_of(b):
