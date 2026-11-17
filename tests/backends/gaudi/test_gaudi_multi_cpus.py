@@ -1,0 +1,75 @@
+"""MultiHPU's CPU shares (#157): whole physical cores per worker, from a fake sysfs topology (no card needed)."""
+import os
+
+import pytest
+from turbomace.gaudi.multi import cpu_shares
+
+
+def _topology(tmp_path, siblings):
+    """A fake /sys/devices/system/cpu: ``siblings`` maps each CPU to its core's thread_siblings_list text."""
+    for c, text in siblings.items():
+        d = tmp_path / f"cpu{c}" / "topology"
+        d.mkdir(parents=True)
+        (d / "thread_siblings_list").write_text(text + "\n")
+    return str(tmp_path)
+
+
+def _sol(tmp_path, n_cores=8):
+    """Sol Gaudi numbering scaled down: CPU i and i + n_cores are the two threads of core i."""
+    sib = {}
+    for i in range(n_cores):
+        sib[i] = sib[i + n_cores] = f"{i},{i + n_cores}"
+    return _topology(tmp_path, sib)
+
+
+def _flat(shares):
+    return sorted(c for s in shares for c in s)
+
+
+def test_whole_node_keeps_siblings_together(tmp_path):
+    root = _sol(tmp_path)
+    # one thread per core by default; the plain cut of the numbers would give worker 1 the siblings of worker 0's
+    assert cpu_shares(range(16), 2, root) == [[0, 1, 2, 3], [4, 5, 6, 7]]
+    shares = cpu_shares(range(16), 2, root, siblings=True)
+    assert shares == [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 12, 13, 14, 15]]
+    assert _flat(shares) == list(range(16))
+
+
+def test_partial_booking_of_whole_cores(tmp_path):
+    root = _sol(tmp_path)
+    cpus = [0, 1, 2, 3, 8, 9, 10, 11]  # Slurm CR_CORE: 4 cores with both threads
+    assert cpu_shares(cpus, 2, root) == [[0, 1], [2, 3]]
+    assert cpu_shares(cpus, 2, root, siblings=True) == [[0, 1, 8, 9], [2, 3, 10, 11]]
+    assert cpu_shares(cpus, 4, root, siblings=True) == [[0, 8], [1, 9], [2, 10], [3, 11]]
+
+
+def test_uneven_cores_and_one_thread_per_core(tmp_path):
+    root = _sol(tmp_path)
+    assert cpu_shares(range(8), 3, root) == [[0, 1], [2, 3, 4], [5, 6, 7]]  # siblings not allowed: cores alone
+    shares = cpu_shares([0, 1, 2, 8, 9, 10], 2, root, siblings=True)
+    assert shares == [[0, 8], [1, 2, 9, 10]]
+    assert cpu_shares([0, 1, 2, 8, 9, 10], 2, root) == [[0], [1, 2]]
+    assert all(set(a).isdisjoint(b) for i, a in enumerate(shares) for b in shares[i + 1:])
+
+
+def test_fallbacks(tmp_path):
+    root = _sol(tmp_path)
+    # fewer cores than shares: the earlier contiguous cut of the CPU numbers
+    assert cpu_shares([0, 8, 1, 9], 4, root) == [[0], [1], [8], [9]]
+    # fewer CPUs than shares: every worker gets them all
+    assert cpu_shares([0, 1], 3, root) == [[0, 1]] * 3
+    # unreadable topology: contiguous cut
+    assert cpu_shares(range(6), 2, str(tmp_path / "missing")) == [[0, 1, 2], [3, 4, 5]]
+
+
+@pytest.mark.skipif(not os.path.exists("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list"),
+                    reason="no sysfs CPU topology")
+def test_real_topology_partitions_the_affinity():
+    cpus = sorted(os.sched_getaffinity(0))
+    for k in (1, 2, 3):
+        shares = cpu_shares(cpus, k, siblings=True)
+        assert len(shares) == k
+        if len(cpus) >= k:
+            assert _flat(shares) == cpus
+            one = cpu_shares(cpus, k)
+            assert all(one) and all(set(a).isdisjoint(b) for i, a in enumerate(one) for b in one[i + 1:])

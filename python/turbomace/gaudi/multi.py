@@ -33,7 +33,7 @@ import numpy as np
 
 from ..multi_gpu import MultiGPU, split_by_work
 
-__all__ = ["MultiHPU", "assigned_cards"]
+__all__ = ["MultiHPU", "assigned_cards", "cpu_shares"]
 
 
 def assigned_cards() -> int:
@@ -43,6 +43,54 @@ def assigned_cards() -> int:
         if v:
             return len([x for x in v.split(",") if x.strip()])
     return 0
+
+
+def _parse_cpu_list(text: str) -> set:
+    """CPUs of a sysfs list such as ``0,76`` or ``0-3,8``."""
+    out = set()
+    for part in text.strip().split(","):
+        if part:
+            a, _, b = part.partition("-")
+            out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def _sibling_sets(cpus: Sequence[int], root: str = "/sys/devices/system/cpu") -> list | None:
+    """The caller's CPUs grouped by physical core (hyperthread siblings together, each group sorted, groups in
+    order of their first CPU), from sysfs ``thread_siblings_list``; None when a CPU's topology cannot be read."""
+    allowed, seen, cores = set(cpus), set(), []
+    for c in sorted(allowed):
+        if c in seen:
+            continue
+        try:
+            with open(f"{root}/cpu{c}/topology/thread_siblings_list") as f:
+                sib = _parse_cpu_list(f.read())
+        except (OSError, ValueError):
+            return None
+        core = sorted((sib & allowed) | {c})
+        seen.update(core)
+        cores.append(core)
+    return cores
+
+
+def cpu_shares(cpus: Sequence[int], k: int, root: str = "/sys/devices/system/cpu", siblings: bool = False) -> list:
+    """Split ``cpus`` into ``k`` disjoint shares of whole physical cores (#157): the cores, in order of their first
+    CPU, are cut into ``k`` contiguous runs, and each share holds one CPU of each of its cores (every allowed
+    hyperthread with ``siblings=True``). A sorted contiguous cut of the CPU numbers instead gives one worker the
+    siblings of another's cores whenever siblings are numbered apart (Sol's Gaudi nodes: ``i`` and ``i + 76``;
+    Slurm hands out whole cores, so a partial booking such as ``0-17,76-93`` has the same layout). Falls back to
+    that cut of the CPU numbers when the topology cannot be read or there are fewer cores than shares; with fewer
+    CPUs than shares every share is all of them."""
+    cpus = sorted(cpus)
+    if len(cpus) < k:
+        return [cpus] * k
+    cores = _sibling_sets(cpus, root)
+    if cores is None or len(cores) < k:
+        return [cpus[len(cpus) * i // k: len(cpus) * (i + 1) // k] for i in range(k)]
+    if not siblings:
+        cores = [core[:1] for core in cores]
+    return [sorted(c for core in cores[len(cores) * i // k: len(cores) * (i + 1) // k] for c in core)
+            for i in range(k)]
 
 
 def _worker(conn, card: int, program, model_kwargs: dict) -> None:
@@ -103,8 +151,9 @@ class MultiHPU(MultiGPU):
     cards : sequence of int, optional
         Indices of the job's cards to use (as in ``device="hpu:N"``). Default: every assigned card.
     split_cpus : bool
-        Give each worker a disjoint, contiguous share of the caller's CPUs (affinity, and ``OMP_NUM_THREADS`` and
-        the BLAS thread counts set to the share's size; default True). Without it every worker's host threads
+        Give each worker a disjoint share of the caller's physical cores, one CPU per core (:func:`cpu_shares`; no
+        worker gets the hyperthread sibling of another's core): affinity, and ``OMP_NUM_THREADS`` and the BLAS
+        thread counts set to the share's size (default True). Without it every worker's host threads
         (neighbour search, graph preparation, OpenMP/BLAS pools) use all CPUs, and two workers on one job's CPUs ran
         2 cards 1.3-3.2x slower than one card.
     **model_kwargs
@@ -131,8 +180,7 @@ class MultiHPU(MultiGPU):
         self._conns, self._procs = [], []
         cpus = sorted(os.sched_getaffinity(0))
         k = len(cards)
-        shares = ([cpus[len(cpus) * i // k: len(cpus) * (i + 1) // k] for i in range(k)]
-                  if split_cpus and len(cpus) >= k else [cpus] * k)
+        shares = cpu_shares(cpus, k) if split_cpus else [cpus] * k
         self.cpu_shares = shares
         try:
             for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
