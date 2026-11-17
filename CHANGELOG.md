@@ -364,6 +364,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - **Measured** (Cu fcc, gaudi003): 131,072 atoms take 0.69 s on 1 card, then 1.31× / 1.97× / 2.49× on
     2 / 4 / 8 cards. 442,368 atoms take 1.09 s on 4 cards and 0.75 s on 8. 1,048,576 atoms take 1.68 s on
     8 cards (6.2e5 atoms/s), against a single-card limit of about 256k.
+- **Ghost-row uploads.** The forward exchange uploads only the ghost rows' contiguous runs, not the whole conv
+  input; results are bitwise unchanged. At 1.05M atoms on 8 cards a call went from 1.67 to 1.61 s. Host
+  staging is still about 0.55 s of that: row gathers 0.18 s, copies 0.28 s, gloo 0.12 s.
 - **MD and relaxation over several cards.** `domains=` (in `domain_decomposition/execution.py`) takes a
   `GaudiModel`: tensors stay on the CPU device. `run_md` worked unchanged.
   - 40 NVE steps on 2 and 8 cards follow the one-domain run to 1.1e-7 Å.

@@ -2829,7 +2829,28 @@ class GaudiModel:
             _, d, C = v.shape
             v[ghost_rows] = got[:, c0:c0 + d * C].reshape(len(ghost_rows), d, C)
             c0 += d * C
-        rt.h2d(host, addr)
+        runs = self._halo_runs(ghost_rows)
+        if runs is None:
+            rt.h2d(host, addr)
+            return
+        # only the ghost rows changed: upload their runs (ghosts follow the owned atoms of each element, so a few
+        # contiguous runs per block) instead of the whole value
+        for b, v in enumerate(blocks):
+            row = v.shape[1] * v.shape[2]
+            o = self._boff(name, b)
+            for r0, r1 in runs:
+                rt.h2d(host[o + r0 * row:o + r1 * row], addr + 4 * (o + r0 * row))
+
+    def _halo_runs(self, rows: np.ndarray, most: int = 64):
+        """Contiguous runs [(start, end)] of the sorted device rows, or None when there are more than ``most``."""
+        if not len(rows):
+            return []
+        r = np.sort(rows)
+        cut = np.flatnonzero(np.diff(r) != 1) + 1
+        if len(cut) >= most:
+            return None
+        starts, ends = np.r_[r[0], r[cut]], np.r_[r[cut - 1] + 1, r[-1] + 1]
+        return list(zip(starts.tolist(), ends.tolist()))
 
     def _halo_backward(self, name: str, addr: int) -> None:
         """Send the ghost rows of the gradient of conv input ``name`` to their owners, add what comes back to the

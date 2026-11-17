@@ -175,8 +175,13 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 - **Capacity.** One card's limit is about 256k atoms of a dense metal (#176). Eight cards run 1.05M atoms with
   179k atoms per card, ghosts included.
 - **Current limits.**
-  - Exchanges go through pinned host memory: one download and one upload of the conv input per exchange, and
-    a sync before each.
+  - Exchanges go through pinned host memory, with a sync before each.
+    - **Forward:** one download of the conv input, then an upload of only the ghost rows (one contiguous run
+      per element).
+    - **Backward:** one download and one full upload.
+    - **Share of the call:** at 1.05M atoms on 8 cards, host staging takes about 0.55 s of a 1.61 s call (row
+      gathers 0.18 s, copies 0.28 s, gloo 0.12 s), and waiting for the card about 0.67 s. Gathering and
+      scattering rows on the card, or HCCL, would remove most of the staging.
   - Launch plans are off while a halo is set; they only apply below 2^17 edges anyway.
 - **MD and relaxation.** `run_md(DomainSystem, ...)` and the public entry points take a `GaudiModel` once
   `torch.distributed` (gloo) is initialised and each rank is pinned. The entry points are
