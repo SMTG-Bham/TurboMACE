@@ -1,5 +1,30 @@
 # Changelog
 
+Unreleased (#105, round 2): tiled CUDA calls near the capacity limit are 1-2% faster by default, and two opt-in
+switches use the device memory a 10M-atom call leaves free for 6% more. MACE-OMAT-0 medium, rattled SrTiO3,
+`compute()` with a new neighbour list every call, A100-80 in a 240 GB job, main `e140c456` and the branch alternated
+in one job (61986433; `bench/baselines/cuda-tiled-r2-2026-11-17/`).
+
+- **Counts-only graph at the capacity limit** (default): `compute()` now takes the counts-only graph after a call that
+  used the host offload too, instead of the stored neighbour list and graph build. 25.4M atoms fp32 91.6-91.8 ->
+  89.7-89.9 s per call (2.83e5 atom-steps/s), 13.0M fp64 96.3-96.4 -> 95.1-95.2 s; same 4k- and 2k-row tiles, same
+  results; three consecutive calls run at both sizes. `TM_COUNTS_OFFLOAD=0` restores the earlier rule.
+- **`TM_REGEN_ONCE=1`** (opt-in): a fully tiled call on a counts-only graph materialises the edges once (5 bytes per
+  edge) instead of regenerating them in each of the four passes, when they fit beside the plan, a whole tile's dE/dH
+  rows, the next neighbour search and a 3 GiB reserve. **`TM_TILE_DEV_KEEP=1`** (opt-in): the tiles of a host-keep
+  layer that the pinned budget leaves to replay keep the same values in free device memory instead and skip the conv
+  chain in their replay. Both bit-identical. 10.0M atoms fp32: 24.51-24.54 s per call (main and the branch's
+  defaults) -> 23.01-23.07 s with both (4.34e5 atom-steps/s; 3.6 GiB of edges and 59 tiles in 15 GiB), 22.43-22.53 s
+  (4.45e5) with `TM_TILE_HOST_SHARE=0.5` as well (main with that share: 23.17-23.24 s). Each alone (job 61982350):
+  23.76-23.80 s and 23.63-23.66 s. At 6.5M fp64 and at the capacity limit there is no room and nothing changes.
+  They are opt-in because they change the device memory a call uses (73 instead of 54 GiB at 10M atoms).
+- The 4.5e5 atom-steps/s target of #105 at 10M atoms fp32 is not reached with the defaults (4.08e5) and is within 1%
+  with the opt-in switches and half the host memory for the host keep.
+- Measured and not kept (`TODO.md`): a node arena mapped with CUDA virtual memory and trimmed instead of released
+  before the neighbour search (25.4M atoms: +1% when the whole arena is mapped again, no gain beside the counts-only
+  graph), 64k-row tiles (10M atoms -0.5%, rounding-level), Morton-sorted atoms (10M atoms -1.3%, 25.4M -0.4%; left to
+  #109, which puts a spatial key in the graph build).
+
 Unreleased (#382): `MD` now fails a structure whose atoms outrun the integrator while its energies and forces stay
 finite. Before, a structure failed only on a non-finite energy or force, or when its positions went beyond 1e7 A and
 the neighbour search raised. In the #364 runs, 216 H2O with MACE-MP-0 medium (fp32, A100) at 3 fs with hydrogen mass
