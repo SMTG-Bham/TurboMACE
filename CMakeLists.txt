@@ -224,7 +224,7 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
-  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
+  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm cpp/src/metal/metal_graph.mm
                        cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm
                        cpp/src/metal/metal_radial_exact.mm cpp/src/metal/metal_polar.mm)
   target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)

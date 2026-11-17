@@ -530,6 +530,170 @@ def _cuda_nl_numpy(atoms, cutoff: float):
             shift.cpu().numpy().astype(np.float64))
 
 
+# ------------------------------------------------------------------ Metal (Apple GPU) cell-list search (#391)
+_METAL_SEARCH = {}
+
+
+def _metal_search():
+    """The process's ``_core.MetalNeighborSearch`` (its buffers are reused from search to search)."""
+    from . import _core
+
+    if not getattr(_core, "has_metal", False) or not hasattr(_core, "MetalNeighborSearch"):
+        raise RuntimeError("turbomace was built without the Metal device graph (macOS Metal backend)")
+    if "search" not in _METAL_SEARCH:
+        import atexit
+
+        _METAL_SEARCH["search"] = _core.MetalNeighborSearch(0)
+        atexit.register(_METAL_SEARCH.clear)  # released before the extension is torn down
+    return _METAL_SEARCH["search"]
+
+
+def _metal_table(pos_h, cell_np, pbc_np, cutoff: float, sys_h):
+    """``(tab, total_bins)``: the host bin table of the Metal search, as :func:`_cuda_nl_search` builds it (frames,
+    inverse cells, the atoms' extent along non-periodic axes, :func:`_nl_table`). ``pos_h`` (N, 3) and ``sys_h`` (N,)
+    are host arrays (``pos_h`` may be ``None`` when every axis is periodic), ``cell_np`` (S, 3, 3), ``pbc_np``
+    (S, 3) bool."""
+    if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
+        raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
+    S, N = int(cell_np.shape[0]), int(sys_h.shape[0])
+    if S == 0 and N:
+        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
+    if not np.isfinite(cell_np).all():
+        raise RuntimeError("neighbour list: cell must contain only finite values")
+    per = pbc_np.any(axis=1)
+    frame, cinv = cell_np.copy(), np.empty_like(cell_np)
+    frame[~per] = np.eye(3)
+    cinv[~per] = np.eye(3)
+    if per.any():
+        with np.errstate(over="ignore", invalid="ignore"):
+            det = np.linalg.det(cell_np[per])
+        nonfinite = ~np.isfinite(det)
+        bad = nonfinite | ~(np.abs(det) > 1e-12)
+        if bad.any():
+            if nonfinite[int(np.argmax(bad))]:
+                raise RuntimeError("neighbour list: nonfinite cell determinant")
+            raise RuntimeError("neighbour list: singular cell")
+        cinv[per] = np.linalg.inv(cell_np[per])
+    if not np.isfinite(cinv).all():
+        raise RuntimeError("neighbour list: nonfinite inverse cell")
+    if sys_h.size and (sys_h.min() < 0 or sys_h.max() >= S):
+        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
+    used = np.bincount(sys_h, minlength=S)[:S] > 0
+    if pbc_np.all():  # every axis wraps into [0, 1): nothing to learn from the positions
+        fmin = fmax = np.zeros((S, 3))
+    else:  # non-periodic axes are binned over the extent of the atoms
+        with np.errstate(over="ignore", invalid="ignore"):
+            f = np.einsum("ni,nij->nj", np.asarray(pos_h, dtype=np.float64), cinv[sys_h])
+        if not np.isfinite(f).all():
+            raise RuntimeError("neighbour list: nonfinite position")
+        fmin, fmax = np.full((S, 3), np.inf), np.full((S, 3), -np.inf)
+        np.minimum.at(fmin, sys_h, f)
+        np.maximum.at(fmax, sys_h, f)
+    return _nl_table(frame, cinv, pbc_np, fmin, fmax, used, cutoff, N)
+
+
+def _metal_search_args(pos, cell_np, pbc_np, cutoff: float, sysidx):
+    """``(N, S, total_bins, positions, system, table)`` of one Metal search: positions as the engine reads them (a
+    ``(buffer, offset)`` pair of a float32 MPS tensor, after ``torch.mps.synchronize()``, or a float64 host array),
+    the system index and the bin table as host arrays."""
+    import torch
+
+    N, S = int(pos.shape[0]), int(cell_np.shape[0])
+    sys_h = np.ascontiguousarray(sysidx.detach().cpu().numpy() if torch.is_tensor(sysidx) else sysidx,
+                                 dtype=np.int32)
+    if pos.device.type == "mps":
+        pos = pos.detach()
+        if pos.dtype != torch.float32 or not pos.is_contiguous():
+            pos = pos.to(torch.float32).contiguous()
+        torch.mps.synchronize()  # the search reads the buffer in place
+        ref = (pos.untyped_storage().data_ptr(), pos.storage_offset() * pos.element_size())
+        pos_h = None if bool(pbc_np.all()) else pos.cpu().numpy()
+    else:
+        ref = np.ascontiguousarray(pos.detach().cpu().numpy(), dtype=np.float64)
+        pos_h = ref
+    tab, total_bins = _metal_table(pos_h, cell_np, pbc_np, float(cutoff), sys_h)
+    return N, S, int(total_bins), ref, sys_h, tab.view(np.uint8), pos  # (pos keeps the float32 copy alive)
+
+
+def _metal_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False):
+    """Cell-list neighbour search on the Apple GPU. Returns ``(snd, rcv, shift)`` int32 tensors on ``pos``'s device
+    (``mps``, or the CPU for host positions), receivers in input atom order; the edge ``k`` runs from ``snd[k]`` to
+    ``rcv[k]`` with the vector ``pos[rcv] - pos[snd] + shift @ cell``.
+
+    ``pos`` is an ``(N, 3)`` tensor: float32 on ``mps`` (read in place) or a float64 CPU tensor (rounded to
+    float32: Apple GPUs have no float64); ``cell_np`` (S, 3, 3) and ``pbc_np`` (S, 3) host numpy arrays, ``sysidx``
+    the system of every atom. The pair test is ``|pos[r] - pos[s] + n @ cell| < cutoff`` in float32, the geometry
+    the Metal engine evaluates, so pairs within about a float32 rounding of the cutoff may differ from the float64
+    host list (such edges carry no weight in the model).
+    """
+    import torch
+
+    if int(pos.shape[0]) == 0:
+        dev = pos.device
+        return (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
+                torch.empty((0, 3), dtype=torch.int32, device=dev))
+    N, S, total_bins, ref, sys_h, tab, _pos = _metal_search_args(pos, cell_np, pbc_np, cutoff, sysidx)
+    nl = _metal_search()
+    E = nl.count(N, S, total_bins, ref, sys_h, tab, float(cutoff), bool(self_interaction))
+    dev = pos.device
+    snd = torch.empty(E, dtype=torch.int32, device=dev)
+    rcv = torch.empty(E, dtype=torch.int32, device=dev)
+    shift = torch.empty((E, 3), dtype=torch.int32, device=dev)
+    if E:
+        if dev.type == "mps":
+            torch.mps.synchronize()  # the outputs' allocations, before the search writes into them
+            r = lambda t: (t.untyped_storage().data_ptr(), t.storage_offset() * t.element_size())  # noqa: E731
+            nl.fill(r(snd), r(rcv), r(shift))
+        else:
+            nl.fill_host(snd.numpy(), rcv.numpy(), shift.numpy())
+    return snd, rcv, shift
+
+
+def metal_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interaction: bool = False):
+    """Batched neighbour list on the Apple GPU (Metal), with the signature of torch-sim's neighbour lists and
+    of :func:`cuda_neighbor_list`.
+
+    The same cell list as the CUDA search (half-cutoff bins along the lattice directions, any cells, partially
+    periodic systems, cells shorter than the cutoff), deterministic, in float32 (see :func:`_metal_nl_search`).
+    ``positions`` is float32 on ``mps`` or a CPU tensor; the outputs live on its device.
+
+    Returns
+    -------
+    mapping : torch.Tensor
+        ``(2, E)`` int64: sender ``mapping[0]`` and receiver ``mapping[1]``; both directions of every pair.
+    system_mapping : torch.Tensor
+        ``(E,)`` int64: system of each edge.
+    shifts_idx : torch.Tensor
+        ``(E, 3)`` int64 integer lattice shifts: the edge vector is
+        ``positions[mapping[1]] - positions[mapping[0]] + shifts_idx @ cell[system]``.
+    """
+    import torch
+
+    if not torch.is_tensor(positions) or positions.device.type not in ("mps", "cpu"):
+        raise ValueError("positions must be an mps or CPU tensor")
+    if positions.ndim != 2 or positions.shape[1] != 3:
+        raise ValueError("positions must have shape (N, 3)")
+    cell_np = np.ascontiguousarray(cell.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cell)
+                                   else np.asarray(cell, dtype=np.float64))
+    if cell_np.shape == (3, 3):
+        cell_np = cell_np[None]
+    if cell_np.ndim != 3 or cell_np.shape[1:] != (3, 3):
+        raise ValueError("cell must have shape (3, 3) or (n_systems, 3, 3)")
+    S = cell_np.shape[0]
+    pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
+    if pbc_arr.shape == (3,):
+        pbc_arr = np.tile(pbc_arr, (S, 1))
+    if pbc_arr.shape != (S, 3):
+        raise ValueError("pbc must have shape (3,) or (n_systems, 3)")
+    sysidx = system_idx.detach().cpu().to(torch.int64)
+    if sysidx.shape != (positions.shape[0],):
+        raise ValueError("system_idx must have shape (N,)")
+    snd, rcv, shift = _metal_nl_search(positions, cell_np, pbc_arr, float(cutoff), sysidx, bool(self_interaction))
+    mapping = torch.stack([snd, rcv]).to(torch.int64)
+    dev = positions.device
+    return mapping, sysidx.to(dev)[mapping[0]], shift.to(torch.int64)
+
+
 def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
     """Reference data for the Verlet-skin rule, taken when a neighbour list is built (torch tensors).
 
@@ -784,6 +948,9 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         ``(E,)`` int64 (int32 with ``compact`` on CUDA).
     shifts_idx : torch.Tensor
         ``(E, 3)`` float64 integer image shifts (int32 with ``compact`` on CUDA).
+
+    On ``mps`` tensors (a float32 Metal batch) the search runs on the Apple GPU (:func:`metal_neighbor_list`) and
+    returns int32 ``edge_system`` and ``shifts_idx`` on the device, as ``compact`` on CUDA.
     """
     import torch
 
@@ -805,6 +972,16 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         if snd is None:  # counts-only: the degrees are in cells["counts"]
             return None, None, None, None
         return snd, rcv, (sysidx.to(torch.int32).index_select(0, snd) if with_system else None), shift
+    if dev.type == "mps":  # the Metal search: int32 outputs on the device (no float64 there)
+        cell_np = np.ascontiguousarray(cell.detach().to("cpu", torch.float64).numpy() if torch.is_tensor(cell)
+                                       else np.asarray(cell, dtype=np.float64)).reshape(-1, 3, 3)
+        pbc_np = np.asarray(torch.as_tensor(pbc).cpu().numpy(), dtype=bool).reshape(-1, 3)
+        if pbc_np.shape[0] == 1 and n_systems != 1:
+            pbc_np = np.repeat(pbc_np, n_systems, axis=0)
+        sysidx = system_idx.detach().cpu().to(torch.int64)
+        snd, rcv, shift = _metal_nl_search(positions, cell_np[:n_systems], pbc_np[:n_systems], float(cutoff), sysidx)
+        esys = sysidx.to(torch.int32).index_select(0, snd.cpu().long()).to(dev) if with_system else None
+        return snd, rcv, esys, shift
     if dev.type == "cuda":
         mapping, sys_map, shifts_idx = cuda_neighbor_list(positions, cell, pbc, cutoff, system_idx)
         return (mapping[0].to(torch.int32).contiguous(), mapping[1].to(torch.int32).contiguous(),
