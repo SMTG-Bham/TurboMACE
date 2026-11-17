@@ -5,8 +5,9 @@ both switches off (`TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`, the earlier default) in
 that ran before stops running or gets slower.
 
 - **Hardware:** one A100-SXM4-80GB, 16 cores and 240 GB of host memory of an Ice Lake node (BlueBEAR, 17 November 2026).
-- **Code:** branch `cuda-tiled-default-105` on main `f88cec06`: `6536f8bc` (jobs 62004341 and 62004343) and `21e1b5f5`
-  (job 62011809; it adds the rule that graphs from 2^31 edges are never materialised, and test changes).
+- **Code:** branch `cuda-tiled-default-105` on main `f88cec06`: `6536f8bc` (jobs 62004341 and 62004343), `21e1b5f5`
+  (jobs 62011809 and 62019956; it adds the rule that graphs from 2^31 edges are never materialised, and test changes)
+  and `6e7c0d25` (job 62021574; it adds the repeat with stored edges described under "At the capacity limit").
 - **Model and system:** MACE-OMAT-0 medium, spline radial functions (`spline_tol=1e-7`), rattled periodic SrTiO3.
 - **Runs:** every case once with the defaults (`-on`) and once with both switches off (`-off`), alternated.
   - `runs-<job>.jsonl`: `compute()` with forces and stress and a new neighbour list every call, `prof.py N PREC CALLS`
@@ -16,7 +17,7 @@ that ran before stops running or gets slower.
     `turbomace.relax` with a fixed cell, skin 0.02 A, a convergence limit that is not reached. The records hold the
     wall time, the drivers' out-of-memory retries (`oom_retries`) and workspace releases, the final energy and the sum
     of absolute positions, and the engine's memory report after the run.
-  - `a.sh`, `b.sh`, `c.sh`, `common.sh`: the job scripts (`<project>` and `<home>` stand for local paths; the build
+  - `a.sh` to `e.sh`, `common.sh`: the job scripts (`<project>` and `<home>` stand for local paths; the build
     and environment helpers they call are not archived). The relaxations of `b.sh` failed on an error in the first
     `cap.py` (the optimizer passed by name), their records are left out, and `c.sh` repeats them with the `cap.py` here.
 
@@ -40,8 +41,26 @@ Energies, force sums and final positions are identical between the two runs of e
 
 One call of the 12.0M run with the defaults took 31.03 s (the other two 29.83 and 29.88 s); it is not explained.
 
-A run at 25.74M atoms fp32 (above the 25.3M of `docs/performance.md`) ran its first call and ran out of device
-memory in the second, with the defaults and with the switches off alike; it left no record.
+## At the capacity limit: the counts-only graph after a host-offload call (jobs 62004341, 62019956, 62021574)
+
+Requests of 25.3M, 25.6M and 25.74M atoms give 25,442,240, 25,738,080 and 25,888,585 atoms. At 25.89M the second call
+ran out of device memory, with the defaults and with both switches off (no record). The cause is not
+the switches but the rule of #105 round 2 that takes the counts-only graph after a call with the host offload: with
+`TM_COUNTS_OFFLOAD=0` (the stored list and graph build, the rule before) three calls run. From `6e7c0d25` on,
+`compute()` repeats such a call once with the stored rule and keeps to it for that model.
+
+| Atoms | Build and settings | First call | Later calls |
+|---|---|---|---|
+| 25.89M | `6536f8bc`, defaults and both switches off; `21e1b5f5`, both off with `TM_DEBUG=1` | ran | out of memory |
+| 25.89M | `21e1b5f5`, `TM_COUNTS_OFFLOAD=0`, both switches off | 129.9 s | 124.5, 124.6 s |
+| 25.89M | `21e1b5f5`, `TM_COUNTS_OFFLOAD=0`, defaults | 128.1 s | 124.0, 123.9 s |
+| 25.89M | `6e7c0d25`, defaults (the second call is repeated with the stored rule) | 128.0 s | 126.2, 125.1, 124.3 s |
+| 25.74M | `21e1b5f5`, both switches off (counts-only graph) | 126.9 s | 121.3, 121.2 s |
+| 25.74M | `6e7c0d25`, defaults (counts-only graph) | 126.9 s | 122.5, 121.1 s |
+| 25.44M | `6e7c0d25`, defaults (counts-only graph) | 94.6 s | 89.5, 89.5 s |
+
+The run of `6e7c0d25` at 25.89M with `TM_DEBUG=1` prints the repeat once, in the second call, and ends with the
+energy and force sum of the `TM_COUNTS_OFFLOAD=0` runs.
 
 ## Sizes mixed in one process (`seq`, job 62004343)
 
@@ -86,3 +105,5 @@ are inactive in them. Device memory after the run, off -> defaults: MD 10.0M 62.
   tiling, memory and rebuild-path tests 48 passed; `test_cuda_int64_edges.py` with the slow tests 6 passed, with the
   defaults and with both switches off; `tests/md tests/relax` 494 passed, 6 skipped. The CUDA suite and the
   `TM_JIT=0 TM_GRAPH=0` path were not repeated on this commit.
+- `6e7c0d25` (job 62021574), with the repeat with stored edges and its test: the tiling, memory and rebuild-path tests
+  49 passed. Nothing else was repeated on this commit.

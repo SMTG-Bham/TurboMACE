@@ -1,5 +1,26 @@
 # Changelog
 
+Unreleased (#105, defaults): tiled CUDA calls use the device memory they would leave free, by default. `TM_REGEN_ONCE`
+and `TM_TILE_DEV_KEEP` (opt-in since #105 round 2) are now on unless set to `0`. MACE-OMAT-0 medium, rattled SrTiO3,
+A100-80 in a 240 GB job; every case run with the defaults and with both switches off in one build, identical results
+(`bench/baselines/cuda-tiled-defaults-2026-11-17/`).
+
+- **Speed:** `compute()` at 10.0M atoms fp32 24.5 -> 23.0 s per call (4.35e5 atom-steps/s; 73 instead of 54 GiB of
+  device memory), 12.0M 30.3 -> 29.9 s; MD at 10.0M 27.5 -> 26.1 s per step; FIRE at 8.0M 18.9 -> 18.1 s per
+  evaluation. From 14M atoms fp32 and at 6.5M fp64 there is no room, and with the host offload (from 16M atoms fp32,
+  7.5M fp64) both are off: nothing changes there.
+- **Capacity:** unchanged. `compute()` at 13-22M atoms fp32 and 6.5-11M fp64, 10.0M and 25.4M calls mixed in one
+  process, MD at 13.0M and 20.1M fp32 and 6.5M fp64, and L-BFGS and FIRE relaxations at 2.2-16.1M atoms run with the
+  same times (within 0.4%), the same out-of-memory retries (MD at 20.1M: 5 in 6 steps either way) and no workspace
+  release for the optimizer.
+- A graph of 2^31 edges or more is never materialised (#112: those run with regenerated tiles, as before).
+- **Fix at the capacity limit:** the counts-only graph after a host-offload call (#105 round 2) lowered the largest
+  system that runs repeated `compute()` calls: 25.89M atoms fp32 ran out of device memory in the second call (25.74M
+  runs). `compute()` now repeats such a call once with the stored list and keeps to it for that model: 25.89M runs
+  again (128 s, then 124-126 s per call).
+- The drivers' counts-only tests (`tests/md`, `tests/relax`) and four tiling tests now also run with `TM_REGEN_ONCE=0`,
+  the path of calls with no room for the edges.
+
 Unreleased (#105, round 2): tiled CUDA calls near the capacity limit are 1-2% faster by default, and two opt-in
 switches use the device memory a 10M-atom call leaves free for 6% more. MACE-OMAT-0 medium, rattled SrTiO3,
 `compute()` with a new neighbour list every call, A100-80 in a 240 GB job, main `e140c456` and the branch alternated
