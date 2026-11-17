@@ -576,7 +576,7 @@ struct MSymcon : MOp {
   id<MTLLibrary> lib = nil;
   id<MTLLibrary> jit = nil;  // monomials and entries baked in; nil = generic kernels
   bool jit_tried = false;
-  MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to 8 atoms for the specialised kernels
+  MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to kSymTile atoms for the specialised kernels
   int n_tiles = 0;
   int64_t tiles_epoch = -1;
   explicit MSymcon(const Params& p) : host(p) {
@@ -687,6 +687,12 @@ struct MSymcon : MOp {
       total += B.pM.size() + size_t(n_store);
     }
     if (env_flag("TM_DEBUG"))
+      for (const auto& B : host.blocks) {
+        int ns = 0;
+        for (auto pr : B.parent) ns = std::max(ns, pr + 1);
+        fprintf(stderr, "metal symcon block: L=%d entries=%zu monomials=%zu stored=%d\n", B.L, B.pM.size(), B.parent.size(), ns);
+      }
+    if (env_flag("TM_DEBUG"))
       fprintf(stderr, "metal symcon: %d components, %zu blocks, %zu entries+stored in total, specialised: %s\n", int(host.n_comp),
               host.blocks.size(), total, (small && total <= 4000) ? "yes" : "no");
     if (!small || total > 4000) {
@@ -707,8 +713,7 @@ struct MSymcon : MOp {
     if (E.g.N == 0) return;
     if (jit) {
       build_tiles(E);
-      auto pj = E.pso("symcon_fwd_jit", jit);
-      run_jit(E, pj, false);
+      for (size_t b = 0; b < blks.size(); ++b) run_jit(E, E.pso("symcon_fwd_jit_b" + std::to_string(b), jit), false);
       return;
     }
     auto p = E.pso("k_symcon_fwd", lib);
@@ -720,8 +725,7 @@ struct MSymcon : MOp {
     if (E.g.N == 0 || !E.val(in[0]).needs_grad) return;
     if (jit) {
       build_tiles(E);
-      auto pj = E.pso("symcon_bwd_jit", jit);
-      run_jit(E, pj, true);
+      for (size_t b = 0; b < blks.size(); ++b) run_jit(E, E.pso("symcon_bwd_jit_b" + std::to_string(b), jit), true);
       return;
     }
     auto p = E.pso("k_symcon_bwd", lib);
