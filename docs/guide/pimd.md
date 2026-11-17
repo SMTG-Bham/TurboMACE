@@ -79,8 +79,8 @@ walker's cell, periodicity and charge.
 
 A model loaded with `device="metal", precision="fp32"` evaluates the bead forces in float32 on the Apple GPU,
 while the ring-polymer state, the integrator, the thermostat and the biases stay in float64 on the CPU (the
-model reads and writes the host arrays through unified memory). `pimd`, `rpmd`, `rpmd_rate`, `umbrella`,
-`isotope_fep` and `bead_energies` accept such a model. Microbatches, shared centroid lists (`TM_PIMD_CENTROID=1`),
+model reads and writes the host arrays through unified memory). `pimd`, `bead_energies` and the drivers built
+on them (`rpmd`, `isotope_fep`, `rpmd_rate`, `umbrella`) accept such a model. Microbatches, shared centroid lists (`TM_PIMD_CENTROID=1`),
 biases and checkpoints work as on the CPU, and Metal runs are deterministic: a rerun or a restart gives the same
 trajectory bit for bit. Over 20 steps of a crystal and a molecule (P = 4), Metal beads stay within 3e-9 Å and the
 potential within 2e-7 eV of the CPU fp64 run. Limits:
