@@ -626,6 +626,8 @@ class _Run:
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, self.dt if self.bcocb else 0.5 * self.dt)
         self.half_inv_mass = 0.5 / st.masses
+        # normal-mode transforms per walker, so that a walker's bits do not depend on the others (normal_modes.py)
+        self.blocks = [(int(st.offsets[w]), int(st.offsets[w + 1])) for w in range(st.W)]
         self.graphs.clear()
         self.snap = None
 
@@ -657,12 +659,12 @@ class _Run:
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
         c, sigma = self.ocoeff
-        Pm = to_modes(self.C, p)
+        Pm = to_modes(self.C, p, self.blocks)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
         Pm.mul_(c).addcmul_(normals_tagged(self.keys, tag, THERMOSTAT), sigma)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
-        p.copy_(from_modes(self.C, Pm))
+        p.copy_(from_modes(self.C, Pm, self.blocks))
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
         """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
@@ -670,7 +672,7 @@ class _Run:
         if self.bcocb:
             self._kick(q, p, F, Fb)
             mg = None if self.cv is None else self._cv_project(q, p)
-            free_ring_step(self.C, q, p, self.coeff_half)
+            free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             if self.ocoeff is not None:
@@ -678,7 +680,7 @@ class _Run:
             if self.fmask is not None:
                 p.sub_(self.fmask * p.mean(0))
             mg = None if self.cv is None else self._cv_project(q, p)
-            free_ring_step(self.C, q, p, self.coeff_half)
+            free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             return
@@ -690,7 +692,7 @@ class _Run:
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
         mg = None if self.cv is None else self._cv_project(q, p)
-        free_ring_step(self.C, q, p, self.coeff)
+        free_ring_step(self.C, q, p, self.coeff, self.blocks)
         if mg is not None:
             self._cv_shake(q, p, mg)
 
@@ -827,16 +829,16 @@ class _Run:
         kt = st.kt_atom()
         m = st.masses
         if self.config.init == "free" and self.P > 1:
-            Q = to_modes(self.C, st.q)
+            Q = to_modes(self.C, st.q, self.blocks)
             xi = normals(self.keys, self.config.seed, INIT_POSITIONS, 0, hashed=True)
             w = torch.where(self.omega > 0, self.omega, torch.ones_like(self.omega))
             sd = torch.sqrt(self.P * kt[None, :] / (m[None, :] * w * w))
             sd[0] = 0.0
             Q.addcmul_(xi, sd[..., None])
-            st.q.copy_(from_modes(self.C, Q))
+            st.q.copy_(from_modes(self.C, Q, self.blocks))
         Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
             torch.sqrt(m * self.P * kt)[None, :, None]
-        st.p.copy_(from_modes(self.C, Pm))
+        st.p.copy_(from_modes(self.C, Pm, self.blocks))
         if self.fmask is not None:
             st.p.sub_(self.fmask * st.p.mean(0))
         if self.cv is not None:
