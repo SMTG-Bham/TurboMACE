@@ -1226,6 +1226,7 @@ bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
   if (h_offload || halo.on) return false;  // (memory is short there; not tested with them)
+  if (Ne >= (int64_t(1) << 31)) return false;  // (#112: beyond the int32 edge range the tiles regenerate their edges)
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("regen once", free_b);
