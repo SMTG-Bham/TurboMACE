@@ -22,7 +22,9 @@ def _require_dist():
         )
 
 
-def _device():
+def _device(model=None):
+    if getattr(model, "halo_host", False):  # Gaudi (#178): tensors on the host, the model reaches its card itself
+        return torch.device("cpu")
     if not torch.cuda.is_available():
         raise ValueError("domains= needs CUDA (one GPU per rank)")
     return torch.device("cuda", torch.cuda.current_device())
@@ -30,7 +32,7 @@ def _device():
 
 def _model(model, dev, precision="fp64"):
     if hasattr(model, "compute_torch"):
-        if not getattr(model, "is_cuda", False):
+        if not (getattr(model, "is_cuda", False) or getattr(model, "halo_host", False)):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
             )
@@ -110,14 +112,14 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device()
+    dev = _device(getattr(model, "model", model))  # a simulation config holds the model it will resolve
     comm = Comm()
     from .._simulation import _SimulationConfig
 
     if isinstance(model, _SimulationConfig):
         model = model._resolve_model(dev)
     tm = _model(model, dev)
-    dev = torch.device(tm.device)
+    dev = torch.device("cpu") if getattr(tm, "halo_host", False) else torch.device(tm.device)
     at = None
     step0 = 0
     resumed = _resume(resume_dir, comm, tm, skin, dev) if resume_dir is not None else None

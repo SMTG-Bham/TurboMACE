@@ -178,7 +178,13 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
   - Exchanges go through pinned host memory: one download and one upload of the conv input per exchange, and
     a sync before each.
   - Launch plans are off while a halo is set; they only apply below 2^17 edges anyway.
-  - The `domains=` entry points of `MD` and `Relaxation` still require CUDA.
+- **MD and relaxation.** `run_md(DomainSystem, ...)` and the public entry points take a `GaudiModel` once
+  `torch.distributed` (gloo) is initialised and each rank is pinned. The entry points are
+  `MD(model, ensemble=..., domains="auto").run(...)` and `Relaxation(model, ..., domains="auto")`; tensors stay
+  on the host.
+  - **Checks** (rattled Cu, NVE 2 fs, 0.5 Å skin): 40 steps on 2 and 8 cards follow the one-domain run to
+    1.1e-7 Å, with the same energy drift (1.5e-6 eV/atom). 20 MD steps and a 15-step FIRE relaxation through
+    the entry points on 2 cards agree with 1 card to 8e-8.
 
 ## Environment variables
 

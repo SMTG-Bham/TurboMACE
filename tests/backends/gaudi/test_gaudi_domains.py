@@ -113,3 +113,60 @@ def test_two_domains_match_cpu(tmp_path):
     p = np.load(out.replace(".npz", "_plain.npz"))
     assert abs(float(p["energy"]) - c["energy"]) / n < TOL_E
     assert np.abs(p["forces"] - c["forces"]).max() < TOL_F
+
+
+def _entry_rank(rank, size, port, cards, model, out):
+    """MD(domains=) and a relaxation through the public entry points on this rank's card."""
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
+    from turbomace.gaudi.multi import pin_rank
+
+    pin_rank(rank, size)
+    import torch.distributed as dist
+    from turbomace.gaudi import GaudiModel
+    from turbomace.md import MD, NVE
+    from turbomace.relax import FIRE, NoCell, Relaxation
+
+    dist.init_process_group("gloo", rank=rank, world_size=size)
+    tm = GaudiModel(model, card=cards[rank])
+    at = _structure()
+    r = MD(tm, ensemble=NVE(), domains="auto", timestep=2.0, skin=0.5, log_interval=5, seed=3).run(
+        at.copy(), temperature=300.0, steps=10)
+    rr = Relaxation._run_with_options(at.copy(), tm, domains="auto", optimizer=FIRE(), cell=NoCell(), fmax=0.05,
+                                      skin=0.5, steps=5)
+    if rank == 0:
+        np.savez(out, md_x=r.atoms.positions, md_v=r.atoms.get_velocities(), relax_x=rr.atoms.positions,
+                 failed=bool(r.failed or rr.failed), P=int(np.prod(r.domain.grid.dims)))
+    dist.destroy_process_group()
+
+
+@pytest.mark.gaudi
+@pytest.mark.skipif(not os.path.exists(os.path.join(FIX, "mp0_medium.tmace")), reason="fixtures missing")
+def test_md_and_relax_entry_points_on_two_cards(tmp_path):
+    """MD(..., domains="auto") and Relaxation(domains="auto") on two cards follow the one-card run."""
+    import multiprocessing as mp
+
+    from turbomace.gaudi import runtime as grt
+    from turbomace.gaudi.multi import assigned_cards
+
+    held = grt._RT.card if grt._RT is not None and not grt._RT._closed else None
+    cards = [c for c in range(assigned_cards()) if c != held][:2]
+    if len(cards) < 2:
+        pytest.skip("needs two free Gaudi cards")
+    model = os.path.join(FIX, "mp0_medium.tmace")
+    ctx = mp.get_context("spawn")
+    res = {}
+    for P in (1, 2):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        out = str(tmp_path / f"entry{P}.npz")
+        ps = [ctx.Process(target=_entry_rank, args=(r, P, port, cards, model, out)) for r in range(P)]
+        for p in ps:
+            p.start()
+        for p in ps:
+            p.join(600)
+        assert [p.exitcode for p in ps] == [0] * P
+        res[P] = np.load(out)
+    assert int(res[2]["P"]) == 2 and not bool(res[1]["failed"]) and not bool(res[2]["failed"])
+    for k in ("md_x", "md_v", "relax_x"):
+        assert np.abs(res[2][k] - res[1][k]).max() < 1e-5, k

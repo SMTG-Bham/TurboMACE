@@ -364,6 +364,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - **Measured** (Cu fcc, gaudi003): 131,072 atoms take 0.69 s on 1 card, then 1.31× / 1.97× / 2.49× on
     2 / 4 / 8 cards. 442,368 atoms take 1.09 s on 4 cards and 0.75 s on 8. 1,048,576 atoms take 1.68 s on
     8 cards (6.2e5 atoms/s), against a single-card limit of about 256k.
+- **MD and relaxation over several cards.** `domains=` (in `domain_decomposition/execution.py`) takes a
+  `GaudiModel`: tensors stay on the CPU device. `run_md` worked unchanged.
+  - 40 NVE steps on 2 and 8 cards follow the one-domain run to 1.1e-7 Å.
+  - `MD(domains="auto")` and `Relaxation(domains="auto")` on 2 cards agree with 1 card to 8e-8 (new test in
+    `test_gaudi_domains.py`).
 
 ### Gaudi2: device-resident NVE, first step (#168)
 
