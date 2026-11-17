@@ -324,15 +324,17 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
   more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
   tiles. 10.0 million
-  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
+  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`, measured before the device keep and the materialised edges described below, so as with `TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
   tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
-  memory to it. Two opt-in switches use the device memory such a call leaves free (#105 round 2,
-  `bench/baselines/cuda-tiled-r2-2026-11-17/`, same results): `TM_REGEN_ONCE=1` materialises the edges once per call
-  instead of regenerating them in every pass, and `TM_TILE_DEV_KEEP=1` keeps the tiles the host-keep budget leaves to
-  replay in device memory. 10.0 million atoms (main `e140c456` alternated with the branch): 24.5 s per call by default,
-  23.0 s with both (4.34e5 atom-steps/s; 73 instead of 54 GiB of device memory), 22.5 s (4.45e5) with
-  `TM_TILE_HOST_SHARE=0.5` as well.
+  memory to it. Such a call also uses the device memory it would leave free (#105 round 2, on by default since the
+  capacity runs of `bench/baselines/cuda-tiled-defaults-2026-11-17/`, same results): it materialises the edges once
+  per call instead of regenerating them in every pass (`TM_REGEN_ONCE=0` turns that off), and keeps the tiles the
+  host-keep budget leaves to replay in device memory (`TM_TILE_DEV_KEEP=0` turns that off). Both leave room for the
+  next neighbour search and 3 GiB, and are off whenever the host offload is in use. 10.0 million atoms: 23.0 s per
+  call (4.35e5 atom-steps/s; 73 GiB of device memory) against 24.5 s (54 GiB) with both off, and 22.5 s (4.45e5) with
+  `TM_TILE_HOST_SHARE=0.5` as well (main `e140c456`, `bench/baselines/cuda-tiled-r2-2026-11-17/`). 12.0 million: 29.9
+  against 30.3 s; from 14 million atoms there is no room and nothing changes.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
   host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
   medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25

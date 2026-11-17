@@ -715,9 +715,14 @@ class TurboMACE:
             # 25M atoms went from 8k-row to 4k-row tiles with it (+3%); on main e140c456 the stored path also runs 4k-row
             # tiles there, and the counts-only graph saves the stored list and graph build: 25.4M atoms fp32 91.7 ->
             # 89.6 s per call, same tiles, same results (job 61983920).
-            offload_ok = os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
+            # A call that then runs out of device memory is repeated with the stored rule, and the model keeps to it
+            # (_compute_chunk_cuda): at the very limit the stored path needs a little less (25.89M atoms).
+            offload = bool(getattr(self.engine, "host_offload_active", False))
+            offload_ok = (os.environ.get("TM_COUNTS_OFFLOAD", "") != "0"
+                          and not getattr(self, "_counts_offload_failed", False))
             if (int(rep.get("tile_rows_active", 0)) > 0 and n_atoms // 2 <= n_prev <= 2 * n_atoms
-                    and (offload_ok or not getattr(self.engine, "host_offload_active", False))):
+                    and (offload_ok or not offload)):
+                self._counts_after_offload = offload
                 return True
         except Exception:  # noqa: BLE001 - no history
             pass
@@ -1449,6 +1454,33 @@ class TurboMACE:
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_chunk_cuda(self, atoms_list, forces, stress, node_energy):
+        """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs.
+
+        A call that took the counts-only graph because the last call used the host offload (``_counts_graph``, #105
+        round 2) and runs out of device memory is repeated once with the stored list and graph build, and later calls
+        of this model keep to that rule: at the very capacity limit the stored path needs a little less device
+        memory (MACE-OMAT-0 medium fp32, SrTiO3, A100-80: 25.74M atoms run either way, 25.89M only with stored
+        edges, jobs 62004341 and 62019956).
+        """
+        self._counts_after_offload = False
+        try:
+            return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+        except RuntimeError as exc:
+            if not (self._counts_after_offload and _is_oom(exc)):
+                raise
+        # outside the handler, so the failed call's tensors are gone before the repeat
+        import torch
+
+        self._counts_after_offload = False
+        self._counts_offload_failed = True
+        self.engine.release_workspace()
+        torch.cuda.empty_cache()
+        if os.environ.get("TM_DEBUG"):
+            print("compute: out of device memory with the counts-only graph after a host-offload call; repeating with "
+                  "the stored list (and from now on)", file=sys.stderr)
+        return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+
+    def _compute_chunk_cuda_once(self, atoms_list, forces, stress, node_energy):
         """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs."""
         import torch
 
