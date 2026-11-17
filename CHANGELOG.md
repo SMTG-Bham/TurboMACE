@@ -21,6 +21,16 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: largest structure per card measured (#176)
+
+- MP-0 medium on rattled Cu fcc n³ cells (78 edges per atom), one 96 GB card, gaudi002. All chose R0
+  automatically:
+  - 219,488 atoms: 76.2 GiB, 1.19 s per step;
+  - 237,276 atoms: 82.8 GiB, 1.30 s;
+  - 256,000 atoms: 89.5 GiB, 1.41 s (182k atom-steps/s).
+- 275,684 and 292,668 atoms raise `GaudiOutOfMemory`, and the same model runs the next size.
+- The layer-2 conv's `P` takes 33 GiB at 256k atoms.
+
 ### Gaudi2: skin-list edge geometry on the card (#167)
 
 - **What it does.** A Verlet-skin list (ASE calculator, batched drivers, torch-sim) with fewer than 2^17 listed
