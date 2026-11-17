@@ -184,6 +184,77 @@ struct MGate : MOp {
   }
 };
 
+// NonLinear block's node_div -> add -> gate chain (turbomace.lowering.fuse_nl_gate): in = [m1, rho, res],
+// y = gate(m1 / (a rho + b) + res); res_blocks[j] = the gate input block that res block j adds to.
+struct MNlGate : MOp {
+  Irreps ir_in, ir_out;
+  NlGateDev G{};
+  std::vector<int64_t> res_blocks, gin;  // gin[k] = gate input block of gated entry k
+  MBuf<int32_t> in_off, out_off, d, mul, goff, roff;
+  explicit MNlGate(const Params& p) : res_blocks(p.ints("res_blocks")) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    G.ns = int(p.i("n_scalars"));
+    G.S0 = int(ir_in.b[0].mul);
+    G.fs = int(p.ints("acts")[0]);
+    G.fg = int(p.ints("acts")[1]);
+    G.cs = float(p.reals("csts")[0]);
+    G.cg = float(p.reals("csts")[1]);
+    G.a = float(p.f("a"));
+    G.b = float(p.f("b"));
+    if (ir_in.b[0].l != 0) fail("nl_gate: the first input block must be scalars");
+    std::vector<int32_t> io, oo, vd, vm, vg;
+    const auto& gg = p.ints("gated");
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) {
+      gin.push_back(gg[k]);
+      io.push_back(to_i32(ir_in.b[size_t(gg[k])].off, "nl_gate offset"));
+      oo.push_back(to_i32(ir_out.b[size_t(gg[k + 1])].off, "nl_gate offset"));
+      vd.push_back(2 * ir_in.b[size_t(gg[k])].l + 1);
+      vm.push_back(int32_t(ir_in.b[size_t(gg[k])].mul));
+      vg.push_back(int32_t(gg[k + 2]));
+    }
+    G.n_g = int(vd.size());
+    for (int64_t rb : res_blocks)
+      if (rb < 0 || rb >= int64_t(ir_in.b.size())) fail("nl_gate: res block out of range");
+    in_off.upload(io); out_off.upload(oo); d.upload(vd); mul.upload(vm); goff.upload(vg);
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+    const Irreps& im = E.val(in[0]).ir;
+    const Irreps& ir = E.val(in[2]).ir;
+    bool ok = im.b.size() == ir_in.b.size() && ir.b.size() == res_blocks.size();
+    for (size_t k = 0; ok && k < im.b.size(); ++k) ok = im.b[k].mul == ir_in.b[k].mul && im.b[k].l == ir_in.b[k].l;
+    for (size_t j = 0; ok && j < res_blocks.size(); ++j)
+      ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
+    if (!ok) fail("nl_gate: input irreps do not match the gate");
+    // res row offset of each x block (-1: res does not reach it)
+    std::vector<int32_t> rmap(ir_in.b.size(), -1);
+    for (size_t j = 0; j < res_blocks.size(); ++j) rmap[size_t(res_blocks[j])] = to_i32(ir.b[j].off, "nl_gate offset");
+    G.r0off = rmap[0];
+    std::vector<int32_t> ro;
+    for (int64_t k : gin) ro.push_back(rmap[size_t(k)]);
+    roff.upload(ro);
+  }
+  void forward(Eng& E) override {
+    if (!E.g.N) return;
+    E.run_groups(E.pso("k_nl_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, roff,
+                 E.val(in[0]).data, E.val(in[1]).data, E.val(in[2]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    MValue& M = E.val(in[0]);
+    MValue& Rh = E.val(in[1]);
+    MValue& Rs = E.val(in[2]);
+    if (!E.g.N || !(M.needs_grad || Rh.needs_grad || Rs.needs_grad)) return;
+    NlGateDev g = G;
+    g.gm = M.needs_grad;
+    g.grho = Rh.needs_grad;
+    g.gr = Rs.needs_grad;
+    E.run_groups(E.pso("k_nl_gate_bwd"), E.g.N, 128, 0, L(E.g.N), g, in_off, out_off, d, mul, goff, roff, M.data,
+                 Rh.data, Rs.data, E.val(out).grad, M.needs_grad ? M.grad : E.none_f(),
+                 Rh.needs_grad ? Rh.grad : E.none_f(), Rs.needs_grad ? Rs.grad : E.none_f());
+  }
+};
 
 struct MEdgeSum : MOp {
   int64_t col;
@@ -791,6 +862,7 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "add") return std::make_unique<MAdd>();
   if (kind == "act") return std::make_unique<MAct>(p);
   if (kind == "gate") return std::make_unique<MGate>(p);
+  if (kind == "nl_gate") return std::make_unique<MNlGate>(p);
   if (kind == "radial") return std::make_unique<MRadialOp>(p);
   if (kind == "edge_sum") return std::make_unique<MEdgeSum>(p);
   if (kind == "node_div") return std::make_unique<MNodeDiv>(p);

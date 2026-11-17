@@ -143,6 +143,109 @@ kernel void k_gate(constant long& N [[buffer(0)]], constant GateDev& G [[buffer(
   }
 }
 
+// ---------------------------------------------------------------- nl_gate (threadgroup per node)
+// The NonLinear block's node_div -> add -> gate chain in one pass: y = gate(x), x = m / (a rho + b) + res, where res
+// holds only some of x's blocks (roff[k] = its row offset for gated block k, r0off for block 0, -1 when absent).
+// x is never stored; the backward recomputes it. Gradients accumulate (+=), like every Metal backward.
+struct NlGateDev {
+  int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
+  fp cs, cg, a, b;
+};
+kernel void k_nl_gate(constant long& N [[buffer(0)]], constant NlGateDev& G [[buffer(1)]],
+                      device const int* in_off [[buffer(2)]], device const int* out_off [[buffer(3)]],
+                      device const int* gd [[buffer(4)]], device const int* gmul [[buffer(5)]],
+                      device const int* goff [[buffer(6)]], device const int* roff [[buffer(7)]],
+                      device const fp* m [[buffer(8)]], device const fp* rho [[buffer(9)]],
+                      device const fp* res [[buffer(10)]], device fp* y [[buffer(11)]],
+                      uint n_ [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                      uint B [[threads_per_threadgroup]]) {
+  const long n = long(n_);
+  const fp inv = 1.0f / (G.a * rho[n] + G.b);
+  device const fp* m0 = m + n * G.S0;
+  device const fp* q0 = G.r0off >= 0 ? res + N * G.r0off + n * G.S0 : nullptr;
+  for (int u = int(tid); u < G.ns; u += int(B)) {
+    const fp x = q0 ? m0[u] * inv + q0[u] : m0[u] * inv;
+    y[n * G.ns + u] = G.cs * d_act(G.fs, x);
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const long d = gd[k], mul = gmul[k], w = d * mul;
+    device const fp* xb = m + N * in_off[k] + n * w;
+    device const fp* qb = roff[k] >= 0 ? res + N * roff[k] + n * w : nullptr;
+    device fp* yb = y + N * out_off[k] + n * w;
+    for (long u = tid; u < mul; u += B) {
+      const long zi = G.ns + goff[k] + u;
+      const fp z = q0 ? m0[zi] * inv + q0[zi] : m0[zi] * inv;
+      const fp ag = G.cg * d_act(G.fg, z);
+      for (long mm = 0; mm < d; ++mm) {
+        const fp xm = xb[mm * mul + u] * inv;
+        yb[mm * mul + u] = (qb ? xm + qb[mm * mul + u] : xm) * ag;
+      }
+    }
+  }
+}
+kernel void k_nl_gate_bwd(constant long& N [[buffer(0)]], constant NlGateDev& G [[buffer(1)]],
+                          device const int* in_off [[buffer(2)]], device const int* out_off [[buffer(3)]],
+                          device const int* gd [[buffer(4)]], device const int* gmul [[buffer(5)]],
+                          device const int* goff [[buffer(6)]], device const int* roff [[buffer(7)]],
+                          device const fp* m [[buffer(8)]], device const fp* rho [[buffer(9)]],
+                          device const fp* res [[buffer(10)]], device const fp* gy [[buffer(11)]],
+                          device fp* gm [[buffer(12)]], device fp* grho [[buffer(13)]], device fp* gres [[buffer(14)]],
+                          uint n_ [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                          uint B [[threads_per_threadgroup]]) {
+  threadgroup fp wsum[32];
+  const long n = long(n_);
+  const fp inv = 1.0f / (G.a * rho[n] + G.b);
+  device const fp* m0 = m + n * G.S0;
+  device const fp* q0 = G.r0off >= 0 ? res + N * G.r0off + n * G.S0 : nullptr;
+  const bool gr0 = G.gr && q0;
+  fp racc = 0;  // sum of dE/dx * m / (a rho + b): dE/drho = -a racc / (a rho + b)
+  for (int u = int(tid); u < G.ns; u += int(B)) {
+    const fp mi = m0[u] * inv;
+    const fp g = gy[n * G.ns + u] * G.cs * d_dact(G.fs, q0 ? mi + q0[u] : mi);
+    if (G.gm) gm[n * G.S0 + u] += g * inv;
+    if (gr0) gres[N * G.r0off + n * G.S0 + u] += g;
+    racc += g * mi;
+  }
+  for (int k = 0; k < G.n_g; ++k) {
+    const long d = gd[k], mul = gmul[k], w = d * mul;
+    device const fp* xb = m + N * in_off[k] + n * w;
+    device const fp* qb = roff[k] >= 0 ? res + N * roff[k] + n * w : nullptr;
+    device const fp* gyb = gy + N * out_off[k] + n * w;
+    device fp* gmb = gm + N * in_off[k] + n * w;
+    device fp* grb = gres + N * max(roff[k], 0) + n * w;  // used only when roff[k] >= 0
+    const bool grk = G.gr && qb;
+    for (long u = tid; u < mul; u += B) {
+      const long zi = G.ns + goff[k] + u;
+      const fp mz = m0[zi] * inv;
+      const fp z = q0 ? mz + q0[zi] : mz;
+      const fp ag = G.cg * d_act(G.fg, z);
+      fp ac = 0;
+      for (long mm = 0; mm < d; ++mm) {
+        const long q = mm * mul + u;
+        const fp xm = xb[q] * inv;
+        const fp g = gyb[q] * ag;
+        ac += gyb[q] * (qb ? xm + qb[q] : xm);
+        racc += g * xm;
+        if (G.gm) gmb[q] += g * inv;
+        if (grk) grb[q] += g;
+      }
+      const fp gz = ac * G.cg * d_dact(G.fg, z);
+      if (G.gm) gm[n * G.S0 + zi] += gz * inv;
+      if (gr0) gres[N * G.r0off + n * G.S0 + zi] += gz;
+      racc += gz * mz;
+    }
+  }
+  if (!G.grho) return;  // uniform
+  racc = simd_tree_sum(racc);
+  if ((tid & 31) == 0) wsum[tid >> 5] = racc;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid == 0) {
+    fp t = 0;
+    for (uint ww = 0; ww < (B >> 5); ++ww) t += wsum[ww];  // fixed order: deterministic
+    grho[n] += -G.a * t * inv;
+  }
+}
+
 // ---------------------------------------------------------------- node_div
 kernel void k_node_div(constant long& N [[buffer(0)]], constant int& nb [[buffer(1)]],
                        device const int* boff [[buffer(2)]], device const int* bw [[buffer(3)]],

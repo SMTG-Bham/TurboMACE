@@ -142,6 +142,10 @@ struct GateDev {
   int ns, S0, n_g, fs, fg;
   float cs, cg;
 };
+struct NlGateDev {
+  int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
+  float cs, cg, a, b;
+};
 struct ZblDev {
   float c[4];
   float a_exp, a_pref, r_cut;
