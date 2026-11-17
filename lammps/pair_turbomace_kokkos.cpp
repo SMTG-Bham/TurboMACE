@@ -114,7 +114,8 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
-  if (on_cpu) error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device cpu)");
+  if (on_cpu || on_metal)
+    error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device {})", device_kind);
   if (eflag_atom) {
     memoryKK->destroy_kokkos(k_eatom, eatom);
     memoryKK->create_kokkos(k_eatom, eatom, maxeatom, "pair:eatom");
