@@ -1236,6 +1236,7 @@ class GaudiModel:
         # skin lists: edge geometry formed on the card from the atoms' displacements (#167, _upload_dgeo); not with
         # host terms that read this call's edge vectors (ZBL, density sums), element-pair radial rows, or radial
         # functions that do not vanish at r_max (every skin edge stays in the graph)
+        self._dg_resident = False  # md_device.nve: the displacements are on the card, not uploaded (#168)
         self.device_geometry = (os.environ.get("TM_GAUDI_DGEO", "1") != "0" and not self.host_ops
                                 and not self.edge_sums and not self.pair_radial and self._radial_zero_at_cut)
         self._k_dg = None
@@ -1661,7 +1662,10 @@ class GaudiModel:
         if self._z_any:
             self.dEsp = addr["esp"]
         k1, k2, k3 = self._dgeo_kernels()
-        dU = self._put_async("dg_u", dg["u"])
+        if self._dg_resident:  # md_device: u already on the card (#168)
+            dU = b.get("dg_ures", 16 * N)
+        else:
+            dU = self._put_async("dg_u", dg["u"])
         v4 = b.get("dg_v4", 16 * Eb)
         per = max(1, -(-Eb // (24 * 16)))
         rt.launch(rt.node(k1, [-(-Eb // per)], [Eb, per], [([16, Eb], "f32"), ([Eb], "i32"), ([Eb], "i32"),
@@ -1693,6 +1697,13 @@ class GaudiModel:
                   [self.dVec, Ys, v6s])
         self._to_rows(Ys, self.dY, Eb, 16)
         self._to_rows(v6s, self.dV6, Eb, 6)
+
+    def md_nve(self, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_interval: int = 0):
+        """Velocity Verlet NVE with the displacements and velocities resident on the card (#168): see
+        :func:`turbomace.gaudi.md_device.nve`. Updates ``atoms`` in place; returns (step, E_pot, E_kin) entries."""
+        from .md_device import nve
+
+        return nve(self, atoms, steps, timestep, skin, log_interval)
 
     def _dgeo_kernels(self):
         if self._k_dg is None:
@@ -2164,7 +2175,7 @@ class GaudiModel:
         convs = tuple((c.r1, c.has_z, getattr(c, "z_key", None)) for c in self.conv_list)
         tiles = (tuple((c0, c1) for c0, c1, _ in g.get("r1_tiles", ())), g.get("r1_Mt"), g.get("r1_slot"))
         return (self.rt.gen, need_grad, g["N"], g["E"], g.get("E16"), g["nch"], g["nnch"], ranges, convs, tiles,
-                self._sv_dev_key)
+                self._sv_dev_key, self._dg_resident)
 
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
         try:

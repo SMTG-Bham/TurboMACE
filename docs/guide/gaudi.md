@@ -28,7 +28,17 @@ the card (the grouping is reused until the skin list is rebuilt). Skin lists of 
 (about 1,500 atoms of a dense solid with MP-0 medium) keep their edges on the card from one rebuild to the
 next and form each step's edge vectors and spline locations there from the atoms' displacements, so a step
 uploads only the displacements (`TM_GAUDI_DGEO=0`, or `model.device_geometry = False`, turns this off). Larger
-lists send only the edges inside r_max, compacted on the host. With torch-sim,
+lists send only the edges inside r_max, compacted on the host.
+
+`model.md_nve(atoms, steps, timestep=1.0, skin=0.5, log_interval=0)` runs velocity Verlet (NVE) with the
+displacements and velocities resident on the card. Each step does:
+- the kicks and drift as small kernels;
+- a 16-byte-per-atom read-back for the exact skin check;
+- the force step as a replayed launch plan.
+
+It updates `atoms` in place and returns `(step, E_pot, E_kin)` entries. It follows ASE's `VelocityVerlet` to 2e-7 Å
+over 100 steps and is 8–22% faster per step (864 and 108 atoms). It needs a model and list size that use the device
+geometry (above), and raises `ValueError` otherwise. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 

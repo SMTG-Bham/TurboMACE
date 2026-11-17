@@ -21,6 +21,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: device-resident NVE, first step (#168)
+
+- **What it does.** `GaudiModel.md_nve(atoms, steps, timestep, skin, log_interval)` (`gaudi/md_device.py`) runs
+  velocity Verlet with the atoms' displacements since the last skin-list rebuild and their velocities on the card.
+  - The kicks and drift are generated kernels.
+  - The skin check reads the displacements back (16 bytes per atom).
+  - The force step is the device-geometry launch plan of #167, reading the displacements where they lie (no
+    per-step upload; the plan key carries the resident flag).
+  - At a rebuild the state comes back to the host, which rebuilds the list from x0 + u in float64.
+- **Accuracy.** Follows ASE's `VelocityVerlet` with the same model to 1.7e-7 Å and 7e-8 in velocity after 100
+  steps (864 atoms, 300 K). `test_md_nve_on_card` runs 40 steps at 1,500 K with rebuilds.
+- **Speed** (same process, alternating blocks of 50 steps, against ASE with device geometry): 108 atoms 2.08 →
+  1.62 ms per step, 864 atoms 6.63 → 6.13 ms. The 864-atom step is the card's 4.1 ms plus the rebuilds and
+  Python. Thermostats, batches and on-card skin checks remain (#168).
+
 ### Gaudi2: NaN at random steps for models below lmax 3 (fixed, #167)
 
 - The geometry kernel wrote only the model's (l+1)² harmonic rows and left the rest of the 16 as stale device

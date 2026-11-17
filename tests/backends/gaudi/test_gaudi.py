@@ -420,6 +420,29 @@ def test_skin_device_geometry(model, case):
         same()
 
 
+def test_md_nve_on_card(model):
+    """GaudiModel.md_nve (#168): velocity Verlet with the displacements and velocities on the card follows ASE's
+    VelocityVerlet with the same model across skin-list rebuilds (1500 K, 2 fs, skin 0.3), and conserves energy as
+    well."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+
+    from turbomace.ase import TurboMACECalculator
+
+    a = atoms_of("mp0_ops_108")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=1500, rng=np.random.default_rng(1))
+    b = a.copy()
+    log = model.md_nve(a, 40, timestep=2.0, skin=0.3, log_interval=10)
+    b.calc = TurboMACECalculator(model, skin=0.3)
+    VelocityVerlet(b, 2.0 * units.fs).run(40)
+    assert np.abs(a.positions - b.positions).max() < 1e-4
+    assert np.abs(a.get_velocities() - b.get_velocities()).max() < 1e-4
+    e_tot = [ep + ek for _, ep, ek in log]
+    assert len(log) == 4 and max(e_tot) - min(e_tot) < 2e-3 * len(a)
+    assert abs(e_tot[-1] - (b.get_potential_energy() + b.get_kinetic_energy())) < 1e-4 * len(a)
+
+
 def test_batch_atom_buckets(model):
     """Batched graphs padded to atom-count buckets (isolated pad nodes, dropped from the results) give
     the unpadded results; batches of different sizes in the same buckets reuse every recipe."""
