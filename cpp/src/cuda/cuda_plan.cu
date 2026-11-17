@@ -1225,6 +1225,7 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
 bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
+  if (h_offload || halo.on) return false;  // (memory is short there; not tested with them)
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("regen once", free_b);
@@ -1232,11 +1233,20 @@ bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_
   const double edges = 5.0 * double(Ne) * 1.04;
   const double room = double(int64_t(free_b) + held);
   const double need = plan_need + edges + 300.0 * double(N) + 3.0 * 1073741824.0;
-  const bool on = need <= room;
+  // the conv's per-edge dE/dH rows of a whole tile (choose_ghbuf, decided later under its 15% margin) must still fit
+  // beside the materialised edges: the gH buffer in receiver blocks, or none, is slower than the regeneration saves
+  // (6.5M atoms fp64, where only receiver blocks fit: 32.3 -> 36.9 s per call without this check, job 61990205)
+  int64_t max_e = 0;  // edges of the largest tile
+  if (row_ptr_h.size() == size_t(N + 1))
+    for (int64_t n = 0; n < N; n += rows) max_e = std::max(max_e, row_ptr_h[size_t(std::min(N, n + rows))] - row_ptr_h[size_t(n)]);
+  const double gh = gh_mode != 0 && gh_cols > 0 ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
+  const bool gh_ok = gh == 0 || plan_need + gh <= 0.85 * (room - edges);
+  const bool on = need <= room && gh_ok;
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "regen once: plan %.2f + edges %.2f + next search %.2f + 3 GiB = %.2f GiB of %.2f GiB -> %s\n",
+    fprintf(stderr, "regen once: plan %.2f + edges %.2f + next search %.2f + 3 GiB = %.2f GiB of %.2f GiB; whole-tile gh "
+            "rows %.2f GiB fit beside %d -> %s\n",
             plan_need / 1073741824.0, edges / 1073741824.0, 300.0 * double(N) / 1073741824.0, need / 1073741824.0,
-            room / 1073741824.0, on ? "materialise" : "regenerate per pass");
+            room / 1073741824.0, gh / 1073741824.0, int(gh_ok), on ? "materialise" : "regenerate per pass");
   return on;
 }
 
