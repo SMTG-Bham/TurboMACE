@@ -57,7 +57,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - **Tests.** `tests/backends/gaudi/test_gaudi_multi.py` passes on one card (3 tests). It skips when the test
   process already holds the only card, so run it in its own pytest process.
 - **Overhead on one card.** About 2 ms per batch of 16 × 108 atoms; nothing measurable at 4 × 864.
-- **Not measured yet.** Scaling over several cards.
+- **Scaling, 2 cards against 1** (18 CPUs, MP-0 medium, gaudi002, after the per-worker CPU shares of 14cf438;
+  results bitwise the same): 16 × 864 atoms 141.6 → 82.6 ms (1.71×); a 20-step relaxation of 12 mixed Cu cells
+  1,523 → 878 ms (1.74×); 32 × 108 atoms 0.84× (IPC about 2 ms against an 18 ms step); a one-shot `compute` of the
+  12 mixed cells 1.09×, limited by the host neighbour list on each worker's half of the CPUs. 4 and 8 cards are
+  not measured yet.
 
 ### Gaudi2: host dispersion overlapped with the card's step (#191)
 

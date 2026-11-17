@@ -83,7 +83,11 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   the BLAS thread counts set to the share's size (`split_cpus=True`). Without that, two workers running every host
   thread pool on all of a 16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667, gaudi003; results
   identical).
-- **Scaling with the CPU shares** is not measured yet. Request enough CPUs for the cards, for example 18 per card.
+- **Scaling with the CPU shares** (2 cards against 1, 18 CPUs, MP-0 medium, gaudi002; results bitwise the same):
+  16 × 864 atoms 1.71×, a 20-step relaxation of 12 mixed Cu cells (256–4,000 atoms) 1.74×. Small batches gain
+  nothing (32 × 108 atoms: 0.84×, the IPC is about 2 ms against an 18 ms step). A one-shot `compute` of fresh
+  structures is limited by the host neighbour list, which each worker builds on its share of the CPUs (12 mixed
+  cells: 1.09×). Request enough CPUs for the cards, for example 9–18 per card. 4 and 8 cards are not measured yet.
 
 ## Environment variables
 
