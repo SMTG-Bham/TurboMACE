@@ -21,6 +21,14 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: NaN at random steps for models below lmax 3 (fixed, #167)
+
+- The geometry kernel wrote only the model's (l+1)² harmonic rows and left the rest of the 16 as stale device
+  memory. The conv kernels load an edge's 16 harmonics as one vector, and a NaN bit pattern times a zero
+  coefficient is NaN.
+- A `max_ell = 2` model gave NaN at a random MD step on the host skin path with launch plans.
+- The rows past lmax are now written as zeros. `test_skin_device_geometry_variants[corr2_lmax2-64]` covers it.
+
 ### Gaudi2: largest structure per card measured (#176)
 
 - MP-0 medium on rattled Cu fcc n³ cells (78 edges per atom), one 96 GB card, gaudi002. All chose R0
@@ -50,8 +58,9 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   path, 76.7 ms with every skin edge on the card). On-card live compaction is the open part of #167.
 - **Switch.** `TM_GAUDI_DGEO=0` or `model.device_geometry = False`. It is off for models with host terms that
   read the call's edge vectors (ZBL, density sums) and for element-pair radials.
-- **Tests.** `test_skin_device_geometry` covers R0 (108 atoms) and R1 with the Z path (864 atoms), across
-  list rebuilds and cell changes, against the host geometry.
+- **Tests.** `test_skin_device_geometry` covers R0 (108 atoms) and R1 with the Z path (864 atoms), across list
+  rebuilds and cell changes, against the host geometry. `test_skin_device_geometry_variants` covers seven synthetic
+  architectures. It is also off when the radial table does not vanish at r_max.
 
 ### Gaudi2: D3(BJ) dispersion on the card (#191)
 
