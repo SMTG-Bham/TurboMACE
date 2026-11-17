@@ -24,6 +24,7 @@ in one job (61986433; `bench/baselines/cuda-tiled-r2-2026-11-17/`).
   before the neighbour search (25.4M atoms: +1% when the whole arena is mapped again, no gain beside the counts-only
   graph), 64k-row tiles (10M atoms -0.5%, rounding-level), Morton-sorted atoms (10M atoms -1.3%, 25.4M -0.4%; left to
   #109, which puts a spatial key in the graph build).
+
 Unreleased (#387): MD with `domains=` now stops a run whose atoms move more than 10 A in one step, the test #382 gave
 the batched driver (the same constant and reason, imported from it). Before, such a run with finite energies ran to
 its end: 216 H2O with MACE-MP-0 medium at 3 fs with hydrogen mass repartitioning reached 1e13-1e17 K over one and two
