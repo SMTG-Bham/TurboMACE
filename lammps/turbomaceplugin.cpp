@@ -28,7 +28,7 @@ extern "C" void lammpsplugin_init(void *lmp, void *handle, void *regfunc)
   plugin.version = LAMMPS_VERSION;
   plugin.style = "pair";
   plugin.name = "turbomace";
-  plugin.info = "TurboMACE MACE potentials on CUDA (native .tmace reader, per-layer ghost exchange)";
+  plugin.info = "TurboMACE MACE potentials on CUDA, Metal or the CPU (native .tmace reader, per-layer ghost exchange)";
   plugin.author = "TurboMACE developers";
   plugin.creator.v1 = (lammpsplugin_factory1 *) &turbomace_creator;
   plugin.handle = handle;

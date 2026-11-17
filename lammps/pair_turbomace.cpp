@@ -87,7 +87,7 @@ void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
     error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
-                      "[chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto]");
+                      "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
@@ -96,8 +96,8 @@ void PairTurboMACE::settings(int narg, char **arg)
       if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
     } else if (std::strcmp(arg[i], "device") == 0) {
       device_kind = arg[i + 1];
-      if (device_kind != "cuda" && device_kind != "cpu" && device_kind != "auto")
-        error->all(FLERR, "pair_style turbomace: device must be cuda, cpu or auto");
+      if (device_kind != "cuda" && device_kind != "metal" && device_kind != "cpu" && device_kind != "auto")
+        error->all(FLERR, "pair_style turbomace: device must be cuda, metal, cpu or auto");
     } else if (std::strcmp(arg[i], "gpu_aware") == 0) {
       gpu_aware_opt = arg[i + 1];
       if (gpu_aware_opt != "yes" && gpu_aware_opt != "no" && gpu_aware_opt != "auto")
@@ -116,8 +116,9 @@ void PairTurboMACE::settings(int narg, char **arg)
   load_model();
 }
 
-// Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides) or
-// on the CPU (device cpu, or auto without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
+// Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides), on
+// the Metal GPU (device metal, or auto without CUDA on a Mac: one rank, fp32) or on the CPU (device cpu, or auto
+// without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
 void PairTurboMACE::load_model()
 {
   api = turbomace_lammps_api();
@@ -129,18 +130,35 @@ void PairTurboMACE::load_model()
   int local_rank = 0;
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_free(&local);
-  const int ngpu = device_kind == "cpu" ? 0 : api->cuda_devices();
+  const int ngpu = device_kind == "cuda" || device_kind == "auto" ? api->cuda_devices() : 0;
   if (device_kind == "cuda" && ngpu == 0) error->one(FLERR, "pair_style turbomace: no CUDA device (device cuda)");
-  on_cpu = ngpu == 0;
-  device = on_cpu ? -1 : local_rank % ngpu;
-  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu) device = std::atoi(d);
+  // Metal: one rank (the engine has no halo exchange) and fp32 (Apple GPUs have no float64). auto takes it only
+  // then, and otherwise runs on the CPU.
+  const int nmetal = ngpu == 0 && (device_kind == "metal" || device_kind == "auto") ? api->metal_devices() : 0;
+  if (device_kind == "metal") {
+    if (nmetal == 0)
+      error->all(FLERR, "pair_style turbomace: no Metal device (device metal needs macOS and a TurboMACE build "
+                        "with the Metal backend)");
+    if (comm->nprocs > 1)
+      error->all(FLERR, "pair_style turbomace: device metal runs on one MPI rank ({} ranks here); the Metal engine "
+                        "has no exchange between ranks. Run one rank, or use device cpu",
+                 comm->nprocs);
+    if (precision != "fp32")
+      error->all(FLERR, "pair_style turbomace: device metal computes in float32 (Apple GPUs have no float64): use "
+                        "precision fp32");
+  }
+  on_metal = nmetal > 0 && (device_kind == "metal" || (comm->nprocs == 1 && precision == "fp32"));
+  on_cpu = ngpu == 0 && !on_metal;
+  device = on_metal ? TM_LOAD_METAL : on_cpu ? -1 : local_rank % ngpu;
+  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu && !on_metal) device = std::atoi(d);
   // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
   // with CUDA reports support (MPIX_Query_cuda_support) but its default single-node path (pml ob1) segfaults on
   // device pointers; pml ucx works. So it is opt-in: gpu_aware yes, or auto (trust the MPI's report).
   gpu_aware = false;
-  if (!on_cpu && gpu_aware_opt == "yes") gpu_aware = true;
+  const bool on_cuda = !on_cpu && !on_metal;
+  if (on_cuda && gpu_aware_opt == "yes") gpu_aware = true;
 #if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
-  if (!on_cpu && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
+  if (on_cuda && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
 #endif
   if (api && state) api->destroy(state);
   char err[1024] = {0};
@@ -163,8 +181,14 @@ void PairTurboMACE::load_model()
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
   if (comm->me == 0) {
     if (on_cpu)
-      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU\n", model_path, precision, r_max,
-                     model_z.size());
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}\n", model_path, precision,
+                     r_max, model_z.size(),
+                     nmetal > 0 && device_kind == "auto"
+                         ? (comm->nprocs > 1 ? " (the Metal GPU runs one rank only)" : " (the Metal GPU runs fp32 only)")
+                         : "");
+    else if (on_metal)
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the Metal GPU (one rank)\n", model_path,
+                     precision, r_max, model_z.size());
     else
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0, {} exchange\n",
                      model_path, precision, r_max, model_z.size(), device,
