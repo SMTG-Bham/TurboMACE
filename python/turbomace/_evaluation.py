@@ -17,6 +17,7 @@ class BatchedEvaluator:
     def __init__(self, model, structures, r_list, stats, *, fixed_cell=False):
         self.model, self.r_list, self.stats = model, r_list, stats
         self.fixed_cell = fixed_cell
+        self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph, #118 round 2)
         self.charges = _dispersion_charges(model, structures)
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
 
@@ -35,6 +36,7 @@ class BatchedEvaluator:
                 self.r_list,
                 fixed_cell=self.fixed_cell,
                 cache=cache,
+                ws=self.nl_ws,
             )
             self.stats.rebuilds += 1
         graph = batch.nl
