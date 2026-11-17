@@ -4,13 +4,13 @@ mace-torch's `PolarMACE` (the MACE-POLAR-1 foundation models) adds long-range el
 energy. Each atom carries spin-resolved charges and dipoles, set first from the local features. They are
 equilibrated to the structure's total charge and spin and then updated in one or more steps in the electrostatic
 potential of all the other atoms. The energy adds their Coulomb energy, a local "electron" energy and the
-coupling to a uniform external field. TurboMACE runs all of it natively, forward and backward, on the CPU and on
-CUDA.
+coupling to a uniform external field. TurboMACE runs all of it natively, forward and backward, on the CPU, on
+CUDA and on Metal.
 
 | | |
 | --- | --- |
 | Models | `PolarMACE` with `AgnosticEmbeddedOneBodyVariableUpdate` field updates and the `OneBodyMLPFieldReadout`, charges and dipoles (l <= 1), field features l <= 1, any number of field steps (MACE-POLAR-1-S/M/L) |
-| Devices | CPU (fp64 and fp32) and CUDA (fp64 and fp32). Not Metal (`ValueError`) and not the LAMMPS pair style |
+| Devices | CPU (fp64 and fp32), CUDA (fp64 and fp32) and Metal (fp32; the polar ops run on the host, see Limits). Not the LAMMPS pair style |
 | Precision | The electrostatics are computed in float64 in both precisions; CPU polar readout/field linear maps, MLP internals and tensor-product sums also use float64, with fp32 feature buffers when requested |
 | Inputs | Per structure: cell and periodic flags, total charge, spin multiplicity, external field |
 
@@ -122,7 +122,14 @@ the same bits.
 
 - The CUDA engine runs polar models untiled and without checkpointing or CUDA-graph replay (asking for tiling or
   checkpointing raises), so the largest system is what fits untiled.
-- Not on Metal, in `pair_style turbomace`, or with a domain halo (`domains=`).
+- On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
+  CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
+  too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
+  backward pass (about a dozen synchronisations per call for a two-step model), and the k-space and real-space
+  sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
+  `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
+  outputs back.
+- Not in `pair_style turbomace`, or with a domain halo (`domains=`).
 - Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
   there too).
 

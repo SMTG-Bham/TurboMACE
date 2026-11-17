@@ -203,6 +203,7 @@ struct MGraph {
 };
 
 struct MOp;
+struct MPolarHost;  // metal_polar.mm
 
 struct MetalEngineImpl {
   id<MTLDevice> dev = nil;
@@ -258,6 +259,12 @@ struct MetalEngineImpl {
   MBuf<float> grad_arena;  // storage of every value's gradient
   int64_t grad_arena_used = 0;
   id<MTLLibrary> dlib = nil;
+  // long-range (polar) models (metal_polar.mm): the host float64 engine of the polar ops, the PolarMACE
+  // harmonics frame (y, z, x) and the node values read back after a call (add_output)
+  std::shared_ptr<MPolarHost> polar;
+  bool sh_yzx = false;
+  std::vector<int> out_values;
+  bool outputs_ready = false;  // the last call completed (node_output)
 
   MValue& val(int id) { return values.at(size_t(id)); }
 
@@ -445,6 +452,14 @@ struct MRadialOp : MOp {
 std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p);
 bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, bool prof,
                     std::vector<std::pair<std::string, double>>& times);
+// metal_polar.mm
+std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p);  // nullptr: not a polar op
+bool polar_needs_positions(const MetalEngineImpl& E);
+void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
+void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
+void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
+void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
+                             const double* charge, const double* spin, const double* field);
 // metal_engine.mm
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                  const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);

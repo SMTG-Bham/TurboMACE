@@ -1,0 +1,171 @@
+// Metal backend, long-range (polar) ops of mace-torch's PolarMACE (MACE-POLAR): fukui, dot_uvu, scale_uvu,
+// node_mlp, lr_feat, lr_energy (semantics in cpu/polar.cpp and python/turbomace/export/polar.py).
+//
+// Apple GPUs have no float64, and the CPU (float32 build included) and CUDA engines run the whole electrostatic
+// stage in float64: the k-space and real-space sums, and also the field-update MLP and tensor products, because
+// the charge equilibration (fukui) amplifies their rounding. So, as for the edge geometry, forces and virial of
+// this engine, the polar ops run on the host in float64 (unified memory: the value buffers are read and written
+// in place). Each op is the CPU engine's own op (cpu/polar.cpp, float64 build), driven on a host Engine that
+// holds float64 copies of the polar values, the positions in internal order, the per-system inputs (cells, pbc,
+// charge, spin, field) and the position / strain gradients the long-range ops add (g_pos, g_strain), which
+// compute() adds to the forces and the virial. The numerics are therefore those of the CPU engine.
+//
+// Every op submits the work encoded so far and waits for it (flush) before it reads the float32 buffers, in the
+// forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded.
+// TODO(perf): one GPU sync per polar op and pass (about 12 per call for a two-step model). dot_uvu, scale_uvu
+// and node_mlp could run on the GPU if their float32 rounding keeps the equilibrated charges within the fp32
+// targets; lr_feat / lr_energy k-space sums could use host float64 phase tables with GPU GEMMs.
+
+#include "metal_engine_impl.h"
+
+namespace turbomace {
+
+std::unique_ptr<Op> make_polar_op(const std::string& kind, const Params& p);  // cpu/polar.cpp (float64 build)
+
+// The host float64 engine the polar ops run in (one per Metal engine, created by the first polar op).
+struct MPolarHost {
+  Engine host;
+  MPolarHost(int n_values, int n_elements, int sh_lmax, double r_max) : host(n_values, n_elements, sh_lmax, r_max) {}
+};
+
+namespace {
+
+using namespace metal_impl;
+
+// float32 value buffer (data or gradient) of N rows -> the host value (float64), or back
+void copy_to_host(Eng& E, int id, bool grad) {
+  MValue& m = E.val(id);
+  Value& h = E.polar->host.val(id);
+  h.kind = m.kind;
+  h.ir = m.ir;
+  h.cols = m.cols;
+  h.needs_grad = m.needs_grad;
+  const int64_t n = E.g.N * m.width();
+  Buf& b = grad ? h.grad : h.data;
+  b.resize(size_t(n));
+  const float* s = (grad ? m.grad : m.data).p();
+  double* d = b.data();
+  if (!s) fail("polar: value " + std::to_string(id) + " has no buffer");
+  par_for(n, [&](int64_t i) { d[i] = double(s[i]); });
+}
+void copy_to_device(Eng& E, int id, bool grad) {
+  MValue& m = E.val(id);
+  const Value& h = E.polar->host.val(id);
+  const int64_t n = E.g.N * m.width();
+  const Buf& b = grad ? h.grad : h.data;
+  if (int64_t(b.size()) != n) fail("polar: host value " + std::to_string(id) + " has the wrong size");
+  float* d = (grad ? m.grad : m.data).p();
+  const double* s = b.data();
+  par_for(n, [&](int64_t i) { d[i] = float(s[i]); });
+}
+
+struct MPolarOp : MOp {
+  std::unique_ptr<Op> op;  // the CPU engine's op (float64)
+  explicit MPolarOp(std::unique_ptr<Op> o) : op(std::move(o)) {}
+  void declare(Eng& E) override {
+    if (!E.polar)
+      E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+    Engine& H = E.polar->host;
+    op->in = in;
+    op->out = out;
+    for (int i : in) {  // the CPU ops' declare() may read their inputs' shapes
+      H.val(i).kind = E.val(i).kind;
+      H.val(i).ir = E.val(i).ir;
+      H.val(i).cols = E.val(i).cols;
+    }
+    op->declare(H);
+    const Value& h = H.val(out);
+    MValue& v = E.val(out);
+    v.kind = h.kind;
+    v.ir = h.ir;
+    v.cols = h.cols;
+    v.needs_grad = v.needs_grad || h.needs_grad;  // lr_feat / lr_energy depend on the positions
+  }
+  void forward(Eng& E) override {
+    E.flush();  // the inputs are written by encoded GPU work
+    Engine& H = E.polar->host;
+    for (int i : in) copy_to_host(E, i, false);
+    MValue& v = E.val(out);
+    H.val(out).data.resize(size_t(E.g.N * v.width()));
+    op->forward(H, E.hg);
+    copy_to_device(E, out, false);
+  }
+  void backward(Eng& E) override {
+    E.flush();  // the gradient arena clear and the downstream backward ops are only encoded
+    Engine& H = E.polar->host;
+    copy_to_host(E, out, true);
+    for (int i : in) {
+      copy_to_host(E, i, false);
+      if (E.val(i).needs_grad) copy_to_host(E, i, true);  // the CPU ops accumulate into it
+    }
+    op->backward(H, E.hg);
+    for (size_t k = 0; k < in.size(); ++k) {
+      const int i = in[k];
+      bool seen = false;
+      for (size_t q = 0; q < k; ++q) seen = seen || in[q] == i;
+      if (E.val(i).needs_grad && !seen) copy_to_device(E, i, true);
+    }
+  }
+};
+
+}  // namespace
+
+namespace metal_impl {
+
+std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p) {
+  if (kind != "fukui" && kind != "dot_uvu" && kind != "scale_uvu" && kind != "node_mlp" && kind != "lr_feat" &&
+      kind != "lr_energy")
+    return nullptr;
+  auto op = make_polar_op(kind, p);
+  if (!op) fail("polar op '" + kind + "' is not available");
+  return std::make_unique<MPolarOp>(std::move(op));
+}
+
+bool polar_needs_positions(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
+
+void polar_begin_call(MetalEngineImpl& E, const double* positions) {
+  if (!E.polar) return;
+  Engine& H = E.polar->host;
+  ++H.call_id;  // the polar ops rebuild their shared k-space geometry once per call
+  if (!H.need_positions) return;
+  const int64_t N = E.g.N, S = E.g.S;
+  H.pos.resize(size_t(3 * N));
+  const int64_t* nperm = E.node_perm.data();
+  par_for(N, [&](int64_t j) {
+    for (int k = 0; k < 3; ++k) H.pos[size_t(3 * j + k)] = positions[3 * nperm[j] + k];
+  });
+  H.g_pos.assign(size_t(3 * N), 0.0);
+  H.g_strain.assign(size_t(9 * S), 0.0);
+}
+
+void polar_notices(MetalEngineImpl& E) {
+  if (E.polar)
+    for (const auto& m : E.polar->host.notices) E.notify(m);
+}
+
+void polar_end_call(MetalEngineImpl& E, double* forces, double* virial) {
+  if (!E.polar || !E.polar->host.need_positions) return;
+  Engine& H = E.polar->host;
+  const int64_t N = E.g.N, S = E.g.S;
+  if (forces)
+    for (int64_t j = 0; j < N; ++j) {
+      const int64_t u = E.node_perm[size_t(j)];
+      for (int k = 0; k < 3; ++k) forces[3 * u + k] -= H.g_pos[size_t(3 * j + k)];
+    }
+  if (virial)
+    for (int64_t s = 0; s < S; ++s)
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+          virial[9 * s + 3 * a + b] +=
+              0.5 * (H.g_strain[size_t(9 * s + 3 * a + b)] + H.g_strain[size_t(9 * s + 3 * b + a)]);
+}
+
+void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
+                             const double* charge, const double* spin, const double* field) {
+  if (!E.polar) fail("set_system_inputs: the model has no long-range (polar) ops");
+  E.polar->host.set_system_inputs(S, cells, pbc, charge, spin, field);
+}
+
+}  // namespace metal_impl
+
+}  // namespace turbomace
