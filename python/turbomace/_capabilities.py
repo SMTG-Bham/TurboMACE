@@ -124,7 +124,7 @@ FEATURES = (
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
-        metal=_c("yes", "state on the host: only inference runs on the GPU"))),
+        metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`)"))),
     dict(id="search", group="frontends", label="Basin hopping and minima hopping", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "runs on the MD and relaxation drivers", _HIP_SIM),

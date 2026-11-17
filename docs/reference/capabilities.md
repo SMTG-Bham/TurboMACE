@@ -17,7 +17,6 @@ The HIP backend is experimental (qualified on one GPU type, the MI210, with synt
 Hardware evidence for CUDA and HIP is recorded in the qualification reports, not here.
 
 <!-- capability-matrix:begin -->
-
 ## Model options
 
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
@@ -49,7 +48,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** |
-| Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: state on the host: only inference runs on the GPU |
+| Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) |
 | Basin hopping and minima hopping | **yes** | **yes** | **no**: runs on the MD and relaxation drivers | **yes**: as MD and relaxation |
 | Path-integral MD | **yes** | **yes** | **gap**: not offered and not tested; a HIP model is not rejected and would take the CPU-tensor path | **yes**: state on the host; polar models rejected on every backend |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
@@ -65,7 +64,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
 | `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own |
-
 <!-- capability-matrix:end -->
 
 ## Intentional boundaries
@@ -107,11 +105,15 @@ unqualified result.
 - **PIMD with a HIP model.** The path-integral driver does not reject a HIP model and has not been run with one; it
   is not offered.
 
-## State on the host
+## Simulation state on Metal
 
-MD, relaxation, search and PIMD on Metal run with the simulation state on the host: positions, velocities and
-the integrator stay in float64 on the CPU, and only the model evaluation runs on the GPU (through unified memory,
-with the GPU cell-list search building the graph at each rebuild). On CUDA the state lives on the GPU.
+Metal MD and relaxation keep their state (positions, velocities, forces, cells, thermostat, barostat and optimiser
+state) as float32 `mps` tensors that the engine reads in place, with the GPU cell-list search building the graph,
+once an engine call has at least 1024 atoms (MD), 6144 (relaxation) or 192 (the dense-Hessian BFGS and
+CellAwareBFGS). Below that, and for polar models, constraints, replica exchange, HMA and the components without an
+`mps` path, the state stays in float64 on the host and only the model evaluation runs on the GPU.
+`TM_METAL_STATE=auto` (default), `mps` (any size; raises for runs it does not cover) or `cpu` selects it. Logged and
+final energies are summed in float64 either way. PIMD keeps its state on the host. On CUDA the state lives on the GPU.
 
 ## How the table is checked
 
