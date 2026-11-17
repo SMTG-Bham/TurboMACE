@@ -50,11 +50,13 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
 | A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
 | One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
-| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms | | |
-| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | | |
+| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
+| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
+| M1 Max GPU (Metal), fp32 | MACE-MP-0 medium | 64-1728 atoms (ASE) | 21k-74k atom-steps/s | 1.9-2.2x Symmetrix-XL `d85c905` on Metal |
 
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows await a new
-archived run (#354) before they carry figures again.
+"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
+`bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
+the versions, threads and accuracy notes are.
 
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
 rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they

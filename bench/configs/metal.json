@@ -7,6 +7,7 @@
     {"name": "metal-216", "structure": {"repeat": 3}},
     {"name": "metal-512", "structure": {"repeat": 4}},
     {"name": "metal-1000", "structure": {"repeat": 5}},
+    {"name": "metal-very-wide-1728", "structure": {"repeat": 6}, "model": {"variant": "very_wide"}},
     {"name": "metal-64-batch8", "structure": {"repeat": 2}, "batch": 8},
     {"name": "metal-64-energy", "structure": {"repeat": 2}, "outputs": "e"},
     {"name": "metal-64-forces", "structure": {"repeat": 2}, "outputs": "ef"},

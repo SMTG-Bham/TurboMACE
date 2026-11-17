@@ -102,14 +102,15 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one
       spline-table
       build). The current set (`a100-relax-md-2026-10`) is single runs on a shared cluster.
-- [ ] Re-record the benchmark baselines on idle, controlled hardware (the Ice Lake CPU one is done:
+- [x] Re-record the benchmark baselines on idle, controlled hardware (the Ice Lake CPU one is done:
       `bench/baselines/icelake-cpu-controlled-2026-11/`, #283, repeated on main 30d33575 in
       `icelake-cpu-controlled-2026-11-15/`, #318): the M1 Max baseline (`bench/baselines/m1max-metal.json`) was taken
       on a busy laptop (up to 2x run-to-run variation). Rerun the M1 Max benchmarks (Metal and the CPU row of
       "Typical speed", whose comparison figures were removed in #318) and archive them: #354. Use repeats and report
-      spread.
+      spread. Done in `bench/baselines/m1max-2026-11-17/` (two rounds on an idle machine, 17 Nov).
 - [ ] Redo the symmetrix-xl comparison on one machine with matched threads and precision, ideally with a CUDA
-      comparison on the A100 (symmetrix has no Metal backend); keep the setup notes in `bench/README.md`
+      comparison on the A100 (the M1 Max one, against Symmetrix-XL on Metal and symmetrix 0.3.0 on the CPU, is in
+      `bench/baselines/m1max-2026-11-17/`); keep the setup notes in `bench/README.md`
       current.
 - [ ] Run `bench/compare_serial.py` and `bench/compare_batched.py` with a real checkpoint (e.g. MACE-MP-0
   medium) on
