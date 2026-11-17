@@ -172,13 +172,29 @@ def prepare_symmetrix_env():
 
 
 def symmetrix_calculator(model, spec, atomic_numbers):
-    if spec["kind"] == "mps":
-        raise RuntimeError("symmetrix has no Metal backend")
+    """symmetrix or Symmetrix-XL (both import as ``symmetrix``). ``TM_SYMMETRIX_KW`` (JSON) adds keyword arguments,
+    e.g. ``{"execution_profile": "speed"}`` for Symmetrix-XL."""
     prepare_symmetrix_env()
     from symmetrix import Symmetrix
 
-    return Symmetrix(str(symmetrix_json(model, atomic_numbers)),
-                     dtype="float32" if spec["precision"] == "fp32" else "float64", use_kokkos=True)
+    path = str(symmetrix_json(model, atomic_numbers))
+    dtype = "float32" if spec["precision"] == "fp32" else "float64"
+    kw = json.loads(os.environ.get("TM_SYMMETRIX_KW") or "{}")
+    if spec["kind"] == "mps":
+        # Symmetrix-XL built from source on Apple silicon has an fp32 Metal backend; symmetrix has none
+        try:
+            return Symmetrix(path, dtype=dtype, metal=True, **kw)
+        except TypeError as err:
+            raise RuntimeError("this symmetrix has no Metal backend (Symmetrix-XL built on macOS has one)") from err
+    try:
+        return Symmetrix(path, dtype=dtype, use_kokkos=True, **kw)
+    except RuntimeError as err:
+        # symmetrix >= 0.3 sends foundation models (e.g. MACE-MP-0) to its experimental calculator
+        if "symmetrix.experimental" not in str(err):
+            raise
+    from symmetrix.experimental import MACEFoundation
+
+    return MACEFoundation(path, device="cuda" if spec["kind"] == "cuda" else "cpu", dtype=dtype)
 
 
 # ------------------------------------------------------------------ timing
