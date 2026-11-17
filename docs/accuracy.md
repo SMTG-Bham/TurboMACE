@@ -328,7 +328,7 @@ errors you can meet:
 
 | Condition | Error |
 | --- | --- |
-| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 or `radial="exact"` on Metal | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 on Metal | `ValueError` |
 | An element the model was not trained on, in a structure or in `elements=` | `ValueError` |
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
@@ -336,7 +336,6 @@ errors you can meet:
 | Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
-| Spline tables over the memory budget on Metal | `RuntimeError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
 | A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
