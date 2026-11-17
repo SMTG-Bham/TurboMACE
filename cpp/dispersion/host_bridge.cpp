@@ -172,4 +172,32 @@ void HostDispersionContext::invalidate_neighbors() {
 std::size_t HostDispersionContext::size() const noexcept { return impl_->n; }
 std::int64_t HostDispersionContext::max_index() const noexcept { return impl_->largest_index; }
 
+D3Tables d3_reference_tables(const std::vector<std::int32_t>& numbers) {
+  const auto ref = vanderfast::ReferenceData::embedded();
+  const std::size_t S = numbers.size();
+  constexpr int R = vanderfast::ReferenceData::kMaxRef;
+  D3Tables t;
+  t.max_ref = R;
+  t.k_cn = vanderfast::D3Parameters::kKcn;
+  t.nref.resize(S);
+  t.rcov.resize(S);
+  t.r4r2.resize(S);
+  t.cnref.assign(S * R, 0.0);
+  t.c6.assign(S * S * R * R, 0.0);
+  for (std::size_t s = 0; s < S; ++s) {
+    const int z = numbers[s];
+    if (!ref->supports(z)) throw std::invalid_argument("D3: unsupported atomic number " + std::to_string(z));
+    t.nref[s] = ref->nref(z);
+    t.rcov[s] = ref->rcov(z);
+    t.r4r2[s] = ref->r4r2(z);
+    for (int a = 0; a < t.nref[s]; ++a) t.cnref[s * R + a] = ref->reference_cn(z, a);
+  }
+  for (std::size_t s = 0; s < S; ++s)
+    for (std::size_t u = 0; u < S; ++u)
+      for (int a = 0; a < t.nref[s]; ++a)
+        for (int b = 0; b < t.nref[u]; ++b)
+          t.c6[((s * S + u) * R + a) * R + b] = ref->c6(numbers[s], numbers[u], a, b);
+  return t;
+}
+
 }  // namespace turbomace

@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 import contextlib
+import os
 import threading
 
 import numpy as np
@@ -26,6 +27,7 @@ import torch
 
 from ..program import Op, Program
 from ..reference.executor import ReferenceExecutor
+from . import d3 as gaudi_d3
 from . import gen_conv, gen_geom, gen_node, gen_symcon
 from .runtime import Buffers, GaudiOutOfMemory, runtime
 from .tune import best_backward_recv, best_backward_recv_r1
@@ -1081,10 +1083,11 @@ class GaudiModel:
 
     def __init__(self, program, n_int: int = 4096, chunks: int = 24 * 16, fuse: bool = True,
                  radial_path: str = "auto", r1_budget: int = 48 << 30, factorise: bool = True,
-                 symcon_wf: bool = True, plans: bool = True, card: Optional[int] = None, dispersion=None):
+                 symcon_wf: bool = True, plans: bool = True, card: Optional[int] = None, dispersion=None,
+                 dispersion_on_card: bool = True):
         self._init_kwargs = dict(n_int=n_int, chunks=chunks, fuse=fuse, radial_path=radial_path, r1_budget=r1_budget,
                                  factorise=factorise, symcon_wf=symcon_wf, plans=plans, card=card,
-                                 dispersion=dispersion)
+                                 dispersion=dispersion, dispersion_on_card=dispersion_on_card)
         self._twin = None
         self.symcon_wf = symcon_wf
         self.plans = plans
@@ -1235,7 +1238,7 @@ class GaudiModel:
         self.device, self.radial, self.precision = "hpu", "spline", "fp32"
         # D3/D4 dispersion (turbomace.Dispersion): evaluated on the host in float64 by the native host contexts
         # and added to the card's results (#191)
-        self.dispersion, self._dispersion_state = dispersion, None
+        self.dispersion, self._dispersion_state, self._d3_card = dispersion, None, None
         if dispersion is not None:
             from .. import _core
             from ..dispersion import Dispersion, _DispersionState
@@ -1246,6 +1249,12 @@ class GaudiModel:
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
             self._dispersion_state = _DispersionState(dispersion, np.asarray(self.program.meta["atomic_numbers"]),
                                                       "cpu")
+            # D3(BJ) without the three-body term runs on the card (gaudi/d3.py); D4 and ATM stay on the host.
+            # TM_GAUDI_D3=host keeps the host path (A/B).
+            if dispersion_on_card and gaudi_d3.supported(dispersion) is None \
+                    and os.environ.get("TM_GAUDI_D3", "") != "host":
+                self._d3_card = gaudi_d3.GaudiD3(self.rt, self.buf, dispersion,
+                                                 np.asarray(self.program.meta["atomic_numbers"]))
         self._sv_cache: Dict[tuple, Dict[str, np.ndarray]] = {}
         self._eyes: Dict[int, int] = {}
         self._mme: List[tuple] = []
@@ -2537,6 +2546,8 @@ class GaudiModel:
         self._topo = None
         self._shift_cache = None
         self.g = None
+        if self._d3_card is not None:
+            self._d3_card.reset()  # its lists lived in the freed buffers
         return freed
 
     def set_present_elements(self, elements) -> None:
@@ -2621,6 +2632,8 @@ class GaudiModel:
                 np.zeros(N) if node_energy else None)
         err = []
         pos = np.ascontiguousarray(positions, dtype=np.float64)
+        if self._d3_card is not None:
+            return self._start_d3_card(pos, species, system, S, cells, pbc, forces, virial, node_energy, outs, err)
 
         def work():
             try:
@@ -2631,6 +2644,40 @@ class GaudiModel:
         t = threading.Thread(target=work, name="tm-gaudi-dispersion", daemon=True)
         t.start()
         return t, outs, err
+
+    def _start_d3_card(self, pos, species, system, S, cells, pbc, forces, virial, node_energy, outs, err):
+        """:meth:`_start_dispersion` on the card (gaudi/d3.py): each system's lists, CN kernel and weights now,
+        and its pair and CN-reverse kernels queued before the network's step; the job's ``join`` collects
+        the results into ``outs``."""
+        sp = np.asarray(species, np.int64)
+        sys_ = np.asarray(system, np.int64)
+        cells = np.asarray(cells, np.float64).reshape(S, 3, 3)
+        pbc = np.broadcast_to(np.asarray(pbc, bool), (S, 3)) if np.ndim(pbc) == 1 else np.asarray(pbc, bool)
+        members = [np.flatnonzero(sys_ == s) for s in range(S)] if S > 1 else [np.arange(len(pos))]
+        d3 = self._d3_card
+        handles = [d3.launch(s, pos[idx], sp[idx], cells[s], pbc[s], forces, virial, node_energy) if len(idx) else None
+                   for s, idx in enumerate(members)]
+
+        class _Job:
+            @staticmethod
+            def join():
+                try:
+                    energy, F, W, NE = outs
+                    for s, (idx, h) in enumerate(zip(members, handles)):
+                        if h is None:
+                            continue
+                        r = d3.finish(h)
+                        energy[s] += r["energy"]
+                        if F is not None:
+                            F[idx] += r["forces"]
+                        if W is not None:
+                            W[s] += r["dE_dstrain"]
+                        if NE is not None:
+                            NE[idx] += r["node_energy"]
+                except BaseException as exc:  # re-raised by _join_dispersion
+                    err.append(exc)
+
+        return _Job, outs, err
 
     @staticmethod
     def _join_dispersion(job, energy, F, W, NE) -> None:

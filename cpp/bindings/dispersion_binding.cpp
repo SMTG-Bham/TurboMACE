@@ -138,5 +138,22 @@ void bind_host_dispersion(nb::module_& m) {
           "evaluate",
           &evaluate_context<HostDispersionContext>,
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
-          nb::arg("virial") = false, nb::arg("node_energy") = false);
+          nb::arg("virial") = false, nb::arg("node_energy") = false);;
+  // D3 reference tables of the given elements (device ports such as the Gaudi backend).
+  m.def(
+      "d3_reference_tables",
+      [](std::vector<int32_t> numbers) {
+        const auto t = turbomace::d3_reference_tables(numbers);
+        const size_t S = numbers.size(), R = static_cast<size_t>(t.max_ref);
+        nb::dict out;
+        out["max_ref"] = t.max_ref;
+        out["k_cn"] = t.k_cn;
+        out["nref"] = std::vector<int32_t>(t.nref);
+        out["rcov"] = as_array(std::vector<double>(t.rcov), {S});
+        out["r4r2"] = as_array(std::vector<double>(t.r4r2), {S});
+        out["cnref"] = as_array(std::vector<double>(t.cnref), {S, R});
+        out["c6"] = as_array(std::vector<double>(t.c6), {S, S, R, R});
+        return out;
+      },
+      nb::arg("numbers"));
 }

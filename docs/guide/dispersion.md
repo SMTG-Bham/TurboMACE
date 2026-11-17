@@ -107,6 +107,9 @@ booleans) when dispersion is configured, and optionally `total_charges`. Leaving
 ## Limits
 
 - **Metal:** not supported yet (`ValueError` at load).
+- **Gaudi2 (`device="hpu"`):** D3(BJ) without ATM runs on the card in float32 (about 1e-7 eV/atom and
+  2e-7 eV/Å from the float64 host code); D4 and ATM run on the host on a thread during the card's step.
+  `TM_GAUDI_D3=host` keeps D3 on the host. See {doc}`gaudi`.
 - **Large D4 systems on the CPU:** the CPU solves the EEQ charges with a dense matrix, so memory grows as
   `8 (N+1)^2` bytes and time as `N^3`. Above 10,000 atoms creating the context warns
   (`TurboMACEWarning`); above half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises

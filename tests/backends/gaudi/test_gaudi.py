@@ -619,11 +619,12 @@ def test_out_of_memory_leaves_model_usable(model):
     model.release_workspace()
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_dispersion_on_host_matches_cpu_engine(kind):
-    """D3(BJ) and D4 with device="hpu": the host contexts add dispersion to the card's results (#191), matching the
-    CPU engine with the same correction on a slab with a molecule, a bulk cell, a molecule and a batch; and the MD
-    driver path (compute_torch with cells and pbc)."""
+@pytest.mark.parametrize("kind,on_card", [("d3", True), ("d3", False), ("d4", True)])
+def test_dispersion_matches_cpu_engine(kind, on_card):
+    """D3(BJ) and D4 with device="hpu" (#191): D3(BJ) on the card (gaudi/d3.py), or with ``dispersion_on_card=False``
+    and for D4 the host contexts, added to the card's results, matching the CPU engine with the same correction on a
+    slab with a molecule, a bulk cell, a molecule and a batch; and the MD driver path (compute_torch with cells and
+    pbc)."""
     import turbomace as tm
     from ase.build import bulk, graphene, molecule
     from turbomace.gaudi import GaudiModel
@@ -633,8 +634,13 @@ def test_dispersion_on_host_matches_cpu_engine(kind):
         pytest.skip("turbomace built without host dispersion")
     disp = tm.Dispersion(model=kind, method="pbe")
     path = os.path.join(FIX, "mp0_medium.tmace")
-    g, cpu = tm.load(path, device="hpu", precision="fp32", dispersion=disp), tm.load(path, device="cpu", dispersion=disp)
+    if on_card:
+        g = tm.load(path, device="hpu", precision="fp32", dispersion=disp)
+    else:
+        g = GaudiModel(path, dispersion=disp, dispersion_on_card=False)
+    cpu = tm.load(path, device="cpu", dispersion=disp)
     assert isinstance(g, GaudiModel) and g.dispersion is disp  # load() passes it through (#191)
+    assert (g._d3_card is not None) == (on_card and kind == "d3")
     gr = graphene(a=2.46, vacuum=8.0) * (4, 4, 1)
     gr.pbc = True
     benz = molecule("C6H6")

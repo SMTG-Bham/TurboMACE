@@ -95,6 +95,7 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 | `TM_GAUDI_RCACHE` | Recipe disk cache directory; `0` turns it off (default next to the kernel cache) |
 | `TM_NL_TIMING=1` | Print the phases of the host neighbour search |
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
+| `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 
 ## Speed and accuracy
@@ -124,10 +125,20 @@ atom-steps/s).
 - Not yet: attention blocks, polar models, harmonics above l = 3. Element-pair radials run on
   the R0 path only (no factorised hidden layers).
 - D3(BJ)/D4 dispersion: `tm.load(path, device="hpu", precision="fp32", dispersion=tm.Dispersion(model="d3",
-  method="pbe"))` (or `GaudiModel(program, dispersion=...)`) evaluates it
-  on the host in float64 (the CPU engine's native code) on a thread while the card runs the network, and adds
-  it to the card's results, in `compute`, the ASE calculator and the MD/relax drivers. It is slow at large sizes:
-  a call at 6,912 atoms takes 247 ms with D3 against 34 ms without (D3 after the step: 285 ms), on 18 cores.
+  method="pbe"))` (or `GaudiModel(program, dispersion=...)`) adds it to the card's results in `compute`, the ASE
+  calculator and the MD/relax drivers.
+  - **D3(BJ) without the three-body term runs on the card** (`turbomace/gaudi/d3.py`): coordination numbers,
+    the pair term and the CN-mediated gradient as TPC kernels over 64-atom clusters and per-element site
+    lists (rebuilt when an atom moves by half the dispersion skin); the reference weights are formed on the
+    host in float64. It matches the host engine to about 1e-7 eV/atom and 2e-7 eV/Å.
+  - D4, and D3 with the three-body (ATM) term, are evaluated on the host in float64 (the CPU engine's native
+    code) on a thread while the card runs the network. `GaudiModel(..., dispersion_on_card=False)` or
+    `TM_GAUDI_D3=host` keeps D3 on the host too.
+  - Cost per `compute` call, MP-0 medium + D3(BJ) with the default cutoffs, Cu fcc (gaudi002, shared node):
+    864 atoms 16.5 ms on the card against 40.6 ms on the host (6.1 ms without D3); 6,912 atoms 72.6 against
+    238.7 ms (33.7 ms without). With the default 60 bohr (31.8 Å) pair cutoff every atom has about 11,000
+    pairs in a dense metal, so D3 costs about as much as the network at these sizes; a shorter
+    `cutoff={"disp2": ...}` cuts it with the cube of the radius.
 - One card per process (`MultiHPU` for several). `memory_report()` lists the device buffers and `release_workspace()` frees the
   workspaces.
 - Not planned for the card on its own: per-atom virials (no TurboMACE engine returns them through the public

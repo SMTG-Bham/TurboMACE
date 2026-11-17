@@ -21,6 +21,30 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: D3(BJ) dispersion on the card (#191)
+
+- **What it does.** With `dispersion=tm.Dispersion(model="d3", ...)` and no three-body term, `GaudiModel`
+  evaluates D3(BJ) on the card (`turbomace/gaudi/d3.py`) instead of on the host. D4 and ATM stay on the host;
+  `dispersion_on_card=False` or `TM_GAUDI_D3=host` keeps D3 there too.
+- **How.** Atoms are grouped into 64-atom clusters by recursive bisection, so the 64 lanes of a TPC vector are
+  one cluster's atoms. Each cluster lists the sites (atoms and periodic images) within the cutoff plus a skin
+  of its bounding box, per element. Three generated kernels do the coordination numbers, the pair term and the
+  CN-mediated gradient over those lists, each lane summing its own atom's directed pairs (no scatter). The host
+  forms the reference weights in float64 between the first two kernels. The lists are rebuilt when an atom has
+  moved by half the dispersion skin, or the cell or species change.
+- **Kernel lessons** (D3 alone at 6,912 atoms). Per listed site, one vector load of a 16-float site record with
+  lane broadcasts replaced a dozen scattered scalar loads (145 → 88 ms). Kernels using two special functions
+  (exp with rsqrt) overflowed the TPC's LUT cache and ran ~4x slower; rsqrt is now a bit-pattern seed and three
+  Newton steps (88 → 36 ms). Partial sums per block of 128 sites keep the float32 energy within 1e-7 eV/atom.
+- **Accuracy** against the float64 host engine: about 1e-7 eV/atom, 2e-7 eV/Å and 1e-8 eV/Å³ in stress (bulk
+  Cu, a Cu(111) slab with benzene, an open molecule).
+- **Timings** per `compute` call, MP-0 medium + D3(BJ), Cu fcc, gaudi002: 864 atoms 40.6 → 16.5 ms (6.1 ms
+  without D3); 6,912 atoms 238.7 → 72.6 ms (33.7 ms without). The acceptance target of #191 (at most 10% over
+  the step) is not met: with the default 60 bohr pair cutoff each atom has about 11,000 pairs, so D3 is as
+  much work as the network.
+- **Tests.** `test_dispersion_matches_cpu_engine` runs D3 on the card, D3 on the host and D4.
+- **Native.** `turbomace._core.d3_reference_tables(numbers)` exports the D3 reference tables for device ports.
+
 ### Gaudi2: `MultiHPU`, batches across a node's cards (#157)
 
 - **What it does.** `turbomace.gaudi.MultiHPU(program, cards=None, **model_kwargs)` gives `compute`, `relax` and
