@@ -621,8 +621,11 @@ class TurboMACE:
         try:
             self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
                                       receiver.data_ptr(), image_shifts.data_ptr(), int(version), stream)
-        except RuntimeError as exc:
-            if _is_oom(exc):
+        except Exception as exc:
+            # a failed build may have overwritten the owned graph (the device build reads its check at the end, #118):
+            # no call may take the earlier version without edge arrays any more
+            self._prepared = None
+            if isinstance(exc, RuntimeError) and _is_oom(exc):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
         self._prepared = (int(version), N, E, S)

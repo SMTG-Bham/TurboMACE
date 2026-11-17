@@ -189,7 +189,7 @@ def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                   receiver_limit: int = -1, counts_only: bool = False, prep=None,
-                  trusted_system: bool = False, lin=None, host_extent=None):
+                  trusted_system: bool = False, lin=None, host_extent=None, ws=None):
     """:func:`_cuda_nl_search`, with a CUDA out-of-memory error from the native code raised as
     ``torch.cuda.OutOfMemoryError`` (as ``TurboMACE.compute_torch`` does), so callers that back off on
     OOM (torch-sim's autobatchers, ``turbomace.relax``) recognise it."""
@@ -197,7 +197,7 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
     try:
         return _cuda_nl_search(pos, cell_np, pbc_np, cutoff, sysidx, self_interaction, cells, receiver_limit, counts_only,
-                               prep, trusted_system, lin, host_extent)
+                               prep, trusted_system, lin, host_extent, ws)
     except RuntimeError as exc:
         if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
             raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE neighbour list ({exc})") from exc
@@ -206,7 +206,7 @@ def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction:
 
 def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                     receiver_limit: int = -1, counts_only: bool = False, prep=None, trusted_system: bool = False,
-                    lin=None, host_extent=None):
+                    lin=None, host_extent=None, ws=None):
     """Cell-list neighbour search on the GPU. Returns ``(snd, rcv, shift)`` int32 CUDA tensors.
 
     ``host_extent``: ``(positions, counts)`` on the host with the atoms grouped by system in order; lets the search of
@@ -225,6 +225,10 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     (#118: the drivers' rebuilds share them with the skin reference); LAPACK gives each matrix the same result in any
     stack, so the edges are those of a search without it.
 
+    ``ws``: a dict that receives the uploaded bin table of this search as ``ws["tab_out"]`` (``None`` until it
+    exists), so the drivers' skin reference can keep views of its frames and inverses (#118 round 2,
+    ``_skin_reference_host``).
+
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
     ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
     (int64 CUDA tensor, any order). The edge ``k`` runs from atom ``snd[k]`` to ``rcv[k]`` with the
@@ -239,6 +243,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
         raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
     dev = pos.device
+    if ws is not None:
+        ws["tab_out"] = None  # set below once this search has its table
     N, S = int(pos.shape[0]), int(cell_np.shape[0])
     empty = (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
              torch.empty((0, 3), dtype=torch.int32, device=dev))
@@ -341,6 +347,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             tab_t = torch.from_numpy(tab.view(np.uint8)).to(dev)
             if prep is not None and cells is None and all_periodic:
                 prep["search"] = (key, safe, bad_sys, total_bins, tab_t)
+        if ws is not None:  # the skin reference reads the frames and inverses from this table (_skin_reference_host)
+            ws["tab_out"] = tab_t
         if N <= 4096 and bad_sys is None and cells is None and hasattr(_core, "nl_prep_small") \
                 and os.environ.get("TM_NL_FUSE_SMALL", "1") != "0":
             # small systems: assignment + stable sort + bin offsets in one block, count, scan, one read of the status,
@@ -522,7 +530,7 @@ def _cuda_nl_numpy(atoms, cutoff: float):
             shift.cpu().numpy().astype(np.float64))
 
 
-def skin_reference(pos, cell, pbc, system, cache=None, host=None):
+def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
     """Reference data for the Verlet-skin rule, taken when a neighbour list is built (torch tensors).
 
     Parameters
@@ -551,17 +559,22 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None):
     one ``einsum`` instead of about 37 small launches. The inverses round differently from ``torch.linalg.inv_ex``,
     so the skin bound (and a rebuild decision at an exact tie) can differ at rounding level; ``TM_SKIN_HOST=0`` keeps
     the device path (A/B). ``lin`` (``_host_cell_lin`` of the cells) is shared with the search when given.
+    ``tab``: the search's bin table of this rebuild (``batched_neighbor_list(..., ws=)`` leaves it in
+    ``ws["tab_out"]``); see :func:`_skin_reference_host`. With ``cache``, a periodic reference keeps no copy of the
+    positions either (``TM_SKIN_TABLE=0``: it does).
     """
     import torch
 
     if cache is not None and "ref" in cache and cache["system"] is system:
         mode, cell_c, cinv = cache["ref"]
-        out = {"pos": pos.clone(), "cell": cell_c, "system": system, "cinv": cinv, "frac": None, "mode": mode}
+        keep_pos = mode != "strain" or os.environ.get("TM_SKIN_TABLE", "") == "0"  # (the strain rule reads frac)
+        out = {"pos": pos.clone() if keep_pos else None, "cell": cell_c, "system": system, "cinv": cinv, "frac": None,
+               "mode": mode}
         if mode == "strain":
             out["frac"] = torch.einsum("ni,nij->nj", pos, cinv[system])
         return out
     if host is not None and os.environ.get("TM_SKIN_HOST", "") != "0":
-        out = _skin_reference_host(pos, cell, system, *host)
+        out = _skin_reference_host(pos, cell, system, *host, tab=tab)
     else:
         out = _skin_reference(pos, cell, pbc, system)
     if cache is not None:
@@ -581,14 +594,33 @@ def _host_cell_lin(cell_h):
     return det, cinv
 
 
-def _skin_reference_host(pos, cell, system, cell_h, pbc_h, lin=None):
+def _skin_reference_host(pos, cell, system, cell_h, pbc_h, lin=None, tab=None):
     """:func:`_skin_reference` with the decisions and inverses taken from host copies of the cells (same modes);
-    ``lin``: :func:`_host_cell_lin` of ``cell_h`` when the caller has it."""
+    ``lin``: :func:`_host_cell_lin` of ``cell_h`` when the caller has it.
+
+    ``tab``: the neighbour search's bin table on the device (``_NLSYS`` rows), uploaded by the search of this rebuild
+    from the same host cells and inverses (#118 round 2). When every system is periodic its rows hold exactly ``cell``
+    and the inverses of ``lin``, so the reference keeps views of them: no copy of the positions or the cells and no
+    upload of the inverses, only the ``einsum`` of the fractional positions. The values are those of the other path bit
+    for bit; ``pos`` is ``None`` then (the strain rule does not read it). ``TM_SKIN_TABLE=0`` copies as before (A/B)."""
     import torch
 
+    S = cell_h.shape[0]
+    if (tab is not None and S and pos.shape[0] and lin is not None and lin[1] is not None
+            and os.environ.get("TM_SKIN_TABLE", "") != "0" and os.environ.get("TM_NL_PREP", "") != "0"
+            and bool(np.asarray(pbc_h).all()) and tab.device == cell.device and cell.dtype == torch.float64
+            and tuple(cell.shape) == (S, 3, 3) and tab.dtype == torch.uint8 and tab.numel() == S * _NLSYS.itemsize):
+        det, cinv = lin
+        with np.errstate(invalid="ignore"):
+            ok = bool(np.isfinite(cinv).all() and np.abs(det).min() > 1e-12)
+        if ok:
+            rows = tab.view(torch.float64).view(S, _NLSYS.itemsize // 8)
+            cell_v = rows[:, 0:9].unflatten(1, (3, 3))  # the frames: the cells themselves, all systems being periodic
+            cinv_v = rows[:, 9:18].unflatten(1, (3, 3))
+            return {"pos": None, "cell": cell_v, "system": system, "cinv": cinv_v, "mode": "strain",
+                    "frac": torch.einsum("ni,nij->nj", pos, cinv_v[system])}
     out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
     periodic = bool(np.asarray(pbc_h).any())
-    S = cell_h.shape[0]
     if not S:
         return dict(out, mode="free") if not periodic or not pos.shape[0] else dict(out, mode="cell_must_match")
     if not periodic:
@@ -696,7 +728,7 @@ def image_shifts(shifts_idx, cell, esys, chunk: int = 1 << 22):
 def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_systems: int, compact: bool = False,
                           cells=None, receiver_limit: int = -1, with_system: bool = True,
                           counts_only: bool = False, prep=None, trusted_system: bool = False, lin=None,
-                          host_extent=None):
+                          host_extent=None, ws=None):
     """Full neighbour list of a batch of systems with TurboMACE's own lists.
 
     On CUDA tensors this is :func:`cuda_neighbor_list`; on the CPU the native C++ list is called once
@@ -740,6 +772,9 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
         With ``compact`` on CUDA: ``(positions, counts)`` as host NumPy arrays, the atoms grouped by system in
         order. A structure with a non-periodic axis then takes the extent of its atoms from them instead of
         reading it on the device (same edges; see ``_host_extent``).
+    ws : dict, optional
+        With ``compact`` on CUDA: receives the search's uploaded bin table as ``ws["tab_out"]``
+        (see ``_cuda_nl_search``).
 
     Returns
     -------
@@ -763,7 +798,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
                 prep["args"] = (pos, cell_np, pbc_arr, sysidx)
         snd, rcv, shift = _cuda_nl_core(pos, cell_np, pbc_arr, float(cutoff), sysidx, cells=cells,
                                         receiver_limit=receiver_limit, counts_only=counts_only, prep=prep,
-                                        trusted_system=trusted_system, lin=lin, host_extent=host_extent)
+                                        trusted_system=trusted_system, lin=lin, host_extent=host_extent, ws=ws)
         if cells is not None:
             cells["positions"] = pos
         del pos

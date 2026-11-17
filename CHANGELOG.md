@@ -24,6 +24,36 @@ in one job (61986433; `bench/baselines/cuda-tiled-r2-2026-11-17/`).
   before the neighbour search (25.4M atoms: +1% when the whole arena is mapped again, no gain beside the counts-only
   graph), 64k-row tiles (10M atoms -0.5%, rounding-level), Morton-sorted atoms (10M atoms -1.3%, 25.4M -0.4%; left to
   #109, which puts a spatial key in the graph build).
+Unreleased (#118, round 2): neighbour-list rebuilds of `turbomace.relax` and `turbomace.md` on CUDA are slightly
+cheaper, with bit-identical results, and where a rebuild's time goes is measured in wall time. The issue's targets are
+not met: the rebuild window stays at about 1.0-1.15 ms of host time in the 256-structure relaxation, and nothing here
+gains 3%.
+
+- **Kept:** the device graph build reads its index check with its final host copies (one synchronisation per rebuild
+  instead of two; `TM_GRAPH_CHECK=0` for the old order; the build kernels clamp invalid indices, and an invalid graph
+  still gets the host build's exact error), and the skin reference keeps views of the frames and inverses in the
+  search's uploaded bin table instead of copying positions and cells and uploading the inverses (`TM_SKIN_TABLE=0`).
+  MACE-OMAT-0 medium on an A100-80, main and the branch alternated in one job (job 61981311), median wall time of nine
+  runs: 256-structure relaxation fp32 FIRE + ExpCell 2663 -> 2629 ms, L-BFGS + NoCell 1790 -> 1782, fp64 3722 -> 3699
+  and 2374 -> 2357; 64 small cells in one MD batch NVT 1938 -> 1934, NPT 1913 -> 1908; SrTiO3 135 atoms 855.0 -> 853.8.
+  Under 1.5%; the fastest runs of main overlap the branch's range in five of seven cases.
+- **Where a rebuild's time goes** (`bench/baselines/cuda-rebuild-r2-2026-11-17/`, CUDA events at every evaluation):
+  in the relaxation a skin rebuild costs 2.4 (fp32 L-BFGS + NoCell) to 7.2 ms (fp64 FIRE + ExpCell) of wall time, of
+  which the host window is 25-40%; the rest is the engine's first call on the new list (it runs directly: 3.7 ms
+  against 1.5 ms for a replayed call, fp32 FIRE) and its second (the graph capture, 2.9 ms). In MD of 64 small cells a
+  rebuild costs 1.0-1.2 ms. That first and second call are the next lever (`TODO.md`).
+- **Measured and not kept** (numbers in the baseline's README and `TODO.md`): the small search in one native call
+  with its fill launched before the edge count is read (0.3-1% slower: the host then waits for the fill), its launches
+  as a CUDA graph (no gain), a speculative search for MD steps that are known to rebuild (no gain; in relaxation it
+  cannot pay), an adaptive skin that widens itself when lists are short-lived (1-5% faster with frequent rebuilds,
+  3.5% slower on liquid water), and a cluster-pair list (not built: the search is 0.7-1.4% of a step at 512-5000
+  atoms).
+- **The skin, measured further:** at 135-2560 atoms the best skin is the smallest that removes most rebuilds, which
+  depends on temperature and time step as much as on size (1.25 A beats 1.0 A by 1.5-5% at 600 K and 2 fs, loses up
+  to 2.3% at 300 K), so `skin="auto"` keeps its rule. It is faster than 0.5 A in every MD run measured beyond round 1:
+  liquid water (192 atoms -2.5%, 648 atoms -0.3%), a Si cluster (-7%), C60 (-12%), 8 C60 (-3%), NPT (-6 to -13%), fp64
+  (-2 to -7%); one long fp64 relaxation of 320 atoms is 0.6% slower (its fp32 twin 0.8% faster). On the CPU, 0.5, 0.75
+  and 1.0 A are within noise at 64-1080 atoms (16 threads), so `"auto"` stays 0.5 A there.
 
 Unreleased (#382): `MD` now fails a structure whose atoms outrun the integrator while its energies and forces stay
 finite. Before, a structure failed only on a non-finite energy or force, or when its positions went beyond 1e7 A and

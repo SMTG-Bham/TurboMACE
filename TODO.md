@@ -690,6 +690,38 @@ to bucket shapes (`TM_PY_GRAPH_PAD`) (see CHANGELOG). Open:
   move the skin reference's per-system algebra to the host call that builds the table. A device-side table was not
   needed: the host table costs about 10 us, and building it on the device would need a bound for `total_bins` (which
   sizes `bin_start`) or a read.
+- #118 round 2 (17 November; `bench/baselines/cuda-rebuild-r2-2026-11-17/`, the issue is closed with its targets
+  not met). Kept: the graph check read with the device build's last copies (`TM_GRAPH_CHECK`) and the skin reference
+  as views of the search's table (`TM_SKIN_TABLE`), together 0.1-1.3% faster on the median of nine runs
+  (bit-identical; the ranges overlap main's in five of seven cases). Host window 1.00-1.18 ms on main, about
+  0.05 ms less now (not below 1 ms for the 256-structure relaxation). What a rebuild costs in wall
+  time (CUDA events at every evaluation): relaxation 2.4 (fp32 L-BFGS NoCell) to 7.2 ms (fp64 FIRE ExpCell) per skin
+  rebuild, of which the host window is 25-40%; the rest is the engine's first call on the new list (runs directly:
+  3.66 ms against 1.46 for a replay, fp32 FIRE, synchronised) and the second (captures the graph: 2.90 ms). MD of 64
+  cells: 1.0-1.2 ms per rebuild. **The next lever is that first/second call** (a batch under `TM_GRAPH_MAX` replays
+  graphs; round 1's capture on the first call did not pay in MD, where the first call is only 0.4 ms slower; in the
+  relaxation it is 2.2-4.3 ms slower, so measure it there: graph update instead of re-capture when only the edge count
+  changes, or keeping the plan between lists). Tried and not kept, patch `scratch/2026-11/cuda-r2/r118/all-attempts-r2.patch`
+  (job 61978202, A/B in `ab-61978202.jsonl`):
+  - The small search in one native call on kept buffers, its fill launched before the edge count is read with a
+    capacity bound (`TM_NL_ONECALL`), with or without its four launches as a CUDA graph (`TM_NL_GRAPH`): 0.3-0.5%
+    slower in MD (ranges apart) and 0.3-1% in relaxation; the host then waits for the fill instead of working while
+    the GPU runs it (search host time 0.46 -> 0.57 ms).
+  - A speculative search (avenue 3): for an MD step taken again after a chunk ran out of skin (it always rebuilds),
+    launch its search before the step's status read (`TM_MD_PREFETCH`): no change (64 cells NVT 1945 against 1945 ms);
+    the GPU runs the search in the same place either way. In relaxation it cannot pay: `ExpCell` needs the new cells
+    on the host to build the table (that read is the status sync itself), and with `NoCell` only 10-13% of the steps
+    rebuild (53-64 of 501), below the break-even hit rate of about 60% (a wasted search costs ~0.15 ms of GPU and
+    launch time, a hit saves at most the ~0.1 ms of one synchronisation and launch latency).
+  - An adaptive skin (`TM_SKIN_ADAPT`: "auto" widens 1.0 A by 0.25 A up to 1.5 A when a list lasted under 50 steps):
+    1-5% faster with frequent rebuilds (clusters, NPT, crystals at 600 K), 3.5% slower on liquid water (64 molecules,
+    0.5 fs), up to 0.5% slower elsewhere, rounding-level results. The skin map shows the best skin is the smallest
+    that removes most rebuilds, which depends on temperature and time step as much as on size; no size-only rule is
+    faster everywhere.
+  - A cluster-pair list (avenue 6) was not built: the search is 0.7-1.4% of a step at 512-5000 atoms.
+  - Measured, rule unchanged: "auto" is faster than 0.5 A in every MD run (liquid water, clusters, molecules, NPT,
+    fp64), slower in one long fp64 relaxation of 320 atoms (0.6%, 11 -> 5 rebuilds in 445 steps; fp32 0.8% faster).
+    The CPU stays at 0.5 A (0.5/0.75/1.0 A within noise at 64-1080 atoms, 16 threads).
 - Refill cost (W4 round 8, job 61259224, fp32, per step window between status reads, host ms): plain step 3.5
   (L-BFGS) / 4.1 (FIRE), rebuild step 7.3 / 8.8, refill step 15.7 / 14.7 (merge 1.6, rebuild 2.0 + 0.6, optimiser 2.1);
   so the ~18 ms L-BFGS estimate was right and a refill costs the same for both optimisers; it is FIRE's estimate

@@ -91,8 +91,10 @@ __global__ void k_count(int64_t n, const int32_t* __restrict__ key, int32_t* cnt
 __global__ void k_sorted_offsets(int64_t n, int64_t K, const int32_t* __restrict__ key, int64_t* __restrict__ ptr) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i > n) return;
-  const int64_t prev = i == 0 ? -1 : key[i - 1];
-  const int64_t cur = i == n ? K : key[i];
+  // (clamped to [-1, K]: the same offsets for keys in [0, K), and no write out of range when a graph with invalid
+  // indices is built before its check is read, #118 round 2)
+  const int64_t prev = i == 0 ? -1 : max(int64_t(-1), min(int64_t(key[i - 1]), K));
+  const int64_t cur = i == n ? K : max(int64_t(-1), min(int64_t(key[i]), K));
   for (int64_t k = prev + 1; k <= cur; ++k) ptr[k] = i;
 }
 __global__ void k_widen(int64_t n, const int32_t* __restrict__ a, int64_t* o) {
@@ -107,11 +109,15 @@ __global__ void k_gather32(int64_t n, const int32_t* __restrict__ idx, const int
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) o[i] = src[idx[i]];
 }
-// o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]])
+// o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]]); an index x outside [0, nx) reads inv[0] (a graph with
+// invalid indices is built before its check is read and then discarded, #118 round 2)
 __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int32_t* __restrict__ x,
-                          const int32_t* __restrict__ inv, int32_t* o) {
+                          const int32_t* __restrict__ inv, int32_t* o, int64_t nx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) o[i] = inv[x[perm ? perm[i] : i]];
+  if (i < n) {
+    const int32_t v = x[perm ? perm[i] : i];
+    o[i] = inv[v >= 0 && v < nx ? v : 0];
+  }
 }
 // tile sender lists: a run starts at every change of sender and at every tile start
 // receiver block of each edge of a sender-grouped edge list (seg: the blocks' first edges, T + 1 entries)
@@ -361,17 +367,29 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
+  // #118 round 2: the check's flags are read with the host copies at the end of the build (one synchronisation
+  // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
+  // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
+  // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
+  static const bool fold_check = [] {
+    const char* v = std::getenv("TM_GRAPH_CHECK");
+    return !(v && v[0] == '0');
+  }();
+  const bool fold = fold_check && gs.g;
+  int* err = nullptr;
+  DBuf<int> err_l;
   {
-    DBuf<int> err_l;
-    int* err = gs.get(0, err_l, 1);
+    err = gs.get(0, err_l, 1);
     CK(cudaMemsetAsync(err, 0, sizeof(int), st));
     k_graph_check<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(N, Ne, S, E.n_elements, species, system, sender,
                                                                  receiver, err, shifts);
-    int h = 0;
-    CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
-    CK(cudaStreamSynchronize(st));
-    if (h & 7) return false;
-    g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+    if (!fold) {
+      int h = 0;
+      CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
+      CK(cudaStreamSynchronize(st));
+      if (h & 7) return false;
+      g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+    }
   }
   DBuf<int32_t> iota_l, perm_l, inv_l, k1_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max(N, Ne)));
@@ -410,7 +428,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   if (!g.edge_perm.p && g.edge_perm_keep.p) g.edge_perm = std::move(g.edge_perm_keep);  // (#118: no cudaMalloc)
   g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1);
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1, N);
     cub::DoubleBuffer<int32_t> keys(k1, g.receiver.p), vals(iota, g.edge_perm.p);
     size_t tb = 0;
     CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
@@ -432,7 +450,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   k1_l = DBuf<int32_t>();  // (cudaFree waits for the sort)
   iota_l = DBuf<int32_t>();
   g.sender.ensure(size_t(Ne));
-  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p);
+  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p, N);
   key_offsets_sorted(st, Ne, g.receiver.p, N, g.row_ptr, gs);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
@@ -441,7 +459,20 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   E.row_ptr_h.resize(size_t(N + 1));
   CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  int h = 0;
+  if (fold) CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
+  if (fold) {
+    if (h & 7) {  // invalid indices: nothing built here is used (the host path rebuilds every array and reports)
+      g.elem_ptr_h.clear();
+      E.row_ptr_h.clear();
+      // the previous graph's arrays were overwritten: no call may take them for that graph's version any more
+      E.version = std::numeric_limits<int64_t>::min();
+      g.N = -1;
+      return false;
+    }
+    g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+  }
   g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
   g.owned_built = split ? E.owned_rows : -1;
   return true;
