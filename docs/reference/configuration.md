@@ -16,7 +16,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 2 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
-| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models and explicitly on the host with HIP (MI210-qualified) ({doc}`../guide/dispersion`). |
+| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models, and on the host (float64) with Metal and HIP (MI210-qualified) models ({doc}`../guide/dispersion`). |
 | `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.

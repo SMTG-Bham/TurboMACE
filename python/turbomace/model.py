@@ -249,7 +249,7 @@ class TurboMACE:
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP; not Metal).
+        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP/Metal).
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
@@ -318,9 +318,6 @@ class TurboMACE:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
                 raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if self.device == "metal":
-                raise ValueError("dispersion is not available on the Metal backend yet; use device='cpu' "
-                                 "or device='cuda'")
             if self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
@@ -787,7 +784,9 @@ class TurboMACE:
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
             tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
-            device-to-host transfer. D4 requires all or no periodic directions per system.
+            device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
+            correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
+            and added to the float32 outputs.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
@@ -951,11 +950,23 @@ class TurboMACE:
         NE = torch.empty(N, dtype=real, device=dev) if node_energy else None
         if on_mps:
             torch.mps.synchronize()  # the producers of the inputs must have finished before the engine reads them
+            disp = None
+            if self.dispersion is not None:
+                # host float64 D3/D4 from the (float32) positions as given, validated before the engine runs, then
+                # added to the float32 MPS outputs below (one host copy of the positions)
+                disp = (np.zeros(S), np.zeros((N, 3)) if forces else None,
+                        np.zeros((S, 3, 3)) if virial else None, np.zeros(N) if node_energy else None)
+                self._add_host_dispersion(positions.detach().cpu().numpy().astype(np.float64), species, system, S,
+                                          int(version), cells, pbc, atomic_numbers, total_charges, *disp)
             ref = lambda t: (0, 0) if t is None else (t.untyped_storage().data_ptr(),  # noqa: E731
                                                     t.storage_offset() * t.element_size())
             self.engine.compute_device(N, E, S, ref(positions), ref(species), ref(system), ref(sender),
                                        ref(receiver), ref(shifts), int(version), forces, virial,
                                        ref(energy), ref(F), ref(W), ref(NE))
+            if disp is not None:
+                for t, d in zip((energy, F, W, NE), disp):
+                    if t is not None:
+                        t.add_(torch.from_numpy(d).to(device=dev, dtype=real))
         elif self.is_cuda:
             ptr = lambda t: 0 if t is None else t.data_ptr()  # noqa: E731
             stream = torch.cuda.current_stream(dev).cuda_stream
@@ -1224,9 +1235,7 @@ class TurboMACE:
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
-        """CPU/HIP host-array models: add each system's host correction to NumPy outputs in place."""
-        if self.device == "metal":
-            raise ValueError("dispersion is not available on the Metal backend yet")
+        """CPU/HIP/Metal host-array models: add each system's host correction to NumPy outputs in place."""
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges)
@@ -1696,7 +1705,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
-        ``Dispersion(model="d3", method="pbe", atm=False)``. CPU and CUDA models (not Metal).
+        ``Dispersion(model="d3", method="pbe", atm=False)``. On the GPU with CUDA; on the host (float64)
+        with CPU, Metal and HIP models.
     num_threads : int, optional
         CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
         :attr:`TurboMACE.num_threads`.
