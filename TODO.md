@@ -239,9 +239,12 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       88.0 s, host gaps 3.4 s (arena cudaMalloc after the release 1.3 s, Python setup 0.6 s), 1.1M kernel launches
       with 1.5 s of short gaps (4k-row tiles), the offload's row copy 7.8 s on its own stream, regeneration 3.5 s.
       Done: the counts-only graph after host-offload calls (25.4M 91.7 -> 89.8 s, 13.0M fp64 96.3 -> 95.2 s),
-      `TM_REGEN_ONCE` and `TM_TILE_DEV_KEEP` (opt-in, 10.0M 24.5 -> 23.0 s; 22.5 s with `TM_TILE_HOST_SHARE=0.5`, 4.45e5).
-      Recommendation: make the two opt-in switches the default (bit-identical; they use device memory the default
-      leaves free, 73 instead of 54 GiB at 10M atoms, and keep 300 bytes per atom for the next search and 3 GiB free).
+      `TM_REGEN_ONCE` and `TM_TILE_DEV_KEEP` (10.0M 24.5 -> 23.0 s; 22.5 s with `TM_TILE_HOST_SHARE=0.5`, 4.45e5).
+      Both were opt-in at first and are the default since the capacity runs of 17 November
+      (`bench/baselines/cuda-tiled-defaults-2026-11-17/`: `compute()` at 10-22M atoms fp32 and 6.5-11M fp64, sizes mixed
+      in one process, MD at 10-20M and relaxations at 2-16M atoms run as with both off, same results, no slower; they
+      use device memory the call leaves free, 73 instead of 54 GiB at 10M atoms, and keep 300 bytes per atom for the
+      next search and 3 GiB free). Graphs from 2^31 edges are never materialised.
       Tried and not kept: (a) the node arena mapped with CUDA virtual memory (512 MiB chunks) and trimmed from its end
       instead of released before the neighbour search (`TM_ARENA_VMM`, `trim_workspace`; patch in the #105 round-2 notes):
       25.4M atoms with the stored list 91.6/91.7 -> 92.5/92.7 s (mapping 78 GB in chunks is slower than one cudaMalloc),
