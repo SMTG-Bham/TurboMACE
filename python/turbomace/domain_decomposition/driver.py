@@ -130,19 +130,35 @@ class DomainSystem:
         system = torch.zeros(N, dtype=torch.int64, device=dev)
         mode = int(getattr(tm.engine, "regen_edges", 0))
         cells = {} if (mode == 1 or (mode < 0 and large)) else None
+        # Counts-only graph (#120): when the engine regenerates edges from the cell list anyway, the search keeps only
+        # each atom's degree and no edge arrays (20 bytes per edge in the search, 16 in the engine's build), and the
+        # engine rebuilds every tile's edges (or, for a plan that is not fully tiled, all of them once). TM_DD_COUNTS:
+        # 0 = stored edges (A/B), 1 = always (with the cell list).
+        cmode = os.environ.get("TM_DD_COUNTS", "")
+        use_counts = (getattr(tm, "is_cuda", False) and not getattr(tm, "is_hip", False)
+                      and (cmode == "1" or (cmode != "0" and cells is not None)))
+        if use_counts and cells is None:
+            cells = {}
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell_t, pbc_t, tm.r_max + self.skin, system, 1, compact=True,
-                                                   cells=cells, receiver_limit=n_own)
+                                                   cells=cells, receiver_limit=n_own, counts_only=use_counts)
         del esys
         self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
         self.system32 = system.to(torch.int32)
         self.version = next_graph_version()
         tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them (#40)
-        tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
-        n_edges = int(snd.numel())
-        self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
+        if snd is None:  # counts-only (an empty list falls back to the arrays)
+            tm.prepare_graph_counts(self.species, self.system32, cells, 1, self.version)  # (and its cell list)
+            n_edges = int(cells["n_edges"])
+            self.atom_edges = cells["counts"][:n_own].clone()  # work per owned atom
+            self.counts_graph = True
+        else:
+            tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
+            n_edges = int(snd.numel())
+            self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
+            if cells:
+                tm.set_cell_list(cells)
+            self.counts_graph = False
         del snd, rcv, sh
-        if cells:
-            tm.set_cell_list(cells)
         del cells
         if large:
             torch.cuda.empty_cache()
@@ -160,8 +176,9 @@ class DomainSystem:
 
     def _release_needed(self, dev) -> bool:
         """Whether the engine's workspace must be freed for the neighbour search and graph build: always on the
-        first build, else when free memory is under about 64 bytes per edge of the previous list. Keeping it
-        saves reallocating tens of GB per rebuild (0.7 s per rebuild at 5M atoms per GPU)."""
+        first build, else when free memory is under about 64 bytes per edge of the previous list (a counts-only graph:
+        256 bytes per atom, the search's cell list and degrees and the engine's node sort). Keeping it saves
+        reallocating tens of GB per rebuild (0.7 s per rebuild at 5M atoms per GPU)."""
         import torch
 
         edges = self.stats.get("edges")
@@ -169,7 +186,11 @@ class DomainSystem:
             return True
         free, _ = torch.cuda.mem_get_info(dev)
         cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
-        return free + cached < 64 * 1.1 * edges + (1 << 30)
+        if getattr(self, "counts_graph", False):
+            need = 256 * (self.stats["owned"] + self.stats["ghosts"])
+        else:
+            need = 64 * 1.1 * edges
+        return free + cached < need + (1 << 30)
 
     def _set_halo(self):
         import torch
