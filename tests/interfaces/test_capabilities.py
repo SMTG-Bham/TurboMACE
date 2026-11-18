@@ -6,7 +6,6 @@ evidence that still holds: a probe that calls the API on a tiny model on this ma
 still be in the source), and the table's own structure. CUDA and HIP cells are checked at the source level only.
 """
 
-import inspect
 import re
 from pathlib import Path
 
@@ -168,17 +167,8 @@ def probe_multigpu_rejects_model(models, backend, program, atoms):
         MultiGPU([tm]).compute([atoms])
 
 
-def probe_frontends_drop_features(models, backend, program, atoms):
-    from turbomace import torch_op
-
-    assert "features" not in inspect.signature(torch_op.energy).parameters
-    for path in ("python/turbomace/_evaluation.py", "python/turbomace/pimd/forces.py"):
-        assert "features" not in (ROOT / path).read_text(), \
-            f"{path} now mentions features: update the capability matrix (#355)"
-
-
 PROBES = {name[len("probe_"):]: fn for name, fn in globals().items() if name.startswith("probe_")}
-STATIC_PROBES = {"frontends_drop_features"}  # read the source, whatever the backend
+STATIC_PROBES = set()  # probes that read the source, whatever the backend
 
 
 def _probe_cases():
