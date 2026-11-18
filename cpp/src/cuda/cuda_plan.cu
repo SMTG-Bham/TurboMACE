@@ -481,6 +481,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (ops[size_t(i)]->in[q] == Y_id && !(conv && q == 1)) y_tiled = false;
   }
   if (geo_off) y_tiled = false;  // graph-sized geometry and harmonics chosen (choose_geo)
+  // a polar model keeps them graph-sized (#427): with per-tile geometry its long-range stage, which runs after the
+  // last tiled layer, gave wrong energies (not yet understood); graph-sized, the tiles are exact
+  if (lr) y_tiled = false;
   geo_tiled = y_tiled;  // and nothing outside a tiled layer reads edge geometry (r or its value)
   static const std::set<std::string> geometry_ops = {"conv", "edge_sum", "zbl", "edge_mlp"};
   for (int i = 0; i < n_ops && geo_tiled; ++i) {
