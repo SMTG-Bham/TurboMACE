@@ -54,7 +54,9 @@ def test_tiled_polar_model_matches_untiled(program, precision, geometry, radial)
 
     tm = load(program, radial=radial, precision=precision, device="cuda")
     e = tm.engine
-    tol = 1e-12 if precision == "fp64" else 1e-5
+    # fp32: the polar stage sums in float64 from float32 features, and tiles change the order the layers sum in;
+    # tests/parity/test_polar.py allows 2e-4 relative for fp32 on CUDA
+    tol = 1e-12 if precision == "fp64" else 1e-4
     ats = _structures()
     for batch in [[a] for a in ats] + [ats]:
         n = sum(len(a) for a in batch)
@@ -82,7 +84,7 @@ def test_automatic_tiles_for_a_polar_model_that_does_not_fit(program):
     tm = load(program, radial="exact", device="cuda")
     e = tm.engine
     ats = _structures()
-    big = ats[3] * (2, 2, 2)
+    big = ats[3] * (6, 6, 6)  # 3456 atoms: tile sizes of 1024 and 2048 rows are candidates
     big.info.update(ats[3].info)
     ref = tm.compute(big, forces=True, stress=True)
     assert e.memory_report()["tile_rows_active"] == 0
