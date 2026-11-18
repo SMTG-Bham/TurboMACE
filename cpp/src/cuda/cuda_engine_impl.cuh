@@ -638,6 +638,7 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  uintptr_t counts_ghost_in = 0;  // and, for a domain, each owned atom's ghost neighbours (boundary rows), else 0
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
@@ -1080,7 +1081,7 @@ bool build_graph_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
                         const int32_t* system, const int32_t* sender, const int32_t* receiver,
                         const int32_t* shifts = nullptr);  // shifts: also record their width (g.shift_width, #118)
 bool build_graph_counts_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                               const int32_t* system, const int64_t* counts);
+                               const int32_t* system, const int64_t* counts, const int64_t* ghost_counts = nullptr);
 void tile_receiver(TM_NS::CudaEngineImpl& E, const TM_NS::CudaEngineImpl::Tile& t);
 void ensure_receiver(TM_NS::CudaEngineImpl& E);
 void ensure_transpose(TM_NS::CudaEngineImpl& E);

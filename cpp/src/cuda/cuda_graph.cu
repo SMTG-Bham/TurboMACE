@@ -481,12 +481,20 @@ static __global__ void k_counts_gather(int64_t N, const int64_t* __restrict__ pe
   if (i < N) o[i] = counts[perm[i]];
   else if (i == N) o[N] = 0;
 }
+// A domain's node keys without edge arrays (#120): ghosts (rows from owned on) after the owned rows; with the halo
+// overlap's three classes, an owned atom with a ghost neighbour (ghost_counts > 0; the pair test is symmetric, so it
+// has a ghost sender) is a boundary row, as k_mark_boundary finds from the stored edges. Without ghost_counts every
+// owned row counts as boundary (no interior rows: the overlap does not split).
+static __global__ void k_split_key3_counts(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp,
+                                           const int64_t* __restrict__ ghost, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + n_el * (i >= owned ? 2 : (!ghost || ghost[i] > 0) ? 1 : 0);
+}
 bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                               const int32_t* system, const int64_t* counts) {
+                               const int32_t* system, const int64_t* counts, const int64_t* ghost_counts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
   // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112)
   if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || S > max_index) return false;
-  if (E.split_rows(N)) throw std::invalid_argument("prepare_graph_counts does not support a domain's owned rows");
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
@@ -505,8 +513,21 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   k_iota32<<<nblocks(N, 256), 256, 0, st>>>(N, iota);
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   g.species.ensure(size_t(N));
-  const int n_keys = E.n_elements;
-  sort_pairs(st, N, n_keys - 1, species, g.species.p, iota, perm, gs);
+  // nodes: stable by species; a domain's owned rows (set_owned_rows, #40/#120): by (ghost, species) or, with the halo
+  // overlap, (interior, boundary, ghost) x species, the keys of build_graph_device
+  const bool split = E.split_rows(N);
+  const bool split3 = split && E.hx > 0;
+  const int n_keys = split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements;
+  DBuf<int32_t> skey_l;
+  int32_t* skey = nullptr;
+  if (split3) {
+    skey = gs.get(5, skey_l, size_t(N));
+    k_split_key3_counts<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, ghost_counts, skey);
+  } else if (split) {
+    skey = gs.get(5, skey_l, size_t(N));
+    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
+  }
+  sort_pairs(st, N, n_keys - 1, split ? skey : species, g.species.p, iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   g.system.ensure(size_t(N));
@@ -514,6 +535,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   DBuf<int64_t> elem_l;
   DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
   key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
+  if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
   key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
@@ -548,8 +570,12 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   if (E.row_ptr_h[size_t(N)] != Ne)
     throw std::invalid_argument("prepare_graph_counts: the degrees sum to " + std::to_string(E.row_ptr_h[size_t(N)]) +
                                 " edges, not " + std::to_string(Ne));
-  g.n_active = N;
-  g.owned_built = -1;
+  g.n_active = split3 ? g.elem_ptr_h[size_t(2 * E.n_elements)] : split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_interior = split3 ? g.elem_ptr_h[size_t(E.n_elements)] : -1;
+  g.split3 = split3;
+  g.owned_built = split ? E.owned_rows : -1;
+  if (split && E.row_ptr_h[size_t(g.n_active)] != Ne)
+    throw std::invalid_argument("prepare_graph_counts: a domain's ghost rows must have no edges (counts 0)");
   g.counts_only = g.counts_built = true;
   return true;
 }

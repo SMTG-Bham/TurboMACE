@@ -724,17 +724,18 @@ void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species
   compute(N, E, S, 0, species, system, sender, receiver, image_shifts, nl_version, false, false, 0, 0, 0, 0, stream);
 }
 void TM_ENGINE::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system,
-                                      uintptr_t counts, int64_t nl_version, uintptr_t stream) {
+                                      uintptr_t counts, int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts) {
   struct Flag {
     CudaEngineImpl& i;
     ~Flag() {
       i.graph_only = false;
-      i.counts_in = 0;
+      i.counts_in = i.counts_ghost_in = 0;
     }
   } guard{*impl};
   if (!counts || N <= 0) throw std::invalid_argument("prepare_graph_counts needs the search's per-atom degrees");
   impl->graph_only = true;
   impl->counts_in = counts;
+  impl->counts_ghost_in = ghost_counts;
   compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
 }
 bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
@@ -1099,7 +1100,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                       reinterpret_cast<const int32_t*>(system),
-                                      reinterpret_cast<const int64_t*>(E.counts_in));
+                                      reinterpret_cast<const int64_t*>(E.counts_in),
+                                      reinterpret_cast<const int64_t*>(E.counts_ghost_in));
     if (!built) throw std::invalid_argument("prepare_graph_counts: invalid species, system or atom count");
   } else if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
