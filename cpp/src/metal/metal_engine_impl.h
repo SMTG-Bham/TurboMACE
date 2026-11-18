@@ -82,6 +82,17 @@ void par_for(int64_t n, F&& f) {
   });
 }
 
+// f(c) for c in [0, nch), in parallel even when nch is small (par_for runs short loops serially): for loops whose
+// iterations are chunks of work that are fixed by the caller (deterministic reductions).
+template <class F>
+void par_chunks(int64_t nch, F&& f) {
+  if (nch <= 1) {
+    if (nch == 1) f(int64_t(0));
+    return;
+  }
+  dispatch_apply(size_t(nch), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) { f(int64_t(c)); });
+}
+
 // One device per process (all buffers are created on it).
 extern id<MTLDevice> g_device;  // defined in metal_engine.mm
 

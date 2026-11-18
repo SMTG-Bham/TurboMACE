@@ -1,5 +1,24 @@
 # Changelog
 
+Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,
+the forces and the virial) is faster at every size, with bitwise the same results. Apple M1 Max, MACE-MP-0 medium,
+rattled diamond, energy + forces + virial through `compute_graph`.
+
+- **Speed:** dE/dvec runs four edges at a time (the spherical-harmonic gradient evaluated in 4-lane float64 vectors
+  with the model's lmax as a constant: 0.84 -> 0.42 ms at 77k edges); the force sums run in parallel from 512 atoms
+  (`par_for` ran them serially below 2048 atoms) and the virial chunks in parallel (they always ran serially, as
+  `par_for` treats fewer than 2048 items as serial) with each system's sums in registers (0.37 -> 0.1 ms). Host
+  post-processing (`TM_TIMING=1`, medians of 30 calls) 0.46 -> 0.25 ms at 512 atoms, 1.32 -> 0.58 ms at 1728, 2.85
+  -> 1.02 ms at 4096. Wall time per call (100 interleaved pairs, median paired difference [p25, p75]): -0.24 [-0.46,
+  -0.14] ms of 7.7 ms at 512 atoms, -0.84 [-1.17, -0.43] ms of 21.9 ms at 1728, -1.83 [-2.12, -1.52] ms of 48.1 ms at
+  4096; also lower at 64 and 216 atoms.
+- **Results:** unchanged bit for bit (same float64 operations in the same order per edge, atom and virial chunk;
+  `tests/backends/metal/test_metal_host_post.py` compares against the previous loops, `TM_METAL_HOST_POST=0`, on every
+  synthetic architecture, lmax 1-4, the yzx harmonics frame and multi-system graphs).
+- Measured and left alone: computing the harmonics' gradient on the host while the GPU runs (stored per edge, 30 MB at
+  77k edges) makes the contraction after the GPU memory-bound (0.65 ms against 0.42 ms for the vectorised recompute);
+  eight edges per step is no faster than four.
+
 Unreleased (#281, arm64 CPU): the edge-tiled conv forward kernel (`TM_CONV_TILE=1`, #316) is now the default in
 arm64 builds, in fp32 and fp64, and `TURBOMACE_NATIVE=ON` compiles with `-mcpu=native` on arm64. Apple M1 Max, 10
 threads, MACE-MP-0 medium, rattled diamond, energy + forces + stress through the ASE calculator.
