@@ -1,5 +1,36 @@
 # Changelog
 
+Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,
+the forces and the virial) and the host geometry before the GPU are faster at every size, with bitwise the same
+results. Apple M1 Max, MACE-MP-0 medium,
+rattled diamond, energy + forces + virial through `compute_graph`.
+
+- **Speed:** dE/dvec runs four edges at a time (the spherical-harmonic gradient evaluated in 4-lane float64 vectors
+  with the model's lmax as a constant: 0.84 -> 0.42 ms at 77k edges); the force sums run in parallel from 512 atoms
+  (`par_for` ran them serially below 2048 atoms) and the virial chunks in parallel (they always ran serially, as
+  `par_for` treats fewer than 2048 items as serial) with each system's sums in registers (0.37 -> 0.1 ms). Host
+  post-processing (`TM_TIMING=1`, medians of 30 calls) 0.46 -> 0.25 ms at 512 atoms, 1.32 -> 0.58 ms at 1728, 2.85
+  -> 1.02 ms at 4096. Wall time per call (100 interleaved pairs, median paired difference [p25, p75]): -0.24 [-0.46,
+  -0.14] ms of 7.7 ms at 512 atoms, -0.84 [-1.17, -0.43] ms of 21.9 ms at 1728, -1.83 [-2.12, -1.52] ms of 48.1 ms at
+  4096; also lower at 64 and 216 atoms.
+- **Host geometry:** the edge checks run in parallel (the serial check then runs from the first invalid edge any chunk
+  found, so the error is unchanged: the first invalid edge in edge order) and the edge harmonics four edges at a time
+  in 4-lane float64 vectors. Against the previous build (separate processes, `TM_TIMING=1`, medians of 100 calls):
+  host-prep 0.31 -> 0.25 ms at 512 atoms, 0.91 -> 0.52 ms at 1728, 2.27 -> 1.10 ms at 4096 (`TM_PROFILE=1` "host
+  geometry" 0.33 -> 0.26, 0.88 -> 0.52, 2.22 -> 1.14 ms; "host forces" 0.50 -> 0.30, 1.34 -> 0.59, 2.90 -> 1.09 ms),
+  and with both changes wall time per call 7.61 -> 7.41 ms at 512 atoms, 22.08 -> 20.65 ms at 1728, 48.22 -> 45.22
+  ms at 4096. `TM_METAL_HOST_POST=0` gives the previous loops, but its host-prep is 0.07-0.27 ms slower than the
+  previous build's, so an in-process A/B with it overstates the gain by about that much (100 interleaved pairs,
+  median paired difference [p25, p75]: -0.07 [-0.09, -0.04] ms at 64 atoms, -0.31 [-0.45, -0.13] ms at 512, -1.41
+  [-1.75, -1.12] ms at 1728, -3.40 [-3.74, -3.16] ms at 4096).
+- **Results:** unchanged bit for bit (same float64 operations in the same order per edge, atom and virial chunk;
+  `tests/backends/metal/test_metal_host_post.py` compares energies, forces and dE/dstrain against the previous loops,
+  `TM_METAL_HOST_POST=0`, on every synthetic architecture, lmax 1-4, the yzx harmonics frame and multi-system graphs,
+  and the geometry errors of large graphs).
+- Measured and left alone: computing the harmonics' gradient on the host while the GPU runs (stored per edge, 30 MB at
+  77k edges) makes the contraction after the GPU memory-bound (0.65 ms against 0.42 ms for the vectorised recompute);
+  eight edges per step is no faster than four.
+
 Unreleased (#391): the Metal engine reaches feature parity with CUDA for single-GPU work on Apple silicon (fp32).
 Measured on an Apple M1 Max with MACE-MP-0 medium; the archive is `bench/baselines/m1max-2026-11-17/`.
 
