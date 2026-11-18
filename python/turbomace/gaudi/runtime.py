@@ -161,6 +161,13 @@ class Runtime:
         self._tl = threading.local()  # dry mode is per thread (pipelined models, GaudiModel.compute_pipelined)
         self._lock = threading.RLock()  # node creation and the allocation generation
         self.gen = 0  # allocation generation (see malloc)
+        # device bytes allocated through malloc (``held``) and an optional cap (``mem_limit``, or TM_GAUDI_MEM_LIMIT in
+        # GiB): an allocation past the cap raises GaudiOutOfMemory as a full card does, so the out-of-memory paths can be
+        # tested on small systems (#403)
+        self._sizes: dict[int, int] = {}
+        self.held = 0
+        lim = os.environ.get("TM_GAUDI_MEM_LIMIT")
+        self.mem_limit: int | None = int(float(lim) * 2**30) if lim else None
         # recipe disk cache (tmg_init reads it): compiled recipes are stored by a hash of their creation
         # parameters and read back by later processes; TM_GAUDI_RCACHE=0 turns it off
         rc = os.environ.get("TM_GAUDI_RCACHE")
@@ -200,6 +207,9 @@ class Runtime:
 
     # memory; every allocation or free advances ``gen`` (recorded plans hold addresses)
     def malloc(self, nbytes: int) -> int:
+        if self.mem_limit is not None and self.held + int(nbytes) > self.mem_limit:
+            raise GaudiOutOfMemory(f"{int(nbytes) / 2**30:.2f} GiB requested ({self.held / 2**30:.2f} GiB held, "
+                                   f"mem_limit {self.mem_limit / 2**30:.2f} GiB)")
         a = self.L.tmg_malloc(int(nbytes))
         if not a:
             msg = self.L.tmg_error().decode()
@@ -208,6 +218,8 @@ class Runtime:
             raise GaudiError(msg)
         with self._lock:
             self.gen += 1
+            self._sizes[int(a)] = int(nbytes)
+            self.held += int(nbytes)
         if _POISON is not None and nbytes >= 4 and _POISON_ONLY is None:  # debugging: see _POISON
             self.h2d(np.full(int(nbytes) // 4, _POISON, np.float32), a)
         return a
@@ -215,6 +227,7 @@ class Runtime:
     def free(self, addr: int) -> None:
         with self._lock:
             self.gen += 1
+            self.held -= self._sizes.pop(int(addr), 0)
         self._check(self.L.tmg_free(addr))
 
     def h2d(self, arr: np.ndarray, addr: int) -> None:
@@ -612,6 +625,8 @@ class Runtime:
         if self._closed:
             return
         for a in addrs:
+            with self._lock:
+                self.held -= self._sizes.pop(int(a), 0)
             self._check(self.L.tmg_free(a))
 
     def record_stop(self, strict: bool = True) -> int:

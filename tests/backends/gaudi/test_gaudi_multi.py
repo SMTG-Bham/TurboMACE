@@ -95,3 +95,18 @@ def test_unpicklable_option_is_reported(pool):
 
     with pytest.raises(TypeError, match="picklable"):
         pool.md(_structures()[:2], ensemble=NVE(), temperature=300.0, steps=2, callback=lambda *a: None)
+
+
+def test_release_workspace_in_every_worker(pool):
+    """#403: the workers keep their buffers between calls; release_workspace frees them in every worker, and the
+    next call gives the same results."""
+    items = _structures()
+    before = pool.compute(items)
+    held = [r["total"] for r in pool.memory_report()]
+    freed = pool.release_workspace()
+    assert len(freed) == len(pool.cards) == len(held)
+    for f, h, r in zip(freed, held, pool.memory_report()):
+        assert 0 <= f <= h and r["total"] == h - f
+    assert sum(freed) > 0
+    after = pool.compute(items)
+    assert np.array_equal(after["energy"], before["energy"]) and np.array_equal(after["forces"], before["forces"])

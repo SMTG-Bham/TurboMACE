@@ -99,8 +99,8 @@ Set these on `model.engine` after loading; they persist for that model.
 | `auto_tile` | CUDA | `True` | Run interaction layers over blocks of atoms when a system does not fit in memory. |
 | `host_offload` | CUDA | `-1` (automatic) | Tiled runs: keep each tiled layer's input features in pinned host memory during the layer's backward pass, which frees about 2.5 KB of device memory per atom (MACE-OMAT-0 medium, fp32) for as much host memory, at about 1% of speed (the copies from host memory overlap the computation; `TM_H_PREFETCH=0` turns that off). Automatic: only when no tile size fits without it and host memory has room; `0` never, `1` always. Identical results; `host_offload_active` says what the last call did. Not used with domain decomposition. |
 | `tile_rows` | CUDA | `0` (automatic) | Fix the tile size. |
-| `memory_report()` | CUDA, CPU, HIP | | Memory by category; CUDA includes held/planned exact-radial bytes. HIP categories overlap; `_hip.memory_stats(device)` reports owned totals/peaks. |
-| `release_workspace()` | CUDA, CPU, HIP | | Free per-call buffers. HIP refreshes automatic checkpoint/keep choices and retains cached model inputs. |
+| `memory_report()` | CUDA, CPU, HIP, Gaudi2 | | Memory by category; CUDA includes held/planned exact-radial bytes. HIP categories overlap; `_hip.memory_stats(device)` reports owned totals/peaks. |
+| `release_workspace()` | CUDA, CPU, HIP, Gaudi2 | | Free per-call buffers. HIP refreshes automatic checkpoint/keep choices and retains cached model inputs. Gaudi2 also drops launch plans; `MultiHPU.release_workspace()` frees every worker's. |
 | `set_options(spline, tol, mem_budget, rmin=0.4)` | all | | Change the radial mode, tolerance and budget after loading (rebuilds the tables). |
 
 CUDA `memory_report()` includes `radial_exact_held`: the capacities of the exact-radial weight buffers and
@@ -171,6 +171,7 @@ the messages so far.
 | all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
 | CPU, D4 | More than 10,000 atoms | Warning about the charge model's `N^2` matrix ({doc}`../guide/dispersion`). |
 | CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
+| Gaudi2 | A call runs out of device memory, and releasing the workspace frees memory held before the call | The workspace and launch plans are released and the call is repeated once. Later calls record their plans again. `oom_retry = False` turns it off ({doc}`../guide/gaudi`, #403). |
 
 The CPU convolution records no notice for its channel count: every count runs the same kernels, and a count
 without a compile-time constant (all but 16, 32, 64, 96, 128 and 192) only loses that constant, a few percent

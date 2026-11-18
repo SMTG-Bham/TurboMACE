@@ -693,6 +693,79 @@ def test_out_of_memory_leaves_model_usable(model):
     model.release_workspace()
 
 
+def _workspace_case(model):
+    """(structure, its result on a fresh workspace, constant bytes held, workspace bytes it needs) for the #403 tests."""
+    at, _ = atoms_of("mp0_ops_108")
+    at = at.repeat((2, 1, 1))
+    model.release_workspace()
+    const = model.rt.held
+    ref = model.compute(at)
+    need = model.rt.held - const
+    model.release_workspace()
+    return at, ref, const, need
+
+
+def test_out_of_memory_with_kept_workspace_is_repeated(model):
+    """#403: a call that runs out of device memory only because of workspace kept from earlier calls (buffers never
+    shrink; plan keys keep the buffers that grew while they recorded) releases it and is repeated once, with a
+    notice; the result is that of a fresh workspace. Without the repeat (oom_retry False) it raises. The kept
+    workspace is a ballast buffer of the size the call needs, and the runtime's cap (mem_limit) lets the call fit
+    only without it."""
+    import warnings
+
+    import turbomace as tm
+    from turbomace.gaudi.runtime import GaudiOutOfMemory
+
+    at, ref, _, need = _workspace_case(model)
+    rt = model.rt
+    model.notices.clear()  # emitted once per model: an earlier test may have repeated a call
+    try:
+        for retry in (False, True):
+            model.release_workspace()
+            model.buf.get("test_kept_workspace", need)  # workspace an earlier call left behind
+            rt.mem_limit = rt.held + need // 2  # the call fits only once the ballast is gone
+            model.oom_retry = retry
+            if not retry:
+                with pytest.raises(GaudiOutOfMemory):
+                    model.compute(at)
+                continue
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                out = model.compute(at)
+            assert any(issubclass(w.category, tm.TurboMACEWarning) and "out of device memory" in str(w.message)
+                       for w in caught)
+            assert "test_kept_workspace" not in model.buf.bufs
+            assert out["energy"] == ref["energy"] and np.array_equal(out["forces"], ref["forces"])
+            assert np.array_equal(out["stress"], ref["stress"])
+    finally:
+        rt.mem_limit = None
+        model.oom_retry = True
+        model.release_workspace()
+
+
+def test_out_of_memory_without_kept_workspace_fails_once(model):
+    """#403: a call too large for the card with nothing kept from earlier calls raises at once (no repeat: the release
+    frees nothing held before it), so the batched drivers' back-off takes over; the model stays usable."""
+    from turbomace.gaudi.runtime import GaudiOutOfMemory
+
+    at, ref, const, need = _workspace_case(model)
+    rt = model.rt
+    calls = []
+    once = model._compute_once
+    try:
+        model._compute_once = lambda *a, **k: (calls.append(1), once(*a, **k))[1]
+        rt.mem_limit = const + need // 2
+        with pytest.raises(GaudiOutOfMemory):
+            model.compute(at)
+        assert len(calls) == 1
+    finally:
+        del model._compute_once
+        rt.mem_limit = None
+    out = model.compute(at)
+    assert out["energy"] == ref["energy"] and np.array_equal(out["forces"], ref["forces"])
+    model.release_workspace()
+
+
 @pytest.mark.parametrize("kind,on_card", [("d3", True), ("d3", False), ("d4", True)])
 def test_dispersion_matches_cpu_engine(kind, on_card):
     """D3(BJ) and D4 with device="hpu" (#191): D3(BJ) on the card (gaudi/d3.py), or with ``dispersion_on_card=False``

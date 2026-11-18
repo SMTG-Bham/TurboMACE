@@ -122,9 +122,9 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   in a relaxation (device geometry).
 - **Memory.** Device buffers grow to the largest batch a worker has seen and are kept. A worker that ran 64 × 864
   atoms (86 GiB) then ran out of memory on 48 mixed Cu cells (68k atoms), which fit alone in a fresh process
-  (57 GiB); `compute` does not retry after the automatic `release_workspace`. Near the card's capacity, call
-  `GaudiModel.release_workspace()` between very different batch sizes (`MultiHPU` has no call for it yet), or
-  start a new pool.
+  (57 GiB). Since #403 such a call releases the kept workspace and is repeated once (see "Out of device memory"
+  below). `MultiHPU.release_workspace()` frees every worker's workspace, and `MultiHPU.memory_report()` lists
+  each worker's buffers.
 
 ### Several cards: one structure (domain decomposition)
 
@@ -213,6 +213,7 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
 | `TM_GAUDI_DGEO=0` | Skin lists: edge geometry on the host for every list size (default: on the card below 2^17 listed edges, #167) |
 | `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
+| `TM_GAUDI_MEM_LIMIT=<GiB>` | Testing: cap the device bytes the runtime allocates; an allocation past it raises `GaudiOutOfMemory` as a full card does (#403) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 
 ## Speed and accuracy
@@ -264,6 +265,19 @@ atom-steps/s).
 - Size: MACE-MP-0 medium fits 256,000 atoms of a dense metal on one 96 GB card (Cu fcc 40³, 20M edges:
   89.5 GiB, 1.41 s per step), while 275,684 atoms (41³) run out of memory (#176). A structure that does not fit raises `turbomace.gaudi.runtime.GaudiOutOfMemory`
   (a `MemoryError`); the model stays usable, and the batched drivers retry with smaller batches.
+- **Out of device memory** (#403). Buffers never shrink. The first call of each launch-plan key also keeps
+  the buffers that grew while it recorded. So after larger or differently shaped calls, a call that fits on its
+  own can run out of memory.
+  - **Retry.** `compute`, `compute_graph`, `compute_torch` and the ASE calculator then release the workspace
+    (`release_workspace`: buffers, launch plans, stored skin-list grouping) and repeat the call once. They emit a
+    `TurboMACEWarning` once per model.
+  - **No retry when the release frees nothing held before the call.** A call too large for the card fails
+    at once, and the drivers' back-off takes over.
+  - **Other cases without a retry:** under a domain-decomposition halo (the other ranks are mid-exchange) and in
+    `md_nve` (device-resident state).
+  - **Off:** `model.oom_retry = False`.
+  - **Testing:** `TM_GAUDI_MEM_LIMIT=<GiB>` (or `model.rt.mem_limit` in bytes) caps the bytes the runtime
+    allocates, so these paths can be tested on small systems.
 
 Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the
 ranked speed-up ideas in `archive/reports/gaudi-ideas.md`.

@@ -132,6 +132,10 @@ def _worker(conn, card: int, program, model_kwargs: dict) -> None:
             elif op == "drive":
                 driver, items, kw = payload
                 res = driver(items, model, **kw)
+            elif op == "release":
+                res = model.release_workspace()
+            elif op == "memory":
+                res = model.memory_report()
             else:
                 raise ValueError(f"unknown request {op!r}")
             conn.send(("ok", res))
@@ -293,6 +297,32 @@ class MultiHPU(MultiGPU):
         return cls(path_or_program, cards=cards, **load_kwargs)
 
     # ------------------------------------------------------------------ API
+    def _each(self, op: str, what: str) -> list:
+        """Send ``op`` to every worker; their replies in card order."""
+        if not self._procs:
+            raise RuntimeError("MultiHPU is closed")
+        for d in range(len(self._conns)):
+            self._send(d, (op, None))
+        out, err = [], None
+        for d, conn in enumerate(self._conns):  # collect every reply before raising (no pipe left holding one)
+            try:
+                out.append(self._reply(conn, f"{what} on card {self.cards[d]}"))
+            except BaseException as exc:
+                err = err or exc
+        if err is not None:
+            raise err
+        return out
+
+    def release_workspace(self) -> list:
+        """:meth:`GaudiModel.release_workspace` in every worker (their device workspaces, per-graph arrays and launch
+        plans; weights and tables stay); the bytes freed per card. The workers keep their buffers between calls at
+        the largest size needed so far (#403)."""
+        return self._each("release", "releasing the workspace")
+
+    def memory_report(self) -> list:
+        """:meth:`GaudiModel.memory_report` of every worker, in card order."""
+        return self._each("memory", "reading the memory report")
+
     def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,
                 max_atoms: Optional[int] = None):
         """:meth:`turbomace.TurboMACE.compute` of a batch, split across the cards; same return format."""

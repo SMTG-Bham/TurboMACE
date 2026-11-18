@@ -1110,6 +1110,11 @@ class GaudiModel:
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
         self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
+        # a call that runs out of device memory releases the workspace kept from earlier calls and is repeated once,
+        # if the release freed memory held before the call (#403); not under a halo (the other ranks are mid-exchange)
+        self.oom_retry = True
+        self._oom_depth = 0
+        self.notices: list[str] = []  # fallbacks taken, each emitted once as a TurboMACEWarning (_notice)
         self._halo = None  # domain decomposition (#178): set_halo's rows, buffers and exchange, for one call
         self._halo_rows = None  # (send rows, ghost rows, owned-node seed mask) in the device's node order
         self._n_owned = None  # set_owned_rows: atoms 0..n_owned-1 are owned, the rest ghosts (energy seed)
@@ -2604,7 +2609,10 @@ class GaudiModel:
         ignored."""
         from ..model import _atoms_sequence
 
-        atoms_list, single = _atoms_sequence(atoms_list)
+        atoms_list, single = _atoms_sequence(atoms_list)  # a list (a generator could not be repeated)
+        return self._retry_oom(lambda: self._compute_once(atoms_list, single, forces, stress, node_energy))
+
+    def _compute_once(self, atoms_list, single, forces, stress, node_energy):
         if self.node_inputs:
             from ..embedding import features_from_atoms
 
@@ -2703,6 +2711,42 @@ class GaudiModel:
                 seen.add(id(b))
                 out.append(b)
         return out
+
+    def _notice(self, msg: str) -> None:
+        """Record a fallback and emit it once per model as a :class:`turbomace.TurboMACEWarning`."""
+        if msg not in self.notices:
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            self.notices.append(msg)
+            warnings.warn(msg, TurboMACEWarning, stacklevel=4)
+
+    def _retry_oom(self, call):
+        """``call()``; if it runs out of device memory, release the workspace and repeat it once (#403).
+
+        Buffers never shrink, and the first call of a new launch-plan key keeps the buffers that grew while it
+        recorded (``Runtime.defer_free``), so after larger or differently shaped batches a call that fits on its own
+        can fail. The repeat runs with only what it needs. It is made only when the release freed memory that was
+        held before the call (a batch too large for the card fails once, and the batched drivers' back-off takes
+        over), not inside another entry point's call, and not under a halo (the other ranks are mid-exchange).
+        ``oom_retry = False`` turns it off."""
+        if self._oom_depth or not self.oom_retry or self._halo is not None:
+            return call()
+        held = self.rt.held
+        self._oom_depth += 1
+        try:
+            try:
+                return call()
+            except GaudiOutOfMemory:
+                self.release_workspace()  # also when the error came from outside _step (card D3)
+                if self.rt.held >= held:
+                    raise
+            self._notice("Gaudi: a call ran out of device memory with workspace kept from earlier calls; the "
+                         "workspace was released and the call repeated (launch plans are recorded again)")
+            return call()
+        finally:
+            self._oom_depth -= 1
 
     def release_workspace(self) -> int:
         """Free the device workspaces and per-graph arrays (they are allocated again by the next call), after
@@ -3032,6 +3076,11 @@ class GaudiModel:
     def _compute_arrays(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy,
                         features=None, disp=None) -> dict:
         """compute_torch / compute_graph on host arrays (model species, Cartesian shifts)."""
+        return self._retry_oom(lambda: self._compute_arrays_once(pos, sp, sys_, snd, rcv, sh, S, version, forces,
+                                                                 virial, node_energy, features, disp))
+
+    def _compute_arrays_once(self, pos, sp, sys_, snd, rcv, sh, S, version, forces, virial, node_energy,
+                             features=None, disp=None) -> dict:
         N = len(pos)
         if not (len(sp) == N and len(sys_) == N and len(snd) == len(rcv) == len(sh)):
             raise ValueError("inconsistent positions, species, system or edge array lengths")
@@ -3077,6 +3126,10 @@ class GaudiModel:
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
         Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
+        return self._retry_oom(lambda: self._compute_built_once(atoms_list, g, cells, pbcs, forces, stress,
+                                                                node_energy, single, disp))
+
+    def _compute_built_once(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
         batch = len(cells) > 1
         perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                               version=-1 if batch else int(getattr(g, "version", -1)),

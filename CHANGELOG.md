@@ -338,6 +338,26 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: a call that runs out of memory with kept workspace is repeated (#403)
+
+- **The problem.** `GaudiModel` buffers never shrink, and the first call of each launch-plan key keeps the buffers
+  that grew while it recorded. A call that fits on its own could therefore run out of device memory after
+  earlier calls, and `compute` freed the workspace but did not retry.
+- **Retry.** `compute`, `compute_graph`, `compute_torch` and the ASE calculator's path (`_compute_built`) now
+  release the workspace and repeat the call once, with a `TurboMACEWarning` once per model.
+  - **Only if the release freed memory held before the call:** a call too large for the card fails once, and
+    the drivers' back-off takes over.
+  - **Never** under a domain halo, or in `md_nve`.
+  - `oom_retry = False` turns it off.
+- **`MultiHPU`.** New `release_workspace()` and `memory_report()` for every worker.
+- **Testing.** `Runtime` counts the bytes it allocates (`held`), and `mem_limit` / `TM_GAUDI_MEM_LIMIT` (GiB) cap
+  them, so the out-of-memory paths can be tested on small systems (`test_gaudi.py`, `test_gaudi_multi.py`).
+- **The issue's reproducers** (gaudi004, MP-0 medium, one card):
+  - 48 mixed Cu cells (68k atoms) after 64 × 864 atoms now run in 3.3 s, ending at 57.2 GiB held, the
+    fresh-process figure;
+  - 64 × 864 after 16 and 32 × 864 (as one call and in calls of 8) now runs.
+  - Without the retry, both still fail, needing 25.62 GiB and 20.62 GiB more.
+
 ### Gaudi2: one structure over several cards, domain decomposition (#178)
 
 - **Halo hooks in `GaudiModel`.** `set_halo` / `clear_halo` (host buffers and an exchange callback),
