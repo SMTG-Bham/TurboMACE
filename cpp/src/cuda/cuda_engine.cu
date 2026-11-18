@@ -1540,6 +1540,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         prof.begin("halo forward");
         E.halo_exchange(hv, false);
         prof.end();
+        if (!E.h_list.empty()) E.h_store_value(hv);  // host offload: the copy once the ghost rows are in
       }
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);

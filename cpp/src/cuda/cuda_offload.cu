@@ -341,24 +341,34 @@ void CudaEngineImpl::h_free_host() {
 // After op's forward (or the tiled block ending at op): an offloaded value whose producer this was is copied to
 // host memory on h_stream, beside the next ops (which only read it); after its last forward reader the compute
 // stream waits for the copy, so the buffer can be reused from there on.
+void CudaEngineImpl::h_copy(size_t k) {
+  const HOff& h = h_list[k];
+  if (!h_stream) h_make_stream();
+  while (h_ev.size() < 2 * h_list.size()) {
+    cudaEvent_t e = nullptr;
+    CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+    h_ev.push_back(e);
+  }
+  CK(cudaEventRecord(h_ev[2 * k], stream));
+  CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
+  CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
+                     size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
+  CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
+}
+
 void CudaEngineImpl::h_store(int op) {
   for (size_t k = 0; k < h_list.size(); ++k) {
     const HOff& h = h_list[k];
-    if (h.from == op) {
-      if (!h_stream) h_make_stream();
-      while (h_ev.size() < 2 * h_list.size()) {
-        cudaEvent_t e = nullptr;
-        CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
-        h_ev.push_back(e);
-      }
-      CK(cudaEventRecord(h_ev[2 * k], stream));
-      CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
-      CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
-                         size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
-      CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
-    }
+    if (h.from == op && !h.late) h_copy(k);
     if (h.after == op) CK(cudaStreamWaitEvent(stream, h_ev[2 * k + 1], 0));
   }
+}
+
+// With a domain halo the ghost rows of a conv input arrive in its layer's forward exchange, after its producer ran:
+// the copy starts once they are in place (the conv's tiles read the value meanwhile; the join stays at `after`).
+void CudaEngineImpl::h_store_value(int v) {
+  for (size_t k = 0; k < h_list.size(); ++k)
+    if (h_list[k].late && h_list[k].v == v) h_copy(k);
 }
 
 void CudaEngineImpl::h_begin(int /*k*/) {

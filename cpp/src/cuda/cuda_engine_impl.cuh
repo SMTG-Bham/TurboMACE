@@ -825,6 +825,7 @@ struct CudaEngineImpl {
   struct HOff {
     int v = -1, seg = -1, from = -1, after = -1;  // value, tiled segment, op after which to copy / to join
     int64_t host_off = 0;                         // elements into h_host
+    bool late = false;  // domain halo: copied after its layer's forward exchange (h_store_value), not after `from`
   };
   std::vector<HOff> h_list;          // what the current plan offloads (host_offload_active: non-empty)
   std::vector<int> h_seg;            // per tiled segment: index into h_list, or -1
@@ -868,6 +869,8 @@ struct CudaEngineImpl {
   void h_release_pinned();  // frees h_host (no throw)
   void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
+  void h_store_value(int v);         // after v's forward halo exchange: start the copies of `late` entries of v
+  void h_copy(size_t k);             // start the copy of h_list[k] on h_stream (after the compute stream's work)
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache
   void h_tile(const Tile& t, int tid, int k);  // fetch this tile's sender rows, bind them for the conv
   void h_end(int k);                 // after that block (TM_DEBUG: rows fetched)

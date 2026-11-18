@@ -376,6 +376,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       h.seg = int(ti);
       h.from = tseg_of[size_t(p)] >= 0 ? tsegs[size_t(tseg_of[size_t(p)])].last : p;
       h.after = after;
+      if (halo.on) {  // ghost rows from the layer's forward exchange: copy after it (h_store_value)
+        const auto hv = halo_values(ts.first);
+        h.late = std::find(hv.begin(), hv.end(), v) != hv.end();
+      }
       h.host_off = h_host_need / int64_t(sizeof(fp));
       h_host_need += (N * values[size_t(v)].width() + 63) / 64 * 64 * int64_t(sizeof(fp));
       h_seg[ti] = int(h_list.size());
