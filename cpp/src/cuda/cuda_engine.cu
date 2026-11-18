@@ -1292,11 +1292,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    const bool chooser_rows = rows == 0 && E.auto_tile && !E.lr;
+    const bool chooser_rows = rows == 0 && E.auto_tile;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
-    // checkpointing replays only pure ops (the polar geometry is cached per call), so polar models take it (#427)
-    if (E.lr && (rows > 0 || E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("long-range (polar) models run untiled, without halo or owned rows");
+    // checkpointing replays only pure ops (the polar geometry is cached per call), and receiver tiles leave the layers
+    // that hold a polar op whole (they are not row-local), so polar models take both (#427)
+    if (E.lr && (E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("long-range (polar) models run without halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();

@@ -72,11 +72,3 @@ def test_checkpointing_a_polar_model_gives_the_plain_results(program, precision)
         for k in ("energy", "forces", "stress"):
             assert np.array_equal(again[k], plain[k], equal_nan=True), k
 
-
-def test_polar_models_still_reject_tiling(program):
-    from turbomace import load
-
-    tm = load(program, radial="exact", device="cuda")
-    tm.engine.tile_rows = 4
-    with pytest.raises(ValueError, match="without halo or owned rows"):
-        tm.compute(_structures()[0], forces=True)

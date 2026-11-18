@@ -368,6 +368,9 @@ struct CudaEngineImpl {
   int64_t ckpt_key[3] = {-1, -1, -1};
   bool ckpt_chosen = false;
   bool choose_checkpoint(int64_t N, int64_t Ne, bool grads);
+  // device bytes a polar (long-range) call still has to allocate for its float64 position, dE/dpos [N, 3] and strain
+  // gradient [S, 9] buffers (allocated ones are not in free memory); 0 without long-range ops (#427)
+  int64_t lr_need_new(int64_t N) const;
 
   // Receiver tiling of interaction layers (#25). A layer (segment starting at a conv whose other ops are
   // all row-local) runs tile by tile over contiguous receiver ranges of tile_rows nodes. Values that live

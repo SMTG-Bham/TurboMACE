@@ -13,6 +13,12 @@ static const std::set<std::string>& row_local_ops() {
   return s;
 }
 
+// the long-range (polar) ops: global sums over a system's atoms, never inside a tile (#427)
+static const std::set<std::string>& long_range_ops() {
+  static const std::set<std::string> s = {"fukui", "lr_feat", "lr_energy", "node_mlp", "dot_uvu", "scale_uvu"};
+  return s;
+}
+
 // The schedule is a list of events: geometry, forward of every op, the start of the backward pass (the
 // energy gradient is seeded), then for each op in reverse an optional replay block (checkpointing, #24)
 // followed by its backward. Times are positions in that list. Intervals are inclusive, so an op's inputs
@@ -76,6 +82,14 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
           b = i;
         }
       bool ok = a >= 0 && ops[size_t(a)]->tag == "conv";
+      // a polar model (#427): the layer's conv and the row-local ops before its first long-range op are tiled; the
+      // long-range stage and what follows it run whole after the tiles (other models: the segment as a whole)
+      if (ok && lr)
+        for (int i = a + 1; i <= b; ++i)
+          if (long_range_ops().count(ops[size_t(i)]->tag)) {
+            b = i - 1;
+            break;
+          }
       for (int i = a + 1; ok && i <= b; ++i) {
         ok = row_local_ops().count(ops[size_t(i)]->tag) > 0;
         for (int v : ops[size_t(i)]->in) ok = ok && !conv_input[size_t(v)];
@@ -467,6 +481,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       if (ops[size_t(i)]->in[q] == Y_id && !(conv && q == 1)) y_tiled = false;
   }
   if (geo_off) y_tiled = false;  // graph-sized geometry and harmonics chosen (choose_geo)
+  // a polar model keeps them graph-sized (#427): with per-tile geometry its long-range stage, which runs after the
+  // last tiled layer, gave wrong energies (not yet understood); graph-sized, the tiles are exact
+  if (lr) y_tiled = false;
   geo_tiled = y_tiled;  // and nothing outside a tiled layer reads edge geometry (r or its value)
   static const std::set<std::string> geometry_ops = {"conv", "edge_sum", "zbl", "edge_mlp"};
   for (int i = 0; i < n_ops && geo_tiled; ++i) {
@@ -955,7 +972,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t geometry = Ne * (56 + 2 * fsz);
   const int64_t untiled =
       plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
-      conv_loc_bytes(*this, Ne);
+      conv_loc_bytes(*this, Ne) + lr_need_new(N);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -1075,6 +1092,13 @@ bool CudaEngineImpl::choose_offload(int64_t N, int64_t Ne, bool grads, int64_t r
 
 // Untiled calls (W1): checkpoint (#24) when the untiled plan without it does not fit, with the margin and the
 // estimate choose_tile_rows uses to decide whether to tile. Called with checkpoint = ckpt_user (false here).
+int64_t CudaEngineImpl::lr_need_new(int64_t N) const {
+  if (!lr) return 0;
+  auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
+  // the k-space geometry is held from the call before, so it is not in free memory either
+  return std::max<int64_t>(0, (6 * N + 9 * g.S) * 8 - bytes(lr_pos) - bytes(g_pos) - bytes(g_strain));
+}
+
 bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   if (!grads || ckpt_mode == 0) return false;
   if (ckpt_mode == 1) return true;
@@ -1088,13 +1112,8 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
-  // a polar model's long-range buffers (#427): positions and their gradient [N, 3] and the strain gradient [S, 9] in
-  // float64, as far as they are not allocated yet (allocated ones are not in free_b); the k-space geometry is
-  // already held from the call before
-  const int64_t lr_new =
-      lr ? std::max<int64_t>(0, (6 * N + 9 * g.S) * 8 - bytes(lr_pos) - bytes(g_pos) - bytes(g_strain)) : 0;
   const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                          conv_loc_bytes(*this, Ne) + lr_new;
+                          conv_loc_bytes(*this, Ne) + lr_need_new(N);
   checkpoint = ck0;
   ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
@@ -1219,7 +1238,7 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
   return arena_elems * fsz + tile_edges * (nY * fsz * (grads ? 2 : 1) + 56 + fsz) + geo +
          (y_tiled ? 0 : Ne * nY * fsz * (grads ? 2 : 1)) +
          (rex_view_on() ? rex_view_need(*this, Ne, tile_edges) : rex_need(*this, Ne)) + conv_loc_bytes(*this, tile_edges) +
-         h_aux_need;  // (h_aux_need: 0 without the host offload)
+         h_aux_need + lr_need_new(N);  // (h_aux_need: 0 without the host offload; lr_need_new: 0 without polar ops)
 }
 
 // Regenerate once (TM_REGEN_ONCE, on by default; #105 round 2): after the keep, geometry and host-keep choices,
