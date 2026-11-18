@@ -1022,6 +1022,13 @@ std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
   return detail::halo_values(ops, size_t(op), [](const COp& value) -> const std::string& { return value.tag; });
 }
 
+bool CudaEngineImpl::hx_delegate(int i) const {
+  if (hx != 1 || !hx_warm || !halo.on || !g.split3 || g.n_interior < 0 || tseg_first[size_t(i)] >= 0) return false;
+  const COp& op = *ops[size_t(i)];
+  if (!op.halo_delegate() || op.in.empty()) return false;
+  const std::vector<int> hv = halo_values(i);
+  return hv.size() == 1 && hv[0] == op.in[0];
+}
 bool CudaEngineImpl::hx_order(int i) const {
   return hx > 0 && halo.on && g.split3 && g.n_interior > 0 && tseg_first[size_t(i)] >= 0 && h_list.empty() &&
          !hk_run && halo_values(i).size() == 1;

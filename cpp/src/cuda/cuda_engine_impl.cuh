@@ -239,6 +239,9 @@ struct COp {
   // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
   // it (#34); with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // Halo overlap (TM_HALO_OVERLAP, #120): the op can run the halo exchange of its input 0 itself, overlapping it with
+  // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
+  virtual bool halo_delegate() const { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
@@ -465,7 +468,10 @@ struct CudaEngineImpl {
   // TM_HALO_OVERLAP (#120), read per call: 0 off; 1 interior/boundary node order and the conv overlapping its
   // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
   int hx = 0;
+  bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
+  bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;
+  DBuf<int32_t> hx_iota;
   int64_t hx_calls[2] = {0, 0};  // overlapped forward / reverse exchanges (memory_report: halo_overlap_fwd/_bwd)
   // Warm-up: mode 1 overlaps only once an earlier call of this engine ran in the overlap's node order (hx_ran, set
   // when such a call reaches its forward pass; hx_warm, at the next call's start). The first call runs as mode 2 (the
@@ -506,6 +512,8 @@ struct CudaEngineImpl {
     p.dir = dir;
     return p;
   }
+  // whether op i may do its own exchange: overlap on, a 3-class graph, untiled op, its one exchanged value its input 0
+  bool hx_delegate(int i) const;
   // tiled layer starting at op i (a domain's owned rows: tiles cut at n_interior, cuda_engine.cu): the interior tiles
   // run beside its one exchange (forward), the boundary tiles first and the interior ones beside the return (backward);
   // not with host offload or host keep, whose buffers follow the tile order (hx_order: the same tile order, mode 2)

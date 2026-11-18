@@ -1531,10 +1531,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    // TM_HALO_OVERLAP (#120): a tiled layer (a domain's owned rows) runs this exchange beside its interior
-    // tile (below)
+    // TM_HALO_OVERLAP (#120): untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
+    // owned rows), the exchange runs beside the interior tile (below)
+    E.hx_now = E.hx_delegate(i);
     const bool hx_t = E.hx_tiled(i);
-    if (!hx_t)
+    if (!E.hx_now && !hx_t)
       for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
         prof.begin("halo forward");
         E.halo_exchange(hv, false);
@@ -1543,6 +1544,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
+      E.hx_now = false;
       prof.end();
       if (!E.h_list.empty()) E.h_store(i);  // conv inputs to host memory (cuda_offload.cu)
       ++i;
@@ -1864,17 +1866,23 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     COp& op = *E.ops[size_t(i)];
     bool any = false;
     for (int k : op.in) any = any || E.val(k).needs_grad;
+    // TM_HALO_OVERLAP: the conv may return its ghost rows' gradients itself, beside its interior rows (#120)
+    E.hx_done = false;
     if (any) {
       prof.begin("bwd " + op.tag);
       zero(E.zero_before[size_t(i)]);
+      E.hx_now = E.hx_delegate(i);
       op.backward(E);
+      E.hx_now = false;
       prof.end();
     }
-    for (int hv : E.halo_values(i)) {
-      prof.begin("halo reverse");
-      E.halo_exchange(hv, true);
-      prof.end();
-    }
+    if (!E.hx_done)
+      for (int hv : E.halo_values(i)) {
+        prof.begin("halo reverse");
+        E.halo_exchange(hv, true);
+        prof.end();
+      }
+    E.hx_done = false;
   }
   prof.begin("bwd final");
   if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
