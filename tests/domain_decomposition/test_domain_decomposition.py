@@ -333,6 +333,29 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     assert uneven._halo_cap // int(rows[0]) == 2
     assert uchunk["energy"] == even["energy"]
     assert torch.equal(uchunk["forces"], even["forces"]) and torch.equal(uchunk["stress"], even["stress"])
+    # TM_HALO_OVERLAP (#120): owned rows sorted (interior, boundary), the conv's exchanges beside its interior rows.
+    # The overlap (1) gives the bits of its node order without it (2), whole and chunked; the order itself changes
+    # sums at rounding level against the default (0)
+    res = {}
+    for mode in ("2", "1"):
+        os.environ["TM_HALO_OVERLAP"] = mode
+        rep0 = tm.engine.memory_report()
+        res[mode] = (DomainSystem(tm, da, comm, skin=SKIN).compute(),
+                     DomainSystem(tm, da, comm, skin=SKIN, halo_buffer_mb=buf / 2**20).compute())
+        rep1 = tm.engine.memory_report()
+        # overlapped exchanges over the ranks (a rank without interior rows has nothing to overlap with)
+        ran = torch.tensor([float(rep1[k] - rep0[k]) for k in ("halo_overlap_fwd", "halo_overlap_bwd")],
+                           dtype=torch.float64, device=dev)
+        comm.allreduce(ran)
+        ran = [int(x) for x in ran.tolist()]
+        assert ran == [0, 0] if mode == "2" else min(ran) >= 2, (mode, ran)
+    os.environ["TM_HALO_OVERLAP"] = "0"
+    for a, b in ((res["1"][0], res["2"][0]), (res["1"][1], res["2"][1]), (res["1"][0], res["1"][1])):
+        assert a["energy"] == b["energy"]
+        assert torch.equal(a["forces"], b["forces"]) and torch.equal(a["stress"], b["stress"])
+    o = res["1"][0]
+    assert abs(o["energy"] - even["energy"]) <= 1e-11 * abs(even["energy"])
+    assert float((o["forces"] - even["forces"]).abs().max()) <= 1e-11 * float(even["forces"].abs().max())
     cuts = dom.rebalance("edges")
     assert not grid.uniform and min(np.diff(c).min() for c, n in zip(cuts, grid.dims) if n > 1) >= grid.halo.min()
     bal = dom.compute()
