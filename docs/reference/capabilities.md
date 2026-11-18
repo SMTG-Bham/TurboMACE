@@ -25,7 +25,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | fp32 network values | **yes** | **yes**: optional TF32 | **yes** | **yes**: the only precision |
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
-| Polar models (long-range electrostatics) | **yes** | **yes**: untiled; no checkpointing or graph replay | **gap**: not in the HIP build, but nothing rejects a polar model at load (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
+| Polar models (long-range electrostatics) | **yes** | **yes**: untiled; no checkpointing or graph replay | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
 | Joint embeddings (charge, spin) | **yes** | **yes** | **yes** | **yes**: per-atom rows |
 | NonLinear (fused `nl_gate`) and attention blocks, ZBL | **yes** | **yes** | **yes** | **yes** |
@@ -100,8 +100,6 @@ unqualified result.
   the ASE calculator and `compute_torch` read the joint embedding's features, but the batched drivers and
   `torch_op.energy` do not forward them, so a charged or spin-polarised structure is evaluated as neutral
   (charge 0, spin 1). Use `compute` or the ASE calculator for such models until this is fixed.
-- **Polar models on HIP** (#355, defect 2). The generated HIP sources omit the polar operations, and no check
-  rejects a polar model at load. Do not load a polar model with `device="hip"`.
 - **PIMD with a HIP model.** The path-integral driver does not reject a HIP model and has not been run with one; it
   is not offered.
 
