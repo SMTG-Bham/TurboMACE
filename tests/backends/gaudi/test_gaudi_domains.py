@@ -68,10 +68,16 @@ def _rank(rank, size, port, cards, model, out):
     if rank == 0:
         np.savez(out, energy=res["energy"], forces=F.numpy(), stress=res["stress"].numpy(),
                  ghosts=dom.stats["ghosts"], dims=np.array(grid.dims))
-    # the model is usable without a halo afterwards (set only for the call): a plain compute is the full structure
+    # the model is usable without a halo afterwards (set only for the call): a plain compute, and compute_graph on
+    # the full structure (every atom seeded again, not just the domain's owned ones)
     if rank == 0:
+        from turbomace.neighbors import build_graph
+
         r = tm.compute(at)
-        np.savez(out.replace(".npz", "_plain.npz"), energy=r["energy"], forces=r["forces"])
+        g, cells, pbcs = build_graph([at], tm.r_max, tm.species_of)
+        rg = tm.compute_graph(g, forces=True, virial=False)
+        np.savez(out.replace(".npz", "_plain.npz"), energy=r["energy"], forces=r["forces"],
+                 g_energy=float(rg["energy"][0]), g_forces=rg["forces"])
     dist.destroy_process_group()
 
 
@@ -113,6 +119,8 @@ def test_two_domains_match_cpu(tmp_path):
     p = np.load(out.replace(".npz", "_plain.npz"))
     assert abs(float(p["energy"]) - c["energy"]) / n < TOL_E
     assert np.abs(p["forces"] - c["forces"]).max() < TOL_F
+    assert abs(float(p["g_energy"]) - c["energy"]) / n < TOL_E
+    assert np.abs(p["g_forces"] - c["forces"]).max() < TOL_F
 
 
 def _entry_rank(rank, size, port, cards, model, out):

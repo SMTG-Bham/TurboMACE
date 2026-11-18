@@ -2735,8 +2735,9 @@ class GaudiModel:
         return max(w, default=1)
 
     def set_owned_rows(self, n_owned: int, n_total: int) -> None:
-        """Atoms ``0 .. n_owned-1`` of the next graphs are this domain's own, the rest ghosts: only owned atoms get
-        an energy seed, so forces on ghosts are the owned atoms' energy derivatives, for their owners to add."""
+        """Atoms ``0 .. n_owned-1`` of the domain graphs are this domain's own, the rest ghosts: while a halo is set
+        (:meth:`set_halo`), only owned atoms get an energy seed, so forces on ghosts are the owned atoms' energy
+        derivatives, for their owners to add. Calls without a halo seed every atom."""
         self._n_owned = int(n_owned)
 
     def prepare_graph(self, species, system, sender, receiver, shifts, n_systems: int, version: int) -> None:
@@ -2762,6 +2763,8 @@ class GaudiModel:
         def host(t, dtype):
             return t.detach().cpu().numpy().astype(dtype, copy=False) if hasattr(t, "detach") else np.asarray(t, dtype)
 
+        if self.dispersion is not None:  # host/card D3 would run over owned atoms and ghosts alike
+            raise NotImplementedError("domain decomposition with dispersion is not supported on Gaudi")
         sb = sendbuf.numpy() if hasattr(sendbuf, "numpy") else np.asarray(sendbuf)
         rb = recvbuf.numpy() if hasattr(recvbuf, "numpy") else np.asarray(recvbuf)
         if sb.dtype != np.float32 or rb.dtype != np.float32:
@@ -3034,7 +3037,7 @@ class GaudiModel:
             raise ValueError("inconsistent positions, species, system or edge array lengths")
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
         # device rows of the owned atoms and of the halo, made in _run once the device graph (self.g) exists
-        self._halo_perm = perm if (self._halo is not None or self._n_owned is not None) else None
+        self._halo_perm = perm if self._halo is not None else None  # owned-only seed only while a halo is set
         if self.node_inputs:
             self.set_features(sys_[perm], S, features)
         job = None
