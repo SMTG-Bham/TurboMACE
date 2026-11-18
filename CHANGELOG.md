@@ -15,10 +15,14 @@ rattled diamond, energy + forces + virial through `compute_graph`.
   4096; also lower at 64 and 216 atoms.
 - **Host geometry:** the edge checks run in parallel (the serial check then runs from the first invalid edge any chunk
   found, so the error is unchanged: the first invalid edge in edge order) and the edge harmonics four edges at a time
-  in 4-lane float64 vectors. Host-prep (`TM_TIMING=1`, medians of 30 calls) 0.36 -> 0.29 ms at 512 atoms, 1.03 ->
-  0.49 ms at 1728, 2.49 -> 1.06 ms at 4096. With both changes, wall time per call (100 interleaved pairs, median
-  paired difference [p25, p75]): -0.07 [-0.09, -0.04] ms of 1.88 ms at 64 atoms, -0.31 [-0.45, -0.13] ms of 7.7 ms at
-  512, -1.41 [-1.75, -1.12] ms of 22.2 ms at 1728, -3.40 [-3.74, -3.16] ms of 48.6 ms at 4096.
+  in 4-lane float64 vectors. Against the previous build (separate processes, `TM_TIMING=1`, medians of 100 calls):
+  host-prep 0.31 -> 0.25 ms at 512 atoms, 0.91 -> 0.52 ms at 1728, 2.27 -> 1.10 ms at 4096 (`TM_PROFILE=1` "host
+  geometry" 0.33 -> 0.26, 0.88 -> 0.52, 2.22 -> 1.14 ms; "host forces" 0.50 -> 0.30, 1.34 -> 0.59, 2.90 -> 1.09 ms),
+  and with both changes wall time per call 7.61 -> 7.41 ms at 512 atoms, 22.08 -> 20.65 ms at 1728, 48.22 -> 45.22
+  ms at 4096. `TM_METAL_HOST_POST=0` gives the previous loops, but its host-prep is 0.07-0.27 ms slower than the
+  previous build's, so an in-process A/B with it overstates the gain by about that much (100 interleaved pairs,
+  median paired difference [p25, p75]: -0.07 [-0.09, -0.04] ms at 64 atoms, -0.31 [-0.45, -0.13] ms at 512, -1.41
+  [-1.75, -1.12] ms at 1728, -3.40 [-3.74, -3.16] ms at 4096).
 - **Results:** unchanged bit for bit (same float64 operations in the same order per edge, atom and virial chunk;
   `tests/backends/metal/test_metal_host_post.py` compares energies, forces and dE/dstrain against the previous loops,
   `TM_METAL_HOST_POST=0`, on every synthetic architecture, lmax 1-4, the yzx harmonics frame and multi-system graphs,
