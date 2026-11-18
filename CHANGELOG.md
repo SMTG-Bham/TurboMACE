@@ -9,7 +9,8 @@ rank adds it); the per-k-vector and per-system strain terms, which every rank co
 only; and `lr_energy`'s energy-gradient scale is read at the first owned atom. Polar models compute their ghosts'
 layer outputs (no ghost skipping). The total charge and spin come from the `ase.Atoms` input; an external field is
 refused (`NotImplementedError`), as its energy depends on how each rank wraps its atoms. The capability-matrix row of
-#427 is removed. Test: `tests/domain_decomposition/test_polar_domains.py` (two ranks sharing one GPU against one GPU).
+#427 is removed. Test: `tests/domain_decomposition/test_polar_domains.py` (two ranks sharing one GPU against one GPU; single points,
+as the random-weight test model blows up in MD on one GPU too).
 
 Unreleased (#427, step 3): polar models replay CUDA graphs on small systems (`TM_GRAPH`, below 1280 atoms by
 default), as other models do; they ran eagerly before. The long-range ops' host geometry (k-vectors and per-system

@@ -2,8 +2,10 @@
 
 The long-range sums over the structure's atoms (structure factors, Fukui totals and their gradients) are each rank's
 owned atoms all-reduced over the ranks, ghosts take no part, and the per-k-vector strain terms count on one rank; so
-an MD trajectory (forces) and a variable-cell relaxation's energy and stress must match one GPU to rounding, for a
-periodic polar structure with its own charge and spin. An external field is refused under domains=.
+the energy, forces and stress of a periodic polar structure with its own charge and spin, and of a rattled copy, must
+match one GPU to rounding (single points through a variable-cell relaxation of one step). The seeded random-weight
+polar model has forces of thousands of eV/A on some atoms (#425), so even one GPU's MD blows up at 0.01 fs: no MD
+here. An external field is refused under domains=.
 """
 import os
 
@@ -15,20 +17,26 @@ from turbomace import _core
 pytestmark = pytest.mark.cuda
 
 SKIN = 0.4
-# the seeded random-weight polar model has forces of thousands of eV/A on some atoms (#425): a tiny time step
-MD_KW = dict(timestep=0.01, skin=SKIN, log_interval=5, fix_com=False)
 
 
-def _structure():
+def _structure(rattle=0.0):
     from support.polar_cases import structures, with_inputs
 
     base = with_inputs(structures())[3]
     a = base * (2, 2, 2)
     a.info.update(base.info)
     a.info["external_field"] = [0.0, 0.0, 0.0]
-    rng = np.random.default_rng(3)
-    a.set_velocities(0.01 * rng.normal(size=(len(a), 3)))
+    if rattle:
+        a.rattle(rattle, seed=5)
     return a
+
+
+def _single_point(tm, rattle, domains):
+    from turbomace.relax import FIRE, ExpCell, Relaxation
+
+    kw = dict(domains="auto") if domains else {}
+    return Relaxation._run_with_options(_structure(rattle), tm, optimizer=FIRE(), cell=ExpCell(), fmax=1e6,
+                                        skin=SKIN, steps=1, **kw)
 
 
 def _worker(rank, size, port, model_path, out_dir):
@@ -38,20 +46,16 @@ def _worker(rank, size, port, model_path, out_dir):
 
     from turbomace import load
     from turbomace.domain_decomposition import init_from_slurm
-    from turbomace.md import MD, NVE
-    from turbomace.relax import FIRE, ExpCell, Relaxation
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64", radial="exact")
-    rr = Relaxation._run_with_options(_structure(), tm, domains="auto", optimizer=FIRE(), cell=ExpCell(), fmax=1e6,
-                                      skin=SKIN, steps=1)
-    if rank == 0:  # saved first, so that a failing MD below still leaves the single-point comparison
-        np.savez(os.path.join(out_dir, "relax.npz"), failed=rr.failed, dims=np.asarray(rr.domain.grid.dims),
-                 relax_e=rr.energy, relax_f=rr.atoms.get_forces(), relax_stress=rr.atoms.get_stress(voigt=False))
-    r = MD(tm, ensemble=NVE(), domains="auto", **MD_KW).run(_structure(), steps=10)
+    save = {}
+    for k, rattle in enumerate((0.0, 0.05)):
+        r = _single_point(tm, rattle, True)
+        save.update({f"failed{k}": r.failed, f"dims{k}": np.asarray(r.domain.grid.dims), f"e{k}": r.energy,
+                     f"f{k}": r.atoms.get_forces(), f"s{k}": r.atoms.get_stress(voigt=False)})
     if rank == 0:
-        np.savez(os.path.join(out_dir, "md.npz"), failed=r.failed, md_x=r.atoms.positions,
-                 md_v=r.atoms.get_velocities(), md_e=r.log["energy"])
+        np.savez(os.path.join(out_dir, "dd.npz"), **save)
     dist.destroy_process_group()
 
 
@@ -70,28 +74,20 @@ def test_two_ranks_on_one_gpu_match_one_gpu_for_a_polar_model(tmp_path):
     except ImportError as exc:  # graph_longrange / PolarMACE are optional
         pytest.skip(f"polar model unavailable ({exc})")
     from turbomace import load
-    from turbomace.md import MD, NVE
-    from turbomace.relax import FIRE, ExpCell, Relaxation
 
     path = str(tmp_path / "polar.tmace")
     program.save(path)
     mp.start_processes(_worker, args=(2, 29300 + (os.getpid() % 90), path, str(tmp_path)), nprocs=2,
                        start_method="spawn")
-    got = dict(np.load(tmp_path / "relax.npz"))
-    assert int(np.prod(got["dims"])) == 2 and not got["failed"]
-
+    got = np.load(tmp_path / "dd.npz")
     one = load(path, device="cuda:0", precision="fp64", radial="exact")
-    rr = Relaxation(one, optimizer=FIRE(), cell=ExpCell(), skin=SKIN).run(_structure(), fmax=1e6, steps=1)
-    assert abs(float(got["relax_e"]) - rr.energy) <= 1e-10 * abs(rr.energy)
-    f_ref = rr.atoms.get_forces()
-    assert np.abs(got["relax_f"] - f_ref).max() <= 1e-9 * max(1.0, np.abs(f_ref).max())
-    np.testing.assert_allclose(got["relax_stress"], rr.atoms.get_stress(voigt=False), rtol=1e-8, atol=1e-10)
-    md = dict(np.load(tmp_path / "md.npz"))
-    ref = MD(one, ensemble=NVE(), **MD_KW).run(_structure(), steps=10)
-    assert not ref.failed and not md["failed"]
-    np.testing.assert_allclose(md["md_e"], ref.log["energy"], rtol=1e-10, atol=1e-10)
-    assert np.abs(md["md_x"] - ref.atoms.positions).max() < 1e-8
-    assert np.abs(md["md_v"] - ref.atoms.get_velocities()).max() < 1e-8
+    for k, rattle in enumerate((0.0, 0.05)):
+        assert int(np.prod(got[f"dims{k}"])) == 2 and not got[f"failed{k}"], k
+        ref = _single_point(one, rattle, False)
+        assert abs(float(got[f"e{k}"]) - ref.energy) <= 1e-10 * abs(ref.energy), k
+        f_ref = ref.atoms.get_forces()
+        assert np.abs(got[f"f{k}"] - f_ref).max() <= 1e-9 * max(1.0, np.abs(f_ref).max()), k
+        np.testing.assert_allclose(got[f"s{k}"], ref.atoms.get_stress(voigt=False), rtol=1e-8, atol=1e-10)
 
     a = _structure()
     neutral = a.copy()
