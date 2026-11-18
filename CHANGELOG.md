@@ -13,9 +13,9 @@ Unreleased (#427, step 2): polar models run with receiver tiles on CUDA, set wit
 automatically when the untiled plan does not fit; both raised or were skipped before. For a polar model only, a tiled
 layer ends before its first long-range op (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`): the
 conv and the row-local ops before it run tile by tile, the long-range stage runs on the whole system after the
-tiles. So every conv can be tiled, with the edge geometry per tile. After a tiled call the long-range ops' dE/dpos
-and strain derivatives are added to the forces and virial (`k_sub_perm3`, `k_add_sym9`), as the untiled kernels add
-them. The tile and checkpoint choosers count the long-range buffers a call still has to allocate (`lr_need_new`).
+tiles. So every conv can be tiled. The edge geometry and harmonics stay graph-sized for polar models: with
+per-tile geometry the long-range stage gave wrong energies, a cause not yet found (#427). The tile and checkpoint
+choosers count the long-range buffers a call still has to allocate (`lr_need_new`).
 Non-polar models run unchanged code and plans. `domains=` and graph replay stay unavailable for polar models (#427,
 steps 3 and 4). Test: `tests/backends/cuda/test_cuda_polar_tiling.py`.
 
