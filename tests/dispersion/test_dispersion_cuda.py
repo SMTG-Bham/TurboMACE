@@ -265,12 +265,16 @@ def test_d4_minres_charge_update_and_resident_parity():
         np.testing.assert_allclose(actual["charges"].sum(), charge, rtol=0, atol=1e-10)
 
 
-def test_d4_partial_periodicity_requires_an_explicit_supported_geometry():
+def test_d4_resident_partial_periodicity_matches_the_host():
+    """A slab through the resident (device) path equals the host evaluation (#428)."""
     row = _fixture("d4", "molecules", "water", "Q1")
     positions, _, _ = _geometry(row)
-    context = _fixture_config("d4", row).create_context(row["numbers"])
-    with pytest.raises((ValueError, RuntimeError), match="partial|periodic"):
-        _resident(context, positions, np.eye(3) * 15, [True, True, False])
+    cell, pbc = np.eye(3) * 15, [True, True, False]
+    config = _fixture_config("d4", row)
+    host = config.create_context(row["numbers"], device="cpu").evaluate(positions, cell, pbc, True, True, True)
+    actual = _resident(config.create_context(row["numbers"]), positions, cell, pbc, charges=True)
+    for key in ("energy", "forces", "virial", "node_energy"):
+        np.testing.assert_allclose(actual[key], host[key], rtol=1e-9, atol=1e-10, err_msg=key)
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])

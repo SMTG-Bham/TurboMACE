@@ -28,7 +28,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Polar models (long-range electrostatics) | **yes** | **yes**: untiled; no checkpointing or graph replay | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
 | Polar models with tiling, checkpointing, `domains=` or graph replay | **n/a**: no such engine options | **no**: the engine raises for tiling, checkpointing and owned rows; graph replay stays off (#427) | **n/a**: no polar models | **n/a**: no such engine options |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
-| D4 dispersion with partial periodicity (slabs, wires) | **no**: `ValueError` (#428) | **no**: `ValueError` (#428) | **no**: `ValueError` (#428) | **no**: `ValueError` (#428) |
 | Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
 | Joint embeddings (charge, spin) | **yes** | **yes** | **yes** | **yes**: per-atom rows |
 | NonLinear (fused `nl_gate`) and attention blocks, ZBL | **yes** | **yes** | **yes** | **yes** |
@@ -69,7 +68,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
-| `domains=` with UnitCell/StrainCell, per-atom ensemble state in checkpoints, or constraints without the `ase.Atoms` | **n/a**: no `domains=` | **no**: each raises (#430); optimisers that need a context: #45 | **n/a**: no `domains=` | **n/a**: no `domains=` |
 | `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own |
 <!-- capability-matrix:end -->
 
