@@ -263,7 +263,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // Host offload (cuda_offload.cu): a tiled layer's conv input whose data nothing but that conv reads after the
   // forward pass (no other op's backward, no checkpoint replay, no other layer's tile replay) can go to pinned
   // host memory after its last forward reader instead of staying on the device (or being recomputed, below)
-  const bool h_on = h_offload && grads && enabled && tr && !halo.on;
+  const bool h_on = h_offload && grads && enabled && tr;  // (with a halo too: the copy waits for the ghost rows)
   auto h_candidate = [&](size_t ti) {
     const TSeg& ts = tsegs[ti];
     const int v = ops[size_t(ts.first)]->in[0];
