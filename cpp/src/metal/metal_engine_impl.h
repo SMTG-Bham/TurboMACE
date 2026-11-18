@@ -30,6 +30,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -315,18 +316,49 @@ struct MetalEngineImpl {
     if (enc) [enc endEncoding];
     enc = nil;
   }
-  void flush() {  // submit everything encoded so far and wait for it
+  // Replay of the small-call fixed cost (TM_METAL_REPLAY=0 turns it off; read at the start of every call):
+  //   * the MPS GEMM kernels and matrix descriptors of a call are kept and replayed by the next calls on the same
+  //     graph epoch instead of being rebuilt (about 1 us of CPU time per GEMM; a MACE-MP-0 step has about 50),
+  //   * the command buffer is committed in growing chunks at op boundaries (commit_async), so the GPU starts on the
+  //     first ops while the rest is still being encoded instead of after the whole step is encoded.
+  // An indirect command buffer (the CUDA-graph analogue) cannot hold MPS kernels, and the non-MPS encoding it would
+  // replace is about 0.03 ms of a 2.5 ms 64-atom step: the GPU execution dominates (see TM_TIMING).
+  // Same kernels, arguments and order either way, so the results are bitwise identical.
+  bool replay = true;
+  // TM_METAL_FAST_GEMM=0 turns off (read at the start of every call): GEMMs with at most kSmallGemm output columns
+  // (any row count: MPS takes 113 us for one column at 64-4096 rows), or at most kSmallGemm inner dimension and
+  // kTransposedRows rows (above that MPS is faster: 3% slower exact-radial calls at 512-1000 atoms without the row
+  // cap), run in k_gemm_small instead of MPS; and the linear backward uses pre-transposed weights at up to
+  // kTransposedRows rows (MPS is twice as slow with a transposed right operand there, 40 against 20 us at 64-448
+  // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
+  bool fast_gemm = true;
+  static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
+  std::vector<id<MTLCommandBuffer>> inflight;  // committed by commit_async, not yet waited for
+  int cb_dispatches = 0;                       // dispatches encoded into the open command buffer
+  std::map<std::tuple<bool, bool, int64_t, int64_t, int64_t, float, float>, MPSMatrixMultiplication*> mps_kernels;
+  // keyed by the buffer's address: the cached MPSMatrix holds the buffer, so the address cannot be reused while cached
+  std::map<std::tuple<const void*, size_t, int64_t, int64_t, int64_t>, MPSMatrix*> mps_matrices;
+  int64_t mps_epoch = -1;
+  void commit_async() {  // submit everything encoded so far without waiting (flush waits for it)
     end_encoder();
+    cb_dispatches = 0;
     if (!cb) return;
     [cb commit];
-    [cb waitUntilCompleted];
-    last_gpu_ms = ([cb GPUEndTime] - [cb GPUStartTime]) * 1e3;
-    if ([cb status] != MTLCommandBufferStatusCompleted) {
-      NSString* d = [[cb error] localizedDescription];
-      cb = nil;
-      fail(std::string("command buffer failed: ") + (d ? [d UTF8String] : "unknown error"));
-    }
+    inflight.push_back(cb);
     cb = nil;
+  }
+  void flush() {  // submit everything encoded so far and wait for it
+    commit_async();
+    if (inflight.empty()) return;
+    std::vector<id<MTLCommandBuffer>> done;
+    done.swap(inflight);
+    for (auto& c : done) [c waitUntilCompleted];
+    last_gpu_ms = ([done.back() GPUEndTime] - [done.front() GPUStartTime]) * 1e3;
+    for (auto& c : done)
+      if ([c status] != MTLCommandBufferStatusCompleted) {
+        NSString* d = [[c error] localizedDescription];
+        fail(std::string("command buffer failed: ") + (d ? [d UTF8String] : "unknown error"));
+      }
   }
 
   id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil);  // metal_pipelines.mm
@@ -344,6 +376,7 @@ struct MetalEngineImpl {
       fail("a kernel needs " + std::to_string(tgmem) + " bytes of threadgroup memory, the device has " +
            std::to_string(max_tg_mem) + " (model too large for the generic Metal kernels)");
     auto e = encoder();
+    ++cb_dispatches;
     ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
@@ -355,6 +388,7 @@ struct MetalEngineImpl {
     if (n <= 0) return;
     const int tg = int(std::min<NSUInteger>(256, [p maxTotalThreadsPerThreadgroup]));
     auto e = encoder();
+    ++cb_dispatches;
     ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
@@ -367,6 +401,11 @@ struct MetalEngineImpl {
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
             int64_t ldb, float beta, Slice C, int64_t ldc) {
     if (m == 0 || n == 0 || k == 0) return;
+    if (fast_gemm && !tA && (n <= kSmallGemm || (k <= kSmallGemm && m <= kTransposedRows))) {
+      run_1d(pso("k_gemm_small"), m * n, L(m), I(n), I(k), F(alpha), F(beta), A, L(lda), B, L(ldb), I(tB ? 1 : 0), C,
+             L(ldc));
+      return;
+    }
     gemm_mps(tA, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
   }
   void gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,

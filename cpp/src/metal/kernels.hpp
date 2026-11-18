@@ -61,6 +61,30 @@ kernel void k_zero(device fp* p [[buffer(0)]], constant long& n [[buffer(1)]],
                    uint i [[thread_position_in_grid]]) {
   if (long(i) < n) p[i] = 0.0f;
 }
+// C[m,n] = alpha A[m,k] op(B) + beta C (row-major, leading dimensions in elements), one thread per element of C:
+// the GEMMs with few output columns or a short inner dimension (readouts, their gradients), where an MPS GEMM costs
+// 15-110 us of GPU time (113 us for a single output column at any m on an M1 Max).
+kernel void k_gemm_small(constant long& m [[buffer(0)]], constant int& n [[buffer(1)]], constant int& k [[buffer(2)]],
+                         constant fp& alpha [[buffer(3)]], constant fp& beta [[buffer(4)]],
+                         device const fp* A [[buffer(5)]], constant long& lda [[buffer(6)]],
+                         device const fp* B [[buffer(7)]], constant long& ldb [[buffer(8)]],
+                         constant int& tB [[buffer(9)]], device fp* C [[buffer(10)]], constant long& ldc [[buffer(11)]],
+                         uint gi [[thread_position_in_grid]]) {
+  const long i = long(gi) / n;
+  const int j = int(long(gi) - i * n);
+  if (i >= m) return;
+  device const fp* a = A + i * lda;
+  fp acc = 0.0f;
+  if (tB) {
+    device const fp* b = B + long(j) * ldb;
+    for (int q = 0; q < k; ++q) acc = fma(a[q], b[q], acc);
+  } else {
+    for (int q = 0; q < k; ++q) acc = fma(a[q], B[long(q) * ldb + j], acc);
+  }
+  fp r = alpha * acc;
+  if (beta != 0.0f) r = fma(beta, C[i * ldc + j], r);
+  C[i * ldc + j] = r;
+}
 kernel void k_fill(constant long& n [[buffer(0)]], constant fp& v [[buffer(1)]],
                    device fp* y [[buffer(2)]], uint i [[thread_position_in_grid]]) {
   if (long(i) < n) y[i] = v;
