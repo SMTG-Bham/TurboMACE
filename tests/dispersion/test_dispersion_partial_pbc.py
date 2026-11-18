@@ -44,7 +44,7 @@ def _config(parameter_set="Q2"):  # Q2 has ATM (s9 = 1)
 def _evaluate(numbers, positions, cell, pbc, device="cpu", config=None):
     context = (config or _config()).create_context(list(numbers), device=device)
     return context.evaluate(np.ascontiguousarray(positions, dtype=np.float64), np.ascontiguousarray(cell),
-                            list(pbc), True, True, True)
+                            [bool(p) for p in pbc], True, True, True)
 
 
 def _with_vacuum(cell, axes, length):
