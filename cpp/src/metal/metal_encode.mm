@@ -29,6 +29,19 @@ struct MLinear : MOp {
   std::vector<std::pair<int, MBuf<float>>> bias;
   bool per_elem;
   std::vector<MBuf<float>> WT;  // W transposed (backward)
+  // fused path (TM_METAL_LIN_FUSED, k_lin_fused): every path's weights (all elements) in one buffer followed by the
+  // biases, the transposed weights at the same offsets in another, and per pass a table of segments, terms and
+  // tiles rebuilt when the node count or element ranges change
+  MBuf<float> Wf, WTf;
+  std::vector<int64_t> woff;  // per path: offset of its weights in Wf and WTf
+  std::vector<int64_t> boff;  // per output block: offset of its bias in Wf, -1 none
+  bool fused_ok = true;
+  struct FusedPlan {
+    bool valid = false;
+    std::vector<int64_t> key;
+    MBuf<int32_t> tab;
+    int64_t term0 = 0, tile0 = 0, ntile = 0;
+  } plan[2];
   MLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -57,6 +70,98 @@ struct MLinear : MOp {
         b.upload(p.reals("b" + std::to_string(bo)));
         bias.push_back({int(bo), std::move(b)});
       }
+    // the packed weights of the fused path
+    std::vector<float> wf, wtf;
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& Bi = ir_in.b[size_t(paths[k].first)];
+      const auto& Bo = ir_out.b[size_t(paths[k].second)];
+      fused_ok = fused_ok && Bi.l == Bo.l;
+      woff.push_back(int64_t(wf.size()));
+      const auto& src = p.reals("w" + std::to_string(k));
+      wf.insert(wf.end(), src.begin(), src.end());
+      wtf.insert(wtf.end(), WT[k].p(), WT[k].p() + src.size());
+    }
+    boff.assign(ir_out.b.size(), -1);
+    for (auto& bb : bias) {
+      fused_ok = fused_ok && ir_out.b[size_t(bb.first)].l == 0;
+      boff[size_t(bb.first)] = int64_t(wf.size());
+      const auto& src = p.reals("b" + std::to_string(bb.first));
+      wf.insert(wf.end(), src.begin(), src.end());
+    }
+    fused_ok = fused_ok && wf.size() < size_t(INT32_MAX);
+    wtf.resize(wf.size(), 0.0f);
+    Wf.upload(wf.empty() ? std::vector<float>{0.0f} : wf);
+    WTf.upload(wtf.empty() ? std::vector<float>{0.0f} : wtf);
+  }
+  // The fused pass: one segment per output block (backward: per input block a path reads) and element range, its
+  // terms the paths into it. Returns false (unfused path) for shapes the kernel does not cover.
+  bool run_fused(Eng& E, bool bwd, const MBuf<float>& x, const MBuf<float>& y) {
+    if (!fused_ok || !E.use_lin_fused(E.g.N)) return false;
+    const int64_t N = E.g.N;
+    const auto& ep = E.g.elem_ptr_h;
+    FusedPlan& P = plan[bwd ? 1 : 0];
+    std::vector<int64_t> key{N};
+    if (per_elem) key.insert(key.end(), ep.begin(), ep.end());
+    if (!P.valid || P.key != key) {
+      P.valid = false;
+      std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
+      std::vector<int64_t> rel;
+      if (!per_elem) {
+        rng.push_back({0, N});
+        rel.push_back(0);
+      } else {
+        // the unfused forward zeroes all N rows first: the ranges must cover them
+        if (ep.size() < 2 || ep.front() != 0 || ep.back() != N) return false;
+        for (size_t e = 0; e + 1 < ep.size(); ++e)
+          if (ep[e + 1] > ep[e]) {
+            rng.push_back({ep[e], ep[e + 1]});
+            rel.push_back(int64_t(e));
+          }
+      }
+      const Irreps& ir_y = bwd ? ir_in : ir_out;
+      const Irreps& ir_x = bwd ? ir_out : ir_in;
+      std::vector<int64_t> segs, terms, tiles;
+      for (size_t by = 0; by < ir_y.b.size(); ++by) {
+        const auto& By = ir_y.b[by];
+        const int64_t d = 2 * By.l + 1;
+        std::vector<size_t> ks;
+        for (size_t k = 0; k < paths.size(); ++k)
+          if (size_t(bwd ? paths[k].first : paths[k].second) == by) ks.push_back(k);
+        if (bwd && ks.empty()) continue;  // gradients of input blocks no path reads are left alone
+        for (size_t r = 0; r < rng.size(); ++r) {
+          const int64_t a = rng[r].first, rows = (rng[r].second - a) * d;
+          if (rows == 0 || By.mul == 0) continue;
+          const int64_t seg = int64_t(segs.size() / 6);
+          segs.insert(segs.end(), {N * By.off + a * d * By.mul, rows, By.mul, bwd ? -1 : boff[by],
+                                   int64_t(terms.size() / 3), int64_t(ks.size())});
+          for (size_t k : ks) {
+            const auto& Bx = ir_x.b[size_t(bwd ? paths[k].second : paths[k].first)];
+            const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+            terms.insert(terms.end(), {N * Bx.off + a * d * Bx.mul, woff[k] + rel[r] * mi * mo, Bx.mul});
+          }
+          for (int64_t r0 = 0; r0 < rows; r0 += 32)
+            for (int64_t c0 = 0; c0 < By.mul; c0 += 32) tiles.insert(tiles.end(), {seg, r0, c0});
+        }
+      }
+      std::vector<int32_t> tab;
+      tab.reserve(segs.size() + terms.size() + tiles.size() + 1);
+      for (const auto* v : {&segs, &terms, &tiles})
+        for (int64_t q : *v) {
+          if (q > INT32_MAX || q < INT32_MIN) return false;
+          tab.push_back(int32_t(q));
+        }
+      tab.push_back(0);
+      P.tab = MBuf<int32_t>{};  // a new buffer: an earlier command buffer may still hold the old one
+      P.tab.upload(tab);
+      P.term0 = int64_t(segs.size());
+      P.tile0 = int64_t(segs.size() + terms.size());
+      P.ntile = int64_t(tiles.size() / 3);
+      P.key = std::move(key);
+      P.valid = true;
+    }
+    E.run_groups(E.pso("k_lin_fused"), P.ntile, 128, 0, at(x), at(y), bwd ? WTf : Wf, at(P.tab), at(P.tab, P.term0),
+                 at(P.tab, P.tile0), I(bwd ? 1 : 0));
+    return true;
   }
   void declare(Eng& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -66,6 +171,7 @@ struct MLinear : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& x = E.val(in[0]).data;
     const MBuf<float>& y = E.val(out).data;
+    if (run_fused(E, false, x, y)) return;
     E.zero(y, 0, N * ir_out.dim);
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
@@ -96,6 +202,7 @@ struct MLinear : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& gy = E.val(out).grad;
     const MBuf<float>& gx = X.grad;
+    if (run_fused(E, true, gy, gx)) return;
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[size_t(bi)];
@@ -907,6 +1014,10 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   E.prof_times = &times;
   E.replay = !env_off("TM_METAL_REPLAY");
   E.fast_gemm = !env_off("TM_METAL_FAST_GEMM");
+  {
+    const char* v = std::getenv("TM_METAL_LIN_FUSED");
+    E.lin_fused = v && *v ? (std::string(v) == "0" ? 0 : std::string(v) == "1" ? 1 : -1) : -1;
+  }
   // early commits (see MetalEngineImpl::replay): at op boundaries, once the open command buffer holds `chunk`
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
   // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.

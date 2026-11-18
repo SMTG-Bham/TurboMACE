@@ -85,6 +85,84 @@ kernel void k_gemm_small(constant long& m [[buffer(0)]], constant int& n [[buffe
   if (beta != 0.0f) r = fma(beta, C[i * ldc + j], r);
   C[i * ldc + j] = r;
 }
+// One launch per linear layer and pass (TM_METAL_LIN_FUSED, see MLinear): every irreps block, element range and
+// path. A segment is one output block (backward: input block) over one element range, rows x cols row-major at
+// Y + y; its terms are the paths into it, each rows x K at X + x times a K x cols weight at W + w (the backward
+// uses the pre-transposed weights, so both passes are the same product). A threadgroup (4 simdgroups) owns a
+// 32 x 32 tile of one segment and sums all its terms in simdgroup 8x8 matrices, operands staged through
+// threadgroup memory 64 k at a time (zero padded at the edges; the next chunk's loads are issued before the
+// current chunk's multiply-adds); the tile is written once, plus the bias
+// (forward) or plus the existing gradient (acc, backward).
+struct LinSeg { int y, rows, cols, bias, t0, nt; };
+struct LinTerm { int x, w, K; };
+struct LinTile { int seg, row0, col0; };
+inline void lin_fused_load(device const fp* X, device const fp* W, LinTerm q, LinSeg s, LinTile t, int k0, int ka,
+                           int ra0, int cb, int kb0, bool cb_ok, thread fp* va, thread fp* vb) {
+  constexpr int NA = 16, NB = 16;  // (32 x 64 and 64 x 32 staging tiles over 128 threads)
+  const bool ka_ok = k0 + ka < q.K;
+  device const fp* x = X + q.x + long(t.row0 + ra0) * q.K + (k0 + ka);
+  for (int j = 0; j < NA; ++j) va[j] = (ka_ok && t.row0 + ra0 + 2 * j < s.rows) ? x[long(2 * j) * q.K] : 0.0f;
+  device const fp* w = W + q.w + long(k0 + kb0) * s.cols + (t.col0 + cb);
+  for (int j = 0; j < NB; ++j) vb[j] = (cb_ok && k0 + kb0 + 4 * j < q.K) ? w[long(4 * j) * s.cols] : 0.0f;
+}
+kernel void k_lin_fused(device const fp* X [[buffer(0)]], device fp* Y [[buffer(1)]], device const fp* W [[buffer(2)]],
+                        device const LinSeg* segs [[buffer(3)]], device const LinTerm* terms [[buffer(4)]],
+                        device const LinTile* tiles [[buffer(5)]], constant int& acc [[buffer(6)]],
+                        uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                        uint sg [[simdgroup_index_in_threadgroup]]) {
+  constexpr int TM = 32, TN = 32, KC = 64, NA = TM * KC / 128, NB = KC * TN / 128;
+  threadgroup fp As[TM * KC];
+  threadgroup fp Bs[KC * TN];
+  const LinTile t = tiles[tg];
+  const LinSeg s = segs[t.seg];
+  const int sr = int(sg) >> 1, sc = int(sg) & 1;
+  // this thread's staging slots: A column ka of rows ra0 + 2 j, B column cb of k rows kb0 + 4 j
+  const int ka = int(tid) % KC, ra0 = int(tid) / KC, cb = int(tid) % TN, kb0 = int(tid) / TN;
+  const bool cb_ok = t.col0 + cb < s.cols;
+  fp va[NA], vb[NB];
+  // the (term, k chunk) steps in order; operands of the next step are loaded while the current one is multiplied
+  int ti = s.t0, k0 = 0;
+  const int tend = s.t0 + s.nt;
+  simdgroup_float8x8 c00 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f), c01 = c00, c10 = c00, c11 = c00;
+  if (ti < tend) lin_fused_load(X, W, terms[ti], s, t, k0, ka, ra0, cb, kb0, cb_ok, va, vb);
+  while (ti < tend) {
+    for (int j = 0; j < NA; ++j) As[(ra0 + 2 * j) * KC + ka] = va[j];
+    for (int j = 0; j < NB; ++j) Bs[(kb0 + 4 * j) * TN + cb] = vb[j];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    k0 += KC;
+    if (k0 >= terms[ti].K) {
+      k0 = 0;
+      ++ti;
+    }
+    if (ti < tend) lin_fused_load(X, W, terms[ti], s, t, k0, ka, ra0, cb, kb0, cb_ok, va, vb);
+    for (int kk = 0; kk < KC; kk += 8) {
+      simdgroup_float8x8 a0, a1, b0, b1;
+      simdgroup_load(a0, As + (sr * 16) * KC + kk, KC);
+      simdgroup_load(a1, As + (sr * 16 + 8) * KC + kk, KC);
+      simdgroup_load(b0, Bs + kk * TN + sc * 16, TN);
+      simdgroup_load(b1, Bs + kk * TN + sc * 16 + 8, TN);
+      simdgroup_multiply_accumulate(c00, a0, b0, c00);
+      simdgroup_multiply_accumulate(c01, a0, b1, c01);
+      simdgroup_multiply_accumulate(c10, a1, b0, c10);
+      simdgroup_multiply_accumulate(c11, a1, b1, c11);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  simdgroup_store(c00, As + (sr * 16) * TN + sc * 16, TN);
+  simdgroup_store(c01, As + (sr * 16) * TN + sc * 16 + 8, TN);
+  simdgroup_store(c10, As + (sr * 16 + 8) * TN + sc * 16, TN);
+  simdgroup_store(c11, As + (sr * 16 + 8) * TN + sc * 16 + 8, TN);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (int i = int(tid); i < TM * TN; i += 128) {
+    const int r = t.row0 + i / TN, c = t.col0 + i % TN;
+    if (r >= s.rows || c >= s.cols) continue;
+    device fp* y = Y + s.y + long(r) * s.cols + c;
+    fp v = As[i];
+    if (s.bias >= 0) v += W[s.bias + c];
+    if (acc) v += *y;
+    *y = v;
+  }
+}
 kernel void k_fill(constant long& n [[buffer(0)]], constant fp& v [[buffer(1)]],
                    device fp* y [[buffer(2)]], uint i [[thread_position_in_grid]]) {
   if (long(i) < n) y[i] = v;
