@@ -1,5 +1,30 @@
 # Changelog
 
+Unreleased (#391): the Metal engine reaches feature parity with CUDA for single-GPU work on Apple silicon (fp32).
+Measured on an Apple M1 Max with MACE-MP-0 medium; the archive is `bench/baselines/m1max-2026-11-17/`.
+
+- **Builds on macOS again** (#392): main had stopped compiling with Apple clang. A vexing parse in `neighbors.cpp`
+  and the Objective-C `NO` macro meeting a template parameter in `symcon_host.hpp` both broke the build.
+- **Models:** polar (MACE-POLAR) models (#395; the six long-range ops run on the host in float64, as on CPU and
+  CUDA), D3/D4 dispersion as a host float64 correction (#396), and `radial="exact"`, with the fallback to it when
+  the spline tables exceed `spline_mem_budget` (#394).
+- **Frontends:** PIMD (#397), LAMMPS `pair_style turbomace ... device metal` on one rank (#401), and MD/relaxation
+  state as float32 `mps` tensors from 1024 atoms per call for MD, 6144 for relaxation and 192 for BFGS
+  (`TM_METAL_STATE`; #411).
+- **Graphs:** engine-owned graphs (`prepare_graph`) and a cell-list neighbour search on the GPU (#400).
+- **Speed:**
+  - The fused `nl_gate` (#393).
+  - One symmetric-contraction kernel per output block, with 4-atom tiles (#402): +7-19% end to end.
+  - Reuse of MPS GEMM objects and chunked command-buffer commits (`TM_METAL_REPLAY`), with a small-GEMM kernel
+    (`TM_METAL_FAST_GEMM`; #417).
+  - One launch per linear layer (`TM_METAL_LIN_FUSED`; #418): a 64-atom call is 26% faster, 216 atoms 12%, 512 atoms 4%.
+  - TurboMACE on Metal is 1.9-2.2x Symmetrix-XL `d85c905` on Metal at 64-1728 atoms.
+- **Tests and CI:** the Metal CI job fails the build again (#398). The macOS arm64 bit-exact failures are fixed
+  (#399). `docs/reference/capabilities.md` lists every backend's support and is checked by a test (#412).
+- **Not done:** graph replay of the whole call (MPS kernels cannot go in an indirect command buffer), receiver tiling
+  and checkpointing (less useful with unified memory), and a faster convolution: its passes are bound by streaming
+  the spline coefficients, and fusing the receiver and sender passes was slower.
+
 Unreleased (#281, arm64 CPU): the edge-tiled conv forward kernel (`TM_CONV_TILE=1`, #316) is now the default in
 arm64 builds, in fp32 and fp64, and `TURBOMACE_NATIVE=ON` compiles with `-mcpu=native` on arm64. Apple M1 Max, 10
 threads, MACE-MP-0 medium, rattled diamond, energy + forces + stress through the ASE calculator.

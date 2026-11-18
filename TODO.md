@@ -1456,10 +1456,30 @@ coefficients per edge.
   GEMMs cost about 4.6 ms of 26 ms GPU time, mostly launch/serialisation); forces and virial on the GPU for
   the host-array path (`TM_GPU_FORCES=1`, kept as an option: no measurable gain at 512-14k atoms, and it
   gives up float64 accumulation). Scaling: about 20 ms per 1000 atoms from 1.7k to 14k atoms.
-- Benchmarks: `bench/configs/metal.json` (20 cases, `device: metal`, fp32; `scope: mps` for resident MPS
-  tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json`.
+- Benchmarks: `bench/configs/metal.json` (21 cases, `device: metal`, fp32; `scope: mps` for resident MPS
+  tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json` (re-recorded 17 Nov, `m1max-2026-11-17/`).
 - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
+- 17-18 Nov 2026 (#391, PRs #392-#418): the symmetric contraction now runs one kernel per output block in tiles of
+  4 atoms. Layer 0's large L=1 block is register-limited to 384 threads per group, and 128-thread groups fill a core
+  in threes. Linear layers take one launch per layer and pass (`k_lin_fused`, `TM_METAL_LIN_FUSED`, up to 512
+  atoms; MPS above). MPS GEMM objects are reused between calls and commits are chunked (`TM_METAL_REPLAY`). A
+  64-atom MACE-MP-0 medium call is about 1.9 ms (was 2.5-3.6), and 1728 atoms runs at 74k atom-steps/s with the
+  ASE calculator (`bench/baselines/m1max-2026-11-17/`).
+- Convolution, measured 17 Nov: about 9 of 19 ms of GPU time at 1728 atoms. The passes stream about 16 bytes of
+  spline coefficients per (edge, path, channel) at about 730 GB/s through the cache hierarchy; the sender pass
+  without table reads is 0.65 ms instead of 3.65. Tried without a gain:
+  - sorting edges by distance;
+  - prefetching the next edge;
+  - register-aware group sizes;
+  - a 100x looser `spline_tol` (only 10-15%);
+  - receiver and sender passes fused through reverse edges (correct, but 1.6-2.3x slower: register spills, or
+    serialised behind the receiver kernel's per-edge barriers).
+
+  The remaining lever is fewer bytes per coefficient (e.g. fp16 for the quadratic and cubic terms, about -25% of
+  the traffic). That needs an accuracy study first.
+- Whole-call replay in an indirect command buffer is not possible while the linear layers are MPS kernels. Once
+  they are `k_lin_fused`, the remaining CPU encode cost is about 0.03 ms at 64 atoms, so it would gain little.
 
 ## Features and scope
 - [ ] Path-integral MD (#47). Closed: stages 0-3 (#58-#62), isotope free energies (#64), RPMD and TRPMD (#63),
