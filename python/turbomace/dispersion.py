@@ -282,9 +282,6 @@ class _DispersionState:
             raise ValueError("dispersion cells must be finite with shape (n_systems, 3, 3)")
         if periodic.shape != (n_systems, 3) or periodic.dtype.kind != "b":
             raise ValueError("dispersion pbc must be boolean with shape (n_systems, 3) or (3,)")
-        if self.config.model == "d4" and np.any(periodic.any(axis=1) != periodic.all(axis=1)):
-            raise ValueError("D4 dispersion supports only fully periodic or nonperiodic systems; "
-                             "partial PBC is unsupported")
         charges = self.config.total_charges(n_systems, total_charges)
         key = (version, len(species), n_systems)
         rebuild = version < 0 or key != self._graph_key

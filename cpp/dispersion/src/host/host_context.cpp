@@ -2366,10 +2366,13 @@ struct D4HostContext::Impl {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(n) + " positions, got " +
                                            std::to_string(input.n_atoms));
     }
+    // The charge model's Ewald sum treats any periodic cell as periodic in all three directions, as dftd4
+    // (multicharge) does. The neighbour lattice of the coordination numbers, the pair and the three-body sums
+    // keeps the input's periodicity, so a slab or wire has no images across its vacuum (TurboMACE #428).
     Geometry geometry = input;
     const bool periodic = input.pbc[0] || input.pbc[1] || input.pbc[2];
     geometry.pbc = {periodic, periodic, periodic};
-    const Lattice lattice = make_lattice(geometry);
+    const Lattice lattice = make_lattice(input);
     const bool derivatives = (properties & (kGradient | kVirial)) != 0;
     const bool atm = parameters.atm_active();
     D4Result result;
@@ -2430,7 +2433,7 @@ struct D4HostContext::Impl {
                                             parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
                                             atm ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d4", n);
-    neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    neighbors.ensure(input, lattice, radius, skin, result.info, stats);
     timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);

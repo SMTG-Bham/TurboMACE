@@ -18,6 +18,11 @@ The source code is MIT. The scientific reference tables and parameters carry
 the provenance described in `THIRD_PARTY_NOTICES.md`; complete licence texts
 are retained in `data/licenses/` and included in installed packages.
 
+D4 differs from upstream (and from dftd4 4.2.0) for partially periodic cells (TurboMACE #428): the
+neighbour lattice of the coordination numbers, pair and three-body sums keeps the input's periodicity, so a slab
+or wire has no images across its vacuum. The EEQ Ewald sum still treats any periodic cell as periodic in all
+three directions, as multicharge does. Fully periodic and nonperiodic inputs are unchanged.
+
 TurboMACE adds resident device interfaces to both contexts, shared strain-aware
 neighbour caching, and `bridge.cu` for GPU coordinate conversion, gathering,
 output conversion and accumulation. Public TurboMACE quantities use Å/eV;

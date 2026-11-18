@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#428): D4 dispersion runs on slabs and wires (partially periodic cells), on every backend; it raised
+`ValueError` before. The coordination-number, pair and three-body sums run only along the periodic directions, so
+no images interact across the vacuum (as D3 already did). The EEQ charge model keeps its 3D Ewald sum for any
+periodic cell, as dftd4/multicharge does. dftd4 4.2.0 treats a partially periodic cell as fully periodic in every
+sum; with vacuum longer than the cutoffs (31.75 A for the pair sum) the two agree, and the existing reference rows
+(fully periodic, nonperiodic) are unchanged. Host (`host_context.cpp`) and CUDA (`d4_context.cu`) change the same
+two lines: the neighbour lattice and cache take the input's periodicity. Tests
+(`tests/dispersion/test_dispersion_partial_pbc.py`): nonpolar slabs and wires do not depend on their vacuum and
+equal the periodic (dftd4) result beyond the cutoffs, a polar hBN slab equals the periodic result at long vacuum,
+forces are the central-difference derivative of the energy, and CUDA matches the host.
+
 Unreleased (#430): three options that `domains=` rejected now run over the ranks.
 
 - `Relaxation(..., domains=...)` takes the linear cell variables `UnitCell` and `StrainCell`, through the filters'
