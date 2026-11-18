@@ -22,11 +22,16 @@ KEYS = ("energy", "forces", "stress")
 
 
 def _with(monkeypatch, mode, fn):
-    monkeypatch.setenv("TM_METAL_LIN_FUSED", mode)
+    """mode "0" / "1" (TM_METAL_LIN_FUSED), optionally with a forced tile height ("1t64": TM_METAL_LIN_TILE=64)."""
+    fused, _, tile = mode.partition("t")
+    monkeypatch.setenv("TM_METAL_LIN_FUSED", fused)
+    if tile:
+        monkeypatch.setenv("TM_METAL_LIN_TILE", tile)
     try:
         return fn()
     finally:
         monkeypatch.delenv("TM_METAL_LIN_FUSED", raising=False)
+        monkeypatch.delenv("TM_METAL_LIN_TILE", raising=False)
 
 
 def _close(a, b, tol=1e-5):
@@ -65,7 +70,7 @@ def _atoms(rep, seed):
                                      dict(correlation=4, hidden="8x0e+8x1o", max_ell=2)])
 def test_lin_fused_larger_graphs(variant, monkeypatch):
     """216 and 64 atoms of three elements in uneven counts (element ranges that are not multiples of the tile), the
-    graph changing between calls so the launch tables are rebuilt; energy, forces and virial."""
+    graph changing between calls so the launch tables are rebuilt; energy, forces and virial; both tile heights."""
     from support.helpers import make_model
 
     prog = export_model(make_model(r_max=4.5, **variant))
@@ -76,13 +81,14 @@ def test_lin_fused_larger_graphs(variant, monkeypatch):
         for step in range(2):
             g = dataclasses.replace(graph, positions=graph.positions + 0.01 * step)
             res = {}
-            for mode in ("0", "1", "0", "1"):
+            for mode in ("0", "1t32", "1t64", "0", "1t32", "1t64"):
                 r = _with(monkeypatch, mode, lambda: tm.compute_graph(g, forces=True, virial=True))
                 r = {k: np.array(v, copy=True) for k, v in r.items()}
                 if mode in res:  # repeats are bitwise identical
                     for k in r:
                         np.testing.assert_array_equal(res[mode][k], r[k], err_msg=k)
                 res[mode] = r
-            _close(res["0"], res["1"])
-            # the fused path ran (it reassociates the sums: the forces are not bitwise those of the GEMMs)
-            assert not np.array_equal(res["0"]["forces"], res["1"]["forces"])
+            for fused in ("1t32", "1t64"):  # both tile heights of k_lin_fused
+                _close(res["0"], res[fused])
+                # the fused path ran (it reassociates the sums: the forces are not bitwise those of the GEMMs)
+                assert not np.array_equal(res["0"]["forces"], res[fused]["forces"])

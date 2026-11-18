@@ -100,7 +100,8 @@ struct MLinear : MOp {
     const int64_t N = E.g.N;
     const auto& ep = E.g.elem_ptr_h;
     FusedPlan& P = plan[bwd ? 1 : 0];
-    std::vector<int64_t> key{N};
+    const int64_t T = E.lin_tile ? E.lin_tile : (N > Eng::kLinTile64N ? 64 : 32);  // output tile rows (32 columns)
+    std::vector<int64_t> key{N, T};
     if (per_elem) key.insert(key.end(), ep.begin(), ep.end());
     if (!P.valid || P.key != key) {
       P.valid = false;
@@ -139,7 +140,7 @@ struct MLinear : MOp {
             const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
             terms.insert(terms.end(), {N * Bx.off + a * d * Bx.mul, woff[k] + rel[r] * mi * mo, Bx.mul});
           }
-          for (int64_t r0 = 0; r0 < rows; r0 += 32)
+          for (int64_t r0 = 0; r0 < rows; r0 += T)
             for (int64_t c0 = 0; c0 < By.mul; c0 += 32) tiles.insert(tiles.end(), {seg, r0, c0});
         }
       }
@@ -159,7 +160,7 @@ struct MLinear : MOp {
       P.key = std::move(key);
       P.valid = true;
     }
-    E.run_groups(E.pso("k_lin_fused"), P.ntile, 128, 0, at(x), at(y), bwd ? WTf : Wf, at(P.tab), at(P.tab, P.term0),
+    E.run_groups(E.pso(T == 64 ? "k_lin_fused_64" : "k_lin_fused"), P.ntile, 128, 0, at(x), at(y), bwd ? WTf : Wf, at(P.tab), at(P.tab, P.term0),
                  at(P.tab, P.tile0), I(bwd ? 1 : 0));
     return true;
   }
@@ -1017,6 +1018,8 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   {
     const char* v = std::getenv("TM_METAL_LIN_FUSED");
     E.lin_fused = v && *v ? (std::string(v) == "0" ? 0 : std::string(v) == "1" ? 1 : -1) : -1;
+    const char* vt = std::getenv("TM_METAL_LIN_TILE");
+    E.lin_tile = vt && std::string(vt) == "32" ? 32 : vt && std::string(vt) == "64" ? 64 : 0;
   }
   // early commits (see MetalEngineImpl::replay): at op boundaries, once the open command buffer holds `chunk`
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling

@@ -339,6 +339,11 @@ struct MetalEngineImpl {
   // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 2.5%
   // faster per call at 512 atoms, 2% slower at 1000 and 4% at 1728, where the MPS GEMMs are efficient).
   int lin_fused = -1;
+  // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
+  // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);
+  // TM_METAL_LIN_TILE=32 / 64 forces the tile height (for comparisons)
+  int lin_tile = 0;
+  static constexpr int64_t kLinTile64N = 256;
   static constexpr int64_t kLinFusedMaxN = 512;
   bool use_lin_fused(int64_t n_nodes) const { return lin_fused == 1 || (lin_fused == -1 && n_nodes <= kLinFusedMaxN); }
   std::vector<id<MTLCommandBuffer>> inflight;  // committed by commit_async, not yet waited for
