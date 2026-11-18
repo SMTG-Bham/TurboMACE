@@ -455,7 +455,43 @@ struct CudaEngineImpl {
     int64_t cap = 0;                          // elements of each buffer
     std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
   } halo;
-  void halo_exchange(int v, bool reverse);
+  // `during` (first round only): run on this thread after the pack while the callback moves the rows on another
+  // (TM_HALO_OVERLAP); its work must not touch the exchanged rows, and is queued before the round's unpack
+  void halo_exchange(int v, bool reverse, const std::function<void()>& during = {});
+  cudaEvent_t hx_ev = nullptr;
+  // TM_HALO_TIME=1 (#120), read per call: per exchange round, the GPU's wait for the halo between two events on the
+  // stream: from the pack (or, overlapped, the end of `during`'s work) to the unpack, i.e. the exchange's exposed
+  // time; and the callback's wall time. Totals (fwd, bwd) in memory_report (halo_gap_*_us, halo_cb_us,
+  // halo_rounds); the pairs are read when complete (hxt_drain: at the next call's start and in memory_report)
+  bool hxt = false;
+  struct HxtPair {
+    cudaEvent_t a = nullptr, b = nullptr;
+    int dir = 0;
+  };
+  mutable std::vector<HxtPair> hxt_pool;
+  mutable size_t hxt_used = 0;
+  mutable double hxt_gap_ms[2] = {0, 0}, hxt_cb_ms = 0;
+  mutable int64_t hxt_rounds = 0;
+  void hxt_drain() const {
+    for (size_t k = 0; k < hxt_used; ++k) {
+      float ms = 0;
+      if (cudaEventSynchronize(hxt_pool[k].b) == cudaSuccess &&
+          cudaEventElapsedTime(&ms, hxt_pool[k].a, hxt_pool[k].b) == cudaSuccess)
+        hxt_gap_ms[hxt_pool[k].dir] += ms;
+    }
+    hxt_used = 0;
+  }
+  HxtPair& hxt_next(int dir) {
+    if (hxt_used == hxt_pool.size()) {
+      HxtPair p;
+      CK(cudaEventCreate(&p.a));
+      CK(cudaEventCreate(&p.b));
+      hxt_pool.push_back(p);
+    }
+    HxtPair& p = hxt_pool[hxt_used++];
+    p.dir = dir;
+    return p;
+  }
   // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
   // features, edge_mlp's sender term), at their first such reader; with a halo set, or regardless (`any`)
   std::vector<int> halo_values(int op, bool any = false) const;
@@ -920,6 +956,11 @@ struct CudaEngineImpl {
     if (ev_in) cudaEventDestroy(ev_in);
     if (ev_out) cudaEventDestroy(ev_out);
     if (g.scr_ev) cudaEventDestroy(g.scr_ev);
+    if (hx_ev) cudaEventDestroy(hx_ev);
+    for (auto& p : hxt_pool) {
+      cudaEventDestroy(p.a);
+      cudaEventDestroy(p.b);
+    }
     if (gstream) cudaStreamDestroy(gstream);
     // Buffer members are destroyed next, while this device is still current.
   }

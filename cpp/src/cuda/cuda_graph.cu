@@ -5,6 +5,8 @@
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
 
+#include <future>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -997,7 +999,7 @@ std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
   return detail::halo_values(ops, size_t(op), [](const COp& value) -> const std::string& { return value.tag; });
 }
 
-void CudaEngineImpl::halo_exchange(int v, bool reverse) {
+void CudaEngineImpl::halo_exchange(int v, bool reverse, const std::function<void()>& during) {
   const DValue& d = values[size_t(v)];
   HaloBlocks B{};
   int64_t width = 0;
@@ -1021,28 +1023,70 @@ void CudaEngineImpl::halo_exchange(int v, bool reverse) {
   if (rows_max > halo.cap) throw std::runtime_error("halo buffers are too small for one column of this exchange");
   const int64_t chunk = std::min(width, halo.cap / rows_max);  // columns per exchange (the callback gets this width)
   const int64_t N = g.N;
+  // The host waits for the pack, then (first round with `during`) the callback moves the rows on a thread of its own
+  // while this thread queues `during`'s work, which may itself wait for the GPU (tile lists): the transfer does not
+  // wait for it. The callback takes the GIL itself (the engine runs without it).
+  bool ran = false;
+  // TM_HALO_TIME: the round's exposed time on the GPU (event a: the pack, or the end of `during`'s work; event b:
+  // before the unpack) and the callback's wall time
+  auto timed_cb = [&](int kind, int64_t cw) {
+    const auto t0 = std::chrono::steady_clock::now();
+    halo.cb(kind, cw);
+    if (hxt) hxt_cb_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+  auto exchange_round = [&](int kind, int64_t cw, bool first) {
+    HxtPair* tp = hxt ? &hxt_next(kind) : nullptr;
+    if (tp) ++hxt_rounds;
+    if (!(first && during)) {
+      if (tp) CK(cudaEventRecord(tp->a, stream));
+      CK(cudaStreamSynchronize(stream));
+      timed_cb(kind, cw);
+      if (tp) CK(cudaEventRecord(tp->b, stream));
+      return;
+    }
+    if (!hx_ev) CK(cudaEventCreateWithFlags(&hx_ev, cudaEventDisableTiming));
+    CK(cudaEventRecord(hx_ev, stream));
+    CK(cudaEventSynchronize(hx_ev));
+    const int dev = device;
+    auto moved = std::async(std::launch::async, [&, dev] {
+      CK(cudaSetDevice(dev));
+      timed_cb(kind, cw);
+    });
+    try {
+      during();
+    } catch (...) {
+      moved.wait();
+      throw;
+    }
+    ran = true;
+    if (tp) CK(cudaEventRecord(tp->a, stream));
+    moved.get();  // (rethrows the callback's error)
+    if (tp) CK(cudaEventRecord(tp->b, stream));
+  };
+  // the graph-sized buffers, taken now: `during` may bind this value to tile buffers (tiled segments)
+  fp* const v_data = d.data.p;
+  fp* const v_grad = d.grad.p;
   for (int64_t q0 = 0; q0 < width; q0 += chunk) {
     const int64_t cw = std::min(chunk, width - q0);
     if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
-      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, d.data.p,
+      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, v_data,
                                                                      halo.sendbuf, false);
-      CK(cudaStreamSynchronize(stream));
-      halo.cb(0, cw);
+      exchange_round(0, cw, q0 == 0);
       if (nr) k_halo_unpack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw,
-                                                                       halo.recvbuf, d.data.p, false);
+                                                                       halo.recvbuf, v_data, false);
     } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
-      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, d.grad.p,
+      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, v_grad,
                                                                      halo.sendbuf, true);
-      CK(cudaStreamSynchronize(stream));
-      halo.cb(1, cw);
+      exchange_round(1, cw, q0 == 0);
       for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
         const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
         if (rows)
           k_halo_unpack<<<nblocks(rows * cw, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, q0, cw,
-                                                                      halo.recvbuf + a * cw, d.grad.p, true);
+                                                                      halo.recvbuf + a * cw, v_grad, true);
       }
     }
   }
+  if (during && !ran) during();  // (no columns: the caller's work still runs)
 }
 void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   if (!regen_active) return;

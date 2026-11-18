@@ -925,6 +925,12 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
   // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
   m["node_values"] = bytes(E.arena);
+  // TM_HALO_TIME (#120): totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
+  E.hxt_drain();
+  m["halo_gap_fwd_us"] = int64_t(1e3 * E.hxt_gap_ms[0]);
+  m["halo_gap_bwd_us"] = int64_t(1e3 * E.hxt_gap_ms[1]);
+  m["halo_cb_us"] = int64_t(1e3 * E.hxt_cb_ms);
+  m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
@@ -1047,6 +1053,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
+  {  // TM_HALO_TIME (#120), read per call: the exchanges' exposed time (memory_report: halo_gap_*_us)
+    const char* t = std::getenv("TM_HALO_TIME");
+    E.hxt = t && *t && std::strcmp(t, "0") != 0;
+    E.hxt_drain();  // the previous call's rounds
+  }
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
   if (rebuild || !E.prepared) E.stale_graph();
