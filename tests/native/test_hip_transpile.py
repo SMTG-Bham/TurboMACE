@@ -77,10 +77,10 @@ int main(int argc, char** argv) {
   try {
     return make_cuda_op(argv[1], Params{}) ? 0 : 8;
   } catch (const std::invalid_argument& e) {
-    std::printf("invalid_argument: %s\\n", e.what());
+    std::printf("invalid_argument: %s\n", e.what());
     return 2;
   } catch (const std::runtime_error& e) {
-    std::printf("runtime_error: %s\\n", e.what());
+    std::printf("runtime_error: %s\n", e.what());
     return 3;
   }
 }
