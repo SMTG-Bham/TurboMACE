@@ -71,7 +71,8 @@ class D4HostContext {
   D4HostContext(const D4HostContext&) = delete;
   D4HostContext& operator=(const D4HostContext&) = delete;
 
-  // Any periodic flag makes the system fully periodic over the cell, as in dftd4.
+  // Any periodic flag makes the EEQ Ewald sum periodic in all three directions (as dftd4);
+  // the coordination, pair and three-body sums keep the flags (TurboMACE #428).
   D4Result evaluate(const Geometry& geometry, unsigned properties);
   void set_charge(double total_charge);
   void invalidate_neighbors() noexcept;
