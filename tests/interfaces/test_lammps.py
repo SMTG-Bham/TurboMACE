@@ -50,7 +50,7 @@ def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     _check_single_point(tmp_path, variant, "fp64", model_path, more=f"ghbuf {ghbuf}")
 
 
-@pytest@pytest.mark.parametrize("variant", ["plain", "cpu"])
+@pytest.mark.parametrize("variant", ["plain", "cpu"])
 def test_lammps_runs_an_embedding_model_with_fixed_charge_and_spin(tmp_path, variant):
     """A joint-embedding model with its charge and spin fixed at export (#429: turbomace.embedding.fix_features,
     turbomace-export --total-charge/--total-spin) has no per-atom input, so the pair style takes it."""
@@ -64,7 +64,7 @@ def test_lammps_runs_an_embedding_model_with_fixed_charge_and_spin(tmp_path, var
     check_single_point(tmp_path, variant, "fp64", path)
 
 
-.mark.parametrize("variant", ["plain", "kk", "cpu"])
+@pytest.mark.parametrize("variant", ["plain", "kk", "cpu"])
 def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant):
     """An attention block reads its sender term (edge_mlp) as well as the conv features at ghosts: both are
     exchanged (two ranks: images on the device and MPI)."""
