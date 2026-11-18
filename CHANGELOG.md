@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#427, step 4): polar models run with `domains=` (one structure over several GPUs); the engine raised for
+owned rows before. Every global sum over the structure's atoms (the structure factors of `lr_feat` and `lr_energy`,
+the Fukui totals, and in the backward pass `lr_feat`'s gradient sums and the Fukui gradient sums) is each rank's
+owned atoms, ghosts masked out (`SysDev::ghost`), all-reduced over the ranks through a new engine callback,
+`set_halo_allreduce`, that `DomainSystem` provides; a ghost takes no gradient from the long-range ops (its owner's
+rank adds it); the per-k-vector and per-system strain terms, which every rank computes alike, count on the first rank
+only; and `lr_energy`'s energy-gradient scale is read at the first owned atom. Polar models compute their ghosts'
+layer outputs (no ghost skipping). The total charge and spin come from the `ase.Atoms` input; an external field is
+refused (`NotImplementedError`), as its energy depends on how each rank wraps its atoms. The capability-matrix row of
+#427 is removed. Test: `tests/domain_decomposition/test_polar_domains.py` (two ranks sharing one GPU against one GPU).
+
 Unreleased (#427, step 3): polar models replay CUDA graphs on small systems (`TM_GRAPH`, below 1280 atoms by
 default), as other models do; they ran eagerly before. The long-range ops' host geometry (k-vectors and per-system
 data, rebuilt and uploaded only when the graph, cells, periodicity or cutoff change, and the field upload) moved into

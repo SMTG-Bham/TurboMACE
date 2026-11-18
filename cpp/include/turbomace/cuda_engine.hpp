@@ -125,6 +125,10 @@ class CudaEngine {
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
   void clear_halo();
+  // polar models over domains (#427): callback(pointer, count) sums count device doubles over the ranks in place
+  // (the engine has synchronised its stream); first: this rank adds the terms all ranks compute alike. Set after
+  // set_halo, cleared by clear_halo.
+  void set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first);
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
@@ -309,6 +313,10 @@ class CudaEngineF32 {
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
   void clear_halo();
+  // polar models over domains (#427): callback(pointer, count) sums count device doubles over the ranks in place
+  // (the engine has synchronised its stream); first: this rank adds the terms all ranks compute alike. Set after
+  // set_halo, cleared by clear_halo.
+  void set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first);
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;

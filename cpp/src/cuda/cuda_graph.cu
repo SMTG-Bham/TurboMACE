@@ -223,6 +223,10 @@ void TM_ENGINE::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
 }
+void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+  impl->halo.allreduce = std::move(callback);
+  impl->halo.lr_first = first;
+}
 void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {

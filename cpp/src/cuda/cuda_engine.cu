@@ -1294,12 +1294,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     const bool chooser_rows = rows == 0 && E.auto_tile;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
-    // checkpointing replays only pure ops (the polar geometry is cached per call), and receiver tiles leave the layers
-    // that hold a polar op whole (they are not row-local), so polar models take both (#427)
-    if (E.lr && (E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("long-range (polar) models run without halo or owned rows");
+    // checkpointing replays only pure ops (the polar geometry is cached per call), receiver tiles leave the layers that
+    // hold a polar op whole (they are not row-local), and over domains the polar sums are all-reduced over the ranks
+    // (set_halo_allreduce), so polar models take all three (#427)
+    if (E.lr && ((E.halo.on && !E.halo.allreduce) || (E.split_rows(N) && !E.halo.on)))
+      throw std::invalid_argument("long-range (polar) models over domains need the ranks' all-reduce "
+                                  "(set_halo_allreduce)");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
-    const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
+    // (not for polar models: their long-range stage reads every node, ghosts included, #427)
+    const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
