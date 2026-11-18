@@ -4,7 +4,8 @@ Unreleased (#430): three options that `domains=` rejected now run over the ranks
 
 - `Relaxation(..., domains=...)` takes the linear cell variables `UnitCell` and `StrainCell`, through the filters'
   own `gradients` and `advance` on the one system (`NoCell`, `ExpCell` and `FrechetCell` run as before).
-- `MD(..., domains=...)` checkpoints ensembles with per-atom state (`ContourExploration`): the state is written with
+- `MD(..., domains=...)` runs `Contour(ContourExploration(...))` (the domain state now carries the potential
+  energy it reads) and checkpoints ensembles with per-atom state, such as its directions: the state is written with
   each rank's atoms (`DistributedAtoms.extra`, `x_*.npy` in the rank's part), moves with them at migrations and
   load balancing, and is restored on resume, also on a different grid.
 - Constraints with a `DistributedAtoms` input bind to the structure gathered from the ranks once at the start

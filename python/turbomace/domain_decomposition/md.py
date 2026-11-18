@@ -439,6 +439,9 @@ class _DomainMDRun:
             if self.st.W is not None:
                 out["w"] = self.st.W[0]
                 out["tr_w"] = float(torch.diagonal(out["w"]).sum())
+        # the potential energy of the structure (with restraint energies), as the single-device state holds it;
+        # ContourExploration reads it (#430)
+        self.st.energy = torch.tensor([float(out["energy"])], dtype=self.f64, device=self.dev)
         return out, bool(bad.item() > 0)
 
     def record(self, step, out):

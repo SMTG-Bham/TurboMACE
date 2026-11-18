@@ -2,8 +2,8 @@
 
 * ``relax(domains=)`` with the linear cell variables ``UnitCell`` and ``StrainCell`` takes the single-GPU steps to
   the same positions, cell and energy.
-* An MD run whose ensemble keeps per-atom state (``ContourExploration``'s directions) checkpointed and resumed
-  equals an unbroken one: the state is written with each rank's atoms and restored with them.
+* ``Contour`` MD runs over the ranks as on one GPU, and a run checkpointed and resumed (its per-atom directions
+  saved with the atoms) equals an unbroken one: the state is written with each rank's atoms and restored with them.
 * Constraints with a ``DistributedAtoms`` input bind to the structure gathered from the ranks and give the same
   relaxation as the ``ase.Atoms`` input.
 """
@@ -118,6 +118,12 @@ def test_domains_options_on_two_ranks(tmp_path):
     start = _relax_structure()
     strain_frac = np.linalg.solve(got["strain_cell"].T, got["strain_x"].T).T
     np.testing.assert_allclose(strain_frac, start.get_scaled_positions(wrap=False), atol=1e-9)  # StrainCell
+    from support.domain_helpers import domain_structure
+    from turbomace.md import MD
+
+    ref = MD(one, ensemble=_contour(), **CONTOUR_KW).run(domain_structure(), steps=20)  # Contour on one GPU
+    assert np.abs(got["contour_x"] - ref.atoms.positions).max() < 1e-8
+    assert np.abs(got["contour_x"] - domain_structure().positions).max() > 1e-3  # the walk moved the atoms
     assert int(got["resumed_first_step"]) == 15  # logs of the resumed part only (from the step-10 checkpoint)
     assert np.abs(got["resumed_x"] - got["contour_x"]).max() < 1e-9
     assert np.abs(got["resumed_v"] - got["contour_v"]).max() < 1e-9
