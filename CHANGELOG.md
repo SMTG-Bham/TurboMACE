@@ -13,6 +13,14 @@ GPU (`tests/domain_decomposition/test_embedding_domains.py`). New CUDA tests als
 the GPU (`tests/backends/cuda/test_cuda_frontend_inputs.py`): charge and spin through MD, relaxation, PIMD and
 `torch_op.energy` in fp64/fp32, and torch-sim polar evaluation at a nonzero external field.
 
+Unreleased (#355, docs): the capability matrix gains rows for the limits found by the #355 audit that it did not
+list: polar models with tiling, checkpointing, `domains=` or graph replay on CUDA (#427), D4 with partial periodicity
+(#428), the exporter's model set, `torch_op` gradients other than positions, finite displacements over several ranks
+or GPUs and replicated phonons of embedding or charged D4 models (#431), LAMMPS with embedding models, per-atom
+virials or dispersion (#429), and `domains=` with UnitCell/StrainCell, per-atom ensemble checkpoints or constraints
+without the `ase.Atoms` (#430). Each "no" cell names its guard in the code; the exporter and gradient limits are
+listed as intentional boundaries.
+
 Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
 engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
 `SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises

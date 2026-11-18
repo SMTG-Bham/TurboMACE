@@ -68,11 +68,28 @@ FEATURES = (
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
+    dict(id="polar_large", group="model", label="Polar models with tiling, checkpointing, `domains=` or graph replay",
+         cells=dict(
+             cpu=_c("n/a", "no such engine options"),
+             cuda=_c("no", "the engine raises for tiling, checkpointing and owned rows; graph replay stays off (#427)",
+                     _src("cpp/src/cuda/cuda_engine.cu",
+                          "long-range (polar) models run untiled, without checkpointing, halo or owned rows")),
+             hip=_c("n/a", "no polar models"),
+             metal=_c("n/a", "no such engine options"))),
     dict(id="dispersion", group="model", label="D3(BJ) / D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
+    dict(id="d4_partial_pbc", group="model", label="D4 dispersion with partial periodicity (slabs, wires)", cells={
+        b: _c("no", "`ValueError` (#428)", _src("python/turbomace/dispersion.py", "partial PBC is unsupported"))
+        for b in BACKENDS}),
+    dict(id="export_limits", group="model",
+         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and "
+               "PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
+             b: _c("no", "the exporter raises", _src("python/turbomace/export/polar.py",
+                                                    "splined GTO radial integrals are not supported"))
+             for b in BACKENDS}),
     dict(id="embedding", group="model", label="Joint embeddings (charge, spin)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
@@ -132,6 +149,17 @@ FEATURES = (
         metal=_c("yes", "state on the host; polar models rejected on every backend"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
+    dict(id="vibrations_scale", group="frontends",
+         label="Vibrations and phonons over several MPI ranks or a `MultiGPU` model", cells={
+             b: _c("no", "`NotImplementedError` (#431)", _src("python/turbomace/_displacement_run.py",
+                                                            "finite-displacement classes currently require a single "
+                                                            "ASE MPI rank"))
+             for b in BACKENDS}),
+    dict(id="phonons_supercell_inputs", group="frontends",
+         label="Replicated phonons of a joint-embedding model or a charged D4 model", cells={
+             b: _c("no", "`ValueError`: the supercell's charge and spin are undefined (#431)",
+                   _src("python/turbomace/_displacement_run.py", "replicated phonons with embedding features require"))
+             for b in BACKENDS}),
     dict(id="torch_op", group="frontends", label="Autograd op `torch_op.energy` (first derivatives)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "resident ROCm tensors"),
         metal=_c("yes", "`mps` tensors in fp32"))),
@@ -140,6 +168,11 @@ FEATURES = (
         cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
         hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
         metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
+    dict(id="other_gradients", group="frontends",
+         label="`torch_op` gradients with respect to shifts, cells, total charges or external fields", cells={
+             b: _c("no", "`ValueError`: positions only; model weights are not torch parameters",
+                   _src("python/turbomace/torch_op.py", "TurboMACE energy does not provide gradients with respect to"))
+             for b in BACKENDS}),
     dict(id="embedding_frontends", group="frontends",
          label="Charge and spin inputs through MD, relaxation, PIMD and `torch_op`", cells=dict(
              cpu=_c("yes", "read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or "
@@ -159,6 +192,12 @@ FEATURES = (
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "one MPI rank, fp32; polar models are not supported by the pair style on any "
                             "backend"))),
+    dict(id="lammps_inputs", group="frontends",
+         label="LAMMPS with joint-embedding models, per-atom virials or dispersion", cells=dict(
+             **{b: _c("no", "embedding models and per-atom virials raise; no dispersion option (#429)",
+                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide"))
+                for b in ("cpu", "cuda", "metal")},
+             hip=_c("n/a", "no HIP device in LAMMPS"))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
@@ -166,6 +205,15 @@ FEATURES = (
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
+    dict(id="domains_options", group="scale",
+         label="`domains=` with UnitCell/StrainCell, per-atom ensemble state in checkpoints, or constraints without "
+               "the `ase.Atoms`", cells=dict(
+             cpu=_c("n/a", "no `domains=`"),
+             cuda=_c("no", "each raises (#430); optimisers that need a context: #45",
+                     _src("python/turbomace/domain_decomposition/relax.py",
+                          "implemented for the single-device batched relax only")),
+             hip=_c("n/a", "no `domains=`"),
+             metal=_c("n/a", "no `domains=`"))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
         cpu=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
                ("probe", "multigpu_rejects_model")),
