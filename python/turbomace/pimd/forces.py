@@ -67,6 +67,10 @@ class BeadForces:
         tm = model if hasattr(model, "compute_torch") else as_model(model)
         if getattr(tm, "is_polar", False):
             raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
+        if getattr(tm, "is_hip", False):
+            # Without this a HIP model fell through to the CPU-tensor path below, unqualified (#355).
+            raise NotImplementedError("path-integral runs do not support HIP models yet (not qualified on AMD, #269); "
+                                      "load the model on the CPU or CUDA")
         self.tm = tm
         # A Metal model takes the CPU path: float64 host tensors (the state stays on the CPU), explicit edges with
         # Cartesian shifts (Metal has no engine-owned graph, see graph_inputs), evaluated in float32 on the GPU

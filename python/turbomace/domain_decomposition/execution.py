@@ -87,19 +87,17 @@ def _resume(directory, comm, tm, skin, dev):
     return restart(directory, grid, comm.rank, dev)
 
 
-def _reject_embedding_features(tm, at):
-    """Domain-decomposed runs do not forward joint-embedding features (charge, spin) to the engine (#355): the
-    model would see the defaults (:data:`turbomace.embedding.DEFAULTS`), so a structure asking for anything else
-    is rejected before evaluation instead of silently evaluated as neutral."""
-    from ..embedding import DEFAULTS, driver_features
+def _embedding_features(tm, at):
+    """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
+    ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
+    embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
+    without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
+    multiplicity 1)."""
+    from ..embedding import driver_features
 
     if at is None:
-        return
-    for name, value in driver_features(tm, [at]).items():
-        if name not in DEFAULTS or not np.all(np.asarray(value) == DEFAULTS[name]):
-            raise NotImplementedError(
-                f"domains= does not pass the joint embedding's '{name}' to the model (only the default charge 0 "
-                "and spin multiplicity 1); run without domains= (single GPU or MultiGPU) for this structure")
+        return None
+    return driver_features(tm, [at]) or None
 
 
 def setup(
@@ -190,8 +188,8 @@ def setup(
         da.velocities = _hash_normal(da.ids, 2 * int(seed) + 1) * torch.sqrt(kt / da.masses)[:, None]
         if fix_com:
             _remove_com(da, comm)
-    _reject_embedding_features(tm, at)
-    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb)
+    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb,
+                       features=_embedding_features(tm, at))
     return tm, dev, comm, dom, at, n_total, single, step0
 
 
