@@ -94,7 +94,7 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 | `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic numerics and scoped host-workflow timing qualified; wave32 unqualified |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU and for HIP host spline preparation |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
-| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (not portable to other machines) |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, `-mcpu=native` on arm64 (not portable to other machines; no effect with Apple Clang on an M1, which Apple Clang targets by default) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |
 | `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the library the LAMMPS plugin links ({doc}`../guide/lammps`) |
 

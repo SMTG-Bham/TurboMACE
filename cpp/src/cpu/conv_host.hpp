@@ -684,6 +684,10 @@ constexpr int kConvTileDefault = 1;  // v3 and v4 builds
 // base build (a 32-byte vector is two SSE registers): on in fp32 (3.7-4.1% faster per call), off in fp64 (6-7%
 // slower; job 61814599)
 constexpr int kConvTileDefault = sizeof(real) == 4 ? 1 : 0;
+#elif defined(__aarch64__)
+// arm64 (NEON with FMA; Apple M1 Max, MACE-MP-0 medium, 64-1000 atoms, 10 threads, interleaved A/B): the forward
+// conv 5-12% faster per call in fp32 and 5-7% in fp64, so on in both
+constexpr int kConvTileDefault = 1;
 #else
 constexpr int kConvTileDefault = 0;  // other targets: not measured
 #endif
