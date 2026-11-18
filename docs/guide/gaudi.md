@@ -187,8 +187,22 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
       per element).
     - **Backward:** one download and one full upload.
     - **Share of the call:** at 1.05M atoms on 8 cards, host staging takes about 0.55 s of a 1.61 s call (row
-      gathers 0.18 s, copies 0.28 s, gloo 0.12 s), and waiting for the card about 0.67 s. Gathering and
-      scattering rows on the card, or HCCL, would remove most of the staging.
+      gathers 0.18 s, copies 0.28 s, gloo 0.12 s), and waiting for the card about 0.67 s.
+    - **On 2 cards at 131k atoms** (gaudi004, `DD_PROFILE=1`): rank 0's 0.50 s call spends 0.245 s waiting for
+      the card. Staging takes about 0.26 s: gloo 0.144 s, downloads 0.058 s, uploads 0.038 s, row indices
+      0.021 s.
+  - **HCCL, evaluated (#178 step 3).** HCCL works from TurboMACE's own Synapse runtime, without
+    `habana_frameworks`: `libSynapse.so` exports `hcclGetUniqueId`, `hcclCommInitRank` and `hcclSend`/`hcclRecv`
+    on a Synapse stream. The unique id goes through gloo (`build/gaudi/dd/hccl_smoke.py`).
+    - **Measured** (two cards of gaudi004): data arrives intact at 33.7 GB/s from 16 MB up, and communicator
+      setup is negligible.
+    - **What it would save.** One exchange of MP-0 medium's conv input (512 floats per atom) for 14k ghosts is
+      29 MB, about 0.9 ms. Gathering and scattering the rows on the card and sending them through HCCL would
+      remove most of the 0.26 s of staging, about 1.9× on 2 cards at 131k atoms. Not implemented yet.
+    - **Needed:**
+      - a row gather into a send buffer and a scatter (forward) or scatter-add (backward) on the card;
+      - the runtime's stream handle, so HCCL calls order with the step;
+      - the direction pairing of `Comm.exchange` mapped onto `hcclSend`/`hcclRecv` in a group.
   - Launch plans are off while a halo is set; they only apply below 2^17 edges anyway.
 - **MD and relaxation.** `run_md(DomainSystem, ...)` and the public entry points take a `GaudiModel` once
   `torch.distributed` (gloo) is initialised and each rank is pinned. The entry points are

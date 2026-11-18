@@ -402,6 +402,11 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - New tests in `test_gaudi_domains.py`:
     - density-normalised and Agnesi+ZBL models (host terms over edges) against one card;
     - a variable-cell `ExpCell` relaxation on 2 cards against 1.
+- **HCCL evaluated (step 3).** Point-to-point `hcclSend`/`hcclRecv` work between two cards from TurboMACE's own
+  runtime, at 33.7 GB/s (`build/gaudi/dd/hccl_smoke.py`).
+  - On 2 cards at 131k atoms, host staging is about 0.26 s of a 0.50 s call; an exchange over HCCL would take
+    about 1 ms.
+  - The on-card exchange is not implemented yet. The guide lists what it needs.
 
 ### Gaudi2: device-resident NVE, first step (#168)
 
