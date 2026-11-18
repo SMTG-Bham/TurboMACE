@@ -139,6 +139,10 @@ class CudaEngine {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Device float64 positions [N, 3] (input order) for the next prepare_graph/prepare_graph_counts: from
+  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species (#109); compute()
+  // uses its own positions. Read by that build only.
+  void set_order_positions(uintptr_t positions);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
@@ -319,6 +323,10 @@ class CudaEngineF32 {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Device float64 positions [N, 3] (input order) for the next prepare_graph/prepare_graph_counts: from
+  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species (#109); compute()
+  // uses its own positions. Read by that build only.
+  void set_order_positions(uintptr_t positions);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).

@@ -558,7 +558,8 @@ class TurboMACE:
         return rows
 
     @_hip_serialized
-    def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int):
+    def prepare_graph(self, species, system, sender, receiver, image_shifts, n_systems: int, version: int,
+                      positions=None):
         """CPU, CUDA, Metal and experimental ROCm: own a neighbour list and its integer image indices.
 
         Later :meth:`compute_torch` calls with the same ``version`` (and atom and system counts) may pass
@@ -578,6 +579,10 @@ class TurboMACE:
             Number of systems ``S``.
         version : int
             Graph version (``next_graph_version()``), non-negative.
+        positions : torch.Tensor, optional
+            CUDA: float64 ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (16384) the engine then orders
+            the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
+            ordered input (#109; ``TM_MORTON=0`` off). Results change at rounding level only.
 
         On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
         the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
@@ -616,6 +621,7 @@ class TurboMACE:
                 raise ValueError(f"{name} must be a contiguous int32 tensor of shape {shape} on {dev}")
         if int(version) < 0:
             raise ValueError("prepare_graph needs a non-negative graph version")
+        self._order_positions(positions, N, dev)
         stream = torch.cuda.current_stream(dev).cuda_stream
         try:
             self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
@@ -748,7 +754,7 @@ class TurboMACE:
                                   int(cells["bin_start"].numel()), float(cells["cutoff"]),
                                   bool(cells["self_interaction"]), stream)
 
-    def prepare_graph_counts(self, species, system, cells, n_systems: int, version: int):
+    def prepare_graph_counts(self, species, system, cells, n_systems: int, version: int, positions=None):
         """CUDA: build the engine's graph from the neighbour search's degrees alone (no edge arrays), then hand it the
         cell list.
 
@@ -779,6 +785,7 @@ class TurboMACE:
                 raise ValueError(f"{name} must be a contiguous {dt} tensor of shape {shape} on {dev}")
         if int(version) < 0:
             raise ValueError("prepare_graph_counts needs a non-negative graph version")
+        self._order_positions(positions, N, dev)
         stream = torch.cuda.current_stream(dev).cuda_stream
         try:
             self.engine.prepare_graph_counts(N, E, S, species.data_ptr(), system.data_ptr(), counts.data_ptr(),
@@ -790,6 +797,18 @@ class TurboMACE:
         self._prepared = (int(version), N, E, S)
         self.set_cell_list(cells)
         self._prepared_counts = True  # (beyond 2^31 edges allowed: the tiles regenerate theirs, #112)
+
+    def _order_positions(self, positions, n_atoms: int, dev):
+        """Hand the next graph build its positions for the spatial node order (#109); ``None`` leaves the input order.
+        (A float64 copy, when needed, is freed in stream order, after the build that reads it.)"""
+        if positions is None or not hasattr(self.engine, "set_order_positions"):
+            return
+        import torch
+
+        if not (isinstance(positions, torch.Tensor) and positions.device == dev and positions.shape == (n_atoms, 3)):
+            raise ValueError(f"positions must be a tensor of shape ({n_atoms}, 3) on {dev}")
+        pos = positions.to(torch.float64).contiguous()
+        self.engine.set_order_positions(pos.data_ptr())
 
     def _counts_graph(self, n_atoms: int, regen: bool):
         """Whether the next large ``compute()`` builds a counts-only graph (``prepare_graph_counts``): ``True``, ``False``
@@ -1677,11 +1696,11 @@ class TurboMACE:
         version = next_graph_version()
         counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
         if counts_only:
-            self.prepare_graph_counts(species_t, system32, cells, S, version)
+            self.prepare_graph_counts(species_t, system32, cells, S, version, positions=pos)
         else:
             # the engine keeps its own copy of the graph and image indices (#32): free the list before the
             # engine sizes its buffers
-            self.prepare_graph(species_t, system32, snd, rcv, sh, S, version)
+            self.prepare_graph(species_t, system32, snd, rcv, sh, S, version, positions=pos)
         del snd, rcv, sh
         marks("prepare graph")
         if cells and not counts_only:

@@ -44,7 +44,8 @@ class BatchedEvaluator:
             self.stats.rebuilds += 1
         graph = batch.nl
         kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items, self.polar)
-        edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts))
+        edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),
+                                     positions=positions)
         kw.update(extra)
         feats = select_features(self.features, [it.index for it in batch.items])
         if feats is not None:  # only models with a joint embedding (stand-ins may not take the argument)
