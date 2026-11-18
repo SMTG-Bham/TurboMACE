@@ -87,9 +87,9 @@ struct RadialOp : Op, RadialFn {
   // trained radial MLPs are far rougher at short range than near r_max).
   static constexpr int kSeg = 32;
   // the CPU exact MLP's cost in the fallback notice, text only (CUDA replaces this part of the message with its own,
-  // found by this text up to the next ')', so it holds none). Measured with the blocked last layer of #296: 1.67-2.00x
-  // the spline path at 320-10985 atoms, fp32 and fp64, 1 and 16 threads (job 61737196)
-  static constexpr const char* kExactCostCpu = "about 1.7-2.0x on MACE-OMAT-0 medium on the CPU";
+  // found by this text up to the next ')', so it holds none). Measured on main 30d33575: 1.83-2.27x the spline path at
+  // 320-10985 atoms, fp32 and fp64, 1 and 16 threads, one Ice Lake socket (icelake-cpu-controlled-2026-11-15)
+  static constexpr const char* kExactCostCpu = "about 1.8-2.3x on MACE-OMAT-0 medium on the CPU";
   bool use_spline = false;
   int64_t n_int = 0;                 // total intervals per table
   double seg_len = 0, inv_seg_len = 0;

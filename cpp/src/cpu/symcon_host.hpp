@@ -590,23 +590,23 @@ struct SymconOp : Op {
   };
   // forward walk with register accumulators (#306): a[s] is output slot s's W-channel sum; each slot gets at most one
   // pair per node, added in walk order as walk_fwd adds it to its accumulator row, so the sums are the same bits
-  template <int W, int NO, int D>
+  template <int W, int NOUT, int D>
   static void walk_fwd_reg(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp,
-                           typename simd::Vec<real>::v (&a)[NO][walk_nv<W>()]) {
+                           typename simd::Vec<real>::v (&a)[NOUT][walk_nv<W>()]) {
     using SV = simd::Vec<real>;
     constexpr int VW = SV::W, NV = walk_nv<W>();
     const WalkNode& nd = c.walk[i];
     const real* x = c.X + int64_t(nd.last) * W;
     typename SV::v wv[NV];
     for (int k = 0; k < NV; ++k) wv[k] = D == 0 ? simd::load(x + k * VW) : wp[k] * simd::load(x + k * VW);
-    const int32_t* r = c.rows + int64_t(i) * NO;
-    for (int s = 0; s < NO; ++s)
+    const int32_t* r = c.rows + int64_t(i) * NOUT;
+    for (int s = 0; s < NOUT; ++s)
       if (r[s] >= 0) {
         const real* cf = c.cf + int64_t(r[s]) * c.ld;
         for (int k = 0; k < NV; ++k) a[s][k] = a[s][k] + simd::load(cf + k * VW) * wv[k];
       }
     if constexpr (D + 1 < kWalkMaxDepth)
-      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd_reg<W, NO, D + 1>(c, j, wv, a);
+      for (int32_t j = i + 1; j < nd.end; j = c.walk[j].end) walk_fwd_reg<W, NOUT, D + 1>(c, j, wv, a);
   }
   template <int W, int D>
   static void walk_fwd(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp) {
@@ -679,17 +679,17 @@ struct SymconOp : Op {
     return coef_all.data() + int64_t(slot) * P_total * C + u0;
   }
 
-  // NO = 0: accumulator rows in memory (TM_SYMCON_REGACC=0); else NO = n_out output slots in registers. Either
+  // NOUT = 0: accumulator rows in memory (TM_SYMCON_REGACC=0); else NOUT = n_out output slots in registers. Either
   // way one call site of the walk per instantiation, so the compiler still inlines it
-  template <int W, int NO>
+  template <int W, int NOUT>
   void forward_walk(const Graph& g, const real* in_, real* O) const {
     using SV = simd::Vec<real>;
     constexpr int VW = SV::W, NV = walk_nv<W>();
     if constexpr (W % VW != 0) return;  // walk_w() only selects whole vectors
     const int64_t N = g.N;
     const WalkTasks k = walk_tasks<W>(g);
-    int64_t ooff[NO > 0 ? NO : 1] = {}, od[NO > 0 ? NO : 1] = {}, om[NO > 0 ? NO : 1] = {};
-    for (int s = 0; s < NO; ++s) {  // output row of slot s at node n: O + ooff + (n * od + om) * C
+    int64_t ooff[NOUT > 0 ? NOUT : 1] = {}, od[NOUT > 0 ? NOUT : 1] = {}, om[NOUT > 0 ? NOUT : 1] = {};
+    for (int s = 0; s < NOUT; ++s) {  // output row of slot s at node n: O + ooff + (n * od + om) * C
       ooff[s] = N * ir_out.b[size_t(slot_blk[size_t(s)])].off;
       od[s] = 2 * blocks[size_t(slot_blk[size_t(s)])].L + 1;
       om[s] = slot_m[size_t(s)];
@@ -698,14 +698,14 @@ struct SymconOp : Op {
     for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, As;
       Xs.resize(size_t(n_comp * W));
-      if constexpr (NO == 0) As.resize(size_t(n_out * W));
+      if constexpr (NOUT == 0) As.resize(size_t(n_out * W));
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
       WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, walk_ld<W>(), As.data(), nullptr, wrow.data()};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
         gather_chunk<W>(in_, N, n, u0, Xs.data());
         c.cf = walk_cf<W>(slot, u0);
-        if constexpr (NO == 0) {
+        if constexpr (NOUT == 0) {
           std::fill(As.begin(), As.end(), real(0));
           for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd<W, 0>(c, i, nullptr);
           for (size_t b = 0; b < blocks.size(); ++b) {
@@ -715,12 +715,12 @@ struct SymconOp : Op {
               std::memcpy(o + m * C, As.data() + (slot_base[b] + m) * W, W * sizeof(real));
           }
         } else {
-          typename SV::v a[NO][NV];
-          for (int s = 0; s < NO; ++s)
+          typename SV::v a[NOUT][NV];
+          for (int s = 0; s < NOUT; ++s)
             for (int kk = 0; kk < NV; ++kk) a[s][kk] = simd::zero<real>();
           for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end)
-            walk_fwd_reg<W, NO, 0>(c, i, nullptr, a);
-          for (int s = 0; s < NO; ++s) {
+            walk_fwd_reg<W, NOUT, 0>(c, i, nullptr, a);
+          for (int s = 0; s < NOUT; ++s) {
             real* o = O + ooff[s] + (n * od[s] + om[s]) * C + u0;
             for (int kk = 0; kk < NV; ++kk) simd::store(o + kk * VW, a[s][kk]);
           }

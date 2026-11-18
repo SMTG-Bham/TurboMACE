@@ -1,0 +1,32 @@
+{
+  "base_commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "cand_commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "controlled": false,
+  "incomparable": [],
+  "inconclusive": [
+    "vesin-neighbors-512"
+  ],
+  "regressions": [],
+  "rounds": 3,
+  "same_build": true,
+  "spread_flagged_cases": [
+    "density-64",
+    "e2e-64",
+    "graph-1000-spline-fp32",
+    "graph-8-batch8",
+    "graph-8-spline",
+    "graph-molecule",
+    "graph-triclinic",
+    "native-neighbors-512",
+    "sweep-1000-t4-fp64",
+    "sweep-1000-t64-fp32",
+    "three-layers-64",
+    "vesin-neighbors-512",
+    "zbl-64"
+  ],
+  "status": "inconclusive",
+  "threshold_fraction": 0.03,
+  "too_noisy_cases": [
+    "vesin-neighbors-512"
+  ]
+}

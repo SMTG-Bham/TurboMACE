@@ -57,9 +57,39 @@ def _reference(fn, x):
     return X * sp, sp * (1 + X * sn), np.abs(X * sp), sp * (1 + np.abs(X) * sn)
 
 
-def _ulp_err(a, ref, scale, dtype):
+# Where long double is no wider than double (arm64: Apple, Windows), the reference above has only the precision of
+# the kernel's own result type, and its error (up to 2.7 ulp for the derivative of tanh, which 1 / cosh^2 squares)
+# adds to the kernel's: the fp64 tanh derivative reads 7.0 ulp at x = -7.6288 where it is 4.3 ulp from the exact
+# value (5.2 at worst over the range, as on x86). The limits are not loosened for that: the fp64 errors there are
+# measured against mpmath values carried as a double-double (hi, lo) pair.
+# (arm64 base ISA against those: fp64 tanh derivative 5.17 ulp at x = -7.6308, within the limit of 6.)
+EXTENDED = np.finfo(np.longdouble).eps < np.finfo(np.float64).eps
+
+
+def _mp_reference(fn, x):
+    """value and derivative at every x, each as (hi, lo) float64 pairs, from 128-bit mpmath: shape (2, 2, n)"""
+    import mpmath
+
+    out = np.empty((2, 2, x.size))
+    with mpmath.workprec(128):
+        for k, v in enumerate(x.tolist()):
+            X = mpmath.mpf(v)
+            e = mpmath.exp(-2 * abs(X) if fn == TANH else -abs(X))
+            if fn == TANH:
+                f, d = mpmath.tanh(X), 4 * e / (1 + e) ** 2  # tanh itself: 1 - e cancels for tiny x
+            else:
+                sp, sn = (1 if v >= 0 else e) / (1 + e), (e if v >= 0 else 1) / (1 + e)
+                f, d = (sp, sp * sn) if fn == SIGMOID else (X * sp, sp * (1 + X * sn))
+            for i, m in enumerate((f, d)):
+                hi = float(m)
+                out[i, :, k] = hi, float(m - hi)
+    return out
+
+
+def _ulp_err(a, ref, scale, dtype, lo=0):
+    """|a - (ref + lo)| in ulp of scale; lo: the low part of a double-double reference"""
     ulp = np.spacing(scale.astype(dtype)).astype(np.longdouble)
-    return np.abs(a.astype(np.longdouble) - ref) / ulp
+    return np.abs(a.astype(np.longdouble) - ref - lo) / ulp
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -92,13 +122,17 @@ def test_vector_activations_within_a_few_ulp(precision, fn):
     x = _inputs(dtype)
     f, d = _act(precision, fn, x)
     rf, rd, sf, sd = _reference(fn, x)
+    lof = lod = 0
+    if dtype == np.float64 and not EXTENDED:
+        pytest.importorskip("mpmath", reason="the fp64 reference needs more than this platform's long double")
+        ((rf, lof), (rd, lod)) = _mp_reference(fn, x)
     tiny = np.longdouble(np.finfo(dtype).tiny)
     # normal results computed from a normal exponential (exp(-|x|), tanh: exp(-2|x|))
     arg = np.abs(x.astype(np.float64)) * (2 if fn == TANH else 1)
     inside = -arg >= LO[dtype]
     nf, nd = (sf >= tiny) & inside, (sd >= tiny) & inside
-    ef = _ulp_err(f[nf], rf[nf], sf[nf], dtype)
-    ed = _ulp_err(d[nd], rd[nd], sd[nd], dtype)
+    ef = _ulp_err(f[nf], rf[nf], sf[nf], dtype, lof if np.isscalar(lof) else lof[nf])
+    ed = _ulp_err(d[nd], rd[nd], sd[nd], dtype, lod if np.isscalar(lod) else lod[nd])
     i, j = int(np.argmax(ef)), int(np.argmax(ed))
     assert ef[i] <= ULP_VALUE and ed[j] <= ULP_DERIV, (
         f"{_isa.name} {precision} {NAMES[fn]}: value {float(ef[i]):.2f} ulp at x={x[nf][i]!r}, "

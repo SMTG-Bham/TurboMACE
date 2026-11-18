@@ -15,7 +15,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 | | |
 | --- | --- |
 | Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
-| Devices | CUDA (on the GPU), CPU and explicit HIP host-array correction (float64, OpenMP; MI210-qualified). Not Metal: `ValueError`. |
+| Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
 
@@ -104,17 +104,29 @@ The short-range MACE graph does not describe the whole geometry, so `compute_gra
 booleans) when dispersion is configured, and optionally `total_charges`. Leaving them out raises
 `ValueError`. See {doc}`compute` for these interfaces. `dE_dstrain` in the result includes the correction.
 
+## Metal
+
+`load(program, device="metal", precision="fp32", dispersion=Dispersion(...))` evaluates MACE on the Apple GPU and
+adds the float64 host D3/D4 correction to its outputs, in every front end: `compute`, `compute_graph`,
+`compute_torch` (CPU tensors and resident float32 `mps` tensors), the torch op, the ASE calculator, torch-sim on
+`device="mps"`, `relax` and `md`. On host arrays and CPU tensors the outputs stay float64 and the correction is
+exactly the CPU model's. On `mps` tensors it is computed on the host from the float32 positions as given
+(one host copy of the positions) and added to the float32 outputs; `cells` and `pbc` may be host arrays or
+`mps` tensors. The host correction runs on the CPU threads (`OMP_NUM_THREADS`), not overlapped with the GPU
+evaluation, and the host D4 limits below apply.
+
 ## Limits
 
-- **Metal:** not supported yet (`ValueError` at load).
+- **Metal:** MACE runs on the Apple GPU in float32 and the correction on the host in float64 (see below). It
+  is not computed on the GPU.
 - **Large D4 systems on the CPU:** the CPU keeps the EEQ charge-model matrix in memory. Below 1024 atoms it
   solves it by dense LU (`8 (N+1)^2` bytes, `N^3` time); from 1024 atoms by MINRES on a packed symmetric
   copy (about `4 N^2` bytes, `N^2` time per iteration, see below). Building the matrix and the charge
   gradient stay `N^2` per call. Above 10,000 atoms creating the context warns (`TurboMACEWarning`); above
   half of the physical memory (or `TM_EEQ_MAX_BYTES`) the evaluation raises `RuntimeError`. Use a CUDA
   model or D3 for systems of this size.
-- **ATM on the CPU** with the default 40 bohr cutoff is still the most expensive term (about 4 times cheaper
-  than before #317, see below); consider whether you need it.
+- **ATM on the CPU** with the default 40 bohr cutoff is still the most expensive term (see the timings below);
+  consider whether you need it.
 - **CUDA synchronisation:** a corrected call checks its neighbour-list cache on the host, so it is not fully
   asynchronous and cannot be captured in your own CUDA graph. MACE's internal graph replay is unaffected.
 - **Derivatives:** first-order only through the torch op, as for MACE itself; cells and charges with
@@ -135,11 +147,11 @@ previous code behind a switch read when a context is created ({doc}`../reference
   one (anchor, site) pair are screened and evaluated four at a time, with a vector cube root for the damping
   (correctly rounded except within about `1e-8` ulp of a rounding boundary). The same triangles are
   accepted; energies, forces and virials change at rounding level (the sums over a pair's triangles run in
-  four lanes). About 3 times faster than the scalar loop on its own.
+  four lanes).
 - **Per-atom-pair C6 table** for the vector kernel (`TM_C6_CACHE_MB`, default 256): the C6 products of every
   ordered atom pair, `8 N^2` bytes for energies and `24 N^2` bytes with forces, built once per evaluation and
   used while it fits the limit (with forces up to 3344 atoms by default; 157 MB at 2560 atoms). The table
-  holds exactly the values the kernel forms without it: the same bits. A further 1.4 times on the ATM term.
+  holds exactly the values the kernel forms without it: the same bits.
 - **MINRES for the D4 charges** from 1024 atoms (`TM_EEQ_MINRES=n` moves the threshold, `0` keeps the dense
   LU for every size): Jacobi-preconditioned MINRES on a packed symmetric matrix (half the memory of the LU's,
   27 MB instead of 52 MB at 2560 atoms), the forward and the adjoint (force) solve. It refines until the
@@ -150,17 +162,10 @@ previous code behind a switch read when a context is created ({doc}`../reference
 As before, the per-thread buffers of the ATM term are reduced in thread order, so a given thread count gives
 the same bits on every run; different thread counts agree to rounding.
 
-Measured on one Ice Lake socket of an exclusive node (SrTiO3, energy, forces and virial, default cutoffs;
-`bench/dispersion_cpu.py`, job 61737099), milliseconds per warm call, before (main) / after #317:
+Milliseconds per warm call on one Ice Lake socket of an exclusive node (generated by `python -m bench.report`):
 
-| atoms | threads | D3 | D3 + ATM | D4 | D4 + ATM |
-| ---: | ---: | --- | --- | --- | --- |
-| 40 | 1 | 16.6 / 16.6 | 2764 / 630 | 17.6 / 17.5 | 2897 / 624 |
-| 40 | 16 | 5.1 / 5.1 | 284 / 67 | 4.4 / 4.6 | 295 / 67 |
-| 320 | 1 | 132 / 132 | 22126 / 5092 | 302 / 302 | 23152 / 5242 |
-| 320 | 16 | 11.7 / 11.8 | 1504 / 344 | 24.4 / 24.1 | 1560 / 358 |
-| 2560 | 1 | 1062 / 1059 | 178778 / 43886 | 13975 / 12737 | 196748 / 56321 |
-| 2560 | 16 | 66.7 / 66.7 | 11239 / 2783 | 972 / 825 | 12559 / 3592 |
+```{include} ../_generated/cpu_dispersion.md
+```
 
-D3 without ATM and D4 without ATM below 1024 atoms take the same code as before. At 2560 atoms D4 spends most
-of its remaining time building the charge-model matrix and its gradient (both `N^2`), not in the solve.
+At 2560 atoms D4 spends most of its time building the charge-model matrix and its gradient (both `N^2`), not in the
+solve.

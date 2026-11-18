@@ -1,0 +1,318 @@
+{"round": 1, "build": "base", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0007893570000000001, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0008001333333333333, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005814303333333333, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 1, "build": "base", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005726706666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 1, "build": "base", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004312588666666667, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004276525333333334, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.6 cores"]}
+{"round": 1, "build": "cand", "case": "graph-216-spline", "status": "success", "median_seconds": 0.014085429000000002, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-216-spline", "status": "success", "median_seconds": 0.013894725666666668, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-512-spline", "status": "success", "median_seconds": 0.032478697, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-512-spline", "status": "success", "median_seconds": 0.032131464000000005, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010364203333333335, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010429063333333335, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-forces", "status": "success", "median_seconds": 0.004228814666666667, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-forces", "status": "success", "median_seconds": 0.004314158333333333, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.004214824666666667, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.004273262000000001, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.0013786763333333335, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.001374904, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.016278259666666666, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.016298020666666666, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.004134426333333334, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.004133166333333334, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-triclinic", "status": "success", "median_seconds": 0.0002859996666666667, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-triclinic", "status": "success", "median_seconds": 0.0002853686666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 1, "build": "base", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011244200000000002, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011618466666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 2.8 cores"]}
+{"round": 1, "build": "cand", "case": "density-64", "status": "success", "median_seconds": 0.004751005333333333, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "density-64", "status": "success", "median_seconds": 0.005010808333333333, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "att-64", "status": "success", "median_seconds": 0.03290662133333334, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "att-64", "status": "success", "median_seconds": 0.03291825166666667, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "zbl-64", "status": "success", "median_seconds": 0.004506337666666667, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "zbl-64", "status": "success", "median_seconds": 0.004416621333333333, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "wide-64", "status": "success", "median_seconds": 0.006389089333333334, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "wide-64", "status": "success", "median_seconds": 0.006358459666666667, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "three-layers-64", "status": "success", "median_seconds": 0.007665912333333334, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "three-layers-64", "status": "success", "median_seconds": 0.007618239, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "e2e-64", "status": "success", "median_seconds": 0.004835873666666666, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "e2e-64", "status": "success", "median_seconds": 0.00461412, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "ase-64", "status": "success", "median_seconds": 0.00473607, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "ase-64", "status": "success", "median_seconds": 0.004723890666666667, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.0009714910000000001, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.6 cores"]}
+{"round": 1, "build": "cand", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.000946252, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.0017172483333333334, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.0016592676666666668, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.062377855, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.06181083266666667, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.0004953513333333334, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.000498707, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.0035668833333333335, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.0036307713333333332, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011772462666666669, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011978690333333333, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.027487855000000002, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.027127333000000003, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.05104304233333334, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.05181743133333334, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0006074363, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0006019135500000001, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.00052866855, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.00053292115, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0014152555, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0013902861000000002, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0011842970000000002, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0012055307, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0029041274000000004, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0028577710000000003, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.0024278046, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.0024247338, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.0053171696, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.0054000654, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.0045327148000000005, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.004543525800000001, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.0485258805, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.049158219, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.0391720975, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.0392453855, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.0622755585, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.06190940700000001, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.033424478, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.033631482500000004, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.0175934545, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.017795336000000002, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.009378727500000001, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.009476398, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.005310642, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.0053911160000000005, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.003305843, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.0032900150000000003, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.0031038895, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.0031532895000000003, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.2 cores"]}
+{"round": 1, "build": "cand", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.051723674500000004, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.0521599435, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.027796971500000003, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.0280822605, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.014593056, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.0146777125, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.0077170270000000004, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.007670494000000001, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.0045547445, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.004532882, "error": null, "warnings": []}
+{"round": 1, "build": "base", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.0027468725, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.002783708, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.2 cores"]}
+{"round": 1, "build": "cand", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.002807319, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.4 cores"]}
+{"round": 1, "build": "base", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.002739398, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.7 cores"]}
+{"round": 1, "build": "base", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.359292266, "error": null, "warnings": []}
+{"round": 1, "build": "cand", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.35785643, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0007933056666666666, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0008035643333333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005779976666666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005782166666666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004229089333333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004311601333333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-216-spline", "status": "success", "median_seconds": 0.014113795666666666, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-216-spline", "status": "success", "median_seconds": 0.013997644333333335, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-512-spline", "status": "success", "median_seconds": 0.032513837000000004, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-512-spline", "status": "success", "median_seconds": 0.03284074733333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010460353333333334, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010559640000000002, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-forces", "status": "success", "median_seconds": 0.004294837333333333, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-forces", "status": "success", "median_seconds": 0.004297362, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.004267370666666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.0043340110000000005, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.001392446, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.0013786673333333335, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.015992138, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.016123500333333336, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.0042260656666666665, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.004195981333333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-triclinic", "status": "success", "median_seconds": 0.00028564666666666666, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 2, "build": "cand", "case": "graph-triclinic", "status": "success", "median_seconds": 0.000287401, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011425366666666667, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011069233333333334, "error": null, "warnings": ["node busy during the timed calls: other processes used 3.0 cores"]}
+{"round": 2, "build": "base", "case": "density-64", "status": "success", "median_seconds": 0.004855947333333333, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "density-64", "status": "success", "median_seconds": 0.0045750876666666674, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "att-64", "status": "success", "median_seconds": 0.033210810333333333, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "att-64", "status": "success", "median_seconds": 0.033079033, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "zbl-64", "status": "success", "median_seconds": 0.00451171, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "zbl-64", "status": "success", "median_seconds": 0.0043665656666666665, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "wide-64", "status": "success", "median_seconds": 0.0064762073333333335, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "wide-64", "status": "success", "median_seconds": 0.006471576000000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "three-layers-64", "status": "success", "median_seconds": 0.0075916130000000005, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "three-layers-64", "status": "success", "median_seconds": 0.007564693333333334, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "e2e-64", "status": "success", "median_seconds": 0.004725964666666667, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "e2e-64", "status": "success", "median_seconds": 0.004644225, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "ase-64", "status": "success", "median_seconds": 0.004714597333333333, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "ase-64", "status": "success", "median_seconds": 0.00472588, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.0009978163333333333, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.0009817583333333335, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.001566316, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.0016695553333333335, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.06340371133333333, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.06340383133333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.0005055716666666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.000498673, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.003592969, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.0036131703333333338, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011784637, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011810128666666668, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.027201495333333336, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.027407388333333334, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.05322591966666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.05180581566666667, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0006041040500000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0006086166000000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.0005311187, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.00053001505, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0014093023000000002, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0013850132000000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0011966418, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0011790073, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0028639638, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0028995432, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 2, "build": "base", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.0024000314, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.002399457, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.005352453, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.8 cores"]}
+{"round": 2, "build": "base", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.0052804822000000005, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.0045398514, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.8 cores"]}
+{"round": 2, "build": "cand", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.004530787600000001, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.048479556, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.048840824000000005, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.039180079, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.039506728500000005, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.062166124, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.062175095500000006, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.0337221695, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.0335395515, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.017451170000000002, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.017248676, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.009428413, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.0093049525, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.0053164815, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.0053043790000000006, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.0033427655000000003, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.0033186805000000002, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.0031160080000000004, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.2 cores"]}
+{"round": 2, "build": "base", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.003176879, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 2, "build": "base", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.051961208, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.051672509500000005, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.028067348500000002, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.027814598500000003, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.014582071500000002, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.01459201, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.007737129000000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.007717768000000001, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.0045652085, "error": null, "warnings": []}
+{"round": 2, "build": "cand", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.0045468925, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.8 cores"]}
+{"round": 2, "build": "cand", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.0027656770000000002, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.0027811240000000003, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.1 cores"]}
+{"round": 2, "build": "base", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.0027450085000000003, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.9 cores"]}
+{"round": 2, "build": "cand", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.0028298435, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.9 cores"]}
+{"round": 2, "build": "cand", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.35854201900000005, "error": null, "warnings": []}
+{"round": 2, "build": "base", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.35628143100000004, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0007972646666666666, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-8-exact", "status": "success", "median_seconds": 0.0008044146666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005773076666666666, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-8-spline", "status": "success", "median_seconds": 0.0005986186666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 3, "build": "base", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004280346666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-spline", "status": "success", "median_seconds": 0.004328481666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-216-spline", "status": "success", "median_seconds": 0.013948058333333334, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.3 cores"]}
+{"round": 3, "build": "base", "case": "graph-216-spline", "status": "success", "median_seconds": 0.013782743666666666, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-512-spline", "status": "success", "median_seconds": 0.03291180933333333, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-512-spline", "status": "success", "median_seconds": 0.03261039833333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010471546666666668, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-energy", "status": "success", "median_seconds": 0.0010722096666666667, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-forces", "status": "success", "median_seconds": 0.004247056666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-forces", "status": "success", "median_seconds": 0.0042513713333333335, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.004331870666666667, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-rebuild", "status": "success", "median_seconds": 0.004368046, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.001367325, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.5 cores"]}
+{"round": 3, "build": "cand", "case": "graph-64-4threads", "status": "success", "median_seconds": 0.0013747266666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.016408672000000003, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-batch4", "status": "success", "median_seconds": 0.015920318666666666, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.004178717666666667, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.5 cores"]}
+{"round": 3, "build": "cand", "case": "graph-8-batch8", "status": "success", "median_seconds": 0.004349410666666667, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-triclinic", "status": "success", "median_seconds": 0.00028872866666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 2.2 cores"]}
+{"round": 3, "build": "base", "case": "graph-triclinic", "status": "success", "median_seconds": 0.0002996103333333334, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.6 cores", "node busy during the timed calls: other processes used 0.5 cores"]}
+{"round": 3, "build": "base", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011691400000000001, "error": null, "warnings": ["node busy during the timed calls: other processes used 2.8 cores"]}
+{"round": 3, "build": "cand", "case": "graph-molecule", "status": "success", "median_seconds": 0.00011287966666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 2.9 cores"]}
+{"round": 3, "build": "cand", "case": "density-64", "status": "success", "median_seconds": 0.004715400000000001, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.8 cores"]}
+{"round": 3, "build": "base", "case": "density-64", "status": "success", "median_seconds": 0.0046199583333333336, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "att-64", "status": "success", "median_seconds": 0.033065702, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "att-64", "status": "success", "median_seconds": 0.033089262, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "zbl-64", "status": "success", "median_seconds": 0.004392692666666667, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "zbl-64", "status": "success", "median_seconds": 0.004331919333333334, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "wide-64", "status": "success", "median_seconds": 0.006398276333333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "wide-64", "status": "success", "median_seconds": 0.006486119333333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "three-layers-64", "status": "success", "median_seconds": 0.007850852, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "three-layers-64", "status": "success", "median_seconds": 0.007634396000000001, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "e2e-64", "status": "success", "median_seconds": 0.004647463333333333, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "e2e-64", "status": "success", "median_seconds": 0.004655523000000001, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "ase-64", "status": "success", "median_seconds": 0.0047740203333333335, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "ase-64", "status": "success", "median_seconds": 0.004697944666666667, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.000936858, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "native-neighbors-512", "status": "success", "median_seconds": 0.0010537733333333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.0016529773333333333, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "vesin-neighbors-512", "status": "success", "median_seconds": 0.001556344, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.06158798433333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-1000-spline", "status": "success", "median_seconds": 0.063673982, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.0004947076666666667, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-8-spline-fp32", "status": "success", "median_seconds": 0.0004916643333333334, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.0035771573333333337, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-spline-fp32", "status": "success", "median_seconds": 0.003602102666666667, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.0 cores"]}
+{"round": 3, "build": "cand", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011735256666666668, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-216-spline-fp32", "status": "success", "median_seconds": 0.011850528333333334, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.026908081, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-512-spline-fp32", "status": "success", "median_seconds": 0.027134563333333334, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.05176907733333334, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-1000-spline-fp32", "status": "success", "median_seconds": 0.051167056666666676, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0006013564000000001, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-t16-fp64", "status": "success", "median_seconds": 0.0005990935500000001, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.0005276601, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-64-t16-fp32", "status": "success", "median_seconds": 0.0005300827500000001, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0014137254, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.9 cores"]}
+{"round": 3, "build": "cand", "case": "graph-216-t16-fp64", "status": "success", "median_seconds": 0.0013955824, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0011722252000000001, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-216-t16-fp32", "status": "success", "median_seconds": 0.0011882966, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.1 cores"]}
+{"round": 3, "build": "base", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0028467292, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-512-t16-fp64", "status": "success", "median_seconds": 0.0028707768, "error": null, "warnings": ["node busy during the timed calls: other processes used 3.7 cores"]}
+{"round": 3, "build": "cand", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.0024389946, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-512-t16-fp32", "status": "success", "median_seconds": 0.0024104286000000003, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.0053289424, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-1000-t16-fp64", "status": "success", "median_seconds": 0.005355827400000001, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.004507298200000001, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-1000-t16-fp32", "status": "success", "median_seconds": 0.004538175, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.048465758000000005, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-10648-t16-fp64", "status": "success", "median_seconds": 0.048551899, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.039089871500000005, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "graph-10648-t16-fp32", "status": "success", "median_seconds": 0.038897812000000004, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.062099915000000006, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t1-fp64", "status": "success", "median_seconds": 0.062449619000000005, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.033292113000000005, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t2-fp64", "status": "success", "median_seconds": 0.0336795795, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.017919492500000002, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t4-fp64", "status": "success", "median_seconds": 0.017338350000000002, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.009229794000000001, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t8-fp64", "status": "success", "median_seconds": 0.0094368985, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.6 cores", "node busy during the timed calls: other processes used 0.5 cores"]}
+{"round": 3, "build": "base", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.005334249, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t16-fp64", "status": "success", "median_seconds": 0.0053361735, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.0033037245000000002, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t32-fp64", "status": "success", "median_seconds": 0.0032765010000000002, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.00312436, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.5 cores"]}
+{"round": 3, "build": "cand", "case": "sweep-1000-t64-fp64", "status": "success", "median_seconds": 0.0031372400000000003, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.1 cores"]}
+{"round": 3, "build": "cand", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.0524076975, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t1-fp32", "status": "success", "median_seconds": 0.051158869, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.028171298, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t2-fp32", "status": "success", "median_seconds": 0.028161828000000003, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.014631834000000002, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t4-fp32", "status": "success", "median_seconds": 0.0145281825, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.0076943160000000005, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t8-fp32", "status": "success", "median_seconds": 0.007758442000000001, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.5 cores"]}
+{"round": 3, "build": "cand", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.004583869, "error": null, "warnings": []}
+{"round": 3, "build": "base", "case": "sweep-1000-t16-fp32", "status": "success", "median_seconds": 0.0044910770000000004, "error": null, "warnings": ["node busy before the timed calls: other processes used 0.8 cores"]}
+{"round": 3, "build": "base", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.002754241, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "sweep-1000-t32-fp32", "status": "success", "median_seconds": 0.0027208885, "error": null, "warnings": ["node busy during the timed calls: other processes used 1.2 cores"]}
+{"round": 3, "build": "cand", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.0027236745000000003, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.8 cores"]}
+{"round": 3, "build": "base", "case": "sweep-1000-t64-fp32", "status": "success", "median_seconds": 0.002684117, "error": null, "warnings": ["node busy during the timed calls: other processes used 0.6 cores"]}
+{"round": 3, "build": "base", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.36058890200000004, "error": null, "warnings": []}
+{"round": 3, "build": "cand", "case": "graph-97336-t16-fp32", "status": "success", "median_seconds": 0.35974139200000005, "error": null, "warnings": []}

@@ -335,7 +335,8 @@ def test_npt_with_rigid_dimers_keeps_the_bonds():
     r = MD(
         LJModel(),
         ensemble=NPT(
-            Bussi(tau=50.0), CRescale(pressure=50.0, compressibility=0.5, tau=100.0)
+            # 0.5 GPa: the volume falls by a third in 80 steps; at 50 GPa the gas blew up (1e14 K, #382)
+            Bussi(tau=50.0), CRescale(pressure=0.5, compressibility=0.5, tau=100.0)
         ),
         timestep=2.0,
         constraints=[FixBondLengths(pairs)],

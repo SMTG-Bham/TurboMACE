@@ -671,7 +671,7 @@ void TM_ENGINE::set_reserve_external(int64_t bytes) {
   if (E.reserve_ext == bytes) return;
   E.reserve_ext = bytes;
   // every chooser decides again with the new room, and the plan follows (it reallocates the arena if it changed)
-  E.choose_key[0] = E.ckpt_key[0] = E.keep_key[0] = E.hk_key[0] = E.geo_key[0] = E.h_key[0] = E.gh_key[0] = -1;
+  E.forget_choices();
   E.plan_key[0] = -1;
 }
 int64_t TM_ENGINE::reserve_external() const { return impl->reserve_ext; }
@@ -980,6 +980,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));  // host keep (W2): host memory, not device
   m["tile_host_keep_tiles"] = E.hk_copied;  // tiles copied to host memory in the last call (all layers)
+  m["tile_device_keep"] = bytes(E.hk_dev);  // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory
+  m["tile_device_keep_tiles"] = E.hk_run ? E.hk_dev_tiles : 0;  // tiles kept there in the last call (all layers)
+  m["graph_edges_kept"] = bytes(g.sender_keep) + bytes(g.ishp_keep);  // (TM_REGEN_ONCE: between calls)
   size_t free_b = 0, total_b = 0;
   if (cudaSetDevice(E.device) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
     m["device_used"] = int64_t(total_b - free_b);
@@ -1060,12 +1063,14 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = g.counts_built = false;
-  // graphs from TM_DEVICE_GRAPH_EDGES (4096; was 2^18) edges are built on the device (#28; W3: with the scratch kept
-  // between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8 ms); smaller
-  // ones, and any graph the device check rejects (for the host path's exact error), on the host
+  // graphs from TM_DEVICE_GRAPH_EDGES (256; was 4096, and 2^18 before) edges are built on the device (#28; W3: with the
+  // scratch kept between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8
+  // ms; #118: since prepare_graph lost its own synchronisation the device build is 0.13 ms at any small size against
+  // 0.22-0.30 ms on the host: an MD step 2% faster at 40-64 atoms and 7% at 5 (8 atoms: even), compute() 3-4% at 40-64);
+  // smaller ones, and any graph the device check rejects (for the host path's exact error), on the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
-    return v ? std::atoll(v) : int64_t(1) << 12;
+    return v ? std::atoll(v) : int64_t(1) << 8;
   }();
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all
@@ -1328,6 +1333,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
+    // regenerate once (TM_REGEN_ONCE, #105 round 2): the edges materialised here instead of regenerated in every pass;
+    // the tile lists stay lazy (the plan was chosen for them)
+    if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
+      E.materialise_edges();
+      E.regen_want = false;
+    } else if (g.sender_keep.p || g.ishp_keep.p) {
+      g.sender_keep = DBuf<int32_t>();
+      g.ishp_keep = DBuf<uint8_t>();
+    }
+    // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory for the tiles the host keep's budget leaves to replay
+    E.hk_dev_budget = E.hk_plan ? E.choose_hk_dev(N, Ne, grads, E.active_tile_rows) : 0;
     host_mark(1);
     if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
     // per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): decided after the tiling and checkpoint
@@ -1536,7 +1552,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       prof.end();
       E.rex_values = true;  // exact radial views without dW/dr in this pass (#113)
       for (int j = ts.first; j <= ts.last; ++j) {
-        prof.begin("tile fwd " + E.ops[size_t(j)]->tag);
+        prof.begin("tile fwd " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
         E.ops[size_t(j)]->forward(E);
         prof.end();
       }
@@ -1545,16 +1561,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       for (int v : ts.fwd_scatter)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
       prof.end();
-      if (hk && E.hk_tile(tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
+      if (hk && E.hk_tile(size_t(ti), tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
         ++E.hk_copied;
         CK(cudaEventRecord(E.hk_ev[6], E.stream));
         CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
-          E.hk_wait(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0) + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
-          E.hk_copy(E.hk_at(tid, ts.hk_off[q], t.n1 - t.n0), E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w,
-                    size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
+          fp* const hp = E.hk_at(size_t(ti), tid, ts.hk_off[q], t.n1 - t.n0);
+          E.hk_wait(hp + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
+          E.hk_copy(hp, E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w, size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
@@ -1666,24 +1682,25 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         for (size_t q = 0; q < ts.hkeep.size(); ++q) {
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
-          E.hk_wait(E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0) + (tu.n1 - tu.n0) * w);
-          E.hk_copy(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w, E.hk_at(u, ts.hk_off[q], tu.n1 - tu.n0),
-                    size_t((tu.n1 - tu.n0) * w) * sizeof(fp), false);
+          fp* const hp = E.hk_at(size_t(ti), u, ts.hk_off[q], tu.n1 - tu.n0);
+          E.hk_wait(hp + (tu.n1 - tu.n0) * w);
+          E.hk_copy(E.keep_glob[size_t(v)] + int64_t(u & 1) * E.hk_rows * w, hp, size_t((tu.n1 - tu.n0) * w) * sizeof(fp), false);
         }
         CK(cudaEventRecord(E.hk_ev[2 + (u & 1)], E.hk_stream));
       };
       if (hkk && !E.tiles.empty()) {
         CK(cudaEventRecord(E.hk_ev[6], E.stream));
         CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[6], 0));
-        if (E.hk_tile(0)) hk_fetch(0);
+        if (E.hk_tile(size_t(ti), 0)) hk_fetch(0);
       }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
       for (const auto& t : E.tiles) {
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
-        const bool hk_here = hkk && E.hk_tile(me);
-        if (hkk && me + 1 < E.tiles.size() && E.hk_tile(me + 1)) {
+        const bool hk_here = hkk && E.hk_tile(size_t(ti), me);
+        const bool hk_skip_here = hk_here || (hkk && E.hk_dev_tile(size_t(ti), me));  // (device keep: read in place)
+        if (hkk && me + 1 < E.tiles.size() && E.hk_tile(size_t(ti), me + 1)) {
           if (me >= 1) CK(cudaStreamWaitEvent(E.hk_stream, E.hk_ev[4 + ((me + 1) & 1)], 0));  // tile me - 1 done
           hk_fetch(me + 1);
         }
@@ -1721,8 +1738,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         prof.end();
         if (hk_here) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[2 + (me & 1)], 0));
         for (int j : ts.replay) {
-          if (hk_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
-          prof.begin("tile replay " + E.ops[size_t(j)]->tag);
+          if (hk_skip_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
+          prof.begin("tile replay " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
           E.ops[size_t(j)]->forward(E);
           prof.end();
         }
@@ -1731,7 +1748,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
           bool any = false;
           for (int k : op.in) any = any || E.val(k).needs_grad;
           if (any) {
-            prof.begin("tile bwd " + op.tag);
+            prof.begin("tile bwd " + op.tag + "@" + std::to_string(ti));
             if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // local gradients start here (#34)
               local_grads.clear();
               for (const auto& [off, w] : z->second) local_grads.push_back({E.tile_arena.p + off, nt * w});
@@ -2008,8 +2025,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   CB(cublasSetStream(E.blas, user));
   CK(cudaGetLastError());
   } catch (const cuda_detail::OutOfMemory&) {
-    // abort_compute drops the graph, the cached graph version and the prepared tables, so the next
-    // call rebuilds them like a freshly loaded engine; buffers that did grow are kept for reuse.
+    // abort_compute drops the graph, the cached graph version, the prepared tables and every memory-based
+    // choice (forget_choices, #371), so the next call rebuilds and chooses them like a freshly loaded engine;
+    // buffers that did grow are kept for reuse.
     E.abort_compute(user);
     throw;
   } catch (const cuda_detail::RuntimeError&) {

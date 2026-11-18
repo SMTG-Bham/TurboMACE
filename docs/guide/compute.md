@@ -150,9 +150,8 @@ are cached for an unchanged graph size; setting `auto_checkpoint` again or calli
 `release_workspace()` refreshes the decision after external memory use changes. This trades
 recomputation for a smaller live node arena, while graph and exact-radial buffers still need
 device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
-records 10.881–13.104% opt-in replay overhead. Its 36.066% arena saving corresponds to 3.518–3.535%
-total-owned savings in exact mode and 27.554–28.238% in spline mode for the measured synthetic cases;
-these are not whole-device VRAM savings. The separate default-off 124-case warm 3% gate passes.
+records the replay cost and the memory saved on synthetic cases (not whole-device VRAM savings); the default-off
+warm 3% gate passes. MI210 speed figures are left out of these pages until they are measured again (#366).
 
 Checkpoint recovery applies when HIP returns a typed allocation failure. Extreme device-memory
 exhaustion can instead abort the ROCm/HSA process, which Python cannot catch or recover. The #213
@@ -201,12 +200,12 @@ matters; fp32 for screening, relaxation and thermostatted MD.
 
 By default the radial networks are replaced by spline tables, built on the first call for the
 elements in the structure. `spline_tol` sets their accuracy (smaller values give larger tables).
-`radial="exact"` evaluates the networks themselves: slower (roughly 1.5 to 2 times), and useful as a
-reference. After a call, `model.spline_error` reports the largest sampled error of the tables.
+`radial="exact"` evaluates the networks themselves: slower, and useful as a reference. How much slower on the CPU
+is in {doc}`../performance` ("CPU engine", exact against splines); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
 If the tables for the elements present would exceed `spline_mem_budget` (by default 2 GiB on the
-CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the CPU and CUDA fall
-back to the exact radial functions and emit a `TurboMACEWarning`; Metal raises an error. This can
+CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
+back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
 MACE-OMAT-0).
 
@@ -214,8 +213,8 @@ MACE-OMAT-0).
 element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
-everything). For a 7-element MACE-OMAT-0 engine one new element took 0.7 s instead of 2.5 s on 16
-threads. While the old tables are copied into the new ones, both are in memory: the peak resident memory of the call with the new element rose by 0.9-2.2 GB (fp64, 7 to 8 elements, 16 threads: 3.5 to 5.2 GB; fp32: 2.1 to 3.0 GB), and `spline_mem_budget` is checked against the new tables alone, so the transient peak can be up to twice the budget (`TM_TABLE_INCR=0` avoids the second copy).
+everything).
+While the old tables are copied into the new ones, both are in memory, and `spline_mem_budget` is checked against the new tables alone, so the transient peak can be up to twice the budget (`TM_TABLE_INCR=0` avoids the second copy).
 
 ## Compute one structure
 
@@ -313,6 +312,28 @@ PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
 non-finite positions and singular periodic cells with a `RuntimeError`.
+
+### Metal prepared graphs and the GPU neighbour search
+
+On Metal, `prepare_graph` takes int32 CPU or `mps` tensors (read in place) and sorts the graph on the host
+once; later `compute_torch` calls with the same version pass `sender=receiver=shifts=None` and `cells`
+(float64 on the CPU, or float32 on `mps`). The engine forms each shift from the image indices on the GPU for
+`mps` tensors (validating the geometry there and raising the host check's message after the call) or in float64
+on the host for CPU tensors.
+
+`model.prepare_graph_search(positions, species, system, cells, pbc, n_systems, version, cutoff=None)` builds the
+same engine-owned graph with a cell-list search on the Apple GPU instead: the search runs in the engine's node
+order and its output is the graph, so no edge array is copied to, sorted or validated on the host. The MD and
+relaxation drivers use it for Metal models (`TM_METAL_GRAPH=0` keeps the host list and host sort).
+`turbomace.neighbors.metal_neighbor_list` is the search on its own (torch-sim signature, as `cuda_neighbor_list`),
+and `batched_neighbor_list` uses it for `mps` tensors.
+
+Limitations: the search is float32 (Apple GPUs have no float64), with the engine's own geometry as the pair
+test, so a pair within about a float32 rounding of the cutoff can be listed or not where the float64 host
+list decides the other way (such an edge carries no weight). Each receiver's edges are in ascending
+(sender, image shift). There is no Metal counts-only graph (`prepare_graph_counts` raises): it exists for the
+per-tile edge regeneration of tiled CUDA plans, and the Metal engine is not tiled; `set_cell_list` raises for
+the same reason. Graph replay and checkpointing are not implemented on Metal.
 
 ### CUDA counts-only prepared graphs
 

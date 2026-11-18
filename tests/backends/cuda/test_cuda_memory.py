@@ -203,3 +203,88 @@ def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
         tm.compute(at, forces=True, stress=True)
     assert len(cached) == 3
     assert cached[1] <= cached[0] and cached[2] <= cached[0], cached
+
+
+def test_counts_graph_with_host_offload(monkeypatch):
+    """A large compute() after a tiled call takes the counts-only graph also when that call used the host offload
+    (#105 round 2: the capacity limit, where it saves the stored list and graph build); TM_COUNTS_OFFLOAD=0 restores the
+    earlier rule (decide from the free memory after the count pass)."""
+    import types
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from turbomace.model import TurboMACE
+
+    class Engine:
+        host_offload_active = True
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "tile_rows_active": 4096}
+
+    model = types.SimpleNamespace(is_cuda=True, device="cuda", engine=Engine())
+    monkeypatch.delenv("TM_COUNTS_GRAPH", raising=False)
+    monkeypatch.delenv("TM_COUNTS_OFFLOAD", raising=False)
+    assert TurboMACE._counts_graph(model, 1 << 21, True) is True
+    monkeypatch.setenv("TM_COUNTS_OFFLOAD", "0")
+    assert callable(TurboMACE._counts_graph(model, 1 << 21, True))
+    Engine.host_offload_active = False
+    assert TurboMACE._counts_graph(model, 1 << 21, True) is True
+
+
+def test_counts_graph_after_offload_falls_back_to_stored_edges(monkeypatch):
+    """A compute() chunk that took the counts-only graph after a host-offload call and runs out of device memory is
+    repeated once with the stored rule, and the model keeps to that rule (#105: 25.89M atoms of SrTiO3 with
+    MACE-OMAT-0 medium fp32 ran with stored edges only). Other errors, and out of memory on any other path, are raised."""
+    import types
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from turbomace.model import TurboMACE
+
+    class Engine:
+        host_offload_active = True
+        released = 0
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "tile_rows_active": 4096}
+
+        def release_workspace(self):
+            self.released += 1
+
+    def model_with(fail):
+        calls = []
+
+        def once(atoms_list, forces, stress, node_energy):
+            calls.append(TurboMACE._counts_graph(model, 1 << 21, True))
+            if len(calls) <= len(fail):
+                raise fail[len(calls) - 1]
+            return "result"
+
+        model = types.SimpleNamespace(is_cuda=True, device="cuda", engine=Engine(), _compute_chunk_cuda_once=once)
+        return model, calls
+
+    monkeypatch.delenv("TM_COUNTS_GRAPH", raising=False)
+    monkeypatch.delenv("TM_COUNTS_OFFLOAD", raising=False)
+    oom = RuntimeError("CUDA error from cudaMalloc: out of memory")
+    model, calls = model_with([oom])
+    assert TurboMACE._compute_chunk_cuda(model, [], True, True, False) == "result"
+    assert calls[0] is True and callable(calls[1])  # counts-only first, the stored rule in the repeat
+    assert model.engine.released == 1 and model._counts_offload_failed
+    assert callable(TurboMACE._counts_graph(model, 1 << 21, True))  # and in later calls
+    assert TurboMACE._compute_chunk_cuda(model, [], True, True, False) == "result" and len(calls) == 3
+
+    model, calls = model_with([oom, oom])  # the repeat fails too: raised, one repeat only
+    with pytest.raises(RuntimeError, match="out of memory"):
+        TurboMACE._compute_chunk_cuda(model, [], True, True, False)
+    assert len(calls) == 2
+
+    model, calls = model_with([ValueError("something else")])
+    with pytest.raises(ValueError):
+        TurboMACE._compute_chunk_cuda(model, [], True, True, False)
+    assert len(calls) == 1 and not getattr(model, "_counts_offload_failed", False)
+
+    model, calls = model_with([oom])  # out of memory without the host offload in the history: no repeat
+    model.engine.host_offload_active = False
+    with pytest.raises(RuntimeError, match="out of memory"):
+        TurboMACE._compute_chunk_cuda(model, [], True, True, False)
+    assert len(calls) == 1 and model.engine.released == 0

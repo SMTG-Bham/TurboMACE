@@ -24,6 +24,10 @@ def enabled() -> bool:
     return os.environ.get("TM_PACKED_IO", "1").strip() not in ("0",)
 
 
+def _views_cached() -> bool:
+    return os.environ.get("TM_IO_VIEWS", "") != "0"
+
+
 def _round(n: int) -> int:
     return (n + _ALIGN - 1) // _ALIGN * _ALIGN
 
@@ -39,6 +43,12 @@ class CudaIO:
         self._in_host = self._in_dev = self._out_host = self._out_dev = None
         self._in_np = self._out_np = None
         self._ev = None  # recorded after each host-to-device copy: the staging buffer is rewritten only after it
+        # #104: the views of the last layout. Consecutive calls on structures of one size (an ASE run, a loop over
+        # compute()) ask for the same dtypes and shapes, and making the views again was most of the host time of
+        # stage() and outputs() (about 15 small tensor operations per call). TM_IO_VIEWS=0 makes them every call (A/B).
+        self._stage_key = self._stage_views = None
+        self._out_key = self._out_views = None
+        self._fetch_n = self._fetch_slices = None
 
     # ---- inputs ----------------------------------------------------------------------------------------------------
 
@@ -49,6 +59,7 @@ class CudaIO:
             self._in_host = torch.empty(cap, dtype=torch.uint8, pin_memory=True)
             self._in_np = self._in_host.numpy()
             self._in_dev = torch.empty(cap, dtype=torch.uint8, device=self.device)
+            self._stage_key = self._stage_views = None  # (views of the old buffers)
 
     def stage(self, arrays):
         """Copy host arrays to the device in one transfer; return one device tensor per array (same dtype and shape).
@@ -57,6 +68,16 @@ class CudaIO:
         persistent buffer that the next call overwrites: use them within the call.
         """
         torch = self.torch
+        key = tuple(None if a is None else (a.dtype, a.shape) for a in arrays)
+        if key == self._stage_key and _views_cached():  # the last call's layout: its views (same buffers, same bytes)
+            host_views, src, dst, out = self._stage_views
+            self._ev.synchronize()
+            for a, h in zip(arrays, host_views):
+                if h is not None:
+                    h[...] = a
+            dst.copy_(src, non_blocking=True)
+            self._ev.record(torch.cuda.current_stream(self.device))
+            return list(out)
         offs, pos = [], 0
         for a in arrays:
             offs.append(pos)
@@ -66,10 +87,16 @@ class CudaIO:
             self._ev.synchronize()
         self._grow_in(max(pos, 1))
         host = self._in_np
+        host_views = []
         for a, o in zip(arrays, offs):
             if a is not None and a.nbytes:
-                host[o:o + a.nbytes].view(a.dtype).reshape(a.shape)[...] = a
-        self._in_dev[:pos].copy_(self._in_host[:pos], non_blocking=True)
+                h = host[o:o + a.nbytes].view(a.dtype).reshape(a.shape)
+                h[...] = a
+                host_views.append(h)
+            else:
+                host_views.append(None)
+        src, dst = self._in_host[:pos], self._in_dev[:pos]
+        dst.copy_(src, non_blocking=True)
         if self._ev is None:
             self._ev = torch.cuda.Event()
         # A caller may have switched devices since this model's previous upload.
@@ -81,7 +108,8 @@ class CudaIO:
                 continue
             n = a.nbytes
             out.append(self._in_dev[o:o + n].view(self._tdtype(a.dtype)).view(a.shape))
-        return out
+        self._stage_key, self._stage_views = key, (host_views, src, dst, out)
+        return list(out)
 
     def _tdtype(self, dt):
         torch = self.torch
@@ -95,6 +123,9 @@ class CudaIO:
         """Device views ``(energy (S,), forces (N, 3) or None, virial (S, 3, 3) or None)`` of the persistent output
         buffer, plus the element count that :meth:`fetch` reads back."""
         torch = self.torch
+        key = (N, S, forces, virial, node_energy)
+        if key == self._out_key and _views_cached():
+            return dict(self._out_views)
         parts = [("e", S, (S,))]
         if forces:
             parts.append(("f", 3 * N, (N, 3)))
@@ -108,18 +139,23 @@ class CudaIO:
             self._out_host = torch.empty(cap, dtype=torch.float64, pin_memory=True)
             self._out_np = self._out_host.numpy()
             self._out_dev = torch.empty(cap, dtype=torch.float64, device=self.device)
+            self._fetch_n = self._fetch_slices = None  # (slices of the old buffers)
         views, off, layout = {}, 0, {}
         for name, n, shape in parts:
             views[name] = self._out_dev[off:off + n].view(shape)
             layout[name] = (off, n, shape)
             off += _round(8 * n) // 8
         self._layout, self._total = layout, off
-        return views
+        self._out_key, self._out_views = key, views
+        return dict(views)
 
     def fetch(self):
         """One device-to-host copy of the outputs of the last :meth:`outputs`; returns ``{name: ndarray}`` (copies)."""
         torch = self.torch
         n = self._total
-        self._out_host[:n].copy_(self._out_dev[:n], non_blocking=True)
+        if n != self._fetch_n or not _views_cached():
+            self._fetch_n, self._fetch_slices = n, (self._out_host[:n], self._out_dev[:n])
+        dst, src = self._fetch_slices
+        dst.copy_(src, non_blocking=True)
         torch.cuda.current_stream(self.device).synchronize()
         return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}

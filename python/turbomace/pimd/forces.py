@@ -3,9 +3,9 @@
 A force request is the ring-polymer positions ``q`` ``[P, A, 3]``; the reply is ``energy [P, W]``, ``forces
 [P, A, 3]`` (minus the gradient of the energy, eV/Angstrom) and, on request, ``dE_dstrain [P, W, 3, 3]`` (the
 engine's strain derivative, ``+dE/d(strain)``; the virial in the ``sum r (x) F`` convention is its negative), all
-float64 on the model's device in request order. Each (bead, walker) pair is one system of the engine (rows
-``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples beads or walkers, and
-its batching, tiling and memory management are used unchanged.
+float64 on the model's device (the CPU for a Metal model) in request order. Each (bead, walker) pair is one system
+of the engine (rows ``s A + a`` of ``q.view(P * A, 3)``, system ``s W + walker[a]``), so the model never couples
+beads or walkers, and its batching, tiling and memory management are used unchanged.
 
 The systems are evaluated in microbatches: consecutive runs of whole systems under the atom budget ``max_atoms``.
 By default one microbatch holds everything, so the engine owns its graph between rebuilds (it tiles a call that
@@ -53,9 +53,13 @@ class BeadForces:
         out-of-memory error halves the microbatch).
     charges : sequence of float, optional
         Total charge of every walker, for a dispersion-corrected (D4) model.
+    features : dict of str to array_like, optional
+        Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker
+        (:func:`turbomace.embedding.driver_features`). Every bead of a walker gets its walker's row. Required for a
+        model with a joint embedding whose walkers are not at the default charge and spin.
     """
 
-    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None):
+    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None):
         import torch
 
         from ..model import as_model
@@ -63,10 +67,11 @@ class BeadForces:
         tm = model if hasattr(model, "compute_torch") else as_model(model)
         if getattr(tm, "is_polar", False):
             raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
-        if getattr(tm, "is_metal", False):
-            raise NotImplementedError("path-integral runs need a CPU or CUDA model")
         self.tm = tm
-        self.kind = "cuda" if tm.is_cuda else "cpu"
+        # A Metal model takes the CPU path: float64 host tensors (the state stays on the CPU), explicit edges with
+        # Cartesian shifts (Metal has no engine-owned graph, see graph_inputs), evaluated in float32 on the GPU
+        # through unified memory. Only CUDA allocation failures halve a microbatch.
+        self.kind = "cuda" if tm.is_cuda else "metal" if getattr(tm, "is_metal", False) else "cpu"
         self.device = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
         if state.device != self.device:
             raise ValueError(f"the state is on {state.device}, the model on {self.device}")
@@ -87,6 +92,13 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
+        # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's
+        self.features = {}
+        for k, v in (features or {}).items():
+            v = np.asarray(v, dtype=np.float64)
+            if v.shape[:1] != (W,):
+                raise ValueError(f"feature '{k}' needs one row per walker ({W}), got shape {v.shape}")
+            self.features[k] = np.tile(v, (P,) + (1,) * (v.ndim - 1))
         self.budget = int(max_atoms) if max_atoms else P * A
         self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
         self.retries = 0
@@ -246,6 +258,8 @@ class BeadForces:
         if getattr(self.tm, "dispersion", None) is not None:
             kw.update(cells=p["cells"], pbc=p["pbc"],
                       total_charges=None if self.charges is None else self.charges[s0:s1])
+        if self.features:
+            kw["features"] = {k: v[s0:s1] for k, v in self.features.items()}
         res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
                                     p["graph"]["version"], forces=True, virial=virial, **kw)
         if "forces" not in res or tuple(res["forces"].shape) != (r1 - r0, 3):

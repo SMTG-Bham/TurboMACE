@@ -19,6 +19,7 @@ def _hash_normal(ids, seed: int, dim: int = 3):
     """Standard normal numbers from a counter-based hash of (id, seed): the same for an atom on any rank."""
     import torch
 
+    real = torch.float32 if ids.device.type == "mps" else torch.float64  # (MPS has no float64: Metal state, #391)
     out = []
     for k in range(2 * dim):
         x = ids.to(torch.int64) * 0x2545F491 + (seed * 2 * dim + k) * 0x632BE5AB + 0x9E3779B9
@@ -26,7 +27,7 @@ def _hash_normal(ids, seed: int, dim: int = 3):
             x = x ^ (x >> 29)
             x = (x * 0x5851F42D4C957F2D) & 0x7FFFFFFFFFFFFFFF
             x = x ^ (x >> 31)
-        out.append(((x >> 11).to(torch.float64) + 0.5) / float(1 << 52))
+        out.append(((x >> 11).to(real) + 0.5) / float(1 << 52))
     u = torch.stack(out, dim=1)
     r = torch.sqrt(-2.0 * torch.log(u[:, :dim]))
     return r * torch.cos(2.0 * np.pi * u[:, dim:])

@@ -1,7 +1,7 @@
 # LAMMPS
 
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
-GPUs (one GPU per MPI rank) or on CPUs. LAMMPS does what it always does (domain decomposition,
+GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
 TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
 
@@ -18,8 +18,9 @@ with `plugin load`, without rebuilding LAMMPS.
 
 You need:
 
-- a TurboMACE build directory containing `libturbomace_lammps.so` (Linux; built by default, with the
-  CUDA engine when TurboMACE was built with CUDA);
+- a TurboMACE build directory containing `libturbomace_lammps.so` (`libturbomace_lammps.dylib` on
+  macOS; built by default, with the CUDA engine when TurboMACE was built with CUDA and the Metal engine
+  on macOS);
 - the LAMMPS `src` headers of exactly the LAMMPS release you run (`lmp -h` prints it), with the
   PLUGIN package installed in that LAMMPS;
 - the MPI that LAMMPS was built with.
@@ -38,9 +39,13 @@ cmake -S lammps -B build/lammps -DLAMMPS_HEADER_DIR=../lammps_src/src \
 cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 ```
 
+On macOS the steps are the same with `libturbomace_lammps.dylib` in step 3; see
+[macOS and Metal](#macos-and-metal) for building LAMMPS itself there.
+
 For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
-`x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon the portable default was 36-53%
-slower per step than `x86-64-v4` (MACE-OMAT-0 medium, 1080 and 10985 atoms). The Python package picks its
+`x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon a step with the portable default took 1.6-1.9 times
+as long as with `x86-64-v4` (MACE-OMAT-0 medium, 1080 and 10985 atoms, one rank of 16 threads; main 30d33575, job
+61846962). The Python package picks its
 fastest engine build by itself; this library does not.
 
 ## Use it
@@ -84,26 +89,24 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | Keyword | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `cpu` | `auto` | `auto` uses a GPU if the process sees one, otherwise the CPU |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
-threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 2-7% and 4x4 5-16% slower than 1x16, since
-every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer after it. Pin
-each rank to its own cores. At one rank the pair style reaches 78-85% of the throughput of the bare engine on
-the same structure (more of it on larger systems); `bench/baselines/cpu-lammps-2026-11/` has the measurements
-and where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
+threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 4-8% and 4x4 8-18% slower than 1x16 (job 61846962),
+since every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer after it. Pin
+each rank to its own cores. At one rank the pair style reaches 83-85% of the throughput of the bare engine on the
+same structure at 1080 atoms and 92-93% at 10985 atoms; `bench/baselines/icelake-cpu-advice-2026-11-15/lammps/` has
+the measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
 record (halo exchange, convolutions, graph rebuilds) when the run ends.
 
 On the CPU the convolutions' backward pass handles the two directions of a bond together when both
 atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
-(`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). Before, one ghost atom sent
-the whole rank to the slower two-pass path. On SrTiO3 with MACE-OMAT-0 medium (1080 and 10,985 atoms,
-Ice Lake, 16 cores, fp32 and fp64) a step takes 4.9-6.8% less time on 2 ranks of 8 threads, 5.5-7.4%
-less on 1 rank of 16 threads and 3.0-5.6% less on 4 ranks of 4 threads.
+(`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). What this gained when it was
+made is recorded in `CHANGELOG.md` (#293).
 
 On CUDA the convolutions' backward pass writes one row of gradients per edge and then sums them per atom
 (`TM_CONV_GHBUF` in [configuration](../reference/configuration.md)). It is the fastest path, and `ghbuf auto`
@@ -117,6 +120,43 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 Energy, forces, per-atom energies (`compute pe/atom`) and the global virial (so `press` and NPT
 barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error.
 Models that need per-atom input features (charge or spin embeddings) are rejected.
+
+## macOS and Metal
+
+On a Mac, `device metal` (or `auto`, the default) runs the model on the Apple GPU with the same
+Metal engine as `turbomace.load(..., device="metal")`: float32 on the GPU, with geometry, energy sums,
+forces and the virial in float64 on the host. Two limits follow from the engine:
+
+- **One MPI rank.** The Metal engine has no exchange of layer features between ranks, so the pair
+  style folds each ghost atom onto the atom it is an image of and runs the whole periodic system on
+  the rank. `device metal` on more than one rank is an error; `auto` on several ranks runs on the CPU.
+- **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
+  `auto` with `fp64` runs on the CPU.
+
+```bash
+mpirun -np 1 lmp -in in.water -var ...     # with "pair_style turbomace model.tmace device metal"
+```
+
+Energies, forces, per-atom energies and the virial agree with `turbomace.compute` on the Metal GPU to
+float32 rounding: on a 216-atom H/C/O box (synthetic model, M1 Max), 9e-9 eV/atom, 3e-7 eV/Å and
+8e-4 bar of a 7.7e4 bar pressure. Over 300 NVE or NPT steps the potential energies stay within 4e-6
+eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU
+(`tests/interfaces/test_lammps_metal.py`).
+
+To build LAMMPS on macOS (Apple clang, CMake and an MPI; tested with LAMMPS `stable_30Sep2026_update1`
+and MPICH 5.0 from conda-forge):
+
+```bash
+cmake -S lammps/cmake -B build-lammps -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_MPI=ON -DBUILD_OMP=OFF \
+      -DPKG_PLUGIN=ON -DMPI_CXX_COMPILER=$CONDA_PREFIX/bin/mpicxx -DMPI_C_COMPILER=$CONDA_PREFIX/bin/mpicc
+cmake --build build-lammps -j 8                 # writes build-lammps/lmp
+```
+
+Build the plugin with the same `mpicxx` (`-DMPI_CXX_COMPILER=...`). A single rank needs no launcher
+(`lmp -in ...`). On the test Mac, conda-forge's MPICH needed `FI_PROVIDER=tcp` in the environment (else
+`mpirun` hung at exit) and launched reliably with `mpirun -launcher fork -hosts localhost -np N`;
+OpenMPI 5 from conda-forge hung in `MPI_Init` under `mpirun` (its PMIx server listened on the campus
+network interface).
 
 ## Several GPUs and MPI
 
@@ -162,5 +202,6 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine, per-atom virials, and models with per-atom input features. For speed, see
+the Metal engine on more than one rank, per-atom virials, polar (long-range electrostatic) models,
+and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

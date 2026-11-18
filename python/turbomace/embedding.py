@@ -254,3 +254,50 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
             raise ValueError(f"feature '{name}' must contain real values")
         out[name] = np.asarray(vals, dtype=np.float64)
     return out
+
+
+def driver_features(model, structures) -> Dict[str, np.ndarray]:
+    """Per-structure embedding features of a workflow run (MD, relaxation, PIMD), read and checked up front.
+
+    The batched drivers evaluate structures through ``compute_torch``, so they must hand the joint embedding the
+    same ``atoms.info`` values :meth:`~turbomace.model.TurboMACE.compute` reads (:func:`features_from_atoms`);
+    each batch or bead expansion then selects the rows of its structures. The values are validated here,
+    before the first evaluation, so an invalid charge or spin fails at setup rather than mid-run.
+
+    Parameters
+    ----------
+    model : TurboMACE
+        Loaded model (or a stand-in; without a ``program`` it has no joint embedding).
+    structures : sequence of ase.Atoms
+        All structures of the run, indexed like the run's items.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        One row per structure for every per-system feature; empty if the model has no joint embedding.
+
+    Raises
+    ------
+    ValueError
+        If the model's joint embedding declares a per-atom feature (``atoms.info`` cannot supply one, so the
+        workflow drivers do not support it), or a feature value is missing or invalid.
+    """
+    program = getattr(model, "program", None)
+    meta = getattr(program, "meta", None) or {}
+    spec = meta.get("embedding")
+    if not spec:
+        return {}
+    per_atom = [f["name"] for f in spec["features"] if f["per"] != "graph"]
+    if per_atom:
+        raise ValueError(f"the joint embedding declares per-atom feature(s) {per_atom}; MD, relaxation and PIMD "
+                         "read only per-system features from atoms.info, so they do not support this model")
+    feats = features_from_atoms(program, structures)
+    graph_embedding(program, len(structures), feats)  # validate every structure's values before evaluation
+    return feats
+
+
+def select_features(features: Dict[str, np.ndarray], index) -> Optional[Dict[str, np.ndarray]]:
+    """Rows ``index`` of every per-structure feature (``None`` when there are none, for stand-in models)."""
+    if not features:
+        return None
+    return {k: np.ascontiguousarray(v[index]) for k, v in features.items()}

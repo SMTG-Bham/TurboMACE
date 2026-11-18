@@ -11,10 +11,18 @@ from .neighbors import _host_cell_lin, batched_neighbor_list, image_shifts, skin
 
 
 def _image_shift_engine(tm, shifts_idx):
-    """CPU and compact CUDA graphs keep image indices in the engine; Metal and stand-ins use vectors."""
+    """CPU, Metal and compact CUDA graphs keep image indices in the engine; stand-ins use vectors."""
     from .model import TurboMACE
 
-    return isinstance(tm, TurboMACE) and not tm.is_metal and (not tm.is_cuda or shifts_idx.dtype == torch.int32)
+    return isinstance(tm, TurboMACE) and (tm.is_metal or not tm.is_cuda or shifts_idx.dtype == torch.int32)
+
+
+def _metal_search(tm):
+    """Metal models build their skin graph with the GPU neighbour search (``prepare_graph_search``, #391);
+    ``TM_METAL_GRAPH=0`` keeps the host list and the host-sorted ``prepare_graph``."""
+    from .model import TurboMACE
+
+    return isinstance(tm, TurboMACE) and tm.is_metal and os.environ.get("TM_METAL_GRAPH", "") != "0"
 
 
 def _release_for_rebuild(tm, n_atoms, per_atom=0):
@@ -144,7 +152,7 @@ def _release_cached(tm, species):
         torch.cuda.empty_cache()
 
 
-def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None):
+def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=False, cache=None, ws=None):
     """Build a skin graph after its caller drops the old one. Preparation stays inside the caller's OOM guard.
 
     A fixed cell can cache Cartesian shift vectors; a moving one retains integer images. The engine-owned
@@ -152,13 +160,23 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
 
     ``cache`` (``{"nl": {}, "ref": {}}``, only with ``fixed_cell`` and the same cells, periodicity and ``system`` at every
     call, as in one MD batch) keeps the host-side preparation of the search and of the skin reference between rebuilds.
+
+    ``ws`` (a dict; the drivers' :class:`~turbomace._evaluation.BatchedEvaluator` passes one): receives the search's
+    uploaded bin table, so the skin reference keeps views of its frames and inverses instead of copies (#118 round 2).
     """
     from .model import _COUNTS_SEARCH_BYTES_PER_ATOM, TurboMACE
 
+    if _metal_search(tm):  # the search runs when the graph is handed to the engine (graph_inputs knows the species)
+        return {"version": next_graph_version(),
+                "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None),
+                "fixed_cell": fixed_cell,
+                "metal_search": (pos.detach().clone(), cell.detach().clone() if torch.is_tensor(cell) else cell, pbc,
+                                 float(r_list))}
     cells = {} if _regen_cells(tm, len(pos)) else None
     counts_only = _counts_only(tm, len(pos)) if cells is not None else False
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
     engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
+    ws = ws if engine_graph else None  # (edges that the engine copies at once; anything else keeps its own arrays)
     # #118: one host copy of the cells and flags serves the search and the skin reference (the reference took its
     # determinants and inverses on the device: ~37 launches and a sync; TM_SKIN_HOST=0); fixed-cell MD keeps both in
     # ``cache`` instead. The drivers build ``system`` themselves, so the search skips its range check, which also lets
@@ -184,13 +202,15 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                                                    counts_only=counts_only,
                                                    prep=cache["nl"] if cache is not None else None,
                                                    trusted_system=os.environ.get("TM_NL_TRUSTED", "") != "0",
-                                                   lin=lin if lin is not None and lin[1] is not None else None)
+                                                   lin=lin if lin is not None and lin[1] is not None else None,
+                                                   ws=ws)
     counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
     if cells is not None and not counts_done and os.environ.get("TM_MD_REGEN", "") != "1":
         cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)
     dev = pos.device
     out = {"version": next_graph_version(),
-           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None, host=host),
+           "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None, host=host,
+                                 tab=ws.get("tab_out") if ws is not None else None),
            "fixed_cell": fixed_cell}
     if counts_done:  # no edge arrays: the engine gets the degrees and regenerates every tile's edges
         out["cells"] = cells
@@ -209,6 +229,16 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
     ``positions`` (the list's positions) let a CUDA engine order the atoms spatially (#109).
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
+    if "metal_search" in graph:  # Metal: the GPU search at the positions of the rebuild
+        pos0, cell0, pbc0, r_list = graph.pop("metal_search")
+        if own:  # the search's output becomes the engine's graph; no edge arrays leave the GPU
+            tm.prepare_graph_search(pos0, species, system, cell0, pbc0, n_systems, graph["version"], cutoff=r_list)
+            return (None, None, None), {"cells": cell.contiguous()}
+        from .neighbors import metal_neighbor_list
+
+        mapping, _, images = metal_neighbor_list(pos0, cell0, pbc0, r_list, system)
+        graph.update(sender=mapping[0].to(torch.int32).contiguous(), receiver=mapping[1].to(torch.int32).contiguous(),
+                     esys=None, shifts_idx=images.to(torch.int32).contiguous())
     if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
         if not own:
             raise NotImplementedError("a counts-only graph (about 1M atoms per force call or more) has no edges to "

@@ -206,3 +206,82 @@ def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models)
     state.cell.data[0, 0, 0] *= 1.001
     cached(state)
     assert cached._cache["version"] != version  # no strain bound without C0^-1: any change rebuilds
+
+
+@pytest.fixture(scope="module")
+def polar_model():
+    from turbomace._testing import make_polar_model
+
+    try:
+        torch.set_default_dtype(torch.float64)
+        return load(export_model(make_polar_model(num_interactions=1, recursion_steps=1)), radial="exact")
+    except ImportError as exc:  # graph_longrange / PolarMACE are optional
+        pytest.skip(f"polar model unavailable ({exc})")
+
+
+def _water(field):
+    a = Atoms("OH2", positions=[[0, 0, 0], [.96, 0, 0], [-.24, .93, 0]], cell=[12] * 3, pbc=False)
+    a.info.update(total_charge=0., total_spin=1., external_field=list(field))
+    return a
+
+
+def _polar_state(atoms_list, field):
+    state = torch_sim.io.atoms_to_state(atoms_list, device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(len(atoms_list), dtype=torch.float64)
+    if field is not None:
+        state.external_field = torch.as_tensor(field, dtype=torch.float64)
+    return state
+
+
+def test_polar_external_field_matches_direct_evaluation(polar_model):
+    fields = [[.1, .05, 0.], [0., 0., .2]]
+    atoms = [_water(f) for f in fields]
+    direct = [polar_model.compute(a) for a in atoms]
+    zero = polar_model.compute(_water([0., 0., 0.]))
+    assert abs(direct[0]["energy"] - zero["energy"]) > 1e-4  # the field matters for this case
+
+    out = TorchSimModel(polar_model)(_polar_state(atoms, fields))
+    np.testing.assert_allclose(out["energy"].numpy(), [d["energy"] for d in direct], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(out["forces"].numpy(), np.concatenate([d["forces"] for d in direct]),
+                               rtol=0, atol=1e-10)
+
+
+def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_model):
+    zero = polar_model.compute(_water([0., 0., 0.]))
+    out = TorchSimModel(polar_model)(_polar_state([_water([.1, .05, 0.])], None))
+    np.testing.assert_allclose(out["energy"].numpy(), [zero["energy"]], rtol=0, atol=1e-10)
+
+    field = [.1, .05, 0.]
+    direct = polar_model.compute(_water(field))
+    out = TorchSimModel(polar_model)(_polar_state([_water(field)], field))  # shape (3,), one system
+    np.testing.assert_allclose(out["energy"].numpy(), [direct["energy"]], rtol=0, atol=1e-10)
+
+
+def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
+    """Needs no graph_longrange: a stub engine call records the polar keywords the TorchSim wrapper passes."""
+    _, tm = models
+    seen = {}
+    real = tm.compute_torch
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        tm.is_polar = False  # the stub model has no polar ops: evaluate it as an ordinary model
+        try:
+            return real(*args, **{k: v for k, v in kwargs.items()
+                                  if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+        finally:
+            tm.is_polar = True
+
+    field = torch.tensor([[.1, .05, 0.]], dtype=torch.float64)
+    state = torch_sim.io.atoms_to_state([sample_structures()[2]], device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(1, dtype=torch.float64)
+    state.external_field = field
+    tm.compute_torch, tm.is_polar = spy, True
+    try:
+        TorchSimModel(tm)(state)
+        assert torch.equal(seen["external_fields"], field)
+        del state.external_field
+        TorchSimModel(tm)(state)
+        assert seen["external_fields"] is None
+    finally:
+        del tm.compute_torch, tm.is_polar

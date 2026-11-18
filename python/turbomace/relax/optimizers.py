@@ -215,6 +215,7 @@ class Optimizer:
     needs_energy = False  # True: step() also takes energy= (per-system objective at x)
     uses_cell_scale = False  # True: reads Layout.cell_scale (the driver builds it only then)
     uses_context: bool = False
+    mps_state = False  # runs on the float32 state of a Metal model on mps (#391; others keep the float64 host state)
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -280,6 +281,7 @@ class FIRE(Optimizer):
     initial mixing, ``fa`` mixing decay. Time in units of Angstrom (eV/Angstrom)^-1/2 amu^1/2 with unit masses, as
     ASE's optimisers."""
 
+    mps_state = True
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys"}
     params = ("dt", "maxstep", "dtmax", "n_min", "finc", "fdec", "astart", "fa")
 
@@ -330,6 +332,7 @@ class FIRE2(Optimizer):
     with ``initial_delay=False`` it already cuts ``dt`` (if ``dt * fdec >= dtmin``).
     The defaults are the paper's Table 1 with ``dt`` 0.1: ``dtmax = 10 dt``, ``dtmin = 0.02 dt``."""
 
+    mps_state = True
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys"}
     params = ("dt", "maxstep", "dtmax", "dtmin", "n_min", "finc", "fdec", "astart", "fa", "abc", "initial_delay")
 
@@ -396,6 +399,7 @@ class LBFGS(Optimizer):
     """L-BFGS (Nocedal and Wright, Algorithm 7.4): ``maxstep`` longest row step (Angstrom), ``memory`` stored
     pairs, ``alpha`` the initial inverse-Hessian scale ``1/alpha`` (eV/Angstrom^2) before the first pair."""
 
+    mps_state = True
     tags = {"s": "hist_row", "y": "hist_row", "rho": "hist_sys", "gamma": "hist_sys",
             "valid": "hist_sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
     params = ("maxstep", "memory", "alpha")
@@ -537,6 +541,7 @@ class BFGS(Optimizer):
     """BFGS (Nocedal and Wright, eq. 6.17) with a dense inverse Hessian per system: ``maxstep`` longest row step
     (Angstrom), ``alpha`` the initial inverse-Hessian scale ``1/alpha``."""
 
+    mps_state = True
     tags = {"h": "dense", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
     params = ("maxstep", "alpha")
 
@@ -604,6 +609,7 @@ class MDMin(Optimizer):
         Longest row displacement per step (Angstrom, default 0.2).
     """
 
+    mps_state = True
     tags = {"v": "row"}
     params = ("dt", "maxstep")
 
@@ -650,6 +656,7 @@ class GradientDescent(Optimizer):
     """
 
     tags: dict = {}
+    mps_state = True
     params = ("lr", "cell_lr", "maxstep")
 
     def __init__(self, lr=0.01, cell_lr=0.1, maxstep=0.2):
@@ -716,6 +723,7 @@ class CellAwareBFGS(BFGS):
         Poisson ratio ``nu`` of the prior, in (-1, 0.5) (default 0.3).
     """
 
+    mps_state = True
     params = ("maxstep", "alpha", "bulk_modulus", "poisson_ratio")
     uses_cell_scale = True
 

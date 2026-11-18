@@ -72,7 +72,8 @@ def build_parser():
 
 def expand_tools(arg, parse_tool, gpu_kind):
     """``auto``: mace-torch and TurboMACE on the CPU, symmetrix if installed, and the tools that have a backend
-    for this machine's GPU (mace-torch cannot run on the Apple GPU; symmetrix has no Metal backend)."""
+    for this machine's GPU (mace-torch cannot run on the Apple GPU; only Symmetrix-XL built on macOS has a Metal
+    backend)."""
     if arg != "auto":
         return [t for t in arg.split(",") if t]
     import importlib.util

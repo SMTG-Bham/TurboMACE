@@ -6,9 +6,9 @@
 #
 # LAMMPS_HEADER_DIR is the src directory of the LAMMPS version the plugin runs in (it needs lammpsplugin.h,
 # version.h and the core headers; scripts/lammps/fetch_headers.sh gets them for a release tag). The plugin
-# links libturbomace_lammps.so (built with TurboMACE; CPU engines always, the CUDA engine with the CUDA backend),
-# which reads .tmace files natively and runs the engine through the C table in
-# cpp/include/turbomace/lammps_api.h: no Python at run time.
+# links libturbomace_lammps.so (built with TurboMACE; CPU engines always, the CUDA engine with the CUDA backend,
+# the Metal engine on macOS, where it is libturbomace_lammps.dylib), which reads .tmace files natively and runs
+# the engine through the C table in cpp/include/turbomace/lammps_api.h: no Python at run time.
 #
 # KOKKOS variant (turbomace/kk): configure with the LAMMPS build's nvcc_wrapper as the C++ compiler and
 #   -DTURBOMACE_KOKKOS=ON -DLAMMPS_BUILD_DIR=<the LAMMPS cmake build directory> -DKokkos_ARCH=sm_80
@@ -22,9 +22,10 @@ set(LAMMPS_HEADER_DIR "" CACHE PATH "LAMMPS src directory matching the LAMMPS bu
 if(NOT EXISTS "${LAMMPS_HEADER_DIR}/pair.h" OR NOT EXISTS "${LAMMPS_HEADER_DIR}/lammpsplugin.h")
   message(FATAL_ERROR "set LAMMPS_HEADER_DIR to a LAMMPS src directory (with lammpsplugin.h)")
 endif()
-set(TURBOMACE_LAMMPS_LIBRARY "" CACHE FILEPATH "libturbomace_lammps.so from the TurboMACE CUDA build")
+set(TURBOMACE_LAMMPS_LIBRARY "" CACHE FILEPATH "libturbomace_lammps.so (.dylib on macOS) from the TurboMACE build")
 if(NOT EXISTS "${TURBOMACE_LAMMPS_LIBRARY}")
-  message(FATAL_ERROR "set TURBOMACE_LAMMPS_LIBRARY to libturbomace_lammps.so (TurboMACE CUDA build directory)")
+  message(FATAL_ERROR "set TURBOMACE_LAMMPS_LIBRARY to libturbomace_lammps.so (.dylib on macOS) in the TurboMACE "
+                      "build directory")
 endif()
 find_package(MPI REQUIRED COMPONENTS CXX)
 
@@ -43,6 +44,9 @@ target_link_libraries(turbomaceplugin PRIVATE MPI::MPI_CXX ${TURBOMACE_LAMMPS_LI
 get_filename_component(TM_LIB_DIR "${TURBOMACE_LAMMPS_LIBRARY}" DIRECTORY)
 set_target_properties(turbomaceplugin PROPERTIES PREFIX "" SUFFIX ".so" BUILD_RPATH "${TM_LIB_DIR}"
                       INSTALL_RPATH "${TM_LIB_DIR}")
+if(APPLE)  # the LAMMPS symbols resolve from the lmp binary when the plugin is loaded
+  target_link_options(turbomaceplugin PRIVATE "LINKER:-undefined,dynamic_lookup")
+endif()
 
 if(TURBOMACE_KOKKOS)
   set(LAMMPS_BUILD_DIR "" CACHE PATH "the KOKKOS LAMMPS cmake build directory (styles/, lib/kokkos/)")

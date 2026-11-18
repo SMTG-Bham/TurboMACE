@@ -1,8 +1,8 @@
 /* C interface between the TurboMACE engines and the LAMMPS pair styles (#40).
  *
- * libturbomace_lammps.so exports turbomace_lammps_api(), a table of plain C functions. The pair style loads a
- * .tmace file through it (native reader, no Python) onto a CUDA device or the CPU and evaluates a rank's atoms
- * each step.
+ * libturbomace_lammps.so (.dylib on macOS) exports turbomace_lammps_api(), a table of plain C functions. The pair
+ * style loads a .tmace file through it (native reader, no Python) onto a CUDA device, the Metal GPU (macOS, one
+ * MPI rank) or the CPU and evaluates a rank's atoms each step.
  *
  * One evaluation covers a rank's owned atoms (rows 0 .. nlocal-1) and ghosts (rows nlocal .. nlocal+nghost-1,
  * LAMMPS order). Edges run sender -> receiver with owned receivers only, positions are explicit (ghosts carry
@@ -29,12 +29,18 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 5
+#define TM_LAMMPS_API_VERSION 6
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
 #define TM_DEVICE_OUTPUTS 2  /* node_energy and forces are device pointers (else host) */
 #define TM_DEVICE_EXCHANGE 4 /* exchange() gets device buffers (GPU-aware MPI) instead of pinned host ones */
+
+/* load() device for the Metal GPU (v6). The Metal engine computes in float32 (fp32 only; geometry, energy sums,
+   forces and the virial are float64 on the host) and has no halo exchange: it runs one MPI rank, whose ghosts are
+   all periodic images of its own atoms (halo peers with peer_rank -1 only). It folds each ghost onto its owner
+   (the bond keeps its vector as a shift) and returns zero forces on the ghost rows. */
+#define TM_LOAD_METAL (-2)
 
 typedef void (*tm_exchange_fn)(void* user, int reverse, int64_t width, int elem_size, const void* send, void* recv);
 
@@ -54,13 +60,15 @@ typedef struct tm_model_info {
   int64_t halo_width;          /* floats per row of the widest exchanged layer input */
   int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
   int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
+  int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
   int version; /* TM_LAMMPS_API_VERSION */
-  /* Read a .tmace file and build its engine on CUDA device `device`, or on the CPU when device < 0 (OpenMP
-     threads: OMP_NUM_THREADS); fp32: float32 features, else float64. spline_tol <= 0 and spline_budget <= 0
-     take the defaults of turbomace.load (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], CPU 2 GiB).
+  /* Read a .tmace file and build its engine on CUDA device `device`, on the Metal GPU when device is
+     TM_LOAD_METAL (fp32 only), or on the CPU for any other device < 0 (OpenMP threads: OMP_NUM_THREADS); fp32:
+     float32 features, else float64. spline_tol <= 0 and spline_budget <= 0 take the defaults of turbomace.load
+     (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], Metal 512 MiB, CPU 2 GiB).
      Returns a state, or NULL with a message in err. */
   void* (*load)(const char* path, int fp32, int device, double spline_tol, int64_t spline_budget, char* err,
                 int errlen);
@@ -83,6 +91,8 @@ typedef struct tm_lammps_api {
      in fp32 on MACE-OMAT-0 medium, 15% faster per call at 40,000 atoms); the CPU engines accept it and ignore it.
      Returns 0, or nonzero with a message in err (unknown name or value). */
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
+  /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
+  int (*metal_devices)(void);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

@@ -56,6 +56,7 @@ class CRescale(Barostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("pressure", "compressibility", "tau", "anisotropic")
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
@@ -69,7 +70,7 @@ class CRescale(Barostat):
 
     def apply(self, st, stage):
         p0, beta, tau_p = self.pressure * units.GPa, self.compressibility / units.GPa, self.tau * units.fs
-        dt, f64 = st.dt, torch.float64
+        dt, f64 = st.dt, st.vel.dtype
         if self.anisotropic:
             k_tensor = st.kinetic_tensor()
             if st.hash_noise:
@@ -138,6 +139,7 @@ class BerendsenBarostat(Barostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("pressure", "compressibility", "tau", "mode")
     MODES = ("isotropic", "orthorhombic", "anisotropic")
 
@@ -245,7 +247,7 @@ class LangevinPiston(Barostat):
     def init_state(self, st):
         beta = self.compressibility / units.GPa  # A^3/eV
         w2 = (2 * math.pi / (self.tau * units.fs)) ** 2
-        vol = st.volume.to(torch.float64)
+        vol = st.volume.to(st.vel.dtype)
         if self.anisotropic:
             lengths = self._coords(st.cell, vol)
             mass = vol[:, None] / (beta * w2 * lengths ** 2)
@@ -278,7 +280,7 @@ class LangevinPiston(Barostat):
         if st.hash_noise:
             xi = integ.hashed_normals(st.sys_keys, st.nstep, integ.barostat_stream(st.seed))[:, :k]
         else:
-            xi = torch.randn(q.shape, dtype=torch.float64, device=st.vel.device, generator=st.gen)
+            xi = torch.randn(q.shape, dtype=q.dtype, device=st.vel.device, generator=st.gen)
         noise = torch.sqrt(2 * gdt * st.kt[:, None] / q) * xi  # beta~/Q
         x = self._coords(st.cell, st.volume)
         yh = cs["vel"] + (0.5 * dt) * self._force(st) / q  # eqs. 13-14 split at the half step
