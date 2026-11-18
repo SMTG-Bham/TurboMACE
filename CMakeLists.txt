@@ -9,7 +9,7 @@ set(TURBOMACE_CUDA "AUTO" CACHE STRING "Build the CUDA backend (ON/OFF/AUTO)")
 set(TURBOMACE_METAL "AUTO" CACHE STRING "Build the Metal backend (ON/OFF/AUTO; AUTO = on for macOS)")
 option(TURBOMACE_HIP "Build the experimental AMD HIP generic inference backend" OFF)
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend and host spline preparation" ON)
-option(TURBOMACE_NATIVE "Compile with -march=native (local builds only)" OFF)
+option(TURBOMACE_NATIVE "Compile for this machine's CPU: -march=native, -mcpu=native on arm64 (local builds only)" OFF)
 option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, and CUDA with the CUDA backend)" ON)
 option(TURBOMACE_PROFILE_CONV "Diagnostic build: split the CPU conv's time in the engine profile (slows the conv)" OFF)
 if(TURBOMACE_PROFILE_CONV)
@@ -32,8 +32,19 @@ file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cp
 nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
+# On arm64 -mcpu=native sets the instruction set and the tuning (GCC's -march=native there sets the instruction set
+# only, and older Clang rejects it). Apple Clang already targets apple-m1 by default on arm64 macOS: base,
+# -march=native and -mcpu=native builds of _core had identical machine code on an M1 Max.
+set(TM_NATIVE_FLAG -march=native)
+if(TURBOMACE_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-mcpu=native TM_HAVE_MCPU_NATIVE)
+  if(TM_HAVE_MCPU_NATIVE)
+    set(TM_NATIVE_FLAG -mcpu=native)
+  endif()
+endif()
 if(TURBOMACE_NATIVE)
-  target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+  target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${TM_NATIVE_FLAG}>)
 endif()
 
 # ---------------------------------------------------------------- BLAS
