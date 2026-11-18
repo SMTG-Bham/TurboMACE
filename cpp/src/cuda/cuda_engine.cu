@@ -925,6 +925,9 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
   // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
   m["node_values"] = bytes(E.arena);
+  // TM_HALO_OVERLAP (#120): exchanges the conv overlapped with its interior rows (counts, not bytes)
+  m["halo_overlap_fwd"] = E.hx_calls[0];
+  m["halo_overlap_bwd"] = E.hx_calls[1];
   // TM_HALO_TIME (#120): totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
   E.hxt_drain();
   m["halo_gap_fwd_us"] = int64_t(1e3 * E.hxt_gap_ms[0]);
@@ -1056,6 +1059,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   {  // TM_HALO_OVERLAP (#120), read per call: 0 off (default), 1 overlap, 2 its node order only
     const char* v = std::getenv("TM_HALO_OVERLAP");
     E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : 0;
+    E.hx_warm = E.hx_warm || E.hx_ran;  // an earlier call ran in the overlap's order: overlap from now on (warm-up)
     const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
     E.hxt = t && *t && std::strcmp(t, "0") != 0;
     E.hxt_drain();  // the previous call's rounds
@@ -1524,13 +1528,18 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.hk_copied = 0;
     if (E.hk_run) E.hk_events();
   }
+  if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
-      prof.begin("halo forward");
-      E.halo_exchange(hv, false);
-      prof.end();
-    }
+    // TM_HALO_OVERLAP (#120): a tiled layer (a domain's owned rows) runs this exchange beside its interior
+    // tile (below)
+    const bool hx_t = E.hx_tiled(i);
+    if (!hx_t)
+      for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
+        prof.begin("halo forward");
+        E.halo_exchange(hv, false);
+        prof.end();
+      }
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
@@ -1541,7 +1550,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
     const bool hk = E.hk_run && !ts.hkeep.empty();
-    for (const auto& t : E.tiles) {
+    auto tile_fwd = [&](const auto& t) {
       const size_t tid = size_t(&t - E.tiles.data());
       E.cur_tile = int(tid);
       E.tile_view(t);
@@ -1582,6 +1591,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
+    };
+    if (hx_t) {  // TM_HALO_OVERLAP: the interior tiles (no ghost sender) while the ghost rows arrive, then the others
+      size_t k = 0;
+      while (k < E.tiles.size() && E.tiles[k].n1 <= g.n_interior) ++k;
+      E.halo_exchange(E.halo_values(i)[0], false, [&] {
+        for (size_t u = 0; u < k; ++u) tile_fwd(E.tiles[u]);
+      });
+      for (size_t u = k; u < E.tiles.size(); ++u) tile_fwd(E.tiles[u]);
+      if (k) ++E.hx_calls[0];
+    } else {
+      for (const auto& t : E.tiles) tile_fwd(t);
     }
     E.tile_bind(ts, false);
     E.full_view();
@@ -1703,7 +1723,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
-      for (const auto& t : E.tiles) {
+      auto tile_bwd = [&](const auto& t) {
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
         const bool hk_here = hkk && E.hk_tile(me);
@@ -1797,11 +1817,35 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
+      };
+      // TM_HALO_OVERLAP (#120): the tiles with boundary rows first (every edge of a ghost sender is in them, so after
+      // them the ghost rows' dE/dH is complete), then the interior tiles, beside the return of those rows (mode 1;
+      // mode 2 keeps this order and returns them after all tiles, the same bits). Otherwise in tile order.
+      bool hx_back = false;
+      if (E.hx_order(ts.first) && hk < 0 && !hkk) {
+        std::vector<size_t> inner, outer;
+        for (size_t u = 0; u < E.tiles.size(); ++u) (E.tiles[u].n1 <= g.n_interior ? inner : outer).push_back(u);
+        for (size_t u : outer) tile_bwd(E.tiles[u]);
+        auto run_inner = [&] {
+          for (size_t u : inner) tile_bwd(E.tiles[u]);
+        };
+        if (E.hx == 1 && !inner.empty()) {
+          E.tile_bind(ts, false);  // (the exchange packs from the graph-sized gradient)
+          E.full_view();
+          E.halo_exchange(E.halo_values(ts.first)[0], true, run_inner);
+          ++E.hx_calls[1];
+          hx_back = true;
+        } else {
+          run_inner();
+        }
+      } else {
+        for (const auto& t : E.tiles) tile_bwd(t);
       }
       E.tile_bind(ts, false);
       E.full_view();
       E.h_bound = -1;
       if (hk >= 0) E.h_end(hk);
+      if (!hx_back)
       for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);

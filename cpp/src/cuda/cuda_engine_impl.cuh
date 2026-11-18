@@ -466,6 +466,13 @@ struct CudaEngineImpl {
   // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
   int hx = 0;
   cudaEvent_t hx_ev = nullptr;
+  int64_t hx_calls[2] = {0, 0};  // overlapped forward / reverse exchanges (memory_report: halo_overlap_fwd/_bwd)
+  // Warm-up: mode 1 overlaps only once an earlier call of this engine ran in the overlap's node order (hx_ran, set
+  // when such a call reaches its forward pass; hx_warm, at the next call's start). The first call runs as mode 2 (the
+  // same order and tiles, so the same bits): it loads cuBLAS's kernels on first use and sets up its workspaces. With
+  // copy-engine P2P (NCCL_P2P_USE_CUDA_MEMCPY=1) that first-use work inside the overlapped interior tiles deadlocked
+  // against NCCL's proxy thread (Sulis jobs 2290052, 2290161); after it, 50 overlapped steps ran (job 2290216)
+  bool hx_ran = false, hx_warm = false;
   // TM_HALO_TIME=1 (#120), read per call: per exchange round, the GPU's wait for the halo between two events on the
   // stream: from the pack (or, overlapped, the end of `during`'s work) to the unpack, i.e. the exchange's exposed
   // time; and the callback's wall time. Totals (fwd, bwd) in memory_report (halo_gap_*_us, halo_cb_us,
@@ -499,6 +506,11 @@ struct CudaEngineImpl {
     p.dir = dir;
     return p;
   }
+  // tiled layer starting at op i (a domain's owned rows: tiles cut at n_interior, cuda_engine.cu): the interior tiles
+  // run beside its one exchange (forward), the boundary tiles first and the interior ones beside the return (backward);
+  // not with host offload or host keep, whose buffers follow the tile order (hx_order: the same tile order, mode 2)
+  bool hx_tiled(int i) const;
+  bool hx_order(int i) const;
   // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
   // features, edge_mlp's sender term), at their first such reader; with a halo set, or regardless (`any`)
   std::vector<int> halo_values(int op, bool any = false) const;
