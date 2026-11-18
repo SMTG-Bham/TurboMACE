@@ -28,6 +28,7 @@ import numpy as np
 
 from .. import units
 from .._batching import _dispersion_charges, _structure_list
+from ..embedding import driver_features, select_features
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
@@ -575,6 +576,7 @@ class _Run:
         self.h = 0.5 * self.dt
         self.C = torch.as_tensor(transform(self.P), device=state.device)
         self.charges = _dispersion_charges(tm, items)
+        self.features = driver_features(tm, items)  # joint-embedding charge/spin per structure (#355)
         self.all_ids = [int(i) for i in state.walker_ids]
         self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
         self.logs = {i: [] for i in self.all_ids}
@@ -604,7 +606,9 @@ class _Run:
         st = self.state
         self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms,
                                  charges=None if self.charges is None else
-                                 [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids])
+                                 [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids],
+                                 features=select_features(self.features,
+                                                          [self.all_ids.index(int(i)) for i in st.walker_ids]))
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
