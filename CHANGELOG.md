@@ -1,5 +1,9 @@
 # Changelog
 
+Unreleased (#355): path-integral runs reject a HIP model with `NotImplementedError` (`BeadForces`, so `pimd` and the
+isotope free-energy runs alike). Before, nothing rejected one: it took the CPU-tensor path, which has never been run or
+qualified on AMD (#269). The capability matrix cell is now **no**, and the matrix lists no known gaps.
+
 Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
 engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
 `SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises

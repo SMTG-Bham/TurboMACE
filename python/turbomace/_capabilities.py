@@ -127,8 +127,8 @@ FEATURES = (
         metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`)"))),
     dict(id="pimd", group="frontends", label="Path-integral MD", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
-        hip=_c("gap", "not offered and not tested; a HIP model is not rejected and would take the CPU-tensor path",
-               _src("python/turbomace/pimd/forces.py", '"metal" if getattr(tm, "is_metal", False) else "cpu"')),
+        hip=_c("no", "`NotImplementedError`: not qualified on AMD (#269)",
+               _src("python/turbomace/pimd/forces.py", "path-integral runs do not support HIP models yet")),
         metal=_c("yes", "state on the host; polar models rejected on every backend"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),

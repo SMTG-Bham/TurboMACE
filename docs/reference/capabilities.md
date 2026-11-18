@@ -49,7 +49,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** |
 | Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) |
-| Path-integral MD | **yes** | **yes** | **gap**: not offered and not tested; a HIP model is not rejected and would take the CPU-tensor path | **yes**: state on the host; polar models rejected on every backend |
+| Path-integral MD | **yes** | **yes** | **no**: `NotImplementedError`: not qualified on AMD (#269) | **yes**: state on the host; polar models rejected on every backend |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 |
 | Second derivatives (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
@@ -88,15 +88,15 @@ These are limits of the hardware or of the design, not work waiting to be done.
 - **Second derivatives are not provided on any backend.** `torch_op.energy` has a hand-written first-order VJP;
   `create_graph=True` and Hessians raise `RuntimeError` ({doc}`../guide/compute`).
 - **HIP runs inference from the host or from ROCm tensors.** It has no MD or relaxation drivers, torch-sim model,
-  LAMMPS device, domain decomposition or device neighbour list.
+  LAMMPS device, domain decomposition or device neighbour list, and the path-integral driver rejects a HIP model
+  until it is qualified on AMD (#269).
 
 ## Known gaps
 
 Rows marked **gap** are not boundaries. Nothing rejects the request, so it is easy to run it and get a wrong or
 unqualified result.
 
-- **PIMD with a HIP model.** The path-integral driver does not reject a HIP model and has not been run with one; it
-  is not offered.
+None at present. The last one, PIMD with a HIP model, now raises `NotImplementedError` (#355).
 
 ## Simulation state on Metal
 
