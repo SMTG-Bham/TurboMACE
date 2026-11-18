@@ -144,8 +144,8 @@ FEATURES = (
          label="Charge and spin inputs through MD, relaxation, PIMD and `torch_op`", cells=dict(
              cpu=_c("yes", "read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or "
                            "`total_charges`/`total_spins`"),
-             cuda=_c("partial", "`domains=` does not forward them and raises `NotImplementedError` for a charge or "
-                                "spin other than 0 and 1 (#355)"),
+             cuda=_c("yes", "also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and "
+                            "gets the defaults (charge 0, spin 1)"),
              hip=_c("yes", "`torch_op.energy`; HIP has no MD or relaxation drivers"),
              metal=_c("yes"))),
     dict(id="torchsim", group="frontends", label="torch-sim model", cells=dict(

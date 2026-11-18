@@ -53,7 +53,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 |
 | Second derivatives (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
-| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **partial**: `domains=` does not forward them and raises `NotImplementedError` for a charge or spin other than 0 and 1 (#355) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** |
+| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **yes**: also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and gets the defaults (charge 0, spin 1) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** |
 | torch-sim model | **yes** | **yes** | **no**: `NotImplementedError` | **yes**: `mps` tensors in fp32; the neighbour list is built on the host |
 | LAMMPS `pair_style turbomace` | **yes** | **yes**: also KOKKOS | **no**: `device` takes cuda, metal, cpu or auto | **partial**: one MPI rank, fp32; polar models are not supported by the pair style on any backend |
 

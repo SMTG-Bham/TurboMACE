@@ -20,6 +20,10 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   a small cell raises `ValueError` naming the domain thickness.
 - Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
   field on every rank, see {doc}`constraints`.
+- A model with a joint embedding reads the total charge and spin multiplicity from the `ase.Atoms` input's `info`,
+  as `compute` does, and every rank evaluates its atoms with them. A `DistributedAtoms` input has no `info`, so it
+  gets the defaults (charge 0, spin multiplicity 1); when resuming from a checkpoint, pass the `ase.Atoms` again to
+  keep its charge and spin.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 

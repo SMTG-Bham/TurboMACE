@@ -192,17 +192,25 @@ def test_per_atom_features_are_rejected_by_the_drivers():
     assert driver_features(object(), sample_structures()[:1]) == {}  # no joint embedding: nothing to pass
 
 
-def test_domain_decomposition_rejects_nondefault_charge_and_spin(model):
-    from turbomace.domain_decomposition.execution import _reject_embedding_features
+def test_domain_decomposition_reads_charge_and_spin(model):
+    """domains= hands every rank the structure's charge and spin (the CUDA ranks run in
+    tests/domain_decomposition/test_embedding_domains.py)."""
+    from turbomace.domain_decomposition.execution import _embedding_features
 
     a = sample_structures()[0]
-    _reject_embedding_features(model, a)  # no info: the defaults, which the domains do evaluate
-    _reject_embedding_features(model, _neutral(a))
-    for info in ({"total_charge": 1.0}, {"spin": 3.0}):
+    assert _embedding_features(model, None) is None  # DistributedAtoms input: no info, the defaults
+    got = _embedding_features(model, a)  # no info: the defaults, as compute(a) reads them
+    assert got["total_charge"].tolist() == [0.0] and got["total_spin"].tolist() == [1.0]
+    for info, key, value in (({"total_charge": 1.0}, "total_charge", 1.0), ({"spin": 3.0}, "total_spin", 3.0)):
         b = a.copy()
         b.info.update(info)
-        with pytest.raises(NotImplementedError, match="domains="):
-            _reject_embedding_features(model, b)
+        assert _embedding_features(model, b)[key].tolist() == [value]
+    b = a.copy()
+    b.info.update(total_charge=9.0)  # outside the categorical table: fails at setup, before the first evaluation
+    with pytest.raises(ValueError, match="total_charge"):
+        _embedding_features(model, b)
+    plain = load(export_model(make_model()), radial="exact")
+    assert _embedding_features(plain, a) is None  # no joint embedding
 
 
 metal = pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")

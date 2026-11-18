@@ -4,6 +4,15 @@ Unreleased (#355): path-integral runs reject a HIP model with `NotImplementedErr
 isotope free-energy runs alike). Before, nothing rejected one: it took the CPU-tensor path, which has never been run or
 qualified on AMD (#269). The capability matrix cell is now **no**, and the matrix lists no known gaps.
 
+Unreleased (#355): `MD(..., domains=...)` and `Relaxation(..., domains=...)` evaluate a joint-embedding model with the
+structure's total charge and spin multiplicity, read from the `ase.Atoms` input's `info` as `compute` reads them
+(they raised `NotImplementedError` for anything other than charge 0 and spin 1). The embedding is a per-atom input to
+the first layer, so every rank passes the structure's row for its owned atoms and ghosts and no exchange changes. A
+`DistributedAtoms` input carries no `info` and gets the defaults. Tested with two ranks sharing one A100 against one
+GPU (`tests/domain_decomposition/test_embedding_domains.py`). New CUDA tests also run the other #355 frontend fixes on
+the GPU (`tests/backends/cuda/test_cuda_frontend_inputs.py`): charge and spin through MD, relaxation, PIMD and
+`torch_op.energy` in fp64/fp32, and torch-sim polar evaluation at a nonzero external field.
+
 Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
 engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
 `SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises
