@@ -333,6 +333,20 @@ struct MetalEngineImpl {
   // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
   bool fast_gemm = true;
   static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
+  // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
+  // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
+  // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
+  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 3-4%
+  // faster per call at 512 atoms; forced, 0.7-1.4% slower at 1000 and 1.0-1.1% at 1728, where the MPS GEMMs are
+  // efficient). Single-GEMM layers with a short inner dimension stay on k_gemm_small (MLinear::run_fused).
+  int lin_fused = -1;
+  // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
+  // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);
+  // TM_METAL_LIN_TILE=32 / 64 forces the tile height (for comparisons)
+  int lin_tile = 0;
+  static constexpr int64_t kLinTile64N = 256;
+  static constexpr int64_t kLinFusedMaxN = 512;
+  bool use_lin_fused(int64_t n_nodes) const { return lin_fused == 1 || (lin_fused == -1 && n_nodes <= kLinFusedMaxN); }
   std::vector<id<MTLCommandBuffer>> inflight;  // committed by commit_async, not yet waited for
   int cb_dispatches = 0;                       // dispatches encoded into the open command buffer
   std::map<std::tuple<bool, bool, int64_t, int64_t, int64_t, float, float>, MPSMatrixMultiplication*> mps_kernels;
