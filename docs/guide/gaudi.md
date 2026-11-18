@@ -162,6 +162,13 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 - **Accuracy.** Domain decomposition matches one card on rattled Cu cells, 2,048 atoms on 2, 4 and 8 cards
   and 131,072 atoms on 2, 4 and 8. The worst cases over all runs are 6e-9 eV/atom, 2.5e-6 eV/Å and
   2e-9 eV/Å³ (gaudi003, MP-0 medium).
+  - **Other cases** (gaudi004, 2 cards):
+    - a Cu/Ni alloy with 30% Ni, at 2,048 and 131,072 atoms: ≤4e-9 eV/atom and ≤2.3e-6 eV/Å;
+    - the exchange in column chunks (`halo_buffer_mb=0.05`): 2.2e-9 eV/atom and 2.5e-6 eV/Å;
+    - models with host terms over the call's edges: density normalisation, and Agnesi radials with ZBL
+      (`test_gaudi_domains.py`, synthetic 64-channel models against the same model on one card).
+- **Not supported.** `set_halo` refuses models with dispersion, because D3 would run over owned atoms and ghosts
+  alike.
 - **Speed** (Cu fcc, energy, forces and stress per call, maximum over ranks; gaudi003, job 1762763):
 
   | Atoms | 1 card | 2 cards | 4 cards | 8 cards |
@@ -188,8 +195,11 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
   `MD(model, ensemble=..., domains="auto").run(...)` and `Relaxation(model, ..., domains="auto")`; tensors stay
   on the host.
   - **Checks** (rattled Cu, NVE 2 fs, 0.5 Å skin): 40 steps on 2 and 8 cards follow the one-domain run to
-    1.1e-7 Å, with the same energy drift (1.5e-6 eV/atom). 20 MD steps and a 15-step FIRE relaxation through
-    the entry points on 2 cards agree with 1 card to 8e-8.
+    1.1e-7 Å, with the same energy drift (1.5e-6 eV/atom). Both runs rebuild their lists 3 times, so the
+    agreement covers rebuilds and migration. 20 MD steps and a 15-step FIRE relaxation through the entry
+    points on 2 cards agree with 1 card to 8e-8.
+  - **Variable cell:** a FIRE relaxation with `ExpCell` from a 2% compression, where the domain virial drives
+    the cell, follows the one-card run on 2 cards to within 1e-5 (`test_gaudi_domains.py`).
 
 ## Environment variables
 

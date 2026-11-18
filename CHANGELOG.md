@@ -372,6 +372,16 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   - 40 NVE steps on 2 and 8 cards follow the one-domain run to 1.1e-7 Å.
   - `MD(domains="auto")` and `Relaxation(domains="auto")` on 2 cards agree with 1 card to 8e-8 (new test in
     `test_gaudi_domains.py`).
+- **Seed fix.** The owned-only energy seed now applies only while a halo is set. Before, a later
+  `compute_graph` on the same model seeded only the last domain's owned atoms. `set_halo` refuses models
+  with dispersion.
+- **More cases** (gaudi004, 2 cards):
+  - a Cu/Ni alloy at 131,072 atoms: 3.2e-10 eV/atom and 6.0e-7 eV/Å against one card;
+  - the exchange in column chunks (`halo_buffer_mb=0.05`): 2.2e-9 eV/atom;
+  - 40 NVE steps with 3 list rebuilds: 2.4e-8 Å against one domain.
+  - New tests in `test_gaudi_domains.py`:
+    - density-normalised and Agnesi+ZBL models (host terms over edges) against one card;
+    - a variable-cell `ExpCell` relaxation on 2 cards against 1.
 
 ### Gaudi2: device-resident NVE, first step (#168)
 
