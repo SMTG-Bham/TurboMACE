@@ -87,6 +87,24 @@ def _resume(directory, comm, tm, skin, dev):
     return restart(directory, grid, comm.rank, dev)
 
 
+def _polar_inputs(tm, at):
+    """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
+    them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
+    and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
+    barycentre, which the ranks see wrapped differently."""
+    if not getattr(tm, "is_polar", False):
+        return None
+    if at is None:
+        return {"total_charge": 0.0, "total_spin": 1.0}
+    from ..polar import inputs_from_atoms
+
+    p = inputs_from_atoms([at])
+    if np.any(np.asarray(p["external_field"]) != 0):
+        raise NotImplementedError("domains= runs polar models without an external field: its energy depends on the "
+                                  "positions relative to the barycentre, which the ranks wrap differently")
+    return {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+
+
 def _embedding_features(tm, at):
     """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
     ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
@@ -189,7 +207,7 @@ def setup(
         if fix_com:
             _remove_com(da, comm)
     dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb,
-                       features=_embedding_features(tm, at))
+                       features=_embedding_features(tm, at), polar=_polar_inputs(tm, at))
     return tm, dev, comm, dom, at, n_total, single, step0
 
 

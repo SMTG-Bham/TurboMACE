@@ -135,7 +135,8 @@ the same bits.
   sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.
-- Not in `pair_style turbomace`, or with a domain halo (`domains=`).
+- Not in `pair_style turbomace`. With `domains=` (CUDA, fully periodic) they run without an external field (#427;
+  see {doc}`large-systems`).
 - Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
   there too).
 

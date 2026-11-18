@@ -99,7 +99,10 @@ struct SysDev {  // per-system geometry of the call
   const int32_t *nodes, *mode, *ksys, *system, *kn, *nm;
   const double *kv, *k2, *vol, *bary, *field, *pos, *rb;
   const double2* tab;
+  const uint8_t* ghost;  // per node: a domain's ghost, which takes no part in the sums over atoms (null: no halo, #427)
 };
+
+__device__ __forceinline__ bool is_ghost(const SysDev& D, int64_t n) { return D.ghost && D.ghost[n]; }
 
 __device__ __forceinline__ void load_q(const BLay& L, int64_t N, const fp* x, int nchan, int ld, int64_t n, double* q) {
   const int nd = (ld + 1) * (ld + 1);
@@ -208,6 +211,8 @@ __global__ void k_load_q(int64_t N, SysDev D, BLay L, const fp* x, int nchan, in
   double qq[8];
   load_q(L, N, x, nchan, ld, D.nodes[q], qq);
   const int nc = nchan * (ld + 1) * (ld + 1);
+  if (is_ghost(D, D.nodes[q]))  // a ghost's charges are its owner's, summed on the owner's rank
+    for (int c = 0; c < nc; ++c) qq[c] = 0;
   for (int c = 0; c < nc; ++c) Q[c * N + q] = qq[c];
 }
 
@@ -450,6 +455,8 @@ __global__ void k_load_g(int64_t N, LrK K, SysDev D, BLay Lo, const fp* go, doub
   if (q >= N) return;
   double g[2 * kMaxF];
   load_gf(K, Lo, N, go, D.nodes[q], g);
+  if (is_ghost(D, D.nodes[q]))
+    for (int o = 0; o < 2 * K.F; ++o) g[o] = 0;
   for (int o = 0; o < 2 * K.F; ++o) G[o * N + q] = g[o];
 }
 // gA_k = sum_n cos G_n, gB_k = -sum_n sin G_n (block per k); F2 bounds f2 = 2F
@@ -701,6 +708,10 @@ __global__ void k_feat_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, co
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
+  if (is_ghost(D, n)) {  // no gradient at a domain's ghost: its owner's rank adds it (#427)
+    for (int c = 0; c < 3; ++c) gp_np[3 * n + c] = 0;
+    return;
+  }
   const int s = D.system[n], mode = D.mode[s];
   const int nd = K.nd, F = K.F, nc = 2 * nd;
   double g[2 * kMaxF], q[8], dq[8], gp[3] = {0, 0, 0}, gph[3] = {0, 0, 0};
@@ -752,13 +763,15 @@ __global__ void k_feat_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, co
   }
 }
 // strain derivative per system: sum over its k of W_k, r (x) gp of its atoms and the slab volume terms
-__global__ void k_lr_strain(SysDev D, const double* Wk, const double* gp_np, const double* vterm, double* g_strain) {
+// (once: 1, or 0 on all but one rank of a domain decomposition, which compute the per-k and per-system terms alike)
+__global__ void k_lr_strain(SysDev D, const double* Wk, const double* gp_np, const double* vterm, double once,
+                            double* g_strain) {
   extern __shared__ double sh[];
   const int s = blockIdx.x;
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   if (Wk)
     for (int64_t k = D.k0[s] + threadIdx.x; k < D.k0[s] + D.nk[s]; k += blockDim.x)
-      for (int i = 0; i < 9; ++i) W[i] += Wk[9 * k + i];
+      for (int i = 0; i < 9; ++i) W[i] += once * Wk[9 * k + i];
   for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
     const int64_t n = D.nodes[q];
     for (int a = 0; a < 3; ++a)
@@ -766,7 +779,7 @@ __global__ void k_lr_strain(SysDev D, const double* Wk, const double* gp_np, con
   }
   block_sum<9>(W, sh);
   if (threadIdx.x == 0) {
-    const double v = vterm ? vterm[s] : 0.0;
+    const double v = vterm ? once * vterm[s] : 0.0;
     for (int i = 0; i < 9; ++i) g_strain[9 * s + i] += W[i] - ((i % 4 == 0) ? v : 0.0);
   }
 }
@@ -954,14 +967,18 @@ __global__ void k_en_ksum_bwd(int64_t N, SysDev D, const double* dSr, const doub
 }
 // backward per node, gamma = dE/de of the system's first atom (the energy op seeds every atom alike)
 __global__ void k_en_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const fp* go, const double* P,
-                              const double* gk, const double* Ez, const double* rs_g, fp* gx, double* gpos,
-                              double* gp_np) {
+                              const double* gk, const double* Ez, const double* rs_g, const double* gamma, fp* gx,
+                              double* gpos, double* gp_np) {
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
+  if (is_ghost(D, n)) {  // no gradient at a domain's ghost: its owner's rank adds it (#427)
+    for (int c = 0; c < 3; ++c) gp_np[3 * n + c] = 0;
+    return;
+  }
   const int s = D.system[n], mode = D.mode[s];
   const int nd = K.nd;
-  const double gam = double(go[D.nodes[D.ptr[s]]]);
+  const double gam = gamma[s];  // dE/d(node energy), the same for every atom of the system (k_en_sys_bwd)
   double q[4];
   load_q(Lq, N, x, 1, K.ld, n, q);
   const double* r = D.pos + 3 * n;
@@ -1023,7 +1040,14 @@ __global__ void k_en_kstrain(int64_t Kt, LrK K, SysDev D, const double* Sre, con
 __global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez, double C, double* gamma, double* v) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
-  const double gam = D.ptr[s + 1] > D.ptr[s] ? double(go[D.nodes[D.ptr[s]]]) : 0.0;
+  // dE/d(node energy) is the same for every atom of a system: read it at its first atom that is not a domain's
+  // ghost (ghosts carry no energy, #427)
+  double gam = 0.0;
+  for (int64_t q = D.ptr[s]; q < D.ptr[s + 1]; ++q)
+    if (!is_ghost(D, D.nodes[q])) {
+      gam = double(go[D.nodes[q]]);
+      break;
+    }
   gamma[s] = gam;
   v[s] = D.mode[s] == polar::S_KSLAB ? gam * 0.5 * Ez[s] * Ez[s] * D.vol[s] / C : 0.0;
 }
@@ -1036,6 +1060,7 @@ __global__ void k_fukui_sums(SysDev D, int64_t N, const fp* x, int64_t off_a, in
   double v[4] = {0, 0, 0, 0};
   for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
     const int64_t n = D.nodes[q];
+    if (is_ghost(D, n)) continue;
     if (!bwd) {
       v[0] += double(f[2 * n]);
       v[1] += double(f[2 * n + 1]);
@@ -1088,9 +1113,10 @@ __global__ void k_add_grad(int64_t n, const fp* go, fp* gx) {
   if (i < n) gx[i] += go[i];
 }
 __global__ void k_fukui_bwd(int64_t N, const int32_t* system, int64_t off_a, int64_t off_b, const fp* go,
-                            const double* fhat, const double* R, const double* A, const double* sums, fp* gx, fp* gf) {
+                            const double* fhat, const double* R, const double* A, const double* sums, fp* gx, fp* gf,
+                            const uint8_t* ghost) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= N) return;
+  if (i >= N || (ghost && ghost[i])) return;  // a domain's ghost took no part in the sums (#427)
   const int s = system[i];
   const int64_t offs[2] = {off_a, off_b};
   for (int c = 0; c < 2; ++c) {
@@ -1238,8 +1264,18 @@ SysDev sysdev(CudaEngineImpl& E, const LrGeomC& G) {
   D.pos = E.lr_pos.p;
   D.rb = G.rb.p;
   D.tab = G.tab.p;
+  D.ghost = E.halo.on ? E.halo.ghost.p : nullptr;
   return D;
 }
+
+// Domain decomposition (#427): every global sum over a system's atoms is this rank's owned atoms (ghosts masked) summed
+// over the ranks in place; the per-k-vector and per-system strain terms, alike on every rank, count on one only.
+void lr_allreduce(CudaEngineImpl& E, double* p, int64_t n) {
+  if (!E.halo.on || !E.halo.allreduce || n <= 0) return;
+  CK(cudaStreamSynchronize(E.stream));
+  E.halo.allreduce(uintptr_t(p), n);
+}
+double lr_once(const CudaEngineImpl& E) { return E.halo.on && !E.halo.lr_first ? 0.0 : 1.0; }
 
 LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling);
 
@@ -1413,6 +1449,7 @@ struct CFukui : COp {
     D.ptr = E.g.sys_node_ptr.p;
     D.nodes = E.g.sys_nodes.p;
     D.system = E.g.system.p;
+    D.ghost = E.halo.on ? E.halo.ghost.p : nullptr;
     return D;
   }
   void forward(CudaEngineImpl& E) override {
@@ -1430,6 +1467,7 @@ struct CFukui : COp {
     if (S) {
       k_fukui_sums<<<unsigned(S), 128, 4 * 128 * sizeof(double), E.stream>>>(D, N, x, off(0), off(1), f, nullptr,
                                                                              nullptr, nullptr, 0, sums.p);
+      lr_allreduce(E, sums.p, 4 * S);  // over a domain decomposition's ranks (#427)
       k_fukui_targets<<<nblocks(S, 64), 64, 0, E.stream>>>(S, sums.p, charge.p, spin.p, R.p, A.p);
     }
     const int64_t tot = std::max<int64_t>(N * ir.dim, N);
@@ -1446,12 +1484,14 @@ struct CFukui : COp {
     if (S)
       k_fukui_sums<<<unsigned(S), 128, 4 * 128 * sizeof(double), E.stream>>>(D, N, nullptr, off(0), off(1), nullptr,
                                                                              go, fhat.p, R.p, 1, sums.p);
+    lr_allreduce(E, sums.p, 4 * S);
     if (X.needs_grad && N * ir.dim)
       k_add_grad<<<nblocks(N * ir.dim, 256), 256, 0, E.stream>>>(N * ir.dim, go, X.grad.p);
     if (N)
       k_fukui_bwd<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.g.system.p, off(0), off(1), go, fhat.p, R.p, A.p, sums.p,
                                                          X.needs_grad ? X.grad.p : nullptr,
-                                                         F.needs_grad ? F.grad.p : nullptr);
+                                                         F.needs_grad ? F.grad.p : nullptr,
+                                                         E.halo.on ? E.halo.ghost.p : nullptr);
   }
 };
 
@@ -1687,6 +1727,8 @@ struct CLrFeat : COp {
     if (N) k_load_q<<<nblocks(N, 128), 128, 0, E.stream>>>(N, D, Lq, x, 2, K.ld, Qc.p);
     if (K.nd == 1) launch_sfac<2>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
     else launch_sfac<8>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
+    lr_allreduce(E, Sre.p, Kt * nc);  // over a domain decomposition's ranks (#427)
+    lr_allreduce(E, Sim.p, Kt * nc);
     if (Kt) k_feat_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, A.p, B.p);
     rs_sc.ensure(size_t(std::max<int64_t>(N * 8 * kRsW, 1)));
     if (N && any_real(G))
@@ -1726,6 +1768,8 @@ struct CLrFeat : COp {
       if (F2 <= 8) k_feat_gsum<8><<<unsigned(Kt), 64, 2 * 8 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else if (F2 <= 16) k_feat_gsum<16><<<unsigned(Kt), 64, 2 * 16 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else k_feat_gsum<32><<<unsigned(Kt), 32, 2 * 32 * 32 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
+      lr_allreduce(E, gA.p, Kt * F2);  // over a domain decomposition's ranks (#427)
+      lr_allreduce(E, gB.p, Kt * F2);
       k_feat_kback<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gA.p, gB.p, A.p, B.p, dSr.p, dSi.p, Wk.p);
     }
     if (S) {
@@ -1755,7 +1799,7 @@ struct CLrFeat : COp {
     }
     if (S)
       k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
-                                                                             E.g_strain.p);
+                                                                             lr_once(E), E.g_strain.p);
   }
 };
 
@@ -1804,6 +1848,8 @@ struct CLrEnergy : COp {
     if (N) k_load_q<<<nblocks(N, 128), 128, 0, E.stream>>>(N, D, Lq, x, 1, K.ld, Qc.p);
     if (nd == 1) launch_sfac<1>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
     else launch_sfac<4>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
+    lr_allreduce(E, Sre.p, Kt * nd);  // over a domain decomposition's ranks (#427)
+    lr_allreduce(E, Sim.p, Kt * nd);
     if (Kt) k_en_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, dSr.p, dSi.p);
     rs_phi.ensure(size_t(std::max<int64_t>(N * 4, 1)));
     if (N && any_real(G))
@@ -1840,12 +1886,13 @@ struct CLrEnergy : COp {
       else k_en_ksum_bwd<4><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, Qc.p, gk);
       chunk_sum(N, 3, kg, gk, E.stream);
       k_en_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, X.data.p, go, P.p, gk, Ez.p, rs_g.p,
-                                                         X.needs_grad ? X.grad.p : nullptr, E.g_pos.p, gp_np.p);
+                                                         gamma.p, X.needs_grad ? X.grad.p : nullptr, E.g_pos.p,
+                                                         gp_np.p);
     }
     if (Kt) k_en_kstrain<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gamma.p, Wk.p);
     if (S)
       k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
-                                                                             E.g_strain.p);
+                                                                             lr_once(E), E.g_strain.p);
   }
 };
 

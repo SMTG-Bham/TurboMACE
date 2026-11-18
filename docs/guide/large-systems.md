@@ -24,6 +24,10 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   as `compute` does, and every rank evaluates its atoms with them. A `DistributedAtoms` input has no `info`, so it
   gets the defaults (charge 0, spin multiplicity 1); when resuming from a checkpoint, pass the `ase.Atoms` again to
   keep its charge and spin.
+- Polar models (MACE-POLAR) run too (#427): each rank sums the long-range terms over its own atoms and the sums are
+  all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
+  `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
+  each rank wraps its atoms.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 

@@ -186,6 +186,18 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
                          cb(kind, width);
                        });
           })
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            nb::object cb = callback;  // called with the GIL released (compute_ptr): take it for the Python call
+            e.set_halo_allreduce(
+                [cb](uintptr_t ptr, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(ptr, n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())

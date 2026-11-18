@@ -68,13 +68,6 @@ FEATURES = (
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
-    dict(id="polar_large", group="model", label="Polar models with `domains=` (owned rows)",
-         cells=dict(
-             cpu=_c("n/a", "no such engine options"),
-             cuda=_c("no", "the engine raises for owned rows (#427)",
-                     _src("cpp/src/cuda/cuda_engine.cu", "long-range (polar) models run without halo or owned rows")),
-             hip=_c("n/a", "no polar models"),
-             metal=_c("n/a", "no such engine options"))),
     dict(id="dispersion", group="model", label="D3(BJ) / D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",

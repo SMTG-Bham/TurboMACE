@@ -474,6 +474,10 @@ struct CudaEngineImpl {
     fp* recvbuf = nullptr;
     int64_t cap = 0;                          // elements of each buffer
     std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
+    // polar models (#427): sums over the ranks of device doubles (pointer, count), in place, and whether this rank
+    // adds the terms every rank computes alike (the per-k-vector strain terms) to its strain derivatives
+    std::function<void(uintptr_t, int64_t)> allreduce;
+    bool lr_first = true;
   } halo;
   void halo_exchange(int v, bool reverse);
   // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's

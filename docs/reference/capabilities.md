@@ -26,7 +26,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
 | Polar models (long-range electrostatics) | **yes** | **yes**: tiled up to the long-range stage | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
-| Polar models with `domains=` (owned rows) | **n/a**: no such engine options | **no**: the engine raises for owned rows (#427) | **n/a**: no polar models | **n/a**: no such engine options |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
 | Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
 | Joint embeddings (charge, spin) | **yes** | **yes** | **yes** | **yes**: per-atom rows |
