@@ -193,9 +193,9 @@ FEATURES = (
         metal=_c("partial", "one MPI rank, fp32; polar models are not supported by the pair style on any "
                             "backend"))),
     dict(id="lammps_inputs", group="frontends",
-         label="LAMMPS with joint-embedding models, per-atom virials or dispersion", cells=dict(
-             **{b: _c("no", "embedding models and per-atom virials raise; no dispersion option (#429)",
-                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide"))
+         label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
+             **{b: _c("no", "per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export",
+                      _src("lammps/pair_turbomace.cpp", "does not compute per-atom virials"))
                 for b in ("cpu", "cuda", "metal")},
              hip=_c("n/a", "no HIP device in LAMMPS"))),
     # ---- several devices

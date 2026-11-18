@@ -174,8 +174,9 @@ void PairTurboMACE::load_model()
   tm_model_info info{};
   api->info(state, &info);
   if (info.node_inputs)
-    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide",
-               model_path);
+    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide; for a "
+               "total charge and spin, fix them at export (turbomace-export --total-charge Q --total-spin S, or "
+               "turbomace.embedding.fix_features)", model_path);
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);

@@ -1,5 +1,13 @@
 # Changelog
 
+Unreleased (#429, LAMMPS): models with a total-charge and spin embedding run in `pair_style turbomace` once the
+charge and spin are fixed at export: `turbomace-export ... --total-charge Q --total-spin S`, or
+`turbomace.embedding.fix_features(program, total_charge=..., total_spin=...)`. The embedding's constant row is
+folded into the element table (the first layer is a table lookup by element), so the copy has no per-atom input
+and gives the original model's results with `atoms.info` set to those values. The pair style's error for such a
+model says so. `docs/guide/lammps.md` describes D3 through LAMMPS's own `pair_style dispersion/d3` with
+`hybrid/overlay` (untested here); per-atom virials, D4 and polar models in LAMMPS stay open in #429.
+
 Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
 `NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
 (rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than

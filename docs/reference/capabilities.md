@@ -62,7 +62,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **yes**: also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and gets the defaults (charge 0, spin 1) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** |
 | torch-sim model | **yes** | **yes** | **no**: `NotImplementedError` | **yes**: `mps` tensors in fp32; the neighbour list is built on the host |
 | LAMMPS `pair_style turbomace` | **yes** | **yes**: also KOKKOS | **no**: `device` takes cuda, metal, cpu or auto | **partial**: one MPI rank, fp32; polar models are not supported by the pair style on any backend |
-| LAMMPS with joint-embedding models, per-atom virials or dispersion | **no**: embedding models and per-atom virials raise; no dispersion option (#429) | **no**: embedding models and per-atom virials raise; no dispersion option (#429) | **n/a**: no HIP device in LAMMPS | **no**: embedding models and per-atom virials raise; no dispersion option (#429) |
+| LAMMPS with per-atom virials, dispersion or per-atom input features | **no**: per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export | **no**: per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export | **n/a**: no HIP device in LAMMPS | **no**: per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export |
 
 ## Several devices
 
