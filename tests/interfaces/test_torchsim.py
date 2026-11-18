@@ -255,3 +255,33 @@ def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_
     direct = polar_model.compute(_water(field))
     out = TorchSimModel(polar_model)(_polar_state([_water(field)], field))  # shape (3,), one system
     np.testing.assert_allclose(out["energy"].numpy(), [direct["energy"]], rtol=0, atol=1e-10)
+
+
+def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
+    """Needs no graph_longrange: a stub engine call records the polar keywords the TorchSim wrapper passes."""
+    _, tm = models
+    seen = {}
+    real = tm.compute_torch
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        tm.is_polar = False  # the stub model has no polar ops: evaluate it as an ordinary model
+        try:
+            return real(*args, **{k: v for k, v in kwargs.items()
+                                  if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+        finally:
+            tm.is_polar = True
+
+    field = torch.tensor([[.1, .05, 0.]], dtype=torch.float64)
+    state = torch_sim.io.atoms_to_state([sample_structures()[2]], device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(1, dtype=torch.float64)
+    state.external_field = field
+    tm.compute_torch, tm.is_polar = spy, True
+    try:
+        TorchSimModel(tm)(state)
+        assert torch.equal(seen["external_fields"], field)
+        del state.external_field
+        TorchSimModel(tm)(state)
+        assert seen["external_fields"] is None
+    finally:
+        del tm.compute_torch, tm.is_polar
