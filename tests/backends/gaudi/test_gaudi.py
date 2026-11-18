@@ -693,54 +693,77 @@ def test_out_of_memory_leaves_model_usable(model):
     model.release_workspace()
 
 
-def _workspace_case(model):
+def _entry_call(model, at, entry):
+    """One evaluation of ``at`` through ``entry``: ``compute`` (ASE atoms) or ``compute_graph`` (a prebuilt graph, the
+    path compute_torch and the drivers share)."""
+    if entry == "compute":
+        return model.compute(at)
+    from turbomace.neighbors import build_graph
+
+    g, _, _ = build_graph([at], model.r_max, model.species_of)
+    r = model.compute_graph(g, forces=True, virial=True)
+    return {"energy": r["energy"], "forces": r["forces"], "stress": r["dE_dstrain"]}
+
+
+def _workspace_case(model, entry="compute"):
     """(structure, its result on a fresh workspace, constant bytes held, workspace bytes it needs) for the #403 tests."""
     at, _ = atoms_of("mp0_ops_108")
     at = at.repeat((2, 1, 1))
     model.release_workspace()
     const = model.rt.held
-    ref = model.compute(at)
+    ref = _entry_call(model, at, entry)
     need = model.rt.held - const
     model.release_workspace()
     return at, ref, const, need
 
 
-def test_out_of_memory_with_kept_workspace_is_repeated(model):
+@pytest.mark.parametrize("entry", ["compute", "compute_graph", "compute_d3"])
+def test_out_of_memory_with_kept_workspace_is_repeated(model, entry):
     """#403: a call that runs out of device memory only because of workspace kept from earlier calls (buffers never
     shrink; plan keys keep the buffers that grew while they recorded) releases it and is repeated once, with a
     notice; the result is that of a fresh workspace. Without the repeat (oom_retry False) it raises. The kept
     workspace is a ballast buffer of the size the call needs, and the runtime's cap (mem_limit) lets the call fit
-    only without it."""
+    only without it. Through compute, compute_graph (the compute_torch/driver path) and a model with D3 on the card
+    (its job is started before the step and joined after the release)."""
     import warnings
 
     import turbomace as tm
     from turbomace.gaudi.runtime import GaudiOutOfMemory
 
-    at, ref, _, need = _workspace_case(model)
-    rt = model.rt
-    model.notices.clear()  # emitted once per model: an earlier test may have repeated a call
+    m = model
+    if entry == "compute_d3":
+        if not getattr(__import__("turbomace._core", fromlist=["x"]), "has_host_dispersion", False):
+            pytest.skip("turbomace built without host dispersion")
+        from turbomace.gaudi import GaudiModel
+
+        m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), dispersion=tm.Dispersion(model="d3", method="pbe"))
+        assert m._d3_card is not None
+    call = "compute" if entry == "compute_d3" else entry
+    at, ref, _, need = _workspace_case(m, call)
+    rt = m.rt
+    m.notices.clear()  # emitted once per model: an earlier test may have repeated a call
     try:
         for retry in (False, True):
-            model.release_workspace()
-            model.buf.get("test_kept_workspace", need)  # workspace an earlier call left behind
+            m.release_workspace()
+            m.buf.get("test_kept_workspace", need)  # workspace an earlier call left behind
             rt.mem_limit = rt.held + need // 2  # the call fits only once the ballast is gone
-            model.oom_retry = retry
+            m.oom_retry = retry
             if not retry:
                 with pytest.raises(GaudiOutOfMemory):
-                    model.compute(at)
+                    _entry_call(m, at, call)
                 continue
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                out = model.compute(at)
+                out = _entry_call(m, at, call)
             assert any(issubclass(w.category, tm.TurboMACEWarning) and "out of device memory" in str(w.message)
                        for w in caught)
-            assert "test_kept_workspace" not in model.buf.bufs
-            assert out["energy"] == ref["energy"] and np.array_equal(out["forces"], ref["forces"])
+            assert "test_kept_workspace" not in m.buf.bufs
+            assert np.array_equal(out["energy"], ref["energy"]) and np.array_equal(out["forces"], ref["forces"])
             assert np.array_equal(out["stress"], ref["stress"])
     finally:
         rt.mem_limit = None
-        model.oom_retry = True
-        model.release_workspace()
+        m.oom_retry = True
+        m.release_workspace()
 
 
 def test_out_of_memory_without_kept_workspace_fails_once(model):

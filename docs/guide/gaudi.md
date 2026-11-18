@@ -198,7 +198,9 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
       setup is negligible.
     - **What it would save.** One exchange of MP-0 medium's conv input (512 floats per atom) for 14k ghosts is
       29 MB, about 0.9 ms. Gathering and scattering the rows on the card and sending them through HCCL would
-      remove most of the 0.26 s of staging, about 1.9× on 2 cards at 131k atoms. Not implemented yet.
+      remove most of the 0.26 s of staging, at most about 1.9× on 2 cards at 131k atoms. That is an upper
+      bound: the gloo time includes waiting for the peer, and the on-card gather and scatter add card time.
+      Not implemented yet.
     - **Needed:**
       - a row gather into a send buffer and a scatter (forward) or scatter-add (backward) on the card;
       - the runtime's stream handle, so HCCL calls order with the step;
