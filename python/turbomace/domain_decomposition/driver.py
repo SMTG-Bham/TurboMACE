@@ -13,6 +13,8 @@ Also here: atom migration between neighbouring domains (``_migrate``), redistrib
 
 from __future__ import annotations
 
+import contextlib
+import os
 import time
 
 import numpy as np
@@ -22,6 +24,12 @@ from .grid import Grid
 __all__ = ["DomainSystem", "checkpoint", "restart"]
 
 _RELEASE_ATOMS = 1 << 20
+
+
+def _halo_overlap() -> bool:
+    """``TM_HALO_OVERLAP=1``: the CUDA engine's conv overlaps its halo exchanges with its interior rows (#120); read
+    per exchange, as the engine reads it per call (``2`` is its node order without the overlap)."""
+    return os.environ.get("TM_HALO_OVERLAP", "0").strip() == "1"
 
 
 class DomainSystem:
@@ -196,14 +204,27 @@ class DomainSystem:
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
 
+        side = torch.cuda.Stream(device=dev) if comm.nccl else None
+
         def exchange(kind: int, w: int):
-            torch.cuda.synchronize(dev)
+            # TM_HALO_OVERLAP (#120): the engine has waited for its pack only and calls this on a thread of its own
+            # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
+            # thread's current device may be another) and only that stream is waited for (a device synchronisation
+            # would wait for the interior rows too)
+            overlap = _halo_overlap()
+            if not overlap:
+                torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
-            if kind == 0:  # owned rows to the neighbours, ghost rows from them
-                comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
-            else:  # ghost rows' gradients back to their owners
-                comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
-            torch.cuda.synchronize(dev)
+            on_side = torch.cuda.stream(side) if overlap and side is not None else contextlib.nullcontext()
+            with torch.cuda.device(dev), on_side:
+                if kind == 0:  # owned rows to the neighbours, ghost rows from them
+                    comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
+                else:  # ghost rows' gradients back to their owners
+                    comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
+                if overlap:
+                    torch.cuda.current_stream(dev).synchronize()
+            if not overlap:
+                torch.cuda.synchronize(dev)
             self._wait += time.perf_counter() - t0
 
         self._exchange = exchange  # installed in the engine for each compute call only (compute)
