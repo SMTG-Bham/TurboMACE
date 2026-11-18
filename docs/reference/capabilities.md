@@ -49,7 +49,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** |
 | Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) |
-| Basin hopping and minima hopping | **yes** | **yes** | **no**: runs on the MD and relaxation drivers | **yes**: as MD and relaxation |
 | Path-integral MD | **yes** | **yes** | **gap**: not offered and not tested; a HIP model is not rejected and would take the CPU-tensor path | **yes**: state on the host; polar models rejected on every backend |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 |

@@ -1,5 +1,12 @@
 # Changelog
 
+Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
+engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
+`SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises
+`ImportError`), the guide page `docs/guide/search.md`, the API page, the row of the capability matrix and
+`tests/search`. Relaxation and MD are unchanged. For basin hopping or minima hopping, ASE's `BasinHopping` and
+`MinimaHopping` run on the TurboMACE ASE calculator.
+
 Unreleased (#109): on CUDA, graphs from 16384 atoms (`TM_MORTON_MIN`) order the nodes along a Morton curve of their positions within each system and species, so a structure whose atoms come in random order runs as fast as one in cell order. MACE-OMAT-0 medium on an A100 80 GB (job 61864789, two rounds), atoms in random order: 1.0M atoms fp64 4882 -> 4370 ms per call (-10.5%), fp32 2401 -> 2126 ms (-11.5%); 102k atoms fp64 440.6 -> 419.4 ms (-4.8%), fp32 218.6 -> 207.5 ms (-5.1%). Atoms already in cell order run as before (102k: within 0.2%), and the arena is the same size. The order is internal: forces, per-atom energies and every other per-atom output come back in the caller's order (`test_morton_outputs_follow_the_input_order` checks a permuted structure against the ordered one). Results change at rounding level (summation order). `compute()` passes the positions; `prepare_graph` and `prepare_graph_counts` take `positions=`. `TM_MORTON=0` keeps the input order (A/B), `1` sorts any size.
 
 Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,
