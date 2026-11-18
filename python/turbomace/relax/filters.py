@@ -331,6 +331,7 @@ class _LinearCell(_VariableCell):
     """
 
     symmetric = False
+    supports_domains = True  # relax(domains=) runs gradients and advance on its one system (#430)
     params = ("pressure", "mask", "hydrostatic_strain", "constant_volume", "cell_factor")
 
     def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,

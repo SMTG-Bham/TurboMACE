@@ -24,6 +24,7 @@ import numpy as np
 import torch
 
 from ..relax.cell import VOLUME_RANGE
+from ..relax.filters import _LinearCell
 from ..relax.linesearch import BFGSLineSearch, LBFGSLineSearch
 from ..relax.optimizers import BFGS, FIRE, FIRE2, LBFGS, CellAwareBFGS, Layout, MDMin
 
@@ -97,7 +98,7 @@ class _DomainRelaxRun:
         from ase.calculators.singlepoint import SinglePointCalculator
 
         from .driver import _migrate
-        from .constraints import DomainConstraints, domain_constraints
+        from .constraints import DomainConstraints, constraint_structure, domain_constraints
         from .execution import SkinRule, gather_rows, setup, unwrapped, want_gather
         from .._evaluation import DistributedEvaluator
         from ..relax.driver import BFGS_BUDGET, RelaxResult, RelaxStats
@@ -113,10 +114,8 @@ class _DomainRelaxRun:
             )
         self.cellf = self.cell
         if not self.cellf.supports_domains:
-            raise NotImplementedError(
-                f"domains= runs the cell filters NoCell, ExpCell and FrechetCell, not {self.cellf!r}: the linear cell "
-                "variables (UnitCell, StrainCell) are implemented for the single-device batched relax only"
-            )
+            raise NotImplementedError(f"domains= does not run the cell filter {self.cellf!r}")
+        self.linear = isinstance(self.cellf, _LinearCell)
         self.relax_cell, pressure = self.cellf.variable_cell, self.cellf.pressure
         if not math.isfinite(self.fmax) or self.fmax <= 0:
             raise ValueError("fmax must be positive and finite")
@@ -141,7 +140,8 @@ class _DomainRelaxRun:
         self.at = self.dom.atoms
         self.f64 = torch.float64
         self.rank0 = self.comm.rank == 0
-        bound, constrained = domain_constraints(self.constraints, at_in, "relax", variable_cell=self.relax_cell)
+        cat = constraint_structure(self.constraints, at_in, self.dom.atoms, self.n_total, self.comm)
+        bound, constrained = domain_constraints(self.constraints, cat, "relax", variable_cell=self.relax_cell)
         self.n_cell = 3 if self.relax_cell else 0
         self.dense = any(tag == "dense" for tag in self.optimizer.tags.values())
         if self.dense and 8 * (3 * (self.n_total + self.n_cell)) ** 2 > BFGS_BUDGET:
@@ -195,14 +195,26 @@ class _DomainRelaxRun:
                 vol = out["volume"]
                 w = out["dE_dstrain"][0]  # dE/dstrain over all ranks
                 stress = out["stress"]
-                cell_f, f_def = self.cellf._cell_forces(
-                    self.x_cell[None], self.cf, w[None], torch.tensor([vol], dtype=self.f64, device=self.dev)
-                )
-                cell_f, f_def = cell_f[0], f_def[0]
-                if cons is not None and cons.has_cell:
-                    cell_f = self.cellf.project(cons.cell(cref, cell_f[None]))[0]
+                if self.linear:  # UnitCell, StrainCell (#430): the filter's own batched algebra, one system
+                    cell_now = torch.as_tensor(self.dom.grid.cell, dtype=self.f64, device=self.dev)
+                    system = torch.zeros(len(self.at), dtype=torch.int64, device=self.dev)
+                    cell_f, f_atoms, _ = self.cellf.gradients(self.x_cell[None], self.cf, cell_now[None], forces,
+                                                              w[None], system)
+                    f_def = self.deformation()
+                    if cons is not None and cons.has_cell:
+                        cell_f = self.cellf.project(cons.cell(cref, cell_f), f_def[None])
+                    cell_f = cell_f[0]
+                    if not self.cellf.relax_positions:  # StrainCell: the atoms follow the cell, only it converges
+                        fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
+                else:
+                    cell_f, f_def = self.cellf._cell_forces(
+                        self.x_cell[None], self.cf, w[None], torch.tensor([vol], dtype=self.f64, device=self.dev)
+                    )
+                    cell_f, f_def = cell_f[0], f_def[0]
+                    if cons is not None and cons.has_cell:
+                        cell_f = self.cellf.project(cons.cell(cref, cell_f[None]))[0]
+                    f_atoms = forces @ f_def
                 fc = float(torch.linalg.vector_norm(cell_f, dim=-1).max())
-                f_atoms = forces @ f_def
             else:
                 cell_f, fc, f_atoms = None, 0.0, forces
             failed = not (math.isfinite(energy) and math.isfinite(float(fa.item())) and math.isfinite(fc))
@@ -282,6 +294,8 @@ class _DomainRelaxRun:
             if not self.at_limit:
                 n_steps += 1
                 stats.steps += 1
+            if self.relax_cell and not self.cellf.relax_positions:
+                dx_atoms = torch.zeros_like(dx_atoms)  # StrainCell: fractional coordinates fixed
             s_new = self.s + dx_atoms
             if cons is not None:
                 cons.adjust_positions(cref, self.s, s_new)
@@ -289,7 +303,16 @@ class _DomainRelaxRun:
                 if self.relax_cell and cons.has_cell:
                     dx_cell = cons.cell(cref, dx_cell[None])[0]
             self.s = s_new
-            if self.relax_cell:
+            if self.relax_cell and self.linear:
+                # the filter's projected, clamped step (and det F = 1 Newton for constant_volume); the same result
+                # on every rank, as x_cell and dx_cell are
+                x_new, runaway = self.cellf.advance(self.x_cell[None], dx_cell[None], self.cf, self.live)
+                if bool(runaway[0]):
+                    self.s = self.s - dx_atoms
+                    failed = True
+                    break
+                self.x_cell = x_new[0]
+            elif self.relax_cell:
                 x_new = self.cellf._project_step(self.x_cell[None], dx_cell[None], cell_row_scale)[0]
                 # Keep the distributed guard's host exp and inclusive boundaries, including NaN rejection.
                 ratio = math.exp(float(torch.diagonal(x_new / cell_row_scale[0]).sum()))
@@ -354,7 +377,7 @@ class _DomainRelaxRun:
         if constrained and atoms is not None:
             from ..constraints import annotate_symmetry
 
-            annotate_symmetry([result], [at_in], [bound])
+            annotate_symmetry([result], [cat], [bound])
         res = result if single else [result]
         return (res, stats) if self.return_stats else res
 
