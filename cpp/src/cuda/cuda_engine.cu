@@ -1917,8 +1917,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_GRAPH_MAX");
     return v && *v ? int64_t(std::atoll(v)) : int64_t(1280);
   }();
-  // no host callbacks in a graph; the long-range ops build host-side geometry per call
-  const bool graphs_on = !E.halo.on && !E.lr && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
+  // no host callbacks in a graph; the long-range ops' host-side geometry is prepared before the pipeline (lr_prepare)
+  // and their per-system inputs are part of the key (lr_epoch), so polar models replay too (#427)
+  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = [] {
@@ -1932,6 +1933,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   // receiver chunks and energy-only calls can still replay.
   const bool host_sync_schedule = E.active_tile_rows > 0 && (need_forces || need_virial) &&
       (E.lazy_lists || (E.gh_active && E.gh_chunk > 0) || (!E.h_list.empty() && env_flag("TM_DEBUG")));
+  if (E.lr) {  // a polar model: a change of its per-system inputs is a new graph key; host geometry outside any capture
+    const auto& in = E.sysin;
+    auto& seen = E.lr_seen;
+    if (in.cells != seen.cells || in.pbc != seen.pbc || in.charge != seen.charge || in.spin != seen.spin ||
+        in.field != seen.field) {
+      seen = in;
+      ++E.lr_epoch;
+    }
+    lr_prepare(E);
+  }
   if (graph_eligible && host_sync_schedule) {
     E.notify("CUDA graph replay is unavailable for this tiled schedule because it needs host synchronization "
              "(lazy tile lists, per-tile receiver blocks or host-offload debug statistics); "
@@ -1943,9 +1954,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     CK(cudaGetLastError());
     return;
   }
-  const int64_t key[8] = {N, Ne, S, nl_version, int64_t(need_forces), int64_t(need_virial),
-                          int64_t(node_energy != 0), int64_t(ishift)};
-  auto same = [&](const int64_t* a) { return std::equal(a, a + 8, key); };
+  const int64_t key[9] = {N, Ne, S, nl_version, int64_t(need_forces), int64_t(need_virial),
+                          int64_t(node_energy != 0), int64_t(ishift), E.lr_epoch};
+  auto same = [&](const int64_t* a) { return std::equal(a, a + 9, key); };
   E.st_pos.ensure(3 * size_t(N));
   E.st_shift.ensure(3 * size_t(Ne) + 1);
   E.st_en.ensure(size_t(S) + 1);
@@ -1971,7 +1982,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (!replay && !same(E.gwarm)) {  // first call for this key: run directly (warms cuBLAS etc.)
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
-    std::copy(key, key + 8, E.gwarm);
+    std::copy(key, key + 9, E.gwarm);
     return;
   }
   // run on the engine's own stream (the caller's stream may be the legacy default, which cannot be captured)
@@ -2029,9 +2040,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
     if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s (update result %d)\n", updated ? "updated in place" : "instantiated", why);
-    std::copy(key, key + 8, E.gkey);
+    std::copy(key, key + 9, E.gkey);
     std::copy(io, io + 5, E.gio);
-    std::copy(key, key + 8, E.gwarm);
+    std::copy(key, key + 9, E.gwarm);
     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
     // made it; a stale st_in_cap would recapture every call, #23)
     E.st_in_cap = E.inputs;

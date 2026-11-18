@@ -1241,6 +1241,8 @@ SysDev sysdev(CudaEngineImpl& E, const LrGeomC& G) {
   return D;
 }
 
+LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling);
+
 LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
   if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
   LrGeomC& G = *static_cast<LrGeomC*>(E.lr_geom.get());
@@ -1250,6 +1252,19 @@ LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
     return G;
   }
   G.call_id = E.call_id;
+  geometry_host(E, kc, handling);
+  // the power tables of this call's positions
+  const int64_t N = E.g.N;
+  if (G.T && N) k_pow_tab<<<dim3(nblocks(N, 128), 3), 128, 0, E.stream>>>(N, sysdev(E, G), G.tab.p);
+  return G;
+}
+
+// The host part of the call's geometry: the k-vectors and per-system data, rebuilt and uploaded (synchronously) only
+// when the graph, cells, periodicity, cutoff or handling changed, and the field uploaded when it changed. lr_prepare
+// runs it before a call's pipeline, so a captured CUDA graph never contains these uploads (#427).
+LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
+  if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
+  LrGeomC& G = *static_cast<LrGeomC*>(E.lr_geom.get());
   const int64_t S = E.g.S;
   const auto& in = E.sysin;
   const bool same = G.epoch == E.graph_epoch && G.kc == kc && G.handling == handling && G.cells == in.cells &&
@@ -1309,10 +1324,7 @@ LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
   }
   upload_cached(in.field, 0.0, 3 * S, G.h_field, G.field);
   G.bary.ensure(size_t(std::max<int64_t>(3 * S, 1)));
-  // the power tables of this call's positions
   G.tab.ensure(size_t(std::max<int64_t>(G.T, 1)));
-  const int64_t N = E.g.N;
-  if (G.T && N) k_pow_tab<<<dim3(nblocks(N, 128), 3), 128, 0, E.stream>>>(N, sysdev(E, G), G.tab.p);
   return G;
 }
 
@@ -1642,6 +1654,8 @@ struct CLrFeat : COp {
     E.val(out).ir = ir_out;
     E.val(out).needs_grad = true;
     E.lr = true;
+    E.lr_kc = kc;
+    E.lr_handling = handling;
   }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override {
@@ -1758,6 +1772,8 @@ struct CLrEnergy : COp {
     E.val(out).cols = 1;
     E.val(out).needs_grad = true;
     E.lr = true;
+    E.lr_kc = kc;
+    E.lr_handling = handling;
   }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override {
@@ -1843,6 +1859,11 @@ std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p
   if (kind == "lr_feat") return std::make_unique<CLrFeat>(p);
   if (kind == "lr_energy") return std::make_unique<CLrEnergy>(p);
   return nullptr;
+}
+
+// before a call's pipeline (direct or captured): the host part of the long-range geometry (#427)
+void lr_prepare(CudaEngineImpl& E) {
+  if (E.lr) geometry_host(E, E.lr_kc, E.lr_handling);
 }
 
 // positions in internal order (forward) and the zeroed position / strain gradients (backward)
