@@ -261,6 +261,22 @@ __global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restr
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) acc[9 * s + k] += W[k];
 }
+// the long-range (polar) ops' dE/dpos (internal order) taken from forces in user order, after a tiled call (#427)
+__global__ void k_sub_perm3(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ g, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  const int64_t u = perm[j];
+  for (int a = 0; a < 3; ++a) out[3 * u + a] -= g[3 * j + a];
+}
+
+// the long-range ops' strain derivatives, symmetrised, added to a system's virial after a tiled call (#427)
+__global__ void k_add_sym9(int64_t S, const double* __restrict__ g, double* virial) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] += 0.5 * (g[9 * s + 3 * a + b] + g[9 * s + 3 * b + a]);
+}
+
 __global__ void k_sys_virial_sym(int64_t S, const double* __restrict__ acc, double* virial) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
@@ -1292,11 +1308,12 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    const bool chooser_rows = rows == 0 && E.auto_tile && !E.lr;
+    const bool chooser_rows = rows == 0 && E.auto_tile;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
-    // checkpointing replays only pure ops (the polar geometry is cached per call), so polar models take it (#427)
-    if (E.lr && (rows > 0 || E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("long-range (polar) models run untiled, without halo or owned rows");
+    // checkpointing replays only pure ops (the polar geometry is cached per call), and receiver tiles leave the layers
+    // that hold a polar op whole (they are not row-local), so polar models take both (#427)
+    if (E.lr && (E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("long-range (polar) models run without halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
@@ -1835,6 +1852,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     else if (need_virial && vi_p && S)
       k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                                  E.w_node.p, (double*)vi_p);
+    if (E.lr) {  // the long-range ops' dE/dpos and strain derivatives, as k_forces and k_sys_virial_fin add them (#427)
+      if (need_forces && fo_p && N)
+        k_sub_perm3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.g_pos.p, (double*)fo_p);
+      if (need_virial && vi_p && S) k_add_sym9<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.g_strain.p, (double*)vi_p);
+    }
     prof.end();
     if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left (#35)
       size_t f = 0, t = 0;

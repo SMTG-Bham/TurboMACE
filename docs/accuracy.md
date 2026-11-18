@@ -351,7 +351,7 @@ errors you can meet:
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
 | A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box) | `ValueError` |
-| A polar model with CUDA tiling or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
+| A polar model with a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it

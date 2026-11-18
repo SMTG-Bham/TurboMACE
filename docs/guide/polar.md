@@ -120,9 +120,10 @@ the same bits.
 
 ## Limits
 
-- The CUDA engine runs polar models untiled and without CUDA-graph replay (asking for tiling raises), so the largest
-  system is what fits untiled with layer checkpointing (`engine.checkpointing`, or chosen automatically when the
-  untiled plan does not fit; #427).
+- The CUDA engine runs polar models without CUDA-graph replay. Receiver tiles (`engine.tile_rows`, or chosen
+  automatically when the untiled plan does not fit) cover each layer's conv and the ops before the long-range stage;
+  the long-range stage itself (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) runs on the
+  whole system after the tiles. Layer checkpointing works too (#427).
 - On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
   too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
