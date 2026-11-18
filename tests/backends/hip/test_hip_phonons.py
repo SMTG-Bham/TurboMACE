@@ -5,7 +5,6 @@ Tests marked ``hip`` execute the native HIP engine on an AMD device.
 """
 
 from importlib import import_module
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -23,11 +22,10 @@ def _host_hip():
     return model
 
 
-def test_host_hip_phonons_preserve_embedding_and_constraint_restrictions():
+def test_host_hip_phonons_preserve_constraint_restrictions():
+    # replicated phonons of embedding models scale the supercell's charge and spin since #431
+    # (tests/vibrations/test_displacement_scaling.py)
     model = _host_hip()
-    model.program = SimpleNamespace(meta={"embedding": {"features": [{"name": "charge", "per": "graph"}]}})
-    with pytest.raises(ValueError, match="supercell feature scaling"):
-        Phonons(model, supercell=(2, 2, 2), max_atoms=100).run(lattice_cell(model))
     atoms = lattice_cell(model)
     atoms.set_constraint(FixAtoms(indices=[0]))
     with pytest.raises(ValueError, match="constrained"):

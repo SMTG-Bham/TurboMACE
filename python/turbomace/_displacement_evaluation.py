@@ -129,17 +129,21 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
     _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
     if not callable(getattr(model, "compute", None)):
         raise TypeError("finite-displacement calculations require a native model with compute()")
-    _check_model_features(model)
+    # a MultiGPU model (#431) splits each batch over its devices: the budget is per device, a batch fills them all
+    members = list(getattr(model, "models", None) or [model])
+    ref = members[0]
+    _check_model_features(ref)
 
     import torch
 
-    kind = ("hip" if getattr(model, "is_hip", False)
-            else "cuda" if getattr(model, "is_cuda", False) else "cpu")
+    kind = ("hip" if getattr(ref, "is_hip", False)
+            else "cuda" if getattr(ref, "is_cuda", False) else "cpu")
     # HIP host inference needs neither a ROCm PyTorch build nor a torch device:
     # its budget comes from the native HIP runtime, not the torch allocator.
-    device = model.device if kind == "hip" else torch.device(model.device if kind == "cuda" else "cpu")
-    budget = _atom_budget(max_atoms, device, kind, model)
+    device = ref.device if kind == "hip" else torch.device(ref.device if kind == "cuda" else "cpu")
+    budget = _atom_budget(max_atoms, device, kind, ref)
     stats.max_atoms = budget
+    n_dev = len(members)
     limit = None if max_batch is None else int(max_batch)
     source = iter(jobs)
     pending = None
@@ -157,12 +161,12 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
             size = len(pending.atoms)
             if size == 0:
                 raise ValueError("a displacement geometry must contain at least one atom")
-            if batch and count + size > budget:
+            if batch and count + size > budget * n_dev:
                 break
             batch.append(pending)
             count += size
             pending = None
-            if count >= budget:
+            if count >= budget * n_dev:
                 break
         if not batch:
             continue
@@ -176,12 +180,13 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
                 del result
                 continue
 
-            _release_device_workspace(kind, model)
+            for member in members:
+                _release_device_workspace(kind, member)
             if len(current) == 1:
                 yield _failed(current[0], stats)
                 continue
 
-            budget = min(budget, _halved_budget(sum(len(job.atoms) for job in current)))
+            budget = min(budget, _halved_budget(sum(len(job.atoms) for job in current) // n_dev or 1))
             # Split by geometry count to guarantee progress even for one unusually
             # large geometry. compute also applies the reduced device atom budget.
             middle = len(current) // 2

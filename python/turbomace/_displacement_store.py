@@ -207,6 +207,10 @@ class ForceStore:
         except (OSError, ValueError, TypeError, OverflowError, KeyError, EOFError, zipfile.BadZipFile):
             return None
 
+    def put_by_key(self, key, natoms, energy, forces):
+        """:meth:`put` for a geometry known only by its key and atom count (results gathered from other ranks)."""
+        return self.put(range(natoms), energy, forces, key=key)
+
     def put(self, atoms, energy, forces, key=None):
         key = geometry_key(atoms) if key is None else key
         forces = np.array(forces, dtype=np.float64, copy=True)

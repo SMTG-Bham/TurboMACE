@@ -149,17 +149,6 @@ FEATURES = (
         metal=_c("yes", "state on the host; polar models rejected on every backend"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
-    dict(id="vibrations_scale", group="frontends",
-         label="Vibrations and phonons over several MPI ranks or a `MultiGPU` model", cells={
-             b: _c("no", "`NotImplementedError` (#431)", _src("python/turbomace/_displacement_run.py",
-                                                            "finite-displacement classes currently require a single "
-                                                            "ASE MPI rank"))
-             for b in BACKENDS}),
-    dict(id="phonons_supercell_inputs", group="frontends",
-         label="Replicated phonons of a joint-embedding model or a charged D4 model", cells={
-             b: _c("no", "`ValueError`: the supercell's charge and spin are undefined (#431)",
-                   _src("python/turbomace/_displacement_run.py", "replicated phonons with embedding features require"))
-             for b in BACKENDS}),
     dict(id="torch_op", group="frontends", label="Autograd op `torch_op.energy` (first derivatives)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "resident ROCm tensors"),
         metal=_c("yes", "`mps` tensors in fp32"))),

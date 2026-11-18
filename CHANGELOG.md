@@ -1,5 +1,20 @@
 # Changelog
 
+Unreleased (#431): `Vibrations` and `Phonons` run beyond one rank and one device, and on charged supercells.
+
+- A `MultiGPU` model splits each batch of displaced structures over its devices (`max_atoms` per device).
+- Under several ASE MPI ranks, rank `r` evaluates displacements `r, r + size, ...` and every rank gathers all the
+  forces (in-place sums of 256 displacements at a time), so each returns the full result. `checkpoint_dir` with
+  several ranks raises `NotImplementedError`.
+- Replicated phonons of a joint-embedding model or a charged D4 model give the N-cell supercell the total charge
+  N q and the spin multiplicity N (M - 1) + 1 (every cell's unpaired spins aligned); a neutral closed-shell cell is
+  unchanged. They raised `ValueError` before.
+
+Constraints keep ASE's rules (Phonons: none; Vibrations: `FixAtoms`) and stay open in #431. Tests
+(`tests/vibrations/test_displacement_scaling.py`): the supercell scaling, two and three thread-backed ranks against
+one rank for Vibrations and Phonons (including a failure on one rank), and a `MultiGPU` model against one device
+(CUDA).
+
 Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
 `NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
 (rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than

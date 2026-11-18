@@ -110,13 +110,15 @@ comparisons. Requesting it on an older ASE version raises `NotImplementedError` 
 
 This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells, Born-charge
 corrections, domain decomposition and automatic structure relaxation are not included.
-Both calculation classes currently require one native model; passing `MultiGPU` raises
-`NotImplementedError`.
+Both calculation classes take a `MultiGPU` model: each batch of displaced structures is split over its devices,
+with `max_atoms` per device (#431). Under several ASE MPI ranks (`ase.parallel.world`), rank `r` evaluates
+displacements `r, r + size, ...` and every rank gathers all the forces, so each returns the full result;
+`checkpoint_dir` is not supported then, as every rank would write the same store.
 
-Molecular vibrations preserve supported graph-level charge/spin inputs. Phonon repeats larger than
-one cell currently reject models with graph embeddings, because copying a cell's total charge or spin
-does not define the corresponding supercell feature. Nonzero D4 charge is also rejected for repeated
-phonon cells. Per-atom model embeddings are not supported by this ASE-input workflow.
+Molecular vibrations preserve supported graph-level charge/spin inputs. A phonon supercell of N cells carries an
+extensive total charge, N q, and the spin multiplicity of every cell's unpaired spins aligned, N (M - 1) + 1, for
+the joint embedding and for D4 (#431); a neutral, closed-shell cell (q = 0, M = 1) is unchanged. Per-atom model
+embeddings are not supported by this ASE-input workflow.
 
 ## ASE thermochemistry
 
