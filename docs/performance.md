@@ -98,7 +98,7 @@ graph (no neighbour list, no Python front end), measured with the controlled pro
 timings), x86 CPUs without AVX-512, aarch64 servers (Graviton, Ampere; only the `base` build exists there) and
 Apple Silicon CPUs with the procedure above. An M1 Max against symmetrix and mace-torch through the ASE calculators is
 in `bench/baselines/m1max-2026-11-17/`. Apple Clang targets `apple-m1` by default on arm64 macOS, so
-`TURBOMACE_NATIVE` does not change the machine code there.
+`TURBOMACE_NATIVE` does not change the machine code on an M1 (later Apple chips not measured).
 
 ### Other codes on the CPU
 

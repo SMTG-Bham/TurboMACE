@@ -4,15 +4,18 @@ Unreleased (#281, arm64 CPU): the edge-tiled conv forward kernel (`TM_CONV_TILE=
 arm64 builds, in fp32 and fp64, and `TURBOMACE_NATIVE=ON` compiles with `-mcpu=native` on arm64. Apple M1 Max, 10
 threads, MACE-MP-0 medium, rattled diamond, energy + forces + stress through the ASE calculator.
 
-- **Speed:** the conv forward per call 4.28 -> 3.76 ms in fp32 and 7.07 -> 6.65 ms in fp64 at 512 atoms (median of
-  interleaved runs). `bench.compare_serial` (5 interleaved rounds per build, medians): fp32 8,596 -> 8,718 (64 atoms),
-  18,893 -> 19,209 (216), 21,954 -> 22,523 (512), 23,824 -> 23,713 (1000) atom-steps/s; fp64 7,584 -> 7,435, 11,322 ->
-  11,378, 11,766 -> 12,263, 12,243 -> 12,396. The step changes are within the round-to-round spread (up to 10%).
+- **Speed:** the conv forward per call (mean of 2-3 interleaved runs per build) at 512 atoms 4.28 -> 3.76 ms in fp32
+  and 7.07 -> 6.65 ms in fp64, at 1000 atoms 8.93 -> 8.05 ms and 13.79 -> 12.77 ms; lower at 64 and 216 atoms as well.
+  The conv forward is 15-20% of a step. `bench.compare_serial` (5 interleaved rounds per build, medians): fp32 8,596
+  -> 8,718 (64 atoms), 18,893 -> 19,209 (216), 21,954 -> 22,523 (512), 23,824 -> 23,713 (1000) atom-steps/s; fp64
+  7,584 -> 7,435, 11,322 -> 11,378, 11,766 -> 12,263, 12,243 -> 12,396: -2% to +4%, within the round-to-round spread
+  (up to 10%).
 - **Results:** unchanged bit for bit (`TM_CONV_TILE=1` keeps the per-edge kernel's sums;
   `test_cpu_conv_tile_bit_identical` passes on arm64 in both precisions). `TM_CONV_TILE=0` gives the previous kernel.
-- **Build flags:** Apple Clang already targets `apple-m1` on arm64 macOS: `_core` built with no flag, `-march=native`,
-  `-mcpu=native` or `-mcpu=apple-m1` had identical machine code, so generic macOS arm64 wheels lose nothing to CPU
-  tuning and no default flag was added. On other arm64 compilers `-mcpu=native` also sets the tuning (GCC's
+- **Build flags:** Apple Clang (21) targets `apple-m1` by default on arm64 macOS. On the M1 Max, `_core` built with
+  no flag, `-march=native`, `-mcpu=native` or `-mcpu=apple-m1` had identical machine code, so generic macOS arm64
+  wheels lose nothing to CPU tuning there and no default flag was added (on later Apple chips `-mcpu=native` may
+  select a newer CPU model; not measured). On other arm64 compilers `-mcpu=native` also sets the tuning (GCC's
   `-march=native` sets the instruction set only).
 - Measured and left alone on the M1 Max: the packed-weight linear kernel (`TM_LIN_KERNEL=1`) is 2.7x slower than
   Accelerate in the linear ops (kept off); `TM_CONV_TILE_EDGES`, `TM_CONV_CHUNK`, `TM_SYMCON_REGACC` and 8 instead of

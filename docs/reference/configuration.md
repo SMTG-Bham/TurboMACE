@@ -369,7 +369,7 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `TURBOMACE_METAL` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the Metal backend (`AUTO`: on macOS). |
 | `TURBOMACE_DISPERSION` | `ON`, `OFF` | `ON` | Include the D3/D4 dispersion code. |
 | `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU and for HIP host spline preparation. |
-| `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native` (`-mcpu=native` on arm64 when the compiler accepts it), for builds used only on the build machine. With Apple Clang on Apple silicon it changes nothing: Apple Clang already targets `apple-m1` by default. |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native` (`-mcpu=native` on arm64 when the compiler accepts it), for builds used only on the build machine. Apple Clang targets `apple-m1` by default, so on an M1 it changes nothing (identical machine code; later Apple chips not measured). |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
 | `TURBOMACE_PROFILE_CONV` | `ON`, `OFF` | `OFF` | Diagnostic: per-thread clocks in the CPU convolution split its time in the engine's time record into spline evaluation, receiver groups, dE/dY scatter and sender part. Slows the convolution; never for timing runs. |
 
