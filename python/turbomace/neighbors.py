@@ -167,7 +167,9 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     ``counts_only`` (needs ``cells``; a bool, or a callable of the edge count that returns one): skip the fill pass and the edge arrays, return ``(None, None, None)`` and put the
     search's per-atom degree (``counts``, int64, input order: also the receiver degree of this symmetric list) and the
     edge count (``n_edges``) in ``cells``; the engine builds its graph from them (``prepare_graph_counts``) and
-    regenerates every edge from the cell list.
+    regenerates every edge from the cell list. With ``receiver_limit`` (a domain's owned atoms first, #120)
+    ``counts`` holds the receiver degrees (all neighbours of an owned atom, 0 for the rest) and ``ghost_counts`` each
+    owned atom's neighbours past the limit (one more count pass).
 
     ``lin``: ``(det, cinv)``, the caller's stacked ``np.linalg.det`` and ``np.linalg.inv`` of every cell in ``cell_np``
     (#118: the drivers' rebuilds share them with the skin reference); LAPACK gives each matrix the same result in any
@@ -335,14 +337,28 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         if flags & 8:
             raise RuntimeError("neighbour list: image shift exceeds int32 range")
         if callable(counts_only):  # decided from the edge count, which only the count pass knows
-            counts_only = bool(counts_only(n_edges)) and cells is not None and receiver_limit < 0
+            counts_only = bool(counts_only(n_edges)) and cells is not None
         counts_only = bool(counts_only) and n_edges > 0
         if counts_only:
-            if cells is None or receiver_limit >= 0:
-                raise ValueError("counts_only needs a cells dict and no receiver_limit")
+            if cells is None:
+                raise ValueError("counts_only needs a cells dict")
+            extra = {}
+            if 0 <= receiver_limit < N:
+                # A domain (#120): the pass above counted each atom's neighbours below the limit, its edges as a
+                # sender. A receiver's edges come from all its neighbours (the pair test is symmetric), so count again
+                # without the limit: owned atoms receive that many, ghosts none, and an owned atom with neighbours
+                # past the limit has a ghost sender (a boundary row). The edge count is the same sum either way.
+                full = torch.empty_like(counts)
+                _core.nl_pairs(False, *common, full.data_ptr(), dummy, dummy, dummy, err.data_ptr(), bad.data_ptr(),
+                               stream, -1)
+                lim = int(receiver_limit)
+                ghost = full - counts
+                full[lim:] = 0
+                ghost[lim:] = 0
+                counts, extra = full, dict(ghost_counts=ghost)
             cells.update(tab=tab_t, bin_id=bin_id, wrap=wrap, xw=xw, order=order, bin_start=bin_start, system=safe,
                          cutoff=float(cutoff), self_interaction=bool(self_interaction), n_systems=S, counts=counts,
-                         n_edges=n_edges)
+                         n_edges=n_edges, **extra)
             return None, None, None
         snd = torch.empty(n_edges, dtype=torch.int32, device=dev)
         rcv = torch.empty(n_edges, dtype=torch.int32, device=dev)
