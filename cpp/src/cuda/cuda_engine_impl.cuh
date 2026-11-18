@@ -160,6 +160,10 @@ struct DGraph {
   std::vector<int64_t> elem_ptr_h;
   int64_t n_active = 0;  // rows before the ghosts in internal order (N without owned rows)
   int64_t owned_built = -1;  // the owned rows this graph was sorted for (-1: none)
+  // TM_HALO_OVERLAP (#120): owned rows sorted as (interior, boundary) before the ghosts, 3 * n_elements ranges;
+  // interior rows [0, n_interior) have no ghost sender, boundary rows [n_interior, n_active) at least one
+  bool split3 = false;
+  int64_t n_interior = -1;
   DBuf<int32_t> species, system, sender, receiver, send_edges32, edge_perm;
   DBuf<int64_t> row_ptr, send_ptr, node_perm, sys_node_ptr, sys_edge_ptr;
   DBuf<int32_t> sys_nodes, sys_edges;
@@ -458,6 +462,9 @@ struct CudaEngineImpl {
   // `during` (first round only): run on this thread after the pack while the callback moves the rows on another
   // (TM_HALO_OVERLAP); its work must not touch the exchanged rows, and is queued before the round's unpack
   void halo_exchange(int v, bool reverse, const std::function<void()>& during = {});
+  // TM_HALO_OVERLAP (#120), read per call: 0 off; 1 interior/boundary node order and the conv overlapping its
+  // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
+  int hx = 0;
   cudaEvent_t hx_ev = nullptr;
   // TM_HALO_TIME=1 (#120), read per call: per exchange round, the GPU's wait for the halo between two events on the
   // stream: from the pack (or, overlapped, the end of `during`'s work) to the unpack, i.e. the exchange's exposed

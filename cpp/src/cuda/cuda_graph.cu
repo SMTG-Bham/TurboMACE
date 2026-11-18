@@ -350,6 +350,18 @@ static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) key[i] = sp[i] + (i >= owned ? n_el : 0);
 }
+// TM_HALO_OVERLAP (#120): an owned receiver with a ghost sender is a boundary row (input order)
+static __global__ void k_mark_boundary(int64_t ne, int64_t owned, const int32_t* __restrict__ snd,
+                                       const int32_t* __restrict__ rcv, uint8_t* flag) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e < ne && snd[e] >= owned && rcv[e] < owned) flag[rcv[e]] = 1;
+}
+// key = species + n_el * class, class 0 interior owned, 1 boundary owned, 2 ghost
+static __global__ void k_split_key3(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp,
+                                    const uint8_t* __restrict__ boundary, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + n_el * (i >= owned ? 2 : boundary[i] ? 1 : 0);
+}
 static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) p[i] %= m;
@@ -383,10 +395,19 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   int32_t* inv = gs.get(3, inv_l, size_t(N));
   g.species.ensure(size_t(N));
   const bool split = E.split_rows(N);
-  const int n_keys = split ? 2 * E.n_elements : E.n_elements;
+  const bool split3 = split && E.hx > 0;  // TM_HALO_OVERLAP: (interior, boundary, ghost) x species (#120)
+  const int n_keys = split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements;
   DBuf<int32_t> skey_l;
   int32_t* skey = nullptr;
-  if (split) {
+  if (split3) {
+    skey = gs.get(5, skey_l, size_t(N));
+    DBuf<uint8_t> bnd;
+    bnd.ensure(size_t(N));
+    CK(cudaMemsetAsync(bnd.p, 0, size_t(N), st));
+    if (Ne) k_mark_boundary<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, E.owned_rows, sender, receiver, bnd.p);
+    k_split_key3<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, bnd.p, skey);
+    CK(cudaStreamSynchronize(st));  // (bnd is freed on leaving this block)
+  } else if (split) {
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
@@ -444,7 +465,9 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
-  g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_active = split3 ? g.elem_ptr_h[size_t(2 * E.n_elements)] : split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_interior = split3 ? g.elem_ptr_h[size_t(E.n_elements)] : -1;
+  g.split3 = split3;
   g.owned_built = split ? E.owned_rows : -1;
   return true;
 }

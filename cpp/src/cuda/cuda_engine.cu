@@ -1053,13 +1053,16 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
-  {  // TM_HALO_TIME (#120), read per call: the exchanges' exposed time (memory_report: halo_gap_*_us)
-    const char* t = std::getenv("TM_HALO_TIME");
+  {  // TM_HALO_OVERLAP (#120), read per call: 0 off (default), 1 overlap, 2 its node order only
+    const char* v = std::getenv("TM_HALO_OVERLAP");
+    E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : 0;
+    const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
     E.hxt = t && *t && std::strcmp(t, "0") != 0;
     E.hxt_drain();  // the previous call's rounds
   }
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
-                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
+                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built ||
+                       (E.split_rows(N) && E.hx > 0) != g.split3;
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = g.counts_built = false;
@@ -1121,10 +1124,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // owned rows set (#40): sort by (ghost, species); only valid species are keyed (the host build reports others)
     bool split = E.split_rows(N);
     for (int64_t i = 0; split && i < N; ++i) split = sp[size_t(i)] >= 0 && sp[size_t(i)] < E.n_elements;
-    if (split)
+    // TM_HALO_OVERLAP (#120): (interior, boundary, ghost) x species; a boundary row has a ghost sender
+    const bool split3 = split && E.hx > 0;
+    if (split3) {
+      std::vector<uint8_t> bnd(size_t(N), 0);
+      for (int64_t e = 0; e < Ne; ++e) {
+        const int64_t s = sn[size_t(e)], r = rc[size_t(e)];
+        if (s >= E.owned_rows && s < N && r >= 0 && r < E.owned_rows) bnd[size_t(r)] = 1;
+      }
+      for (int64_t i = 0; i < N; ++i) sp[size_t(i)] += E.n_elements * (i >= E.owned_rows ? 2 : bnd[size_t(i)] ? 1 : 0);
+    } else if (split) {
       for (int64_t i = E.owned_rows; i < N; ++i) sp[size_t(i)] += E.n_elements;
-    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, split ? 2 * E.n_elements : E.n_elements, N, Ne, S,
-                     sp.data(), sy.data(), sn.data(), rc.data());
+    }
+    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm,
+                     split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements, N, Ne, S, sp.data(),
+                     sy.data(), sn.data(), rc.data());
     if (split) {
       for (auto& v : E.hg.species) v %= E.n_elements;
       E.hg.n_el = E.n_elements;
@@ -1147,7 +1161,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.E = Ne;
     g.S = S;
     g.elem_ptr_h = E.hg.elem_ptr;
-    g.n_active = split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_active = split3 ? E.hg.elem_ptr[size_t(2 * E.n_elements)] : split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_interior = split3 ? E.hg.elem_ptr[size_t(E.n_elements)] : -1;
+    g.split3 = split3;
     g.owned_built = split ? E.owned_rows : -1;
     g.species.upload(E.hg.species);
     g.system.upload(E.hg.system);
@@ -1297,6 +1313,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
+    // TM_HALO_OVERLAP (#120): instead of one tile of the owned rows, tiles of the interior rows' count, so the first
+    // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is
+    // the larger part); hx_tiled overlaps the exchanges with the interior tile
+    if (skip_ghosts && rows == E.tile_cover() && E.hx > 0 && g.split3 && g.n_interior > 0 && g.n_interior < rows)
+      rows = g.n_interior;
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
