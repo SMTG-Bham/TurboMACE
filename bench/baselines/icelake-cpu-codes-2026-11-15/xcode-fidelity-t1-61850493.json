@@ -1,0 +1,242 @@
+[
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 135,
+  "dE_atom": 1.2205403722705173e-06,
+  "dF_max": 2.351673075207117e-05,
+  "dS_max": 8.386891120829021e-08,
+  "ok": true
+ },
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 320,
+  "dE_atom": 4.374857694244838e-06,
+  "dF_max": 2.824658284489301e-05,
+  "dS_max": 1.485498182969558e-07,
+  "ok": true
+ },
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 40,
+  "dE_atom": 5.429663048062139e-07,
+  "dF_max": 1.4317026981292003e-05,
+  "dS_max": 3.231974068235166e-07,
+  "ok": true
+ },
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 135,
+  "dE_atom": 0.0,
+  "dF_max": 0.0,
+  "dS_max": 0.0,
+  "ok": true
+ },
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 320,
+  "dE_atom": 0.0,
+  "dF_max": 0.0,
+  "dS_max": 0.0,
+  "ok": true
+ },
+ {
+  "pkg": "mt",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 40,
+  "dE_atom": 0.0,
+  "dF_max": 0.0,
+  "dS_max": 0.0,
+  "ok": true
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 135,
+  "dE_atom": 5.522311935406092e-07,
+  "dF_max": 4.261412109107798e-05,
+  "dS_max": 3.143230205074343e-07,
+  "ok": true
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 320,
+  "dE_atom": 5.003391393643142e-07,
+  "dF_max": 4.3414908792421825e-05,
+  "dS_max": 1.0939932159476085e-07,
+  "ok": true
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 40,
+  "dE_atom": 5.234522134855979e-07,
+  "dF_max": 3.731000158729847e-05,
+  "dS_max": 4.5757608220509116e-07,
+  "ok": true
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 135,
+  "dE_atom": 1.2826936755219423e-07,
+  "dF_max": 4.13103355758615e-05,
+  "dS_max": 2.757964493692311e-07,
+  "ok": false
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 320,
+  "dE_atom": 1.3549843487226098e-07,
+  "dF_max": 4.281216209572891e-05,
+  "dS_max": 8.449373555680095e-08,
+  "ok": false
+ },
+ {
+  "pkg": "sxc",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 40,
+  "dE_atom": 1.5557667438770294e-07,
+  "dF_max": 3.8319890840687876e-05,
+  "dS_max": 4.3071632597688203e-07,
+  "ok": false
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 135,
+  "dE_atom": 1.7753388621915494e-07,
+  "dF_max": 4.080907394693467e-05,
+  "dS_max": 2.8093998030720435e-07,
+  "ok": true
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 320,
+  "dE_atom": 7.21786662438717e-08,
+  "dF_max": 4.287470112940284e-05,
+  "dS_max": 8.034841282589245e-08,
+  "ok": true
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 40,
+  "dE_atom": 1.0025410972502868e-07,
+  "dF_max": 3.7925897868495984e-05,
+  "dS_max": 4.232781748367276e-07,
+  "ok": true
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 135,
+  "dE_atom": 1.2826936755219423e-07,
+  "dF_max": 4.131033557447372e-05,
+  "dS_max": 2.7579644943862003e-07,
+  "ok": false
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 320,
+  "dE_atom": 1.354984334511755e-07,
+  "dF_max": 4.281216209695016e-05,
+  "dS_max": 8.449373559149542e-08,
+  "ok": false
+ },
+ {
+  "pkg": "sxs",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 40,
+  "dE_atom": 1.5557667438770294e-07,
+  "dF_max": 3.831989084046583e-05,
+  "dS_max": 4.307163259387181e-07,
+  "ok": false
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 135,
+  "dE_atom": 9.173038253922844e-08,
+  "dF_max": 3.957937505072451e-06,
+  "dS_max": 1.6734062219248003e-08,
+  "ok": true
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 320,
+  "dE_atom": 6.380050194820797e-08,
+  "dF_max": 5.058413339475987e-06,
+  "dS_max": 1.5541118853629188e-08,
+  "ok": true
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp32",
+  "atoms": 40,
+  "dE_atom": 1.7441281556784817e-07,
+  "dF_max": 2.555058552511369e-06,
+  "dS_max": 1.0335642532804945e-08,
+  "ok": true
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 135,
+  "dE_atom": 6.508579880809756e-10,
+  "dF_max": 7.554387758679226e-07,
+  "dS_max": 5.875522318676829e-09,
+  "ok": true
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 320,
+  "dE_atom": 6.395140417225776e-10,
+  "dF_max": 7.716696066584205e-07,
+  "dS_max": 2.3765417099530506e-09,
+  "ok": true
+ },
+ {
+  "pkg": "tm",
+  "scope": "ase",
+  "precision": "fp64",
+  "atoms": 40,
+  "dE_atom": 5.988084694763529e-10,
+  "dF_max": 5.93253963010465e-07,
+  "dS_max": 8.85064358607801e-09,
+  "ok": true
+ }
+]

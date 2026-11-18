@@ -9,7 +9,7 @@ set(TURBOMACE_CUDA "AUTO" CACHE STRING "Build the CUDA backend (ON/OFF/AUTO)")
 set(TURBOMACE_METAL "AUTO" CACHE STRING "Build the Metal backend (ON/OFF/AUTO; AUTO = on for macOS)")
 option(TURBOMACE_HIP "Build the experimental AMD HIP generic inference backend" OFF)
 option(TURBOMACE_OPENMP "Use OpenMP on the CPU backend and host spline preparation" ON)
-option(TURBOMACE_NATIVE "Compile with -march=native (local builds only)" OFF)
+option(TURBOMACE_NATIVE "Compile for this machine's CPU: -march=native, -mcpu=native on arm64 (local builds only)" OFF)
 option(TURBOMACE_DISPERSION "Build the integrated D3/D4 dispersion (host, and CUDA with the CUDA backend)" ON)
 option(TURBOMACE_PROFILE_CONV "Diagnostic build: split the CPU conv's time in the engine profile (slows the conv)" OFF)
 if(TURBOMACE_PROFILE_CONV)
@@ -32,8 +32,19 @@ file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cp
 nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
+# On arm64 -mcpu=native sets the instruction set and the tuning (GCC's -march=native there sets the instruction set
+# only, and older Clang rejects it). Apple Clang already targets apple-m1 by default on arm64 macOS: base,
+# -march=native and -mcpu=native builds of _core had identical machine code on an M1 Max.
+set(TM_NATIVE_FLAG -march=native)
+if(TURBOMACE_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-mcpu=native TM_HAVE_MCPU_NATIVE)
+  if(TM_HAVE_MCPU_NATIVE)
+    set(TM_NATIVE_FLAG -mcpu=native)
+  endif()
+endif()
 if(TURBOMACE_NATIVE)
-  target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+  target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${TM_NATIVE_FLAG}>)
 endif()
 
 # ---------------------------------------------------------------- BLAS
@@ -170,11 +181,12 @@ if(TURBOMACE_DISPERSION)
 endif()
 
 # ---------------------------------------------------------------- LAMMPS library
-# libturbomace_lammps.so (#40): the C table of turbomace/lammps_api.h with the native .tmace reader, for the
-# LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend; no Python.
+# libturbomace_lammps.so (#40; .dylib on macOS): the C table of turbomace/lammps_api.h with the native .tmace
+# reader, for the LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend, the Metal engine
+# with the Metal backend (added in the Metal section below); no Python.
 option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
 set(TURBOMACE_LAMMPS_MARCH "" CACHE STRING "-march for libturbomace_lammps's CPU engine (e.g. native, x86-64-v3)")
-if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
+if(TURBOMACE_LAMMPS_LIB)
   add_library(turbomace_lammps SHARED cpp/bindings/lammps_api.cpp cpp/bindings/lammps_cpu.cpp
               cpp/bindings/lammps_cpu_f32.cpp ${TM_CPU_SOURCES})
   target_include_directories(turbomace_lammps PRIVATE cpp/include)
@@ -182,7 +194,13 @@ if(TURBOMACE_LAMMPS_LIB AND NOT APPLE)
   if(TURBOMACE_LAMMPS_MARCH)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
   endif()
-  target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
+  if(APPLE)  # Accelerate, as for _core
+    target_link_libraries(turbomace_lammps PRIVATE "-framework Accelerate")
+    target_link_options(turbomace_lammps PRIVATE "LINKER:-U,_openblas_set_num_threads")
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_ACCELERATE ACCELERATE_NEW_LAPACK)
+  else()
+    target_link_libraries(turbomace_lammps PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
+  endif()
   if(OpenMP_CXX_FOUND)
     target_link_libraries(turbomace_lammps PRIVATE OpenMP::OpenMP_CXX)
     target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_OPENMP)
@@ -224,13 +242,21 @@ if(TM_WITH_METAL)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   # shaders are compiled at run time (newLibraryWithSource): only the Metal frameworks are needed
-  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm
-                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm)
+  set(TM_METAL_SOURCES cpp/src/metal/metal_engine.mm cpp/src/metal/metal_pipelines.mm cpp/src/metal/metal_graph.mm
+                       cpp/src/metal/metal_encode.mm cpp/src/metal/metal_device.mm
+                       cpp/src/metal/metal_radial_exact.mm cpp/src/metal/metal_polar.mm)
   target_sources(_core PRIVATE ${TM_METAL_SOURCES} cpp/bindings/metal_binding.cpp)
   set_source_files_properties(${TM_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
   target_link_libraries(_core PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
                                       "-framework Foundation")
   target_compile_definitions(_core PRIVATE TURBOMACE_METAL)
+  if(TARGET turbomace_lammps)  # the Metal engine for pair_style turbomace (device metal)
+    target_sources(turbomace_lammps PRIVATE ${TM_METAL_SOURCES})
+    target_include_directories(turbomace_lammps PRIVATE ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(turbomace_lammps PRIVATE "-framework Metal" "-framework MetalPerformanceShaders"
+                                                   "-framework Foundation")
+    target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_METAL)
+  endif()
   message(STATUS "turbomace: Metal backend enabled")
 endif()
 

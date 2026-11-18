@@ -102,6 +102,17 @@ Median of 3 interleaved rounds, change against main (round ranges do not overlap
   default and `=2` (two shares by thread number) at 1080 atoms on 1, 16 and 72 threads, 10985 atoms on 16 and 72,
   98415 atoms on 72, fp64 and fp32.
 
+## 4. With the edge-tiled forward kernel (#316, job 61837666)
+
+The kept split measured again on main with #316 merged (`TM_CONV_TILE` on), two Ice Lake 8360Y sockets, MACE-OMAT-0
+medium on SrTiO3, three interleaved rounds, round ranges not overlapping (`combo-61837666-tables.md`). The split
+against `TM_CONV_NUMA=0`: fp64 -3.2% / -4.1% at 10985 atoms (72 / 64 threads) and -6.3% / -6.7% at 98415; fp32 -2.6%
+/ -3.5% and -4.3% / -5.1%. Tiled forward and split together against main 5e70d9d7: -7.8% to -16.3%. On one socket
+(1 and 16 threads), where the split runs the old loop, the round ranges overlap except fp32 at 1080 atoms on 16
+threads (+6.3%, rounds 37.7-40.8 against 37.6 ms; one slow round, the same code path). Absolute times on that job's node were about 30% above those of the
+earlier jobs (for example fp64 10985 atoms on 72 threads, main: 334 ms against 254 ms in job 61822804), so only the
+ratios carry over.
+
 ## Not measured
 
 - Other CPUs (AMD, Sapphire Rapids, sub-NUMA clustering with more nodes per socket), other models and structures,

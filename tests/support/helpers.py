@@ -59,6 +59,23 @@ def assert_spline_tables_used(model):
     assert not any("falling back to the exact radial MLP" in message for message in model.notices), model.notices
 
 
+def regen_cases(counts="1"):
+    """(TM_MD_REGEN, TM_REGEN_ONCE) cases of the drivers' counts-only-graph tests: stored edges; the counts-only graph
+    with every tile's edges regenerated in each pass (``TM_REGEN_ONCE=0``, the path of calls with no room for the
+    edges); and the counts-only graph with the default ``TM_REGEN_ONCE``, which materialises the edges once per call
+    when they fit (#105), so the engine reports a counts-only graph only until that call."""
+    return (("0", "0"), (counts, "0"), (counts, None))
+
+
+def regen_env(monkeypatch, mode, once):
+    """Set (``None``: unset) ``TM_MD_REGEN`` and ``TM_REGEN_ONCE`` before a model is loaded."""
+    for name, value in (("TM_MD_REGEN", mode), ("TM_REGEN_ONCE", once)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
 FEATURES = {"total_charge": [1.0, -2.0, 0.0], "total_spin": [1.0, 3.0, 2.0]}
 
 

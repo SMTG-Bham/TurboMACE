@@ -1,6 +1,6 @@
 // The C function table behind turbomace/lammps_api.h (#40): the LAMMPS pair styles load a .tmace file with
-// the native reader and drive the CUDA engine (or, with device < 0, the CPU engine) through it. Built into
-// libturbomace_lammps.so (no Python).
+// the native reader and drive the CUDA engine (or, with TM_LOAD_METAL, the Metal engine; with any other device
+// < 0, the CPU engine) through it. Built into libturbomace_lammps (no Python).
 #include "turbomace/lammps_api.h"
 
 #ifdef TURBOMACE_CUDA
@@ -21,12 +21,15 @@
 #include "turbomace/cuda_engine.hpp"
 #include "../src/cuda/cuda_buffer.hpp"
 #endif
+#ifdef TURBOMACE_METAL
+#include "turbomace/metal_engine.hpp"
+#endif
 #include "lammps_cpu.hpp"
 #include "turbomace/tmace_reader.hpp"
 
 namespace {
 
-enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3 };
+enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3, kMetal = 4 };
 
 #ifdef TURBOMACE_CUDA
 void ck(cudaError_t e, const char* what) {
@@ -59,7 +62,7 @@ struct Pinned {  // page-locked host staging buffer (faster device copies than p
 #endif  // TURBOMACE_CUDA
 
 struct State {
-  void* engine = nullptr;  // owned, by kind: CudaEngine, CudaEngineF32, Engine (CPU), f32::Engine (CPU)
+  void* engine = nullptr;  // owned, by kind: CudaEngine, CudaEngineF32, Engine (CPU), f32::Engine (CPU), MetalEngine
   int kind = 0, device = 0;
   std::vector<int> atomic_numbers;
   double r_max = 0.0;
@@ -72,6 +75,9 @@ struct State {
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
   TmLammpsCpu cpu;  // CPU engines
+  // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
+  std::vector<int32_t> owner, m_sender, m_system;
+  std::vector<double> m_shifts;
 };
 
 #ifdef TURBOMACE_CUDA
@@ -198,6 +204,67 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
 }
 #endif  // TURBOMACE_CUDA
 
+#ifdef TURBOMACE_METAL
+// The Metal engine has no halo exchange, so on one MPI rank (every ghost a periodic image of an owned atom) the
+// ghosts fold onto their owners: an edge from ghost g to owned atom i becomes an edge from owner(g) with the shift
+// x[owner(g)] - x[g] (the engine's vector is x[i] - x[sender] + shift = x[i] - x[g]). The engine then sees a
+// periodic graph of the owned atoms, as the Metal ASE path does; ghost forces are already summed into the owners,
+// so the ghost rows get zeros. The shifts follow the positions every call (a changing box moves the images).
+void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
+               const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
+               int64_t version, double* node_energy, double* forces, double* virial) {
+  if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
+    throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the Metal GPU, "
+                                "which takes host arrays)");
+  auto& e = *static_cast<turbomace::MetalEngine*>(s.engine);
+  const int64_t N = nlocal + nghost;
+  if (N <= 0) return;
+  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
+    s.version = -1;  // until the fold below is complete
+    tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
+    if (s.n_self != s.n_peers)
+      throw std::runtime_error("the Metal engine runs on one MPI rank: this rank has ghost atoms owned by other "
+                               "ranks (run LAMMPS on a single rank, or use device cpu or cuda)");
+    s.owner.assign(size_t(N), -1);
+    std::iota(s.owner.begin(), s.owner.begin() + nlocal, 0);
+    const int64_t ns = s.send_off[size_t(s.n_self)];  // image peers: send and ghost rows pair up in order
+    for (int64_t k = 0; k < ns; ++k) {
+      const int32_t own = halo->send_rows[k], g = halo->recv_rows[k];
+      if (own < 0 || own >= nlocal || g < nlocal || g >= N)
+        throw std::runtime_error("halo rows out of range (image peers send owned rows to ghost rows)");
+      s.owner[size_t(g)] = own;
+    }
+    s.m_sender.resize(size_t(E));
+    for (int64_t k = 0; k < E; ++k) {
+      const int32_t snd = sender[k], rcv = receiver[k];
+      if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal)
+        throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
+      const int32_t own = s.owner[size_t(snd)];
+      if (own < 0)
+        throw std::runtime_error("ghost row " + std::to_string(snd) + " is a neighbour but not in the halo");
+      s.m_sender[size_t(k)] = own;
+    }
+    s.m_system.assign(size_t(std::max<int64_t>(nlocal, 1)), 0);
+    s.m_shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
+    s.version = version;
+    s.n_rows = N;
+    s.n_edges = E;
+  }
+  for (int64_t k = 0; k < E; ++k) {
+    const int64_t g = sender[k], own = s.m_sender[size_t(k)];
+    for (int c = 0; c < 3; ++c) s.m_shifts[size_t(3 * k + c)] = g == own ? 0.0 : x[3 * own + c] - x[3 * g + c];
+  }
+  std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (nlocal == 0) {
+    if (virial) std::fill(virial, virial + 9, 0.0);
+    return;
+  }
+  double energy = 0.0;
+  e.compute(nlocal, E, 1, x, species, s.m_system.data(), s.m_sender.data(), receiver, s.m_shifts.data(), version,
+            true, virial != nullptr, &energy, forces, virial, node_energy);
+}
+#endif  // TURBOMACE_METAL
+
 void set_err(char* err, int errlen, const char* msg) {
   if (err && errlen > 0) {
     std::strncpy(err, msg, size_t(errlen) - 1);
@@ -232,6 +299,26 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
+    if (device == TM_LOAD_METAL) {
+#ifdef TURBOMACE_METAL
+      if (!fp32)
+        throw std::invalid_argument("the Metal engine computes in float32 (Apple GPUs have no float64): use "
+                                    "precision fp32");
+      if (budget <= 0) budget = 512 * MiB;  // turbomace.model.default_spline_budget for Metal
+      auto e = std::make_unique<turbomace::MetalEngine>(L.n_values, L.n_elements, L.sh_lmax, L.r_max, 0);
+      turbomace::Options o;
+      o.spline = true;
+      o.spline_tol = tol;
+      o.spline_mem_budget = budget;
+      e->set_options(o);
+      turbomace::tmace::add_ops(*e, L);
+      s->kind = kMetal;
+      s->engine = e.release();
+      return s.release();
+#else
+      throw std::runtime_error("libturbomace_lammps was built without the Metal backend (macOS only)");
+#endif
+    }
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 2 GiB; over it the exact radial MLP)
       if (budget <= 0) budget = 2048 * MiB;
       s->kind = fp32 ? kCpu32 : kCpu64;
@@ -267,6 +354,9 @@ void tm_destroy(void* state) {
 #endif
     case kCpu64: tm_cpu_report_64(s->engine, s->cpu); tm_cpu_destroy_64(s->engine); break;
     case kCpu32: tm_cpu_report_32(s->engine, s->cpu); tm_cpu_destroy_32(s->engine); break;
+#ifdef TURBOMACE_METAL
+    case kMetal: delete static_cast<turbomace::MetalEngine*>(s->engine); break;
+#endif
     default: break;
   }
   delete s;
@@ -296,6 +386,12 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
                                                            receiver, halo, version, chunk, exchange, user,
                                                            node_energy, forces, virial);
         break;
+#ifdef TURBOMACE_METAL
+      case kMetal:
+        run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
+                  virial);
+        break;
+#endif
       default: throw std::logic_error("bad engine kind");
     }
     return 0;
@@ -317,10 +413,11 @@ void tm_info(void* state, tm_model_info* out) {
 #endif
     case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
     case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
-    default: out->halo_width = 0;
+    default: out->halo_width = 0;  // Metal: no exchange (one rank)
   }
   out->node_inputs = s.node_inputs ? 1 : 0;
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
+  out->on_metal = s.kind == kMetal;
 }
 
 int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
@@ -340,7 +437,7 @@ int tm_set_option(void* state, const char* name, int64_t value, char* err, int e
         static_cast<turbomace::CudaEngineF32*>(s.engine)->set_conv_ghbuf(int(value));
         break;
 #endif
-      default: break;  // the CPU engines have no per-edge dE/dH buffer
+      default: break;  // the CPU and Metal engines have no per-edge dE/dH buffer
     }
     return 0;
   } catch (const std::exception& ex) {
@@ -359,8 +456,20 @@ int tm_cuda_devices(void) {
 #endif
 }
 
+int tm_metal_devices(void) {
+#ifdef TURBOMACE_METAL
+  try {
+    return int(turbomace::MetalEngine::list_devices().size());
+  } catch (...) {
+    return 0;
+  }
+#else
+  return 0;
+#endif
+}
+
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option};
+                         tm_set_option, tm_metal_devices};
 
 }  // namespace
 

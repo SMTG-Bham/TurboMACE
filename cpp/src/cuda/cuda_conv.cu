@@ -405,6 +405,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod_wm;
   CUfunction jit_recv_wm = nullptr, jit_fwd_wm = nullptr, jit_send_wm = nullptr;
   bool jit_wm_tried = false;
+  bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
@@ -516,6 +517,13 @@ struct CConv : COp {
     static const int env = [] { const char* v = std::getenv("TM_FWD_CPT"); return v ? std::atoi(v) : 0; }();
     if (env > 0) return pick_cpt(env);
     return host.C % 64 != 0 && host.C % 96 == 0 ? 3 : 1;
+  }
+  // forward kernels' __launch_bounds__(128, blocks per SM) (#359): 4 in fp32, 2 in fp64 (OMAT-0 medium layer 2 had
+  // 108 / 174 registers, which already give that occupancy), TM_CONV_FWD_BOUNDS=n sets it, 0 = no bounds. A layer
+  // whose forward kernel then spills is compiled again without them (fwd_bounds_off).
+  static int fwd_min_blocks() {
+    static const int env = [] { const char* v = std::getenv("TM_CONV_FWD_BOUNDS"); return v && *v ? std::atoi(v) : -1; }();
+    return env >= 0 ? env : (std::is_same_v<fp, float> ? 4 : 2);
   }
   int send_cpt() const {
     static const int env = [] { const char* v = std::getenv("TM_SEND_CPT"); return v ? std::atoi(v) : 0; }();
@@ -830,7 +838,12 @@ using turbomace::cuda_detail::csr_row;
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
-    o << "extern \"C\" __global__ void conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
+    // launch bounds (#359): the same occupancy as before, but ptxas may then use the registers that occupancy leaves
+    // free (it kept them unused and interleaved the edge's loads with the arithmetic)
+    const int lb = fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks();
+    o << "extern \"C\" __global__ void ";
+    if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
+    o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
@@ -852,27 +865,59 @@ using turbomace::cuda_detail::csr_row;
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
   const long long e_end = valid ? row_ptr[n + 1] : 0;
-  for (long long e = valid ? row_ptr[n] + jj : 0; e < e_end; e += J) {
+  // the next edge's sender and spline location are loaded while this edge computes (#359)
+  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+  long long s_nx = 0;
+  int q_nx = 0;
+  fp2 v_nx = {0, 0};
+  if (e_beg < e_end) {
+    s_nx = snd[e_beg];
+    if (lq) { q_nx = lq[e_beg]; v_nx = lt[e_beg]; }
+  }
+  for (long long e = e_beg; e < e_end; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
-    const long long s = snd[e];
+    const long long s = s_nx;
+    const int q_c = q_nx;
+    const fp2 v_c = v_nx;
+    if (e + J < e_end) {
+      s_nx = snd[e + J];
+      if (lq) { q_nx = lq[e + J]; v_nx = lt[e + J]; }
+    }
 )SRC";
-    if (!wm) o << gen_locate("species_r[n]");
+    if (!wm)
+      o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
+           "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     o << "    const fp* Ye = Y + e * NY;\n";
     for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
+    // every load of the edge first: the weights of each path, then each (input block, component) once (#359)
+    std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
-      const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
+      for (size_t q = 0; q < I.cg.size(); ++q) hs.insert({int(I.in_block), I.m1[q]});
+      for (int cc = 0; cc < cpt; ++cc) {
+        o << "    const fp pw" << ii << "_" << cc << " = ";
+        if (wm)
+          o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
+        else
+          o << "sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
+      }
+    }
+    for (const auto& [b, m] : hs) {
+      const int in_off = int(host.ir_in.b[size_t(b)].off), d1 = 2 * host.ir_in.b[size_t(b)].l + 1;
+      for (int cc = 0; cc < cpt; ++cc)
+        o << "    const fp hv" << b << "_" << m << "_" << cc << " = H[NH * " << in_off << "LL + s * " << d1 << "LL * C + u + "
+          << m << "LL * C + " << 32 * cc << "];\n";
+    }
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
       const int cbase = lbase.at(I.out_block);
       std::set<int> m1s;
       for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
-      o << "    {\n      const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + u;\n";
+      o << "    {\n";
       for (int cc = 0; cc < cpt; ++cc) {
-        if (wm)
-          o << "      const fp w_" << cc << " = wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
-        else
-          o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
-        for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hb[" << m << "LL * C + " << 32 * cc << "];\n";
+        o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
+        for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
       gen_contract(o, I, false, cbase, cpt);
       o << "    }\n";
@@ -1128,7 +1173,21 @@ using turbomace::cuda_detail::csr_row;
       }
       return !load_failed;
     };
-    if (!cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load)) {
+    bool built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    // forward kernels that spill under their launch bounds (a register cap below what they need): without bounds
+    auto spills = [](CUfunction f) {
+      int l = 0;
+      return f && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0;
+    };
+    bool fwd_spill = spills(f_fwd);
+    for (CUfunction f : gkw[0]) fwd_spill = fwd_spill || spills(f);
+    if (built && fwd_spill && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
+      fwd_bounds_off[wm ? 1 : 0] = true;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: forward kernels spill under launch bounds: compiled without\n");
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    if (!built) {
       if (load_failed)
         fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
       E.notify(conv_notice);

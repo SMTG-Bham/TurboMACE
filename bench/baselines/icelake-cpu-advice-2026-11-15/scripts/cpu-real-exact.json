@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "cpu-real-exact",
+  "defaults": {"device": "cpu", "warmup": 1, "samples": 5, "iterations": 1, "structure": {"kind": "perovskite", "repeat": 4}},
+  "cases": [
+    {"name": "real-exact-320-t1-fp64", "precision": "fp64", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 4}, "samples": 7, "iterations": 2, "warmup": 3, "validate": "repeat"},
+    {"name": "real-exact-320-t1-fp32", "precision": "fp32", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 4}, "samples": 7, "iterations": 2, "warmup": 3, "validate": "repeat"},
+    {"name": "real-exact-320-t16-fp64", "precision": "fp64", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 4}, "samples": 7, "iterations": 2, "warmup": 3, "validate": "repeat"},
+    {"name": "real-exact-320-t16-fp32", "precision": "fp32", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 4}, "samples": 7, "iterations": 2, "warmup": 3, "validate": "repeat"},
+    {"name": "real-exact-1080-t1-fp64", "precision": "fp64", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 6}, "samples": 5, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-1080-t1-fp32", "precision": "fp32", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 6}, "samples": 5, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-1080-t16-fp64", "precision": "fp64", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 6}, "samples": 5, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-1080-t16-fp32", "precision": "fp32", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 6}, "samples": 5, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-10985-t1-fp64", "precision": "fp64", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 13}, "samples": 3, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-10985-t1-fp32", "precision": "fp32", "threads": 1, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 13}, "samples": 3, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-10985-t16-fp64", "precision": "fp64", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 13}, "samples": 3, "iterations": 1, "warmup": 1, "validate": "repeat"},
+    {"name": "real-exact-10985-t16-fp32", "precision": "fp32", "threads": 16, "radial": "exact", "structure": {"kind": "perovskite", "repeat": 13}, "samples": 3, "iterations": 1, "warmup": 1, "validate": "repeat"}
+  ]
+}

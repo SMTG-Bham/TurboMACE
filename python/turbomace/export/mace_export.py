@@ -10,12 +10,14 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import warnings
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
 
+from .._warn import TurboMACEWarning
 from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
@@ -314,6 +316,25 @@ class Exporter:
         return {"basis": basis, "cutoff": cutoff, "transform": transform,
                 "apply_cutoff": apply_cutoff}
 
+    def warn_cutoff_jump(self, radial: dict) -> None:
+        """Warn when element embeddings enter the radial MLP while the envelope is folded into the radial features.
+
+        With ``apply_cutoff=True`` the NonLinear and attention blocks append element embeddings to the
+        radial features after the envelope, so the edge MLP output does not vanish at ``r_max`` and the energy
+        steps when a pair crosses it (ACEsuit/mace#1784). The evaluation stays identical to mace-torch.
+        """
+        if not radial["apply_cutoff"]:
+            return
+        names = sorted({type(i).__name__ for i in self.model.interactions
+                        if type(i).__name__ in NONLINEAR_BLOCKS + ATT_BLOCKS})
+        if names:
+            warnings.warn(
+                f"interaction block(s) {', '.join(names)} with apply_cutoff=True: the element embeddings in the radial "
+                "MLP input do not vanish at r_max, so the energy jumps when a pair crosses the cutoff (a step at "
+                "neighbour-list changes in MD and relaxation; see ACEsuit/mace#1784). The model is exported "
+                "unchanged, matching mace-torch; train with apply_cutoff=False to avoid the discontinuity",
+                TurboMACEWarning, stacklevel=2)
+
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
         """Append the ops of the convolution tensor product ``tp`` and return the output name."""
@@ -487,6 +508,7 @@ class Exporter:
                      {"table": P.add_tensor("embed", table)})
 
         # radial: all per-layer edge MLPs evaluated from one basis
+        self.warn_cutoff_jump(radial)
         groups = []
         col = 0
         layer_cols = []

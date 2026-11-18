@@ -262,4 +262,4 @@ do not remove that noise. Check the phonon supercell and DOS mesh independently.
 The loaded model retains its precision and radial settings. Force-accuracy tolerances do not establish
 Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
 calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
-differences or soft modes. Metal uses fp32 and has no exact radial mode. See {doc}`../accuracy`.
+differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.

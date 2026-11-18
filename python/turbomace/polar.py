@@ -101,7 +101,7 @@ def set_inputs(engine, n_systems: int, cells, pbc, total_charges=None, total_spi
     Parameters
     ----------
     engine : object
-        A CPU or CUDA engine of a polar model.
+        A CPU, CUDA or Metal engine of a polar model.
     n_systems : int
         Number of systems.
     cells : array_like

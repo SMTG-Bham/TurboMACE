@@ -59,6 +59,8 @@ class CellFilter:
     rows; ``None``: the system's atom count) and ``params`` (the constructor's arguments, for ``repr`` and
     ``to_dict``)."""
 
+    mps_state = True  # every filter runs on the float32 state of a Metal model on mps (#391)
+
     variable_cell = False
     relax_positions = True
     supports_domains = False

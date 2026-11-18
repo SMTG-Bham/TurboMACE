@@ -134,8 +134,8 @@ class KtSchedule:
     """The batch's per-system schedule on the device; :meth:`apply` writes the target ``kt`` of step ``st.nstep``
     into ``st.kt`` in place (so CUDA graphs that read ``st.kt`` see it; ``st.nstep`` may be a device counter)."""
 
-    def __init__(self, kt0, kt1, hold, length, device):
-        f64 = torch.float64
+    def __init__(self, kt0, kt1, hold, length, device, dtype=torch.float64):
+        f64 = self.dtype = dtype  # (float32 for the Metal state, #391)
         self.kt0 = torch.as_tensor(kt0, dtype=f64, device=device)
         self.kt1 = torch.as_tensor(kt1, dtype=f64, device=device)
         self.hold = torch.as_tensor(hold, dtype=f64, device=device)
@@ -144,7 +144,7 @@ class KtSchedule:
     def factor(self, nstep):
         # a host step number enters as a Python scalar (no host-to-device copy, so no sync per eager step); a device
         # counter (CUDA step graphs) as a tensor: the same float64 arithmetic either way
-        n = nstep.to(torch.float64) if torch.is_tensor(nstep) else float(nstep)
+        n = nstep.to(self.dtype) if torch.is_tensor(nstep) else float(nstep)
         return torch.clamp((n - self.hold) / self.length, 0.0, 1.0)
 
     def apply(self, st):

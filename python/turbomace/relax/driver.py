@@ -56,8 +56,8 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig
-from ..neighbors import skin_bound
+from .._simulation import BatchGeometry, _SimulationConfig, state_device
+from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
@@ -113,6 +113,7 @@ class RelaxStats:
 
     steps: int = 0
     rebuilds: int = 0
+    skin: float = 0.0  # the Verlet skin of the last batch in Angstrom: the one given, or what "auto" chose
     refills: int = 0
     host_syncs: int = 0
     oom_retries: int = 0
@@ -145,27 +146,31 @@ class _Batch:
     """Packed state of the structures on the device. Atoms are grouped by system, in system order;
     optimiser rows are the atom rows followed by three cell rows per system (variable cell)."""
 
-    def __init__(self, items, dev, cellf, species_of, opt, max_rows, fast=False, finish=True):
+    def __init__(self, items, dev, cellf, species_of, opt, max_rows, fast=False, finish=True, real=torch.float64):
         relax_cell = cellf.variable_cell
-        geometry = BatchGeometry(items, dev, species_of)
+        self.real = real  # float32 on mps (Metal, #391)
+        geometry = BatchGeometry(items, dev, species_of, real)
         self.items, self.counts = geometry.items, geometry.counts
         self.n_atoms = geometry.n_atoms
         S = geometry.S
         cat = np.concatenate
         self.numbers = torch.from_numpy(cat([it.numbers for it in items]).astype(np.int64)).to(dev)
         self.species, self.s = geometry.species, geometry.pos
-        self.masses = torch.from_numpy(cat([it.masses for it in items]).astype(np.float64)).to(dev)
+        self.masses = torch.from_numpy(cat([it.masses for it in items]).astype(np.float64)).to(dtype=real, device=dev)
         self.ref_cell = geometry.cell
         self.pbc = geometry.pbc
-        self.cf = torch.tensor(self.counts, dtype=torch.float64, device=dev)
-        self.x_cell = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
+        self.cf = torch.tensor(self.counts, dtype=real, device=dev)
+        self.x_cell = torch.zeros((S, 3, 3), dtype=real, device=dev)
         self.steps = torch.tensor([it.steps_done for it in items], dtype=torch.int64, device=dev)
         z = lambda dt: torch.zeros(S, dtype=dt, device=dev)  # noqa: E731
         self.done, self.converged, self.failed = z(torch.bool), z(torch.bool), z(torch.bool)
         self.retreated = z(torch.bool)  # moved back by Optimizer.retreat at the step limit: stops at the next step
-        self.energy = torch.full((S,), float("nan"), dtype=torch.float64, device=dev)
+        self.energy = torch.full((S,), float("nan"), dtype=real, device=dev)
+        # float32 state: the per-atom energies of the last evaluation, summed in float64 on the host for the results
+        self.node_e = torch.full((self.n_atoms,), float("nan"), dtype=real, device=dev) if real != torch.float64 \
+            else None
         self.forces = torch.zeros_like(self.s)
-        self.stress = torch.zeros((S, 3, 3), dtype=torch.float64, device=dev)
+        self.stress = torch.zeros((S, 3, 3), dtype=real, device=dev)
         self.opt_state = opt.new_state(self.s.shape[0] + (3 * S if relax_cell else 0), S, max_rows, self.s)
         self.relax_cell, self.cellf = relax_cell, cellf
         self.fast = fast
@@ -176,7 +181,7 @@ class _Batch:
 
     def finish(self, dev):
         """Rebuild the index tensors from ``counts`` (host data only, no sync)."""
-        if self.fast and dev.type == "cuda":
+        if self.fast and dev.type in ("cuda", "mps"):
             return self._finish_packed(dev)
         S, counts = len(self.counts), np.asarray(self.counts, dtype=np.int64)
         self.n_atoms = int(counts.sum())
@@ -199,7 +204,7 @@ class _Batch:
 
         # the projections use unit weights (the optimiser's metric); cell: the reference cells (fixed cell: the cell)
         self.cons = BatchConstraints.build([it.cons for it in self.items], np.cumsum(counts) - counts, S, dev,
-                                           torch.ones(self.n_atoms, dtype=torch.float64, device=dev), self.masses)
+                                           torch.ones(self.n_atoms, dtype=self.real, device=dev), self.masses)
 
     def _finish_packed(self, dev):
         """:meth:`finish` with one host-to-device copy for every index array (system, rows, local index, the sum
@@ -252,7 +257,7 @@ class _Batch:
             from ..constraints import BatchConstraints
 
             self.cons = BatchConstraints.build([it.cons for it in self.items], starts, S, dev,
-                                               torch.ones(N, dtype=torch.float64, device=dev), self.masses)
+                                               torch.ones(N, dtype=self.real, device=dev), self.masses)
 
     @property
     def cell(self):
@@ -273,6 +278,9 @@ def _harvest(b: _Batch, which: List[int], dev, structures, results, relax_cell):
         ("pos", pos), ("cell", cell[idx]), ("e", b.energy[idx]), ("conv", b.converged[idx]),
         ("fail", b.failed[idx]), ("steps", b.steps[idx]), ("f", b.forces), ("st", b.stress[idx]))}
     offs = np.concatenate([[0], np.cumsum(b.counts)])
+    if b.node_e is not None:  # float32 state: float64 sums of the per-atom energies
+        ne = b.node_e.cpu().numpy().astype(np.float64)
+        host["e"] = np.array([ne[offs[k]:offs[k + 1]].sum() for k in which])
     for j, k in enumerate(which):
         it = b.items[k]
         at = structures[it.index].copy()
@@ -302,7 +310,7 @@ def _to_host_async(t):
     """Copy of a device tensor on the host; into pinned memory without waiting when the device is CUDA (the copy is
     ordered after the work queued so far, and read after a synchronisation), else a plain copy."""
     if t.device.type != "cuda":
-        return t
+        return t.cpu()
     try:
         h = torch.empty(t.shape, dtype=t.dtype, pin_memory=True)
     except RuntimeError:  # no pinned memory to be had: wait for the copy
@@ -329,6 +337,10 @@ def _stash(b: _Batch, which, keep, pos, cell, pending, dev):
             ("e", b.energy.index_select(0, sd)), ("conv", b.converged.index_select(0, sd)),
             ("fail", b.failed.index_select(0, sd)), ("steps", b.steps.index_select(0, sd)),
             ("f", b.forces.index_select(0, ad)), ("st", b.stress.index_select(0, sd)))}
+        if b.node_e is not None:  # float32 state: float64 sums of the per-atom energies
+            ne = b.node_e.index_select(0, ad).cpu().numpy().astype(np.float64)
+            c = counts[s_done]
+            host["e"] = torch.from_numpy(np.bincount(np.repeat(np.arange(len(c)), c), weights=ne, minlength=len(c)))
         pending.append(([b.items[k] for k in which], [b.counts[k] for k in which], host))
     return sk, ak
 
@@ -396,7 +408,8 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     b = old
     b.items = [old.items[k] for k in keep]
     b.counts = [old.counts[k] for k in keep]
-    for name in ("numbers", "species", "s", "forces", "masses"):
+    atom_names = ("numbers", "species", "s", "forces", "masses") + (("node_e",) if old.node_e is not None else ())
+    for name in atom_names:
         setattr(b, name, getattr(old, name)[atom_idx])
     for name in ("ref_cell", "pbc", "cf", "x_cell", "steps", "done", "converged", "failed", "retreated", "energy",
                  "stress"):
@@ -416,8 +429,8 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
     if new is not None:
         b.items += new.items
         b.counts += new.counts
-        for name in ("numbers", "species", "s", "forces", "masses", "ref_cell", "pbc", "cf", "x_cell", "steps",
-                     "done", "converged", "failed", "retreated", "energy", "stress"):
+        for name in atom_names + ("ref_cell", "pbc", "cf", "x_cell", "steps",
+                                  "done", "converged", "failed", "retreated", "energy", "stress"):
             setattr(b, name, torch.cat([getattr(b, name), getattr(new, name)]))
     max_rows = max(b.counts) + (3 if cell else 0)
     if any(tag == "dense" for tag in opt.tags.values()):  # pad/crop both parts to the new size
@@ -470,8 +483,12 @@ class Relaxation(_SimulationConfig):
         cell; molecules and slabs). ``FrechetCell`` (``ExpCell`` with a ``cell_factor``), ``UnitCell`` (the
         deformation gradient as a linear variable) and ``StrainCell`` (symmetric strain, atoms at fixed
         fractional coordinates) take the same options. See :mod:`turbomace.relax.filters`.
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5).
+    skin : float or "auto", optional
+        Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
+        has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
+        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
+        saves most rebuilds; ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -519,7 +536,7 @@ class Relaxation(_SimulationConfig):
         *,
         optimizer=DEFAULT_OPTIMIZER,
         cell=DEFAULT_CELL,
-        skin=0.5,
+        skin="auto",
         max_atoms=None,
         max_systems=None,
         batching="auto",
@@ -541,8 +558,7 @@ class Relaxation(_SimulationConfig):
         ):
             raise ValueError("refill must be 'auto', 'eager' or a fraction in (0, 1]")
         _validate_batch_limits(max_atoms=max_atoms, max_systems=max_systems, serial_atoms=serial_atoms)
-        if not math.isfinite(skin) or skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        check_skin(skin)
         options = dict(
             optimizer=optimizer,
             cell=cell,
@@ -638,7 +654,7 @@ class Relaxation(_SimulationConfig):
                 cell=cell,
                 fmax=fmax,
                 steps=steps,
-                skin=skin,
+                skin=resolve_skin(skin, AUTO_SKIN_ATOMS, False),  # many atoms per rank: "auto" is 0.5
                 return_stats=return_stats,
                 domains=domains,
                 gather=gather,
@@ -673,8 +689,12 @@ class Relaxation(_SimulationConfig):
                     cons=bound[i],
                 )
             )
-        dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
-        kind = "cuda" if dev.type == "cuda" else "cpu"
+        n_call = max([call_atoms((it.n for it in items), _atom_budget(max_atoms, None, "cpu", tm), max_systems),
+                      *(it.n for it in items)])  # (a structure beyond the budget is one call of its own)
+        dense = any(tag == "dense" for tag in optimizer.tags.values())
+        dev, real = state_device(tm, _mps_unsupported(tm, optimizer, cell, bound), n_call,
+                                 MPS_STATE_ATOMS_DENSE if dense else MPS_STATE_ATOMS)
+        kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
         stats = RelaxStats()
         t0 = time.perf_counter()
         results: list = [None] * len(items)
@@ -696,6 +716,7 @@ class Relaxation(_SimulationConfig):
                             group,
                             tm,
                             dev,
+                            real,
                             kind,
                             optimizer,
                             fmax,
@@ -715,6 +736,33 @@ class Relaxation(_SimulationConfig):
         cons_mod.annotate_symmetry(results, structures, bound)
         out = results[0] if single else results
         return (out, stats) if return_stats else out
+
+
+# Metal (#391): from this many atoms per engine call the float32 state on mps is faster than the host state. An
+# optimiser step is many small operations (FIRE with ExpCell: about 300 kernels, 6 ms on mps against 1 ms on the
+# host); MACE-MP-0 medium, M1 Max, ms/step host vs mps: FIRE + ExpCell 1728 atoms 22.4 vs 26.5, 4096 48.7 vs 49.9,
+# 8000 99.1 vs 96.9; 8000 atoms L-BFGS 98.6 vs 93.5, L-BFGS + ExpCell 102.7 vs 100.3, FIRE 96.4 vs 91.3. The dense
+# inverse Hessian of BFGS and CellAwareBFGS is a GPU workload of its own (BFGS: 216 atoms 7.6 vs 6.9, 512 15.2 vs
+# 10.5, 1728 101.8 vs 32.3, 4096 651 vs 105), so those take the mps state from MPS_STATE_ATOMS_DENSE.
+# TM_METAL_STATE=mps uses it at any size.
+MPS_STATE_ATOMS = 6144
+MPS_STATE_ATOMS_DENSE = 192
+
+
+def _mps_unsupported(tm, optimizer, cell, bound):
+    """Why a Metal relaxation keeps its state on the CPU instead of ``mps`` (see
+    :func:`turbomace._simulation.state_device`), or ``None``. The float32 device state covers the optimisers and cell
+    filters marked ``mps_state`` (FIRE, FIRE2, L-BFGS, BFGS, MDMin, GradientDescent, CellAwareBFGS; every cell
+    filter); line searches, preconditioned optimisers, GPMin and the Hessian-diagonalising optimisers (their
+    tolerances assume float64), constraints and polar models keep the float64 host state."""
+    bad = [type(x).__name__ for x in (optimizer, cell) if not getattr(x, "mps_state", False)]
+    if bad:
+        return ", ".join(bad)
+    if any(bound):
+        return "constraints"
+    if getattr(tm, "is_polar", False):
+        return "polar models"
+    return None
 
 
 def _as_optimizer(optimizer) -> Optimizer:
@@ -751,6 +799,7 @@ class _BatchedRelaxRun:
     items: list
     tm: object
     dev: torch.device
+    real: torch.dtype
     kind: str
     optimizer: object
     fmax: float
@@ -780,6 +829,10 @@ class _BatchedRelaxRun:
         )
         self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
         self.stats.max_atoms = self.budget
+        # skin="auto" (#118): by the atoms of an engine call of this run (all of them, or a batch within the limits)
+        n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
+        self.skin = resolve_skin(self.skin, n_call, self.kind == "cuda")
+        self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
         evaluator = BatchedEvaluator(self.tm, self.structures, r_list, self.stats)
@@ -827,6 +880,7 @@ class _BatchedRelaxRun:
                         max_rows,
                         fast=fast,
                         finish=not fast,
+                        real=self.real,
                     )
                     if new_items
                     else None
@@ -856,8 +910,8 @@ class _BatchedRelaxRun:
                     if self.skin > 0
                     else torch.ones((), dtype=torch.bool, device=self.dev)
                 )
-                live_atoms = (~b.done).to(torch.float64)[b.system].sum()
-                status = torch.stack([flag.to(torch.float64), live_atoms]).cpu()  # the one sync per step
+                live_atoms = (~b.done).to(b.real)[b.system].sum()
+                status = torch.stack([flag.to(b.real), live_atoms]).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
                 rebuild = bool(status[0])
                 live_frac = float(status[1]) / max(b.n_atoms, 1)
@@ -917,6 +971,7 @@ class _BatchedRelaxRun:
                 res = evaluator.evaluate(
                     b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
                     reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
+                    node_energy=b.node_e is not None,
                 )
             except RuntimeError as exc:
                 if not _is_cuda_oom(self.kind, exc):
@@ -1098,6 +1153,8 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
     b.done = b.done | newly
     b.energy = torch.where(live, energy, b.energy)
     b.forces = torch.where(live[b.system].unsqueeze(-1), forces, b.forces)
+    if b.node_e is not None:
+        b.node_e = torch.where(live[b.system], res["node_energy"], b.node_e)
     if stress is not None:
         b.stress = torch.where(live.view(-1, 1, 1), stress, b.stress)
     live = ~b.done

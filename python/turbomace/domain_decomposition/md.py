@@ -27,8 +27,8 @@ from ..md import integrators as integ
 from ..md.stepper import MDState, MDStepper
 from .driver import _migrate, checkpoint
 
-from .execution import (ENSEMBLE_FILE, SkinRule, _device, _grid, _model, _remove_com, _require_dist,
-                        _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
+from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _device, _grid, _model, _remove_com,
+                        _require_dist, _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
 from .._evaluation import DistributedEvaluator
 
 
@@ -317,7 +317,7 @@ class _DomainMDRun:
                             self.st.comp_state[k][name] = torch.as_tensor(
                                 v, dtype=self.st.comp_state[k][name].dtype, device=self.dev
                             )
-        rule = SkinRule(self.dom, tm.r_max + self.dom.skin)
+        rule = SkinRule(self.dom, tm.r_max + self.dom.skin, dt=self.st.dt)
         stats.rebuilds += 1
         out, failed = self.evaluate(True)
         step = int(step0)
@@ -338,6 +338,10 @@ class _DomainMDRun:
                 break
             try:
                 rebuilt, _ = _refresh(self.dom, self.st, rule, self.balance)
+            except RunawayStep as exc:  # every rank at this step (the reduced maximum, #387)
+                warnings.warn(f"MD: the structure blew up at step {step + 1} ({exc}) and finishes as failed")
+                failed = True
+                break
             except FloatingPointError:
                 failed = True
                 break
@@ -516,8 +520,10 @@ def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_ste
                       np.asarray(frame_steps, dtype=np.int64) if frames else None, dom)
 
 
-def _blowup(step: int, what: str, checkpoint_dir):
+def _blowup(step: int, what: str, checkpoint_dir, reason=None):
     where = f"; the last checkpoint in {checkpoint_dir} is intact (restart from it)" if checkpoint_dir else ""
+    if reason is not None:  # finite values, atoms too fast (#387): the batched driver's reason
+        raise FloatingPointError(f"MD step {step}: the simulation blew up ({reason}){where}")
     raise FloatingPointError(f"non-finite {what} at MD step {step} (the simulation blew up: check the timestep, "
                              f"masses and structure){where}")
 
@@ -543,7 +549,8 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
     With ``checkpoint_dir`` and ``checkpoint_interval``, :func:`checkpoint` runs every ``checkpoint_interval``
     steps and after the last; :func:`~turbomace.domain_decomposition.restart` reads the latest.
 
-    A non-finite energy or displacement stops the run on every rank with ``FloatingPointError`` before
+    A non-finite energy or displacement, or an atom moving more than 10 Angstrom in one step (``|v| dt``, the
+    limit of :class:`turbomace.md.MD`, #387), stops the run on every rank with ``FloatingPointError`` before
     anything is written for that step (checkpoints and trajectory frames stay at the last good step).
 
     Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
@@ -599,7 +606,7 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
                       float(timestep), torch.as_tensor(dom.grid.cell, dtype=torch.float64, device=at.device))
     st.forces = out["forces"]
     stepper = MDStepper(ensemble)
-    rule = SkinRule(dom, dom.grid.cutoff)
+    rule = SkinRule(dom, dom.grid.cutoff, dt=st.dt)
     log, rebuilds, rebalances = [], 0, 0
     dom.reset_timing()
     for step in range(first + 1, last + 1):
@@ -607,6 +614,8 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
         stepper.before_forces(st)
         try:
             rebuilt, rebalanced = _refresh(dom, st, rule, balance)
+        except RunawayStep as exc:  # every rank at this step (the reduced maximum, #387)
+            _blowup(step, "positions", checkpoint_dir, reason=str(exc))
         except FloatingPointError:
             _blowup(step, "positions", checkpoint_dir)
         rebuilds += int(rebuilt)

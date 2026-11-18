@@ -1,0 +1,153 @@
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 10.277 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda geom                         4.011 ms
+cuda fwd embed                    0.386 ms
+cuda fwd radial                   0.003 ms
+cuda fwd linear                   0.637 ms
+cuda tile fwd geometry+sph        0.076 ms  (26 x)
+cuda tile fwd copy in/out         1.708 ms  (52 x)
+cuda tile fwd conv@0             50.603 ms  (13 x)
+cuda tile fwd edge_sum@0          0.791 ms  (13 x)
+cuda tile fwd linear@0           51.673 ms  (52 x)
+cuda tile fwd node_div@0          3.867 ms  (13 x)
+cuda tile fwd elem_linear@0      10.842 ms  (26 x)
+cuda tile fwd symcon@0            7.839 ms  (13 x)
+cuda tile fwd conv@1            135.326 ms  (13 x)
+cuda tile fwd edge_sum@1          0.673 ms  (13 x)
+cuda tile fwd zbl@1               3.451 ms  (13 x)
+cuda tile fwd linear@1           24.265 ms  (52 x)
+cuda tile fwd node_div@1          3.832 ms  (13 x)
+cuda tile fwd symcon@1            2.838 ms  (13 x)
+cuda tile fwd add@1               0.442 ms  (13 x)
+cuda tile fwd act@1               0.124 ms  (13 x)
+cuda tile fwd energy@1            0.146 ms  (13 x)
+cuda sys_energy                   0.438 ms
+cuda bwd init                     1.345 ms
+cuda tile bwd zero block          0.645 ms  (2 x)
+cuda tile bwd geometry+sph        0.073 ms  (26 x)
+cuda tile bwd copy in/zero        1.727 ms  (26 x)
+cuda tile bwd energy@1            0.188 ms  (13 x)
+cuda tile bwd linear@1           24.129 ms  (52 x)
+cuda tile bwd act@1               0.215 ms  (13 x)
+cuda tile bwd add@1               0.869 ms  (13 x)
+cuda tile bwd symcon@1            4.813 ms  (13 x)
+cuda tile bwd node_div@1          5.941 ms  (13 x)
+cuda tile bwd zbl@1               3.271 ms  (13 x)
+cuda tile bwd edge_sum@1          0.668 ms  (13 x)
+cuda tile bwd conv@1            304.238 ms  (13 x)
+cuda   conv recv pass           359.193 ms  (26 x)
+cuda   conv send pass            40.189 ms  (26 x)
+cuda tile bwd copy out+forces     1.545 ms  (26 x)
+cuda tile bwd linear@0           15.351 ms  (52 x)
+cuda tile bwd elem_linear@0      10.079 ms  (26 x)
+cuda tile bwd symcon@0           13.739 ms  (13 x)
+cuda tile bwd node_div@0          5.877 ms  (13 x)
+cuda tile bwd edge_sum@0          0.719 ms  (13 x)
+cuda tile bwd conv@0             95.356 ms  (13 x)
+cuda bwd radial                   0.003 ms
+cuda bwd final                    9.529 ms
+cuda TOTAL              1203.669 ms  (device sum; host graph build 632.258 ms)
+cuda host: graph 0.000 choose 603.893 tiles 22.516 plan 1.221 ms
+compute stages: setup 79 ms, release 0 ms, neighbour list 71 ms, prepare graph 25 ms, cell list, cache 0 ms, engine 1455 ms, results 2 ms
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 3.981 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda geom                         3.612 ms
+cuda fwd embed                    0.262 ms
+cuda fwd radial                   0.003 ms
+cuda fwd linear                   0.568 ms
+cuda tile fwd geometry+sph        0.078 ms  (26 x)
+cuda tile fwd copy in/out         1.695 ms  (52 x)
+cuda tile fwd conv@0             47.448 ms  (13 x)
+cuda tile fwd edge_sum@0          0.666 ms  (13 x)
+cuda tile fwd linear@0           14.467 ms  (52 x)
+cuda tile fwd node_div@0          3.890 ms  (13 x)
+cuda tile fwd elem_linear@0      10.061 ms  (26 x)
+cuda tile fwd symcon@0            7.404 ms  (13 x)
+cuda tile fwd conv@1            130.087 ms  (13 x)
+cuda tile fwd edge_sum@1          0.655 ms  (13 x)
+cuda tile fwd zbl@1               3.338 ms  (13 x)
+cuda tile fwd linear@1           23.382 ms  (52 x)
+cuda tile fwd node_div@1          3.842 ms  (13 x)
+cuda tile fwd symcon@1            2.796 ms  (13 x)
+cuda tile fwd add@1               0.436 ms  (13 x)
+cuda tile fwd act@1               0.110 ms  (13 x)
+cuda tile fwd energy@1            0.119 ms  (13 x)
+cuda sys_energy                   0.434 ms
+cuda bwd init                     1.345 ms
+cuda tile bwd zero block          0.658 ms  (2 x)
+cuda tile bwd geometry+sph        0.072 ms  (26 x)
+cuda tile bwd copy in/zero        1.737 ms  (26 x)
+cuda tile bwd energy@1            0.180 ms  (13 x)
+cuda tile bwd linear@1           24.084 ms  (52 x)
+cuda tile bwd act@1               0.194 ms  (13 x)
+cuda tile bwd add@1               0.865 ms  (13 x)
+cuda tile bwd symcon@1            4.814 ms  (13 x)
+cuda tile bwd node_div@1          5.937 ms  (13 x)
+cuda tile bwd zbl@1               3.274 ms  (13 x)
+cuda tile bwd edge_sum@1          0.669 ms  (13 x)
+cuda tile bwd conv@1            304.132 ms  (13 x)
+cuda   conv recv pass           358.652 ms  (26 x)
+cuda   conv send pass            40.168 ms  (26 x)
+cuda tile bwd copy out+forces     1.538 ms  (26 x)
+cuda tile bwd linear@0           15.333 ms  (52 x)
+cuda tile bwd elem_linear@0      10.084 ms  (26 x)
+cuda tile bwd symcon@0           13.683 ms  (13 x)
+cuda tile bwd node_div@0          5.883 ms  (13 x)
+cuda tile bwd edge_sum@0          0.726 ms  (13 x)
+cuda tile bwd conv@0             94.896 ms  (13 x)
+cuda bwd radial                   0.003 ms
+cuda bwd final                    9.490 ms
+cuda TOTAL              1153.770 ms  (device sum; host graph build 24.702 ms)
+cuda host: graph 0.000 choose 0.642 tiles 20.543 plan 0.039 ms
+compute stages: setup 4 ms, release 0 ms, neighbour list 21 ms, prepare graph 5 ms, cell list, cache 0 ms, engine 783 ms, results 2 ms
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 4.165 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda geom                         3.615 ms
+cuda fwd embed                    0.263 ms
+cuda fwd radial                   0.003 ms
+cuda fwd linear                   0.568 ms
+cuda tile fwd geometry+sph        0.075 ms  (26 x)
+cuda tile fwd copy in/out         1.693 ms  (52 x)
+cuda tile fwd conv@0             47.456 ms  (13 x)
+cuda tile fwd edge_sum@0          0.668 ms  (13 x)
+cuda tile fwd linear@0           14.512 ms  (52 x)
+cuda tile fwd node_div@0          3.887 ms  (13 x)
+cuda tile fwd elem_linear@0      10.103 ms  (26 x)
+cuda tile fwd symcon@0            7.419 ms  (13 x)
+cuda tile fwd conv@1            130.103 ms  (13 x)
+cuda tile fwd edge_sum@1          0.658 ms  (13 x)
+cuda tile fwd zbl@1               3.342 ms  (13 x)
+cuda tile fwd linear@1           23.393 ms  (52 x)
+cuda tile fwd node_div@1          3.838 ms  (13 x)
+cuda tile fwd symcon@1            2.796 ms  (13 x)
+cuda tile fwd add@1               0.437 ms  (13 x)
+cuda tile fwd act@1               0.109 ms  (13 x)
+cuda tile fwd energy@1            0.119 ms  (13 x)
+cuda sys_energy                   0.436 ms
+cuda bwd init                     1.355 ms
+cuda tile bwd zero block          0.670 ms  (2 x)
+cuda tile bwd geometry+sph        0.070 ms  (26 x)
+cuda tile bwd copy in/zero        1.724 ms  (26 x)
+cuda tile bwd energy@1            0.180 ms  (13 x)
+cuda tile bwd linear@1           24.102 ms  (52 x)
+cuda tile bwd act@1               0.188 ms  (13 x)
+cuda tile bwd add@1               0.862 ms  (13 x)
+cuda tile bwd symcon@1            4.811 ms  (13 x)
+cuda tile bwd node_div@1          5.944 ms  (13 x)
+cuda tile bwd zbl@1               3.275 ms  (13 x)
+cuda tile bwd edge_sum@1          0.671 ms  (13 x)
+cuda tile bwd conv@1            304.200 ms  (13 x)
+cuda   conv recv pass           358.696 ms  (26 x)
+cuda   conv send pass            40.205 ms  (26 x)
+cuda tile bwd copy out+forces     1.540 ms  (26 x)
+cuda tile bwd linear@0           15.354 ms  (52 x)
+cuda tile bwd elem_linear@0      10.083 ms  (26 x)
+cuda tile bwd symcon@0           13.615 ms  (13 x)
+cuda tile bwd node_div@0          5.873 ms  (13 x)
+cuda tile bwd edge_sum@0          0.723 ms  (13 x)
+cuda tile bwd conv@0             94.911 ms  (13 x)
+cuda bwd radial                   0.003 ms
+cuda bwd final                    9.472 ms
+cuda TOTAL              1154.021 ms  (device sum; host graph build 24.053 ms)
+cuda host: graph 0.000 choose 0.112 tiles 20.416 plan 0.071 ms
+compute stages: setup 4 ms, release 0 ms, neighbour list 21 ms, prepare graph 5 ms, cell list, cache 0 ms, engine 782 ms, results 1 ms

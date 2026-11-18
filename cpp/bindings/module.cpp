@@ -472,6 +472,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);
   });
+  m.def("nl_extent", [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems, uintptr_t out,
+                        uintptr_t stream) {
+    nb::gil_scoped_release release;
+    cuda_nl_extent(n, pos, system, cinv, n_systems, out, stream);
+  });
   // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
   // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no
   // finite search box, 2 = periodic image count beyond 2^20, 3 = call again with ``shrink`` = np.cbrt(max_bins /

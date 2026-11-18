@@ -1,7 +1,9 @@
-"""Execute the generated exact-upload body with failure at every upload stage.
+"""Execute the exact-upload body with failure at every upload stage.
 
-Host stand-in only: this tests publication/retry of device-buffer metadata, not
-HIP execution or inference. The production function is extracted, not copied.
+Covers the canonical CUDA function and the generated HIP one, in both feature
+precisions (#355). Host stand-in only: this tests publication/retry of
+device-buffer metadata, not GPU execution or inference. The production function
+is extracted, not copied.
 """
 import importlib.util
 from pathlib import Path
@@ -152,11 +154,13 @@ int main() {
 '''
 
 
-@pytest.mark.parametrize('feature_type', ['double'])
-def test_every_exact_upload_failure_retries_complete_state(tmp_path, feature_type):
-    compiler = shutil.which('c++')
-    if compiler is None:
-        pytest.skip('a host C++ compiler is required')
+SIGNATURE = '  void upload_exact()'
+
+
+def production_function(backend, tmp_path):
+    """upload_exact() as compiled: canonical CUDA source, or the generated HIP source."""
+    if backend == 'cuda':
+        return function_body((ROOT/'cpp/src/cuda/cuda_radial.cu').read_text(), SIGNATURE)
     spec = importlib.util.spec_from_file_location('fault_hip_transpile', ROOT/'build_tools/hip_transpile.py')
     translator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(translator)
@@ -165,12 +169,36 @@ def test_every_exact_upload_failure_retries_complete_state(tmp_path, feature_typ
         translator.generate(ROOT, tmp_path/'generated')
     finally:
         sys.path.remove(str(ROOT/'build_tools'))
-    function = function_body((tmp_path/'generated/hip_radial.hip').read_text(), '  void upload_exact()')
+    return function_body((tmp_path/'generated/hip_radial.hip').read_text(), SIGNATURE)
+
+
+def run_harness(tmp_path, feature_type, function):
+    compiler = shutil.which('c++')
+    if compiler is None:
+        pytest.skip('a host C++ compiler is required')
     source = tmp_path/'exact_upload.cpp'
     source.write_text(HARNESS.replace('FEATURE_TYPE', feature_type).replace('GENERATED_FUNCTION', function))
     executable = tmp_path/'exact_upload'
     build = subprocess.run([compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
                             str(source), '-o', str(executable)], capture_output=True, text=True, timeout=60)
     assert build.returncode == 0, build.stdout+build.stderr
-    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+    return subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+
+
+@pytest.mark.parametrize('feature_type', ['float', 'double'])
+@pytest.mark.parametrize('backend', ['cuda', 'hip'])
+def test_every_exact_upload_failure_retries_complete_state(tmp_path, backend, feature_type):
+    result = run_harness(tmp_path, feature_type, production_function(backend, tmp_path))
     assert result.returncode == 0, result.stdout+result.stderr
+
+
+def test_harness_detects_publication_before_upload(tmp_path):
+    """Negative control: the CUDA function with completion published first (main before #355) fails."""
+    function = production_function('cuda', tmp_path)
+    guard = '    if (uploaded) return;\n'
+    assert function.count(guard) == 1 and function.count('uploaded = true;') == 1
+    early = function.replace(guard, guard + '    uploaded = true;\n')
+    early = early[:early.rindex('uploaded = true;')] + early[early.rindex('uploaded = true;') + len('uploaded = true;'):]
+    assert early.count('uploaded = true;') == 1 and early.index('uploaded = true;') < early.index('upload(')
+    result = run_harness(tmp_path, 'double', early)
+    assert result.returncode != 0 and 'published' in result.stdout+result.stderr
