@@ -15,7 +15,8 @@ from turbomace import _core
 pytestmark = pytest.mark.cuda
 
 SKIN = 0.4
-MD_KW = dict(timestep=1.0, skin=SKIN, log_interval=5, fix_com=False)
+# the seeded random-weight polar model has forces of thousands of eV/A on some atoms (#425): a tiny time step
+MD_KW = dict(timestep=0.01, skin=SKIN, log_interval=5, fix_com=False)
 
 
 def _structure():
@@ -42,15 +43,15 @@ def _worker(rank, size, port, model_path, out_dir):
 
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64", radial="exact")
-    r = MD(tm, ensemble=NVE(), domains="auto", **MD_KW).run(_structure(), steps=10)
-    assert not r.failed
     rr = Relaxation._run_with_options(_structure(), tm, domains="auto", optimizer=FIRE(), cell=ExpCell(), fmax=1e6,
                                       skin=SKIN, steps=1)
-    assert not rr.failed
+    if rank == 0:  # saved first, so that a failing MD below still leaves the single-point comparison
+        np.savez(os.path.join(out_dir, "relax.npz"), failed=rr.failed, dims=np.asarray(rr.domain.grid.dims),
+                 relax_e=rr.energy, relax_f=rr.atoms.get_forces(), relax_stress=rr.atoms.get_stress(voigt=False))
+    r = MD(tm, ensemble=NVE(), domains="auto", **MD_KW).run(_structure(), steps=10)
     if rank == 0:
-        np.savez(os.path.join(out_dir, "dd.npz"), dims=np.asarray(r.domain.grid.dims), md_x=r.atoms.positions,
-                 md_v=r.atoms.get_velocities(), md_e=r.log["energy"], relax_e=rr.energy,
-                 relax_stress=rr.atoms.get_stress(voigt=False))
+        np.savez(os.path.join(out_dir, "md.npz"), failed=r.failed, md_x=r.atoms.positions,
+                 md_v=r.atoms.get_velocities(), md_e=r.log["energy"])
     dist.destroy_process_group()
 
 
@@ -76,17 +77,21 @@ def test_two_ranks_on_one_gpu_match_one_gpu_for_a_polar_model(tmp_path):
     program.save(path)
     mp.start_processes(_worker, args=(2, 29300 + (os.getpid() % 90), path, str(tmp_path)), nprocs=2,
                        start_method="spawn")
-    got = np.load(tmp_path / "dd.npz")
-    assert int(np.prod(got["dims"])) == 2
+    got = dict(np.load(tmp_path / "relax.npz"))
+    assert int(np.prod(got["dims"])) == 2 and not got["failed"]
 
     one = load(path, device="cuda:0", precision="fp64", radial="exact")
-    ref = MD(one, ensemble=NVE(), **MD_KW).run(_structure(), steps=10)
-    np.testing.assert_allclose(got["md_e"], ref.log["energy"], rtol=1e-10, atol=1e-10)
-    assert np.abs(got["md_x"] - ref.atoms.positions).max() < 1e-8
-    assert np.abs(got["md_v"] - ref.atoms.get_velocities()).max() < 1e-8
     rr = Relaxation(one, optimizer=FIRE(), cell=ExpCell(), skin=SKIN).run(_structure(), fmax=1e6, steps=1)
     assert abs(float(got["relax_e"]) - rr.energy) <= 1e-10 * abs(rr.energy)
+    f_ref = rr.atoms.get_forces()
+    assert np.abs(got["relax_f"] - f_ref).max() <= 1e-9 * max(1.0, np.abs(f_ref).max())
     np.testing.assert_allclose(got["relax_stress"], rr.atoms.get_stress(voigt=False), rtol=1e-8, atol=1e-10)
+    md = dict(np.load(tmp_path / "md.npz"))
+    ref = MD(one, ensemble=NVE(), **MD_KW).run(_structure(), steps=10)
+    assert not ref.failed and not md["failed"]
+    np.testing.assert_allclose(md["md_e"], ref.log["energy"], rtol=1e-10, atol=1e-10)
+    assert np.abs(md["md_x"] - ref.atoms.positions).max() < 1e-8
+    assert np.abs(md["md_v"] - ref.atoms.get_velocities()).max() < 1e-8
 
     a = _structure()
     neutral = a.copy()
