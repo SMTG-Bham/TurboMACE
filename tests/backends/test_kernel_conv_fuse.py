@@ -604,9 +604,13 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
 
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
-    ref_all = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "0"}, drop=["residual"])
+    # TM_CONV_GHBUF=0 in both runs: the fused kernel is chosen before the device-side symmetry check, so on the
+    # asymmetric list it falls back to the sender kernels, whereas TM_CONV_FUSE=0 by default sums per-edge dE/dH
+    # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels
+    env = {"TM_CONV_GHBUF": "0"}
+    ref_all = _run(tmp_path, NAMES, "cuda", precision, dict(env, TM_CONV_FUSE="0"), drop=["residual"])
     # opt-in on CUDA (TM_CONV_FUSE=1)
-    got = _run(tmp_path, NAMES, "cuda", precision, {"TM_CONV_FUSE": "1"}, drop=["residual"])
+    got = _run(tmp_path, NAMES, "cuda", precision, dict(env, TM_CONV_FUSE="1"), drop=["residual"])
     _close(got, ref_all, precision)
     if precision == "fp64":
         for k in ref_all:  # asymmetric list: the fused kernel skipped its extra work and the sender kernel ran

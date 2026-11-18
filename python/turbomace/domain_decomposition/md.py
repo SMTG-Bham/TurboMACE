@@ -169,7 +169,7 @@ class _DomainMDRun:
         from .._warn import TurboMACEWarning
         from ..md.driver import LOG_DTYPE, LOG_STRESS_DTYPE, MDFrame, MDResult, MDStats
         from .. import constraints as cons_mod
-        from .constraints import DomainConstraints, domain_constraints
+        from .constraints import DomainConstraints, constraint_structure, domain_constraints
 
         self.MDFrame = MDFrame
         from ..md.ensembles import NVE, as_ensemble
@@ -202,10 +202,6 @@ class _DomainMDRun:
             raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
         if self.balance is not None and not (math.isfinite(self.balance) and self.balance >= 1):
             raise ValueError("balance must be a threshold >= 1 (max / mean of the ranks' compute time)")
-        if self.checkpoint_dir is not None and any(
-            tag == "atom" for c in self.ensemble.components for tag in c.state_tags.values()
-        ):
-            raise ValueError("checkpoints do not store per-atom thermostat or barostat state yet")
         from ..md.schedule import is_schedule, resolve, warn_unfollowed
 
         temp = self.temperature
@@ -238,7 +234,8 @@ class _DomainMDRun:
         )
         if at_in is not None:
             self.ensemble.check_structure(0, at_in.pbc)
-        bound, constrained = domain_constraints(self.constraints, at_in, "md")
+        cat = constraint_structure(self.constraints, at_in, self.dom.atoms, n_total, self.comm)
+        bound, constrained = domain_constraints(self.constraints, cat, "md")
         gathering = want_gather(self.gather, n_total)
         if self.trajectory_interval and not gathering and self.trajectory_dir is None:
             raise ValueError(
@@ -253,7 +250,7 @@ class _DomainMDRun:
 
             check_npt_constraints(self.ensemble, [bound])
             com = self.fix_com and not cons_mod.anchors(bound)
-            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(at_in.get_masses(), dtype=np.float64))
+            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(cat.get_masses(), dtype=np.float64))
             if com and not cons_mod.fixes_com(bound):
                 self.dof -= cons_mod.free_translations(bound)
             self.dof = max(self.dof, 0)
@@ -317,6 +314,16 @@ class _DomainMDRun:
                             self.st.comp_state[k][name] = torch.as_tensor(
                                 v, dtype=self.st.comp_state[k][name].dtype, device=self.dev
                             )
+                    # per-atom state (#430): saved with each rank's atoms, it followed them through the first
+                    # build's migration, so its rows are this rank's atoms in their current order
+                    for (k, name), v in self._saved_atom_state().items():
+                        ref = self.st.comp_state[k][name]
+                        if v.shape != ref.shape:
+                            raise ValueError(f"checkpoint {self.checkpoint_dir}: per-atom state {name!r} has shape "
+                                             f"{tuple(v.shape)}, expected {tuple(ref.shape)}")
+                        self.st.comp_state[k][name] = v.to(dtype=ref.dtype, device=self.dev)
+                    self.st.clear_cache()
+        self.at.extra = {}  # nothing else rides along with the atoms
         rule = SkinRule(self.dom, tm.r_max + self.dom.skin, dt=self.st.dt)
         stats.rebuilds += 1
         out, failed = self.evaluate(True)
@@ -400,7 +407,7 @@ class _DomainMDRun:
             velocities=True,
         )
         if constrained and result.atoms is not None:
-            cons_mod.annotate_symmetry([result], [at_in], [bound])
+            cons_mod.annotate_symmetry([result], [cat], [bound])
         out_r = result if single else [result]
         return (out_r, stats) if self.return_stats else out_r
 
@@ -432,6 +439,9 @@ class _DomainMDRun:
             if self.st.W is not None:
                 out["w"] = self.st.W[0]
                 out["tr_w"] = float(torch.diagonal(out["w"]).sum())
+        # the potential energy of the structure (with restraint energies), as the single-device state holds it;
+        # ContourExploration reads it (#430)
+        self.st.energy = torch.tensor([float(out["energy"])], dtype=self.f64, device=self.dev)
         return out, bool(bad.item() > 0)
 
     def record(self, step, out):
@@ -477,12 +487,28 @@ class _DomainMDRun:
             }
             for k, c in enumerate(self.ensemble.components)
         ]
-        checkpoint(
-            self.dom,
-            self.checkpoint_dir,
-            step,
-            files={ENSEMBLE_FILE: {"ensemble": self.ensemble.to_dict(), "state": sys_state}},
-        )
+        # per-atom state (e.g. ContourExploration's directions) is written with each rank's atoms (#430)
+        self.at.extra = {f"{k}.{name}": self.st.comp_state[k][name]
+                         for k, c in enumerate(self.ensemble.components)
+                         for name, tag in c.state_tags.items() if tag == "atom"}
+        try:
+            checkpoint(
+                self.dom,
+                self.checkpoint_dir,
+                step,
+                files={ENSEMBLE_FILE: {"ensemble": self.ensemble.to_dict(), "state": sys_state}},
+            )
+        finally:
+            self.at.extra = {}
+
+    def _saved_atom_state(self):
+        """``{(component, name): tensor}`` of the per-atom state read with the atoms from the checkpoint."""
+        out = {}
+        for key, v in self.at.extra.items():
+            k, _, name = key.partition(".")
+            if k.isdigit() and name:
+                out[(int(k), name)] = v
+        return out
 
 
 def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_steps, gathering, log_dtype,

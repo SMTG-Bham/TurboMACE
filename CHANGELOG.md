@@ -15,6 +15,39 @@ Constraints keep ASE's rules (Phonons: none; Vibrations: `FixAtoms`) and stay op
 one rank for Vibrations and Phonons (including a failure on one rank), and a `MultiGPU` model against one device
 (CUDA).
 
+Unreleased (#429, LAMMPS): models with a total-charge and spin embedding run in `pair_style turbomace` once the
+charge and spin are fixed at export: `turbomace-export ... --total-charge Q --total-spin S`, or
+`turbomace.embedding.fix_features(program, total_charge=..., total_spin=...)`. The embedding's constant row is
+folded into the element table (the first layer is a table lookup by element), so the copy has no per-atom input
+and gives the original model's results with `atoms.info` set to those values. The pair style's error for such a
+model says so. `docs/guide/lammps.md` describes D3 through LAMMPS's own `pair_style dispersion/d3` with
+`hybrid/overlay` (untested here); per-atom virials, D4 and polar models in LAMMPS stay open in #429.
+
+Unreleased (#428): D4 dispersion runs on slabs and wires (partially periodic cells), on every backend; it raised
+`ValueError` before. The coordination-number, pair and three-body sums run only along the periodic directions, so
+no images interact across the vacuum (as D3 already did). The EEQ charge model keeps its 3D Ewald sum for any
+periodic cell, as dftd4/multicharge does. dftd4 4.2.0 treats a partially periodic cell as fully periodic in every
+sum; with vacuum longer than the cutoffs (31.75 A for the pair sum) the two agree, and the existing reference rows
+(fully periodic, nonperiodic) are unchanged. Host (`host_context.cpp`) and CUDA (`d4_context.cu`) change the same
+two lines: the neighbour lattice and cache take the input's periodicity. Tests
+(`tests/dispersion/test_dispersion_partial_pbc.py`): nonpolar slabs and wires do not depend on their vacuum and
+equal the periodic (dftd4) result beyond the cutoffs, a polar hBN slab equals the periodic result at long vacuum,
+forces are the central-difference derivative of the energy, and CUDA matches the host.
+
+Unreleased (#430): three options that `domains=` rejected now run over the ranks.
+
+- `Relaxation(..., domains=...)` takes the linear cell variables `UnitCell` and `StrainCell`, through the filters'
+  own `gradients` and `advance` on the one system (`NoCell`, `ExpCell` and `FrechetCell` run as before).
+- `MD(..., domains=...)` runs `Contour(ContourExploration(...))` (the domain state now carries the potential
+  energy it reads) and checkpoints ensembles with per-atom state, such as its directions: the state is written with
+  each rank's atoms (`DistributedAtoms.extra`, `x_*.npy` in the rank's part), moves with them at migrations and
+  load balancing, and is restored on resume, also on a different grid.
+- Constraints with a `DistributedAtoms` input bind to the structure gathered from the ranks once at the start
+  (numbers, masses, unwrapped positions, cell); the constraint calls gather the full arrays anyway.
+
+The capability-matrix row of #430 is removed. Tested with two ranks sharing one A100
+(`tests/domain_decomposition/test_domains_options.py`).
+
 Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
 `NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
 (rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than

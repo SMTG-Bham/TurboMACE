@@ -301,3 +301,76 @@ def select_features(features: Dict[str, np.ndarray], index) -> Optional[Dict[str
     if not features:
         return None
     return {k: np.ascontiguousarray(v[index]) for k, v in features.items()}
+
+
+def fix_features(program, **features):
+    """A copy of ``program`` with its per-system joint-embedding features fixed (#429).
+
+    The joint embedding of a model whose features are all per system (total charge, spin) adds one row to every
+    atom's first-layer features. For fixed values that row is a constant, and as the first layer is a table
+    lookup by element, it is folded into the element table: the copy has no ``node_input`` and no
+    ``meta["embedding"]``, so it runs where per-atom inputs cannot be supplied (LAMMPS ``pair_style turbomace``)
+    and gives the same results as the original model with those features (the same addition, done once).
+
+    Parameters
+    ----------
+    program : Program
+        A model program with a per-system joint embedding.
+    **features : float
+        Feature values by name, e.g. ``total_charge=1.0, total_spin=3.0`` (spin multiplicity). A feature left out
+        takes its default (:data:`DEFAULTS`); the values are validated as in :func:`graph_embedding`.
+
+    Returns
+    -------
+    Program
+        The copy; ``meta["fixed_features"]`` records the values.
+
+    Raises
+    ------
+    ValueError
+        If the program has no joint embedding, declares a per-atom feature, a value is invalid, or its ops are not
+        the exporter's ``embed`` + ``node_input`` + ``add`` pattern.
+    """
+    from copy import deepcopy
+
+    from .program import Op, Program
+
+    spec = program.meta.get("embedding")
+    if not spec:
+        raise ValueError("the model has no joint embedding: there are no features to fix")
+    if not per_system(program):
+        raise ValueError("only per-system features (total charge, spin) can be fixed; this model reads per-atom "
+                         "features")
+    names = {f["name"] for f in spec["features"]}
+    unknown = set(features) - names
+    if unknown:
+        raise ValueError(f"unknown features {sorted(unknown)}; the model's are {sorted(names)}")
+    row = graph_embedding(program, 1, {k: np.array([float(v)]) for k, v in features.items()})[0]
+    inp = [o for o in program.ops if o.op == "node_input" and o.attrs.get("slot") == "joint_embedding"]
+    if len(inp) != 1:
+        raise ValueError("expected one joint-embedding node_input op")
+    hx = inp[0].output
+    add = [o for o in program.ops if o.op == "add" and hx in o.inputs]
+    if len(add) != 1 or len(add[0].inputs) != 2:
+        raise ValueError("expected the joint embedding to be added to the element embedding")
+    base = next(v for v in add[0].inputs if v != hx)
+    emb = [o for o in program.ops if o.op == "embed" and o.output == base]
+    if len(emb) != 1 or sum(hx in o.inputs for o in program.ops) != 1:
+        raise ValueError("expected an element-table embed op and no other use of the joint embedding")
+    out = Program(meta=deepcopy(program.meta), ops=[], tensors=dict(program.tensors))
+    table = program.tensors[emb[0].params["table"]]
+    name = out.add_tensor("embed_fixed", table + row[None, :])
+    for o in program.ops:
+        if o is inp[0] or o is add[0]:
+            continue
+        if o is emb[0]:  # the element table with the constant row, producing the sum directly
+            out.ops.append(Op("embed", [], add[0].output, deepcopy(o.attrs), {**o.params, "table": name}))
+        else:
+            out.ops.append(Op(o.op, list(o.inputs), o.output, deepcopy(o.attrs), dict(o.params)))
+    old = emb[0].params["table"]
+    if not any(old in o.params.values() for o in out.ops):
+        del out.tensors[old]
+    out.meta.pop("embedding")
+    out.meta["fixed_features"] = {f["name"]: float(features.get(f["name"], DEFAULTS.get(f["name"], np.nan)))
+                                  for f in spec["features"]}
+    return out

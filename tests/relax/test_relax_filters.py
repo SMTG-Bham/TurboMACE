@@ -206,9 +206,10 @@ def test_batched_equals_single(cls):
         assert np.allclose(rb.atoms.cell.array, r1.atoms.cell.array, atol=1e-10)
 
 
-def test_domains_not_implemented():
-    with pytest.raises(NotImplementedError, match="single-device"):
-        Relaxation(LJModel(), cell=UnitCell(), domains="auto").run(strained())
+def test_every_filter_runs_with_domains():
+    # relax(domains=) runs the linear cell variables too (#430; the two-rank CUDA run is
+    # tests/domain_decomposition/test_domains_options.py)
+    assert UnitCell.supports_domains and StrainCell.supports_domains
 
 
 # ---------------------------------------------------------------- the objects

@@ -234,9 +234,8 @@ def test_host_rejects_invalid_geometry_and_recovers(model):
         context.evaluate(coincident, cell, [False] * 3, True, False, False)
     again = context.evaluate(positions, cell, [False] * 3, True, False, False)
     np.testing.assert_array_equal(again["forces"], good["forces"])
-    if model == "d4":
-        with pytest.raises(ValueError, match="periodicity"):
-            context.evaluate(positions, cell, [True, False, False], True, False, False)
+    partial = context.evaluate(positions, cell, [True, False, False], True, False, False)  # a wire (#428 for D4)
+    assert np.isfinite(partial["energy"]) and np.isfinite(partial["forces"]).all()
     empty = Dispersion(model=model, method="pbe").create_context(np.zeros(0, np.int32), device="cpu")
     result = empty.evaluate(np.zeros((0, 3)), cell, [False] * 3, True, True, True)
     assert result["energy"] == 0 and result["forces"].shape == (0, 3)

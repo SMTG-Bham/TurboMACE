@@ -81,9 +81,6 @@ FEATURES = (
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
-    dict(id="d4_partial_pbc", group="model", label="D4 dispersion with partial periodicity (slabs, wires)", cells={
-        b: _c("no", "`ValueError` (#428)", _src("python/turbomace/dispersion.py", "partial PBC is unsupported"))
-        for b in BACKENDS}),
     dict(id="export_limits", group="model",
          label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and "
                "PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
@@ -182,9 +179,9 @@ FEATURES = (
         metal=_c("partial", "one MPI rank, fp32; polar models are not supported by the pair style on any "
                             "backend"))),
     dict(id="lammps_inputs", group="frontends",
-         label="LAMMPS with joint-embedding models, per-atom virials or dispersion", cells=dict(
-             **{b: _c("no", "embedding models and per-atom virials raise; no dispersion option (#429)",
-                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide"))
+         label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
+             **{b: _c("no", "per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export",
+                      _src("lammps/pair_turbomace.cpp", "does not compute per-atom virials"))
                 for b in ("cpu", "cuda", "metal")},
              hip=_c("n/a", "no HIP device in LAMMPS"))),
     # ---- several devices
@@ -194,15 +191,6 @@ FEATURES = (
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
-    dict(id="domains_options", group="scale",
-         label="`domains=` with UnitCell/StrainCell, per-atom ensemble state in checkpoints, or constraints without "
-               "the `ase.Atoms`", cells=dict(
-             cpu=_c("n/a", "no `domains=`"),
-             cuda=_c("no", "each raises (#430); optimisers that need a context: #45",
-                     _src("python/turbomace/domain_decomposition/relax.py",
-                          "implemented for the single-device batched relax only")),
-             hip=_c("n/a", "no `domains=`"),
-             metal=_c("n/a", "no `domains=`"))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
         cpu=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
                ("probe", "multigpu_rejects_model")),
