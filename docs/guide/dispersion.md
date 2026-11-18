@@ -4,7 +4,7 @@ MI210 validation scope and measured costs: [integrated qualification report](../
 
 On MI210 (#215), `load(program, device="hip", dispersion=Dispersion(model="d4", method="pbe"))` enables an explicit host correction alongside HIP host-array inference. `compute`, `compute_graph` and CPU-tensor `compute_torch` finish HIP output readback, then synchronously add float64 host energy, requested forces/virials and supported per-atom energies. No extra position download is needed because geometry already lives on the host; HIP staging/readback remains the ordinary host-array path. The correction is not included in a native HIP evaluation or executed on AMD kernels.
 
-The selected CPU extension must include `TURBOMACE_DISPERSION=ON`; otherwise construction fails. Charges, ATM, element/system context reuse, per-call cells/PBC and existing optional-output behavior are unchanged. D3 accepts partial PBC; D4 requires full or no PBC. ASE total charges follow each structure through host batching. Host D4 retains the dense EEQ memory/time limits. Resident tensor requests raise instead of copying to host or returning MACE-only outputs. This support does not enable HIP MD/relax, GPU graphs or torch-sim.
+The selected CPU extension must include `TURBOMACE_DISPERSION=ON`; otherwise construction fails. Charges, ATM, element/system context reuse, per-call cells/PBC and existing optional-output behavior are unchanged. D3 and D4 accept partial PBC (#428). ASE total charges follow each structure through host batching. Host D4 retains the dense EEQ memory/time limits. Resident tensor requests raise instead of copying to host or returning MACE-only outputs. This support does not enable HIP MD/relax, GPU graphs or torch-sim.
 
 MI210 combined HIP-plus-correction accuracy passes independent host correction and CPU combined references. Controlled cost and host/transfer profiles are recorded in the integrated qualification report. Radeon remains unqualified.
 
@@ -94,8 +94,14 @@ print(model_d4.compute(anion)["energy"])
 
 ## Periodicity
 
-D3 handles molecules, slabs, wires and bulk. D4 accepts structures that are periodic in all three directions
-or in none; a slab or wire with D4 raises `ValueError`.
+D3 and D4 handle molecules, slabs, wires and bulk. The pair, three-body and coordination-number sums run only
+along the periodic directions, so a slab or wire has no images across its vacuum, whatever its length.
+
+D4's charge model (EEQ) is the exception: for any periodic cell it sums the Coulomb interaction with a 3D Ewald
+sum, as dftd4 (multicharge) does, so a slab's charges see its images across the vacuum. For a neutral,
+nonpolar slab they converge quickly with the vacuum length; keep 15-20 Å of vacuum for polar slabs. This differs
+from dftd4 4.2.0, which treats a partially periodic cell as fully periodic in every sum: with vacuum longer than
+the dispersion cutoffs (31.8 Å for the pair sum by default) the two agree (#428).
 
 ## Graph and tensor interfaces
 

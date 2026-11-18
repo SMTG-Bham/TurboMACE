@@ -358,10 +358,12 @@ struct D4Context::Impl {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(numbers.size()) +
                                            " positions, got " + std::to_string(input.n_atoms));
     }
+    // The charge model's Ewald sum: periodic in all three directions when any is (as dftd4). The neighbour
+    // lattice of the coordination numbers, pair and three-body sums keeps the input's periodicity (TurboMACE #428).
     const Geometry geometry = promoted(input);
     // Resident coordinates are validated by NeighborCache::ensure_device.
     // make_lattice only receives host coordinates for the host API.
-    Geometry lattice_geometry = geometry;
+    Geometry lattice_geometry = input;
     if (device_output != nullptr) lattice_geometry.n_atoms = 0;
     const Lattice lattice = make_lattice(lattice_geometry);
     const bool periodic = geometry.pbc[0];
@@ -452,9 +454,9 @@ struct D4Context::Impl {
         atm ? parameters.cutoffs.disp3 + options.skin : 0.0};
     timer.mark("upload");
     if (device_output != nullptr) {
-      neighbors.ensure_device(geometry, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure_device(input, lattice, g, radius, options, optimized(), result.info, stats);
     } else {
-      neighbors.ensure(geometry, lattice, g, radius, options, optimized(), result.info, stats);
+      neighbors.ensure(input, lattice, g, radius, options, optimized(), result.info, stats);
     }
     const cuda::NeighborGraph& graph = neighbors.graph;
     result.info.cn_edges = graph.edges(cuda::kViewCn);

@@ -147,8 +147,6 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert state.stats == [{"n_atoms": 2}, {"n_atoms": 2}]
     with pytest.raises(ValueError, match="requires cells and pbc"):
         state.prepare(species, system, 2, 100, None, None)
-    with pytest.raises(ValueError, match="partial PBC"):
-        state.prepare(species, system, 2, 100, cells, [True, False, False])
     with pytest.raises(ValueError, match="disagree"):
         state.prepare(species, system, 2, 102, cells, [False] * 3,
                       atomic_numbers=[1, 1, 1, 1])

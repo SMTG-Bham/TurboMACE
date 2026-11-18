@@ -81,9 +81,6 @@ FEATURES = (
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
-    dict(id="d4_partial_pbc", group="model", label="D4 dispersion with partial periodicity (slabs, wires)", cells={
-        b: _c("no", "`ValueError` (#428)", _src("python/turbomace/dispersion.py", "partial PBC is unsupported"))
-        for b in BACKENDS}),
     dict(id="export_limits", group="model",
          label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and "
                "PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
