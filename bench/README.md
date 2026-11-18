@@ -726,7 +726,9 @@ python -m bench.sweep_md --model build/models/mace-omat-0-medium.model --device 
 Notes for reading the numbers:
 
 * mace-torch cannot run on the Apple GPU (its model casts energies to float64), so on a Mac its tools use the CPU
-  and the GPU speedups are TurboMACE-on-Metal over mace-torch-on-CPU. symmetrix has no Metal backend either.
+  and the GPU speedups are TurboMACE-on-Metal over mace-torch-on-CPU. Of the symmetrix builds, only Symmetrix-XL built from
+  source on macOS has a Metal backend (`symmetrix:gpu`; keep it in its own virtual environment with TurboMACE built into
+  it, as in `bench/baselines/m1max-2026-11-17/`).
 * symmetrix needs its Python package and `symmetrix_extract_mace` (the script extracts and caches the JSON model). Its
   fast kernels are compiled at run time with `$CXX`; Apple clang cannot compile them, so a Homebrew `g++` is used
   when `CXX` is unset. Set `--threads` to match across tools.

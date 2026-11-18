@@ -324,6 +324,14 @@ correlation-aware errors.
   smaller displacements can amplify them. Converge supercell size and DOS sampling separately.
 - **Models that are discontinuous at the cutoff.** Some architectures (non-linear and attention blocks) can
   already jump at the cutoff in mace-torch; TurboMACE reproduces the model, jumps included.
+- **Open-boundary polar models with l = 1 multipoles are not exactly rotationally invariant** (#386). For
+  `pbc=False`, the real-space electrostatics treat each l = 1 multipole as point charges displaced by a small
+  `delta` along fixed lab-frame axes (`rs_charges` in `cpp/src/polar_common.hpp`). The truncation error of
+  that finite offset depends on the molecule's orientation. TurboMACE copies this formulation from
+  graph_longrange, so it matches mace-torch and inherits the same error. Upstream (ACEsuit/mace#1719)
+  measures 2.2 meV in energy and up to 2.5 meV/Å in forces for SO2 rotated by 157 degrees with MACE-POLAR-1-M,
+  and 1.1 meV with -L. MACE-POLAR-1-S and periodic systems are unaffected: the k-space path treats l = 1
+  analytically. TurboMACE will follow when upstream switches to an analytic l = 1 real-space evaluation.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are

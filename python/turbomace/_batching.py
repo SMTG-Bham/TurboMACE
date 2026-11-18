@@ -152,7 +152,7 @@ def _tables_fit(tm, dev, elements):
     import torch
 
     tm.engine.set_present_elements(list(elements))
-    f64 = dict(dtype=torch.float64, device=dev)
+    f64 = dict(dtype=torch.float32 if dev.type == "mps" else torch.float64, device=dev)  # (MPS: no float64)
     i32 = dict(dtype=torch.int32, device=dev)
     # a dispersion-corrected model needs a cell for the probe too: one isolated atom
     extra = {} if getattr(tm, "dispersion", None) is None else dict(

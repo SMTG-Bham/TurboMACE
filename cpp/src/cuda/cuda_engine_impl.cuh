@@ -183,6 +183,7 @@ struct DGraph {
   // TM_GRAPH_SCRATCH): no cudaMalloc/cudaFree per build
   DBuf<char> scr[10];
   DBuf<int64_t> scr_elem;
+  DBuf<char> mscr;  // the spatial pre-sort's scratch (TM_MORTON, #109), kept with scr
   // prepare_graph (#118): edge_perm's buffer kept between device builds of graphs up to kScratchEdges edges (g.edge_perm
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
@@ -433,10 +434,10 @@ struct CudaEngineImpl {
   // pass (two forward, two backward per tile at two layers) instead materialises them once (materialise_edges: one
   // regeneration pass, 5 bytes per edge kept) when that fits beside the plan, the next counts-only neighbour search and
   // a reserve (choose_regen_once). The edges are the same in the same order, so results are bit-identical.
-  // 0 off (default), 1 when it fits, 2 always (tests).
+  // 0 off, 1 when it fits (default; it was opt-in until the capacity runs of 17 November), 2 always (tests).
   int regen_once_mode = [] {
     const char* e = std::getenv("TM_REGEN_ONCE");
-    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 0;
+    return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
@@ -598,6 +599,9 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  // positions (device float64 [N, 3], input order) for the spatial node order of the next device graph build (#109):
+  // compute()'s positions, or set_order_positions before prepare_graph(_counts); cleared after each build
+  const double* order_pos = nullptr;
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again (#32)
   void release_workspace() {
@@ -618,6 +622,7 @@ struct CudaEngineImpl {
     loc_t = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
+    g.mscr = DBuf<char>();
     g.edge_perm_keep = DBuf<int32_t>();
     g.sender_keep = DBuf<int32_t>();
     g.ishp_keep = DBuf<uint8_t>();
@@ -723,9 +728,10 @@ struct CudaEngineImpl {
   // same values in device memory left free by the plan (hk_dev, laid out like the pinned buffer). They are written and
   // read in place (tile_bind binds the tile's block instead of the ring slot), so no copies, and they skip the conv
   // chain in the replay as host-kept tiles do. Same values, so bit-identical at a fixed tile size.
+  // On by default (TM_TILE_DEV_KEEP=0: off; it was opt-in until the capacity runs of 17 November).
   int hk_dev_mode = [] {
     const char* e = std::getenv("TM_TILE_DEV_KEEP");
-    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 0;
+    return e && *e ? std::max(0, std::min(1, std::atoi(e))) : 1;
   }();
   int64_t hk_dev_budget = 0;                       // bytes this call may use (choose_hk_dev)
   std::vector<std::vector<char>> hk_dsel_l;        // [layer][tile]: kept in device memory

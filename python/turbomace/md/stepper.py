@@ -38,6 +38,8 @@ class MDState:
     constraints = None  # a turbomace.constraints.BatchConstraints
     kt_schedule = None  # a turbomace.md.schedule.KtSchedule when a target temperature moves (#127)
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
+    pos_lo = None       # float32 state (Metal, #391): what ``pos`` lacks of the positions (see compensated_drift)
+    pos_ver = -1        # ``pos._version`` after the last compensated drift
 
     @property
     def segments(self):
@@ -99,6 +101,24 @@ class MDState:
         """Ask the driver for a force evaluation at the current geometry before the next step (``which``: per system,
         a bool tensor; the driver re-evaluates the whole batch when any is set)."""
         raise NotImplementedError("this MD driver does not re-evaluate forces inside a step")
+
+
+def compensated_drift(st, h):
+    """``pos += h vel`` with the rounding carried in ``st.pos_lo`` (Kahan's compensated summation): the positions are
+    ``pos + pos_lo``. Float32 state (Metal, #391) rounds every drift to the positions' spacing (2e-6 A at 30 A), a
+    random walk in the energy: NVE, 1728 Si at 600 K, MACE-MP-0 medium, 2000 fs, three seeds, the fitted drift of the
+    conserved energy (eV per 1000 steps) was +3.2, +1.2, +1.3e-4 with the float64 host state, +2.7, +1.2, +0.9e-4
+    carried and +1.5, -3.1, +4.6e-4 plain float32. ``pos`` itself stays the float32 value the engine reads. Anything else that moves
+    ``pos`` in place (a barostat's scaling, an undo) changes its version counter: the carried part is dropped then,
+    which costs at most half a float32 spacing once."""
+    pos, lo = st.pos, st.pos_lo
+    if pos._version != st.pos_ver:
+        lo.zero_()
+    y = torch.add(lo, st.vel, alpha=h)
+    t = pos + y
+    lo.copy_(y - (t - pos))
+    pos.copy_(t)
+    st.pos_ver = pos._version
 
 
 class MDStepper:
@@ -174,6 +194,9 @@ class MDStepper:
     def _drift(self, st, h):
         c = st.constraints
         if c is None:
+            if st.pos_lo is not None:
+                compensated_drift(st, h)
+                return
             st.pos.add_(st.vel, alpha=h)
             return
         x_old = st.pos.clone()

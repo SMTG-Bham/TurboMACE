@@ -6,6 +6,7 @@
 //   metal_encode.mm     the ops (command encoding, model-specialised kernels from specialise.hpp) and
 //                       encode_network
 //   metal_device.mm     the resident-MPS-tensor path (compute_device)
+//   metal_graph.mm      the device graph: cell-list search, engine-owned graphs (prepare_graph*), owned geometry
 //
 // The helpers below lived in an anonymous namespace when the backend was one file; they are in
 // metal_impl (with a using-directive, so name lookup is unchanged) because several files share them.
@@ -24,10 +25,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -77,6 +80,17 @@ void par_for(int64_t n, F&& f) {
     const int64_t a = n * int64_t(c) / nch, b = n * (int64_t(c) + 1) / nch;
     for (int64_t i = a; i < b; ++i) f(i);
   });
+}
+
+// f(c) for c in [0, nch), in parallel even when nch is small (par_for runs short loops serially): for loops whose
+// iterations are chunks of work that are fixed by the caller (deterministic reductions).
+template <class F>
+void par_chunks(int64_t nch, F&& f) {
+  if (nch <= 1) {
+    if (nch == 1) f(int64_t(0));
+    return;
+  }
+  dispatch_apply(size_t(nch), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) { f(int64_t(c)); });
 }
 
 // One device per process (all buffers are created on it).
@@ -200,6 +214,34 @@ struct MGraph {
   // device-resident path only (built lazily after a graph rebuild)
   bool dev_ready = false;
   MBuf<int32_t> node_perm32, edge_perm32, sys_node_ptr, sys_nodes, sys_edge_ptr, sys_edges;
+  // engine-owned graph (metal_graph.mm): integer image shifts [E, 3] in internal edge order and the system of
+  // every internal node. host_edges is false after a GPU build until a host consumer copies the edges into the
+  // host Graph (ensure_host_edges); internal edge ids are then the search's (edge_perm is the identity).
+  bool owned = false, host_edges = true, device_built = false;
+  MBuf<int32_t> img, node_sys;
+};
+
+// State of one cell-list search (metal_graph.mm): its command queue and library, and the buffers kept between the
+// count and the fill pass.
+struct MetalNlState {
+  id<MTLDevice> dev = nil;
+  id<MTLCommandQueue> queue = nil;
+  id<MTLLibrary> lib = nil;
+  std::map<std::string, id<MTLComputePipelineState>> psos;
+  int64_t N = 0, S = 0, total_bins = 0, n_edges = -1;
+  float rc = 0;
+  bool self_inter = false, mapped = false;
+  metal_impl::Slice pos;  // float32 positions the search read (a caller's buffer or pos32)
+  metal_impl::MBuf<float> pos32;
+  metal_impl::MBuf<int32_t> sys, tab, bin_id, wrap, bin_count, slot, bin_start, order, counts, starts, status, bad_j,
+      recv_order, send_map, scratch, etmp;
+  metal_impl::MBuf<int64_t> total;
+  explicit MetalNlState(id<MTLDevice> d);
+  id<MTLComputePipelineState> pso(const char* name);
+  // count pass (and everything before it); recv_order / send_map: receivers in that order, senders mapped
+  int64_t count(const MetalNlInput& in, const int32_t* recv_order, const int32_t* send_map);
+  void fill(metal_impl::Slice snd, metal_impl::Slice rcv, metal_impl::Slice shift);
+  void check_status();  // raise the search's error flags (as the CUDA search words them)
 };
 
 struct MOp;
@@ -265,6 +307,13 @@ struct MetalEngineImpl {
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
+  // engine-owned graph (metal_graph.mm): the cells of the calls on it, and the engine's own search
+  std::vector<double> cells64, owned_shifts, owned_shifts_cells;  // owned_shifts: of graph epoch owned_shifts_epoch
+  int64_t owned_shifts_epoch = -1;                                 // and cells owned_shifts_cells (host calls)
+  MBuf<float> cells32;
+  int64_t cells_S = -1;
+  std::unique_ptr<MetalNlState> nl;
+  MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
   MValue& val(int id) { return values.at(size_t(id)); }
 
@@ -278,18 +327,63 @@ struct MetalEngineImpl {
     if (enc) [enc endEncoding];
     enc = nil;
   }
-  void flush() {  // submit everything encoded so far and wait for it
+  // Replay of the small-call fixed cost (TM_METAL_REPLAY=0 turns it off; read at the start of every call):
+  //   * the MPS GEMM kernels and matrix descriptors of a call are kept and replayed by the next calls on the same
+  //     graph epoch instead of being rebuilt (about 1 us of CPU time per GEMM; a MACE-MP-0 step has about 50),
+  //   * the command buffer is committed in growing chunks at op boundaries (commit_async), so the GPU starts on the
+  //     first ops while the rest is still being encoded instead of after the whole step is encoded.
+  // An indirect command buffer (the CUDA-graph analogue) cannot hold MPS kernels, and the non-MPS encoding it would
+  // replace is about 0.03 ms of a 2.5 ms 64-atom step: the GPU execution dominates (see TM_TIMING).
+  // Same kernels, arguments and order either way, so the results are bitwise identical.
+  bool replay = true;
+  // TM_METAL_FAST_GEMM=0 turns off (read at the start of every call): GEMMs with at most kSmallGemm output columns
+  // (any row count: MPS takes 113 us for one column at 64-4096 rows), or at most kSmallGemm inner dimension and
+  // kTransposedRows rows (above that MPS is faster: 3% slower exact-radial calls at 512-1000 atoms without the row
+  // cap), run in k_gemm_small instead of MPS; and the linear backward uses pre-transposed weights at up to
+  // kTransposedRows rows (MPS is twice as slow with a transposed right operand there, 40 against 20 us at 64-448
+  // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
+  bool fast_gemm = true;
+  static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
+  // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
+  // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
+  // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
+  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 3-4%
+  // faster per call at 512 atoms; forced, 0.7-1.4% slower at 1000 and 1.0-1.1% at 1728, where the MPS GEMMs are
+  // efficient). Single-GEMM layers with a short inner dimension stay on k_gemm_small (MLinear::run_fused).
+  int lin_fused = -1;
+  // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
+  // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);
+  // TM_METAL_LIN_TILE=32 / 64 forces the tile height (for comparisons)
+  int lin_tile = 0;
+  static constexpr int64_t kLinTile64N = 256;
+  static constexpr int64_t kLinFusedMaxN = 512;
+  bool use_lin_fused(int64_t n_nodes) const { return lin_fused == 1 || (lin_fused == -1 && n_nodes <= kLinFusedMaxN); }
+  std::vector<id<MTLCommandBuffer>> inflight;  // committed by commit_async, not yet waited for
+  int cb_dispatches = 0;                       // dispatches encoded into the open command buffer
+  std::map<std::tuple<bool, bool, int64_t, int64_t, int64_t, float, float>, MPSMatrixMultiplication*> mps_kernels;
+  // keyed by the buffer's address: the cached MPSMatrix holds the buffer, so the address cannot be reused while cached
+  std::map<std::tuple<const void*, size_t, int64_t, int64_t, int64_t>, MPSMatrix*> mps_matrices;
+  int64_t mps_epoch = -1;
+  void commit_async() {  // submit everything encoded so far without waiting (flush waits for it)
     end_encoder();
+    cb_dispatches = 0;
     if (!cb) return;
     [cb commit];
-    [cb waitUntilCompleted];
-    last_gpu_ms = ([cb GPUEndTime] - [cb GPUStartTime]) * 1e3;
-    if ([cb status] != MTLCommandBufferStatusCompleted) {
-      NSString* d = [[cb error] localizedDescription];
-      cb = nil;
-      fail(std::string("command buffer failed: ") + (d ? [d UTF8String] : "unknown error"));
-    }
+    inflight.push_back(cb);
     cb = nil;
+  }
+  void flush() {  // submit everything encoded so far and wait for it
+    commit_async();
+    if (inflight.empty()) return;
+    std::vector<id<MTLCommandBuffer>> done;
+    done.swap(inflight);
+    for (auto& c : done) [c waitUntilCompleted];
+    last_gpu_ms = ([done.back() GPUEndTime] - [done.front() GPUStartTime]) * 1e3;
+    for (auto& c : done)
+      if ([c status] != MTLCommandBufferStatusCompleted) {
+        NSString* d = [[c error] localizedDescription];
+        fail(std::string("command buffer failed: ") + (d ? [d UTF8String] : "unknown error"));
+      }
   }
 
   id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil);  // metal_pipelines.mm
@@ -307,6 +401,7 @@ struct MetalEngineImpl {
       fail("a kernel needs " + std::to_string(tgmem) + " bytes of threadgroup memory, the device has " +
            std::to_string(max_tg_mem) + " (model too large for the generic Metal kernels)");
     auto e = encoder();
+    ++cb_dispatches;
     ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
@@ -318,6 +413,7 @@ struct MetalEngineImpl {
     if (n <= 0) return;
     const int tg = int(std::min<NSUInteger>(256, [p maxTotalThreadsPerThreadgroup]));
     auto e = encoder();
+    ++cb_dispatches;
     ++dispatch_count[pso_names[(__bridge const void*)p]];
     [e setComputePipelineState:p];
     set_args(e, a...);
@@ -330,6 +426,11 @@ struct MetalEngineImpl {
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
             int64_t ldb, float beta, Slice C, int64_t ldc) {
     if (m == 0 || n == 0 || k == 0) return;
+    if (fast_gemm && !tA && (n <= kSmallGemm || (k <= kSmallGemm && m <= kTransposedRows))) {
+      run_1d(pso("k_gemm_small"), m * n, L(m), I(n), I(k), F(alpha), F(beta), A, L(lda), B, L(ldb), I(tB ? 1 : 0), C,
+             L(ldc));
+      return;
+    }
     gemm_mps(tA, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
   }
   void gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
@@ -476,46 +577,101 @@ void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E
 void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
                              const double* charge, const double* spin, const double* field);
 // metal_engine.mm
+// owned: no edge arrays, the graph the engine owns for nl_version (stage_owned says whether there is one)
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);
+                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version,
+                 bool owned = false);
+bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int64_t nl_version);
+void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                      const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);
+void adopt_nodes(MetalEngineImpl& E, int64_t nl_version);
 // metal_device.mm
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
+// metal_graph.mm
+void ensure_host_edges(MetalEngineImpl& E);  // the edges of a GPU-built graph, copied into the host Graph
+void owned_shift(const MetalEngineImpl& E, int64_t e, double out[3]);  // float64 shift of internal edge e
+void sys_edge_lists_device(MetalEngineImpl& E);  // ensure_device_graph's per-system edge list of a GPU build
+void check_owned_geometry(MetalEngineImpl& E, int64_t N, const float* positions);  // after an owned device call
 
 // The MPS wrapper synchronizes producers before entering the native engine. Both paths can
 // therefore validate their shared-memory inputs without adding a device synchronization.
+// shift(e, ue, k): component k of internal edge e's shift (ue its caller's id); edges [e0, e1) are checked,
+// and the positions only when check_positions.
+// 0 when internal edge e is valid, else the code of its first failed check (validate_geometry_with's messages)
+template <typename Scalar, class Shift>
+static int edge_geometry_error(const MetalEngineImpl& E, const Scalar* positions, const Shift& shift,
+                               bool float_inverse, int64_t e) {
+  const int64_t ue = E.edge_perm.empty() ? e : E.edge_perm[e];
+  const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
+  Scalar v[3];
+  for (int k = 0; k < 3; ++k) {
+    const Scalar sh = shift(e, ue, k);
+    if (!std::isfinite(sh)) return 1;
+    v[k] = positions[3 * r + k] - positions[3 * s + k] + sh;
+    if (!std::isfinite(v[k])) return 2;
+  }
+  if (v[0] == 0 && v[1] == 0 && v[2] == 0) return 3;
+  const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  if (r2 == 0) return 4;
+  if (!std::isfinite(r2)) return 5;
+  const Scalar radius = std::sqrt(r2);
+  // Radial spline location consumes a float radius on both Metal paths.
+  if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius)))) return 4;
+  if (!std::isfinite(float(radius))) return 6;
+  return 0;
+}
+
+template <typename Scalar, class Shift>
+static void validate_geometry_with(MetalEngineImpl& E, int64_t N, const Scalar* positions, const Shift& shift,
+                                   bool float_inverse, int64_t e0, int64_t e1, bool check_positions = true) {
+  if (check_positions)
+    for (int64_t i = 0; i < N; ++i)
+      for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(positions[3 * i + k]))
+          fail("geometry: nonfinite position for atom " + std::to_string(i));
+  for (int64_t e = e0; e < e1; ++e) {
+    const int err = edge_geometry_error(E, positions, shift, float_inverse, e);
+    if (!err) continue;
+    const std::string ue = std::to_string(E.edge_perm.empty() ? e : E.edge_perm[e]);
+    switch (err) {
+      case 1: fail("geometry: nonfinite shift for edge " + ue);
+      case 2: fail("geometry: nonfinite displacement for edge " + ue);
+      case 3:
+        fail("geometry: coincident atoms " + std::to_string(E.node_perm[E.hg.sender[e]]) + " and " +
+             std::to_string(E.node_perm[E.hg.receiver[e]]) + " on edge " + ue);
+      case 5: fail("geometry: nonfinite squared distance for edge " + ue);
+      case 6: fail("geometry: nonfinite float radius for edge " + ue);
+      default: fail("geometry: edge " + ue + " distance is too small to evaluate safely");
+    }
+  }
+}
+
+// The edges are checked in parallel (TM_METAL_HOST_POST=0: serially, as before): the positions first, then every
+// chunk finds its first invalid edge without raising, and the serial check runs from the first of them, so the
+// error is the serial check's (the first invalid edge in edge order).
 template <typename Scalar>
 static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
                               const Scalar* positions, const Scalar* shifts, bool float_inverse) {
-  for (int64_t i = 0; i < N; ++i)
-    for (int k = 0; k < 3; ++k)
-      if (!std::isfinite(positions[3 * i + k]))
-        fail("geometry: nonfinite position for atom " + std::to_string(i));
-  for (int64_t e = 0; e < Ne; ++e) {
-    const int64_t ue = E.edge_perm[e];
-    const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
-    Scalar v[3];
-    for (int k = 0; k < 3; ++k) {
-      if (!std::isfinite(shifts[3 * ue + k]))
-        fail("geometry: nonfinite shift for edge " + std::to_string(ue));
-      v[k] = positions[3 * r + k] - positions[3 * s + k] + shifts[3 * ue + k];
-      if (!std::isfinite(v[k]))
-        fail("geometry: nonfinite displacement for edge " + std::to_string(ue));
-    }
-    if (v[0] == 0 && v[1] == 0 && v[2] == 0)
-      fail("geometry: coincident atoms " + std::to_string(s) + " and " + std::to_string(r) +
-           " on edge " + std::to_string(ue));
-    const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    if (r2 == 0)
-      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
-    if (!std::isfinite(r2))
-      fail("geometry: nonfinite squared distance for edge " + std::to_string(ue));
-    const Scalar radius = std::sqrt(r2);
-    // Radial spline location consumes a float radius on both Metal paths.
-    if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius))))
-      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
-    if (!std::isfinite(float(radius)))
-      fail("geometry: nonfinite float radius for edge " + std::to_string(ue));
+  auto shift = [shifts](int64_t, int64_t ue, int k) { return shifts[3 * ue + k]; };
+  if (Ne < 4096 || env_off("TM_METAL_HOST_POST")) {
+    validate_geometry_with(E, N, positions, shift, float_inverse, 0, Ne);
+    return;
   }
+  validate_geometry_with(E, N, positions, shift, float_inverse, 0, 0);  // the positions
+  const int64_t nch = std::min<int64_t>(64, (Ne + 1023) / 1024);
+  std::vector<int64_t> first(size_t(nch), Ne);
+  par_chunks(nch, [&](int64_t c) {
+    for (int64_t e = Ne * c / nch; e < Ne * (c + 1) / nch; ++e)
+      if (edge_geometry_error(E, positions, shift, float_inverse, e)) {
+        first[size_t(c)] = e;
+        break;
+      }
+  });
+  for (int64_t c = 0; c < nch; ++c)
+    if (first[size_t(c)] < Ne) {
+      validate_geometry_with(E, N, positions, shift, float_inverse, first[size_t(c)], Ne, false);
+      return;
+    }
 }
 
 }  // namespace metal_impl

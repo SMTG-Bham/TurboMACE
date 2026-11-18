@@ -82,6 +82,7 @@ class Component:
     inner = False
     graph_safe = False  # apply() is pure device work (no host reads, no state beyond torch ops): may be CUDA-graphed
     evaluates = False  # apply() calls state.trial_energy / state.request_forces (the driver then syncs every step)
+    mps_state = False  # runs on the float32 state of a Metal model on mps (#391; others keep the float64 host state)
     state_tags: dict = {}
 
     def __init_subclass__(cls, **kw):

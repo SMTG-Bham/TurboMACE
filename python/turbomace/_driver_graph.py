@@ -11,10 +11,18 @@ from .neighbors import _host_cell_lin, batched_neighbor_list, image_shifts, skin
 
 
 def _image_shift_engine(tm, shifts_idx):
-    """CPU and compact CUDA graphs keep image indices in the engine; Metal and stand-ins use vectors."""
+    """CPU, Metal and compact CUDA graphs keep image indices in the engine; stand-ins use vectors."""
     from .model import TurboMACE
 
-    return isinstance(tm, TurboMACE) and not tm.is_metal and (not tm.is_cuda or shifts_idx.dtype == torch.int32)
+    return isinstance(tm, TurboMACE) and (tm.is_metal or not tm.is_cuda or shifts_idx.dtype == torch.int32)
+
+
+def _metal_search(tm):
+    """Metal models build their skin graph with the GPU neighbour search (``prepare_graph_search``, #391);
+    ``TM_METAL_GRAPH=0`` keeps the host list and the host-sorted ``prepare_graph``."""
+    from .model import TurboMACE
+
+    return isinstance(tm, TurboMACE) and tm.is_metal and os.environ.get("TM_METAL_GRAPH", "") != "0"
 
 
 def _release_for_rebuild(tm, n_atoms, per_atom=0):
@@ -158,6 +166,12 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     """
     from .model import _COUNTS_SEARCH_BYTES_PER_ATOM, TurboMACE
 
+    if _metal_search(tm):  # the search runs when the graph is handed to the engine (graph_inputs knows the species)
+        return {"version": next_graph_version(),
+                "ref": skin_reference(pos, cell, pbc, system, cache["ref"] if cache is not None else None),
+                "fixed_cell": fixed_cell,
+                "metal_search": (pos.detach().clone(), cell.detach().clone() if torch.is_tensor(cell) else cell, pbc,
+                                 float(r_list))}
     cells = {} if _regen_cells(tm, len(pos)) else None
     counts_only = _counts_only(tm, len(pos)) if cells is not None else False
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
@@ -209,18 +223,35 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     return out
 
 
-def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
+def _order_kw(tm, positions):
+    """``positions=`` for a CUDA engine's spatial node order (#109); nothing for other engines or stand-ins, whose
+    ``prepare_graph`` need not take the keyword."""
+    return {"positions": positions} if positions is not None and getattr(tm, "is_cuda", False) else {}
+
+
+def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, positions=None):
     """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
 
+    ``positions`` (the list's positions) let a CUDA engine order the atoms spatially (#109).
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
+    if "metal_search" in graph:  # Metal: the GPU search at the positions of the rebuild
+        pos0, cell0, pbc0, r_list = graph.pop("metal_search")
+        if own:  # the search's output becomes the engine's graph; no edge arrays leave the GPU
+            tm.prepare_graph_search(pos0, species, system, cell0, pbc0, n_systems, graph["version"], cutoff=r_list)
+            return (None, None, None), {"cells": cell.contiguous()}
+        from .neighbors import metal_neighbor_list
+
+        mapping, _, images = metal_neighbor_list(pos0, cell0, pbc0, r_list, system)
+        graph.update(sender=mapping[0].to(torch.int32).contiguous(), receiver=mapping[1].to(torch.int32).contiguous(),
+                     esys=None, shifts_idx=images.to(torch.int32).contiguous())
     if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
         if not own:
             raise NotImplementedError("a counts-only graph (about 1M atoms per force call or more) has no edges to "
                                       "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
         cells = graph.pop("cells", None)
         if cells is not None:
-            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"])
+            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], **_order_kw(tm, positions))
             del cells
             _release_cached(tm, species)
         return (None, None, None), {"cells": cell.contiguous()}
@@ -228,7 +259,8 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True):
         images = graph["shifts_idx"]
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
-        tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"])
+        tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"],
+                         **_order_kw(tm, positions))
         cells = graph.pop("cells", None)
         if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
             tm.set_cell_list(cells)

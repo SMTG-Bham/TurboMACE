@@ -17,7 +17,13 @@ reduced by a thread block. Nothing synchronises with the host, so the sums can b
 ``index_add_`` is sequential and deterministic already and is kept, so CPU results are unchanged bit for bit; integer
 values also keep ``index_add_`` (integer atomics are exact).
 
-``TM_DET_SUM=0`` restores ``index_add_`` on CUDA (atomics, not reproducible; A/B only).
+On ``mps`` (the float32 state of Metal models, #391) there is no ``segment_reduce``, and ``index_add_`` both uses
+atomics and is slow (2.2 ms for 1728 rows into one group on an M1 Max, against 0.02 ms for ``sum``). The plan is then
+two gathers and two ``sum`` reductions over a padded layout (:func:`_mps_plan`): each group's rows, in their order, are
+cut into chunks of ``C`` rows, every chunk is summed, and every group sums its chunks; a padding index points at an
+appended zero row. Gathers and reductions over a dimension have a fixed order, so the sums repeat bit for bit.
+
+``TM_DET_SUM=0`` restores ``index_add_`` on CUDA and mps (atomics, not reproducible; A/B only).
 """
 
 from __future__ import annotations
@@ -41,13 +47,25 @@ class Segments:
     order, or ``None`` when ``index`` is sorted); :meth:`from_host` makes one from a host copy of the index. Build a
     plan once per index and reuse it: on CUDA a plan from a device index costs a sort and a search."""
 
-    __slots__ = ("index", "n", "perm", "offsets", "_flat")
+    __slots__ = ("index", "n", "perm", "offsets", "_flat", "_gather")
 
     def __init__(self, index: torch.Tensor, n: int, *, sorted: bool = False, offsets: torch.Tensor = None,
                  perm: torch.Tensor = None):
         self.index, self.n = index, int(n)
-        self.perm = self.offsets = None
+        self.perm = self.offsets = self._gather = None
         self._flat = {}
+        if _ENABLED and index.device.type == "mps":  # one host copy of the index (or the counts) per plan
+            if offsets is not None and perm is None:
+                counts = np.diff(offsets.cpu().numpy().astype(np.int64))
+                self._gather = _mps_plan(None, counts, self.n, index.device)
+            else:
+                h = index.cpu().numpy().astype(np.int64)
+                if perm is not None:
+                    h = h[perm.cpu().numpy()]
+                self._gather = _mps_plan(None if sorted or perm is not None else h, np.bincount(h, minlength=self.n)
+                                         if h.size else np.zeros(self.n, dtype=np.int64), self.n, index.device,
+                                         None if perm is None else perm.cpu().numpy())
+            return
         if not (_ENABLED and index.is_cuda):
             return
         if offsets is not None:  # a ready plan: rows perm (None: already in group order) and group offsets
@@ -64,6 +82,13 @@ class Segments:
     def from_host(cls, index: torch.Tensor, host_index, n: int) -> "Segments":
         """The plan of ``index`` from a host (NumPy) copy of it: sorted and searched on the host, so the device
         does no sort (the drivers build their row indices on the host)."""
+        if _ENABLED and index.device.type == "mps":
+            plan = cls.__new__(cls)
+            plan.index, plan.n, plan.perm, plan.offsets, plan._flat = index, int(n), None, None, {}
+            h = np.asarray(host_index, dtype=np.int64)
+            plan._gather = _mps_plan(h, np.bincount(h, minlength=int(n)) if h.size else np.zeros(int(n), np.int64),
+                                     int(n), index.device)
+            return plan
         if not (_ENABLED and index.is_cuda):
             return cls(index, n)
         h = np.asarray(host_index, dtype=np.int64)
@@ -76,8 +101,8 @@ class Segments:
 
     @property
     def deterministic(self) -> bool:
-        """Whether floating-point sums take the fixed-order path (CUDA) instead of ``index_add_``."""
-        return self.offsets is not None
+        """Whether floating-point sums take the fixed-order path (CUDA, mps) instead of ``index_add_``."""
+        return self.offsets is not None or self._gather is not None
 
     def _flat_offsets(self, N, k):
         key = (N, k)
@@ -93,6 +118,8 @@ class Segments:
     def sum(self, values: torch.Tensor) -> torch.Tensor:
         """Per-group sums ``(n, ...)`` of the rows of ``values`` ``(N, ...)`` (zero for an empty group)."""
         shape = (self.n,) + tuple(values.shape[1:])
+        if self._gather is not None:
+            return _mps_sum(self._gather, values, shape)
         if self.offsets is None or not values.is_floating_point():
             return values.new_zeros(shape).index_add_(0, self.index, values)
         N = values.shape[0]
@@ -108,9 +135,64 @@ class Segments:
 
     def add_(self, out: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
         """``out.index_add_(0, index, values)``, deterministic on CUDA (``out += sum``; ``out`` has ``n`` rows)."""
+        if self._gather is not None:
+            return out.add_(self.sum(values))
         if self.offsets is None or not values.is_floating_point():
             return out.index_add_(0, self.index, values)
         return out.add_(self.sum(values))
+
+
+def _mps_plan(host_index, counts, n, device, perm=None):
+    """Gather plan of :class:`Segments` on mps: ``(g1, g2, n_rows)``. Rows in group order (``host_index`` unsorted:
+    a stable argsort; ``perm`` given: those rows; else already in order) are cut, group by group, into chunks of ``C``
+    rows; ``g1`` ``(chunks, C)`` holds each chunk's rows, ``g2`` ``(n, M)`` each group's chunks, both padded with the
+    index of an appended zero row. ``C`` (a power of two) minimises the padded size ``chunks * C + n * M``.
+    ``(None, None, N)`` when every row is in one group (a plain ``sum``)."""
+    counts = np.asarray(counts, dtype=np.int64)
+    N = int(counts.sum())
+    h = host_index
+    if perm is None and h is not None and h.size > 1 and not bool((h[1:] >= h[:-1]).all()):
+        perm = np.argsort(h, kind="stable")
+    if n == 1 and perm is None:
+        return None, None, N
+    best = None
+    for C in (1 << k for k in range(11)):
+        per = -(-counts // C)
+        size = int(per.sum()) * C + n * int(per.max(initial=0))
+        if best is None or size < best[0]:
+            best = (size, C, per)
+    _, C, per = best
+    n_chunks, M = int(per.sum()), int(per.max(initial=0))
+    rows = np.arange(N, dtype=np.int64) if perm is None else np.asarray(perm, dtype=np.int64)
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]]) if n else np.zeros(0, np.int64)
+    # chunk q of group s covers rows starts[s] + q C ... + min(C, counts[s] - q C)
+    grp = np.repeat(np.arange(n), per)
+    q = np.arange(n_chunks) - np.repeat(np.cumsum(per) - per, per)
+    lo = starts[grp] + q * C
+    hi = np.minimum(lo + C, starts[grp] + counts[grp])
+    col = np.arange(C)[None, :]
+    pos = lo[:, None] + col
+    g1 = np.where(pos < hi[:, None], rows[np.minimum(pos, max(N - 1, 0))] if N else N, N)
+    cid = (np.cumsum(per) - per)[:, None] + np.arange(M)[None, :]
+    g2 = np.where(np.arange(M)[None, :] < per[:, None], cid, n_chunks)
+    t = lambda a: torch.from_numpy(np.ascontiguousarray(a, dtype=np.int64)).to(device)  # noqa: E731
+    return t(g1), t(g2), N
+
+
+def _mps_sum(plan, values, shape):
+    """Per-group sums of ``values`` with an mps gather plan (:func:`_mps_plan`)."""
+    g1, g2, N = plan
+    tail = tuple(values.shape[1:])
+    if values.shape[0] != N:
+        raise ValueError(f"Segments: {values.shape[0]} rows for a plan of {N}")
+    if g1 is None:
+        return values.sum(0, keepdim=True)
+    if g2.shape[1] == 0:
+        return values.new_zeros(shape)
+    pad = torch.cat([values, values.new_zeros((1,) + tail)])
+    c = pad[g1].sum(1)
+    c = torch.cat([c, c.new_zeros((1,) + tail)])
+    return c[g2].sum(1)
 
 
 def segment_sum(values: torch.Tensor, index: torch.Tensor, n: int) -> torch.Tensor:
@@ -120,6 +202,6 @@ def segment_sum(values: torch.Tensor, index: torch.Tensor, n: int) -> torch.Tens
 
 def index_add_(out: torch.Tensor, index: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
     """Deterministic ``out.index_add_(0, index, values)`` with a one-off plan (the CPU keeps ``index_add_``)."""
-    if not (_ENABLED and index.is_cuda):
+    if not (_ENABLED and (index.is_cuda or index.device.type == "mps")):
         return out.index_add_(0, index, values)
     return Segments(index, out.shape[0]).add_(out, values)

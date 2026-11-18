@@ -3,7 +3,7 @@
 Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. A C++ engine
 evaluates energies, forces and stresses of MACE models on CPUs, NVIDIA GPUs (CUDA) and Apple GPUs (Metal),
 without mace-torch at run time. You use it from Python, ASE, torch-sim, PyTorch or LAMMPS, and it comes with
-batched relaxation, molecular dynamics and global search that run many structures at once on one or many
+batched relaxation and molecular dynamics that run many structures at once on one or many
 GPUs.
 
 ## Install
@@ -52,11 +52,12 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | | |
 | --- | --- |
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32); experimental: AMD GPUs through HIP (inference only), Intel Gaudi2 (fp32, in development: `device="hpu"`, see the [Gaudi2 guide](docs/guide/gaudi.md)) |
-| Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS) |
-| Simulation | Batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), basin and minima hopping, constraints, batched path-integral MD (PILE-L, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
+| Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS; Metal on one MPI rank) |
+| Simulation | On CPU, CUDA and Metal (relaxation and MD also on Gaudi2): batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
-| Extras | D3(BJ) and D4 dispersion (CUDA and Gaudi2 D3(BJ) on the device; CPU, Metal and HIP on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
-| Scale | Batches over several GPUs (`MultiGPU`) or Gaudi2 cards (`turbomace.gaudi.MultiHPU`); one structure over many GPUs with domain decomposition; 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
+| Extras | D3(BJ) and D4 dispersion (CUDA on the GPU, Gaudi2 D3(BJ) on the card; CPU, Metal, HIP and Gaudi2 D4 on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
+| Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference) or Gaudi2 cards (`turbomace.gaudi.MultiHPU`); one structure over many GPUs with domain decomposition (CUDA; Gaudi2 cards in development); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
+| Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
 | Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 
 ## Status

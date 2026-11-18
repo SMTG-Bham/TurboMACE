@@ -714,6 +714,9 @@ void TM_ENGINE::set_tile_rows(int64_t rows) {
 }
 int64_t TM_ENGINE::tile_rows() const { return impl->tile_rows; }
 void TM_ENGINE::set_image_cells(uintptr_t cells) { impl->image_cells = reinterpret_cast<const double*>(cells); }
+void TM_ENGINE::set_order_positions(uintptr_t positions) {
+  impl->order_pos = reinterpret_cast<const double*>(positions);
+}
 void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                               uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream) {
   struct Flag {
@@ -1019,6 +1022,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
                          uintptr_t stream) {
   auto& E = *impl;
+  struct OrderPos {  // the spatial order's positions (#109) serve this call's graph build only
+    CudaEngineImpl& e;
+    ~OrderPos() { e.order_pos = nullptr; }
+  } order_guard{E};
+  if (positions) E.order_pos = reinterpret_cast<const double*>(positions);
   E.require_usable();
   const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
   E.outputs_ready = false;

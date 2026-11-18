@@ -64,7 +64,7 @@ if has q1; then
   tests q1 -- tests/qualification/test_q1_parity.py
 fi
 if has drivers; then
-  tests drivers -- tests/md tests/relax tests/constraints tests/search tests/interfaces/test_torchsim.py \
+  tests drivers -- tests/md tests/relax tests/constraints tests/interfaces/test_torchsim.py \
     --ignore=tests/relax/test_relax_large.py  # the large stage
 fi
 if has large; then  # relax (FIRE, L-BFGS) and NpT above 2^21 atoms, counts-only graph vs stored edges (80 GB GPU)

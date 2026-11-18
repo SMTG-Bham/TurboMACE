@@ -133,7 +133,9 @@ import sys
 
 class NoHipImports(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname in ("turbomace._hip", "turbomace._hip_backend"):
+        # The contract is the absence of the native ROCm extension (and the Torch/ROCm glue built on it);
+        # the standard-library-only loader _hip_backend is imported by model.py and loads nothing itself.
+        if fullname in ("turbomace._hip", "turbomace._hip_torch"):
             raise AssertionError("existing backend imported HIP: " + fullname)
 
 sys.meta_path.insert(0, NoHipImports())
@@ -155,5 +157,5 @@ for device, message in (("cuda", "without CUDA support"), ("metal", "without Met
     else:
         raise AssertionError("unavailable backend was accepted: " + device)
 assert "turbomace._hip" not in sys.modules
-assert "turbomace._hip_backend" not in sys.modules
+assert "turbomace._hip_torch" not in sys.modules
 ''')

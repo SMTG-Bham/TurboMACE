@@ -363,6 +363,30 @@ graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit. The single s
 between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
 searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories). Chunks of batches up to 256 atoms are planned with a smaller safety factor (`TM_MD_PLAN_SAFETY`; fewer host synchronisations, same trajectories bit for bit).
 
+### Metal (Apple GPUs)
+
+From 1024 atoms per engine call, a Metal model keeps the state of the run (positions, velocities, forces, cells and
+the thermostat and barostat state) on the GPU as float32 `mps` tensors, which the engine reads and writes in place;
+smaller batches keep float64 state on the CPU, which is faster there (every small GPU operation of the update costs
+about 15 µs). The steps run ahead of the host as on CUDA (`TM_MD_SYNC`, default 16; no step graphs). MACE-MP-0
+medium on an M1 Max, Langevin NVT, ms per step with the CPU and the GPU state: 1728 atoms 21.9 and 20.7, 4096 atoms
+47.7 and 44.8, 8000 atoms 99.3 and 93.2 (the engine call is about 90% of a step).
+
+- Covered: `NVE`; the `Langevin`, `Bussi`, `Berendsen`, `Andersen`, `GJF` and `VECLangevin` thermostats; the
+  `CRescale` and `BerendsenBarostat` barostats; temperature ramps; dispersion-corrected models. Nose-Hoover chains,
+  `MTK`, `LangevinPiston`, the Melchionna components, `MonteCarloBarostat`, constraints, replica exchange, HMA and
+  polar models keep the CPU state.
+- Precision: float32 positions carry the rounding of each drift (compensated summation), so NVE conserves energy
+  as with the CPU state; the log's energies are summed in float64 from per-atom values, and the returned
+  positions and velocities are float64. Trajectory frames are float32 (about 2e-6 Å at 30 Å). Positions are not
+  wrapped, and float32 forces lose accuracy with the size of the coordinates (1728 Si: 3e-5 eV/Å near the origin,
+  1.5e-4 eV/Å at 100 Å, 1.3e-3 eV/Å at 1000 Å), so very long runs of diffusing atoms are better on the CPU state.
+- Seeded trajectories with the default noise (`noise="torch"`) differ between the CPU and the GPU state (different
+  random streams), so they also change when a batch crosses the size threshold; with `noise="hash"` they agree to
+  float32 rounding. Runs on the GPU state repeat bit for bit.
+- `TM_METAL_STATE=cpu` always keeps the CPU state; `TM_METAL_STATE=mps` uses the GPU state at any size and raises
+  `NotImplementedError` for a run it does not cover.
+
 ## Failures
 
 A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a

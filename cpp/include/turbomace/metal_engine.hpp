@@ -21,6 +21,43 @@ struct MetalBufferRef {
   size_t offset = 0;
 };
 
+// One batched cell-list search on the GPU (metal_graph.mm, #391). The bin table is built on the host by
+// turbomace.neighbors (one turbomace::NlSys row of 240 bytes per system: frame, inverse, bins, reach); the
+// assignment to bins, the sort of the atoms by bin, the pair test and the edge arrays run on the GPU, in float32
+// (Apple GPUs have no float64). The pair test is the engine's geometry: |pos[r] - pos[s] + n @ cell| < cutoff from
+// the float32 positions as given, so a pair within about a float32 rounding of the cutoff may be listed or not
+// (every op gives such an edge no weight). Edges are listed receiver by receiver, each receiver's in ascending
+// (sender, image shift): deterministic, and independent of the bins, so a list rebuilt at other positions keeps
+// the order of the edges both lists contain.
+struct MetalNlInput {
+  int64_t n_atoms = 0, n_systems = 0, total_bins = 0;
+  MetalBufferRef positions;                // float32 [N, 3] in a Metal buffer, or
+  const double* positions_host = nullptr;  // float64 [N, 3] on the host (rounded to float32)
+  const int32_t* system = nullptr;         // [N] in [0, S), host-visible (unified memory)
+  const void* table = nullptr;             // NlSys rows [S]
+  double cutoff = 0;
+  bool self_interaction = false;
+};
+
+struct MetalNlState;
+
+// The search on its own (neighbors.metal_neighbor_list): count() runs it and returns the number of edges,
+// then fill() / fill_host() write sender [E], receiver [E] (int32) and the integer image shifts [E, 3] (int32),
+// with vec = pos[receiver] - pos[sender] + shift @ cell, receivers in input atom order.
+class MetalNeighborSearch {
+ public:
+  explicit MetalNeighborSearch(int device = 0);
+  ~MetalNeighborSearch();
+  MetalNeighborSearch(const MetalNeighborSearch&) = delete;
+  MetalNeighborSearch& operator=(const MetalNeighborSearch&) = delete;
+  int64_t count(const MetalNlInput& in);
+  void fill(MetalBufferRef sender, MetalBufferRef receiver, MetalBufferRef shifts);
+  void fill_host(int32_t* sender, int32_t* receiver, int32_t* shifts);
+
+ private:
+  std::unique_ptr<MetalNlState> st;
+};
+
 class MetalEngine {
  public:
   MetalEngine(int n_values, int n_elements, int sh_lmax, double r_max, int device);
@@ -67,6 +104,24 @@ class MetalEngine {
                       MetalBufferRef shifts, int64_t nl_version, bool need_forces, bool need_virial,
                       MetalBufferRef energy, MetalBufferRef forces, MetalBufferRef virial,
                       MetalBufferRef node_energy);
+
+  // Engine-owned graph (#391, as CUDA's prepare_graph): later compute / compute_device calls with
+  // nl_version == version (and the same atom and system counts) may pass no sender, receiver and shifts; the
+  // engine forms each edge's shift from its integer image indices and the cells of set_cells. Arrays are
+  // host-visible (host memory, or the contents of a Metal buffer: contents()). prepare_graph sorts the given
+  // edges on the host; prepare_graph_search runs the cell-list search on the GPU in the engine's node order and
+  // builds the graph there (no edge arrays leave the GPU; returns the edge count). An explicit edge list in a
+  // later call drops the ownership.
+  void prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* species, const int32_t* system,
+                     const int32_t* sender, const int32_t* receiver, const int32_t* image_shifts, int64_t version);
+  int64_t prepare_graph_search(const MetalNlInput& in, const int32_t* species, int64_t version);
+  // cells [S, 3, 3] (row vectors) of the next calls on the owned graph: float64 on the host or float32
+  void set_cells(int64_t S, const double* cells);
+  void set_cells_f32(int64_t S, const float* cells);
+  bool owns_graph(int64_t version) const;
+  void release_graph();
+  // host address of a buffer region of at least `bytes` (Apple GPUs share memory with the host)
+  static void* contents(MetalBufferRef r, size_t bytes);
 
   static std::vector<std::string> list_devices();
 

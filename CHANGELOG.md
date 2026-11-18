@@ -1,5 +1,113 @@
 # Changelog
 
+Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
+engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
+`SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises
+`ImportError`), the guide page `docs/guide/search.md`, the API page, the row of the capability matrix and
+`tests/search`. Relaxation and MD are unchanged. For basin hopping or minima hopping, ASE's `BasinHopping` and
+`MinimaHopping` run on the TurboMACE ASE calculator.
+
+Unreleased (#109): on CUDA, graphs from 16384 atoms (`TM_MORTON_MIN`) order the nodes along a Morton curve of their positions within each system and species, so a structure whose atoms come in random order runs as fast as one in cell order. MACE-OMAT-0 medium on an A100 80 GB (job 61864789, two rounds), atoms in random order: 1.0M atoms fp64 4882 -> 4370 ms per call (-10.5%), fp32 2401 -> 2126 ms (-11.5%); 102k atoms fp64 440.6 -> 419.4 ms (-4.8%), fp32 218.6 -> 207.5 ms (-5.1%). Atoms already in cell order run as before (102k: within 0.2%), and the arena is the same size. The order is internal: forces, per-atom energies and every other per-atom output come back in the caller's order (`test_morton_outputs_follow_the_input_order` checks a permuted structure against the ordered one). Results change at rounding level (summation order). `compute()` passes the positions; `prepare_graph` and `prepare_graph_counts` take `positions=`. `TM_MORTON=0` keeps the input order (A/B), `1` sorts any size.
+
+Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,
+the forces and the virial) and the host geometry before the GPU are faster at every size, with bitwise the same
+results. Apple M1 Max, MACE-MP-0 medium,
+rattled diamond, energy + forces + virial through `compute_graph`.
+
+- **Speed:** dE/dvec runs four edges at a time (the spherical-harmonic gradient evaluated in 4-lane float64 vectors
+  with the model's lmax as a constant: 0.84 -> 0.42 ms at 77k edges); the force sums run in parallel from 512 atoms
+  (`par_for` ran them serially below 2048 atoms) and the virial chunks in parallel (they always ran serially, as
+  `par_for` treats fewer than 2048 items as serial) with each system's sums in registers (0.37 -> 0.1 ms). Host
+  post-processing (`TM_TIMING=1`, medians of 30 calls) 0.46 -> 0.25 ms at 512 atoms, 1.32 -> 0.58 ms at 1728, 2.85
+  -> 1.02 ms at 4096. Wall time per call (100 interleaved pairs, median paired difference [p25, p75]): -0.24 [-0.46,
+  -0.14] ms of 7.7 ms at 512 atoms, -0.84 [-1.17, -0.43] ms of 21.9 ms at 1728, -1.83 [-2.12, -1.52] ms of 48.1 ms at
+  4096; also lower at 64 and 216 atoms.
+- **Host geometry:** the edge checks run in parallel (the serial check then runs from the first invalid edge any chunk
+  found, so the error is unchanged: the first invalid edge in edge order) and the edge harmonics four edges at a time
+  in 4-lane float64 vectors. Against the previous build (separate processes, `TM_TIMING=1`, medians of 100 calls):
+  host-prep 0.31 -> 0.25 ms at 512 atoms, 0.91 -> 0.52 ms at 1728, 2.27 -> 1.10 ms at 4096 (`TM_PROFILE=1` "host
+  geometry" 0.33 -> 0.26, 0.88 -> 0.52, 2.22 -> 1.14 ms; "host forces" 0.50 -> 0.30, 1.34 -> 0.59, 2.90 -> 1.09 ms),
+  and with both changes wall time per call 7.61 -> 7.41 ms at 512 atoms, 22.08 -> 20.65 ms at 1728, 48.22 -> 45.22
+  ms at 4096. `TM_METAL_HOST_POST=0` gives the previous loops, but its host-prep is 0.07-0.27 ms slower than the
+  previous build's, so an in-process A/B with it overstates the gain by about that much (100 interleaved pairs,
+  median paired difference [p25, p75]: -0.07 [-0.09, -0.04] ms at 64 atoms, -0.31 [-0.45, -0.13] ms at 512, -1.41
+  [-1.75, -1.12] ms at 1728, -3.40 [-3.74, -3.16] ms at 4096).
+- **Results:** unchanged bit for bit (same float64 operations in the same order per edge, atom and virial chunk;
+  `tests/backends/metal/test_metal_host_post.py` compares energies, forces and dE/dstrain against the previous loops,
+  `TM_METAL_HOST_POST=0`, on every synthetic architecture, lmax 1-4, the yzx harmonics frame and multi-system graphs,
+  and the geometry errors of large graphs).
+- Measured and left alone: computing the harmonics' gradient on the host while the GPU runs (stored per edge, 30 MB at
+  77k edges) makes the contraction after the GPU memory-bound (0.65 ms against 0.42 ms for the vectorised recompute);
+  eight edges per step is no faster than four.
+
+Unreleased (#391): the Metal engine reaches feature parity with CUDA for single-GPU work on Apple silicon (fp32).
+Measured on an Apple M1 Max with MACE-MP-0 medium; the archive is `bench/baselines/m1max-2026-11-17/`.
+
+- **Builds on macOS again** (#392): main had stopped compiling with Apple clang. A vexing parse in `neighbors.cpp`
+  and the Objective-C `NO` macro meeting a template parameter in `symcon_host.hpp` both broke the build.
+- **Models:** polar (MACE-POLAR) models (#395; the six long-range ops run on the host in float64, as on CPU and
+  CUDA), D3/D4 dispersion as a host float64 correction (#396), and `radial="exact"`, with the fallback to it when
+  the spline tables exceed `spline_mem_budget` (#394).
+- **Frontends:** PIMD (#397), LAMMPS `pair_style turbomace ... device metal` on one rank (#401), and MD/relaxation
+  state as float32 `mps` tensors from 1024 atoms per call for MD, 6144 for relaxation and 192 for BFGS
+  (`TM_METAL_STATE`; #411).
+- **Graphs:** engine-owned graphs (`prepare_graph`) and a cell-list neighbour search on the GPU (#400).
+- **Speed:**
+  - The fused `nl_gate` (#393).
+  - One symmetric-contraction kernel per output block, with 4-atom tiles (#402): +7-19% end to end.
+  - Reuse of MPS GEMM objects and chunked command-buffer commits (`TM_METAL_REPLAY`), with a small-GEMM kernel
+    (`TM_METAL_FAST_GEMM`; #417).
+  - One launch per linear layer (`TM_METAL_LIN_FUSED`; #418): a 64-atom call is 26% faster, 216 atoms 12%, 512 atoms 4%.
+  - TurboMACE on Metal is 1.9-2.2x Symmetrix-XL `d85c905` on Metal at 64-1728 atoms.
+- **Tests and CI:** the Metal CI job fails the build again (#398). The macOS arm64 bit-exact failures are fixed
+  (#399). `docs/reference/capabilities.md` lists every backend's support and is checked by a test (#412).
+- **Not done:** graph replay of the whole call (MPS kernels cannot go in an indirect command buffer), receiver tiling
+  and checkpointing (less useful with unified memory), and a faster convolution: its passes are bound by streaming
+  the spline coefficients, and fusing the receiver and sender passes was slower.
+
+Unreleased (#281, arm64 CPU): the edge-tiled conv forward kernel (`TM_CONV_TILE=1`, #316) is now the default in
+arm64 builds, in fp32 and fp64, and `TURBOMACE_NATIVE=ON` compiles with `-mcpu=native` on arm64. Apple M1 Max, 10
+threads, MACE-MP-0 medium, rattled diamond, energy + forces + stress through the ASE calculator.
+
+- **Speed:** the conv forward per call (mean of 2-3 interleaved runs per build) at 512 atoms 4.28 -> 3.76 ms in fp32
+  and 7.07 -> 6.65 ms in fp64, at 1000 atoms 8.93 -> 8.05 ms and 13.79 -> 12.77 ms; lower at 64 and 216 atoms as well.
+  The conv forward is 15-20% of a step. `bench.compare_serial` (5 interleaved rounds per build, medians): fp32 8,596
+  -> 8,718 (64 atoms), 18,893 -> 19,209 (216), 21,954 -> 22,523 (512), 23,824 -> 23,713 (1000) atom-steps/s; fp64
+  7,584 -> 7,435, 11,322 -> 11,378, 11,766 -> 12,263, 12,243 -> 12,396: -2% to +4%, within the round-to-round spread
+  (up to 10%).
+- **Results:** unchanged bit for bit (`TM_CONV_TILE=1` keeps the per-edge kernel's sums;
+  `test_cpu_conv_tile_bit_identical` passes on arm64 in both precisions). `TM_CONV_TILE=0` gives the previous kernel.
+- **Build flags:** Apple Clang (21) targets `apple-m1` by default on arm64 macOS. On the M1 Max, `_core` built with
+  no flag, `-march=native`, `-mcpu=native` or `-mcpu=apple-m1` had identical machine code, so generic macOS arm64
+  wheels lose nothing to CPU tuning there and no default flag was added (on later Apple chips `-mcpu=native` may
+  select a newer CPU model; not measured). On other arm64 compilers `-mcpu=native` also sets the tuning (GCC's
+  `-march=native` sets the instruction set only).
+- Measured and left alone on the M1 Max: the packed-weight linear kernel (`TM_LIN_KERNEL=1`) is 2.7x slower than
+  Accelerate in the linear ops (kept off); `TM_CONV_TILE_EDGES`, `TM_CONV_CHUNK`, `TM_SYMCON_REGACC` and 8 instead of
+  10 threads gave no step change outside the spread; 16-byte instead of 32-byte vectors (`TM_SIMD_BYTES=16`) did not
+  speed up the conv.
+
+Unreleased (#105, defaults): tiled CUDA calls use the device memory they would leave free, by default. `TM_REGEN_ONCE`
+and `TM_TILE_DEV_KEEP` (opt-in since #105 round 2) are now on unless set to `0`. MACE-OMAT-0 medium, rattled SrTiO3,
+A100-80 in a 240 GB job; every case run with the defaults and with both switches off in one build, identical results
+(`bench/baselines/cuda-tiled-defaults-2026-11-17/`).
+
+- **Speed:** `compute()` at 10.0M atoms fp32 24.5 -> 23.0 s per call (4.35e5 atom-steps/s; 73 instead of 54 GiB of
+  device memory), 12.0M 30.3 -> 29.9 s; MD at 10.0M 27.5 -> 26.1 s per step; FIRE at 8.0M 18.9 -> 18.1 s per
+  evaluation. From 14M atoms fp32 and at 6.5M fp64 there is no room, and with the host offload (from 16M atoms fp32,
+  7.5M fp64) both are off: nothing changes there.
+- **Capacity:** unchanged. `compute()` at 13-22M atoms fp32 and 6.5-11M fp64, 10.0M and 25.4M calls mixed in one
+  process, MD at 13.0M and 20.1M fp32 and 6.5M fp64, and L-BFGS and FIRE relaxations at 2.2-16.1M atoms run with the
+  same times (within 0.4%), the same out-of-memory retries (MD at 20.1M: 5 in 6 steps either way) and no workspace
+  release for the optimizer.
+- A graph of 2^31 edges or more is never materialised (#112: those run with regenerated tiles, as before).
+- **Fix at the capacity limit:** the counts-only graph after a host-offload call (#105 round 2) lowered the largest
+  system that runs repeated `compute()` calls: 25.89M atoms fp32 ran out of device memory in the second call (25.74M
+  runs). `compute()` now repeats such a call once with the stored list and keeps to it for that model: 25.89M runs
+  again (128 s, then 124-126 s per call).
+- The drivers' counts-only tests (`tests/md`, `tests/relax`) and four tiling tests now also run with `TM_REGEN_ONCE=0`,
+  the path of calls with no room for the edges.
+
 Unreleased (#105, round 2): tiled CUDA calls near the capacity limit are 1-2% faster by default, and two opt-in
 switches use the device memory a 10M-atom call leaves free for 6% more. MACE-OMAT-0 medium, rattled SrTiO3,
 `compute()` with a new neighbour list every call, A100-80 in a 240 GB job, main `e140c456` and the branch alternated
@@ -304,6 +412,8 @@ main at e8e33df8 has the same CPU engine sources) archived under `bench/baseline
   ASU Phoenix A100 (#368), the i-PI CPU rates, the PDB conversion rate, and the i7-12700 WSL2 gate reports from
   `docs/` (the reports stay under `bench/baselines/`). `bench/baselines/icelake-cpu.json` (a shared-node record) is
   removed. The Sapphire and Emerald Rapids sets and the 8480CL batched-relax rows are being measured and follow.
+
+Unreleased (#355): the generated HIP sources no longer reference definitions they omit. `cuda_polar.cu` is not compiled for HIP, yet the generated engine called `make_cuda_polar_op`, `lr_begin`, `lr_backward_begin` and `lr_geom_bytes`, so a `_hip` build could not link. The HIP translation now rejects the six polar op kinds by name, so loading a polar model with `device="hip"` raises `ValueError` ("polar (long-range) models are not supported by the HIP backend") instead of failing to link; it drops the long-range calls, which only polar ops enable, and their declarations, so a reintroduced call fails to compile. The translation checks its polar kind list against `make_cuda_polar_op`. CUDA sources are unchanged. Tests: no generated file names an omitted definition (declarations included), every canonical op kind is ported or rejected, the general missing-definition check has no known exceptions, negative controls cover the polar references, and the generated factory is compiled on the host with stub stage factories to check the error.
 
 Unreleased (#355): the CUDA exact radial weight upload (`upload_exact`) marks itself complete only after every upload that can fail, as the HIP translation already did; after a failed upload (out of memory) the next call uploaded nothing and ran with incomplete weights, now it retries. The HIP translation no longer calls `tc_gemm`, the 3xTF32 GEMM of #113 whose definition it removes with the NVIDIA linear kernels: its exact radial GEMMs take hipBLAS, the path `TM_REX_TC=0` selects on CUDA, and the declaration is removed so that a remaining call fails to compile. CUDA results are unchanged. Tests: the fault-injection harness runs the CUDA and HIP functions in fp32 and fp64 with a negative control, and the transpilation tests fail when generated HIP code references a CUDA function the HIP build does not define (the polar entry points of #355 are listed as known).
 

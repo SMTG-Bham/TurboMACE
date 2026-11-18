@@ -1217,15 +1217,17 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
          h_aux_need;  // (h_aux_need: 0 without the host offload)
 }
 
-// Regenerate once (TM_REGEN_ONCE=1, #105 round 2): after the keep, geometry and host-keep choices, materialise a
-// counts-only graph's edges for this call (5 bytes per edge: senders and packed image shifts) instead of regenerating
-// them in each of the four passes, when the plan as chosen, the edges, the next call's counts-only neighbour search
-// (model._COUNTS_SEARCH_BYTES_PER_ATOM, 300 bytes per atom, so compute() keeps the workspace beside it) and a 3 GiB
-// reserve fit in free device memory plus what the engine holds.
+// Regenerate once (TM_REGEN_ONCE, on by default; #105 round 2): after the keep, geometry and host-keep choices,
+// materialise a counts-only graph's edges for this call (5 bytes per edge: senders and packed image shifts) instead of
+// regenerating them in each of the four passes, when the plan as chosen, the edges, the next call's counts-only
+// neighbour search (model._COUNTS_SEARCH_BYTES_PER_ATOM, 300 bytes per atom, so compute() keeps the workspace beside
+// it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload, a domain
+// halo or a graph of 2^31 edges or more (#112: those are tested with regenerated tiles only).
 bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (regen_once_mode == 0 || !rows || !grads) return false;
   if (regen_once_mode == 2) return true;
   if (h_offload || halo.on) return false;  // (memory is short there; not tested with them)
+  if (Ne >= (int64_t(1) << 31)) return false;  // (#112: beyond the int32 edge range the tiles regenerate their edges)
   size_t free_b = 0, total_b = 0;
   CK(cudaMemGetInfo(&free_b, &total_b));
   const int64_t held = room_held("regen once", free_b);
@@ -1250,11 +1252,11 @@ bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_
   return on;
 }
 
-// Device keep (TM_TILE_DEV_KEEP=1, #105 round 2): the bytes of device memory the host keep's left-over tiles may take
-// (hk_select picks the tiles): free device memory plus what the engine holds, minus the plan as chosen, the conv's
-// per-edge dE/dH rows of the largest tile (choose_ghbuf decides them later and must still find their room), the next
-// call's counts-only neighbour search (300 bytes per atom) and a 3 GiB reserve. Called after choose_regen_once, whose
-// materialised edges are already allocated.
+// Device keep (TM_TILE_DEV_KEEP, on by default; #105 round 2): the bytes of device memory the host keep's left-over
+// tiles may take (hk_select picks the tiles): free device memory plus what the engine holds, minus the plan as chosen,
+// the conv's per-edge dE/dH rows of the largest tile (choose_ghbuf decides them later and must still find their room),
+// the next call's counts-only neighbour search (300 bytes per atom) and a 3 GiB reserve. Called after
+// choose_regen_once, whose materialised edges are already allocated.
 int64_t CudaEngineImpl::choose_hk_dev(int64_t N, int64_t Ne, bool grads, int64_t rows) {
   if (hk_dev_mode == 0 || !hk_plan || !rows || !grads || h_offload || halo.on) return 0;
   size_t free_b = 0, total_b = 0;

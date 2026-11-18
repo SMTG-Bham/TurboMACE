@@ -53,9 +53,13 @@ class BeadForces:
         out-of-memory error halves the microbatch).
     charges : sequence of float, optional
         Total charge of every walker, for a dispersion-corrected (D4) model.
+    features : dict of str to array_like, optional
+        Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker
+        (:func:`turbomace.embedding.driver_features`). Every bead of a walker gets its walker's row. Required for a
+        model with a joint embedding whose walkers are not at the default charge and spin.
     """
 
-    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None):
+    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None):
         import torch
 
         from ..model import as_model
@@ -88,6 +92,13 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
+        # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's
+        self.features = {}
+        for k, v in (features or {}).items():
+            v = np.asarray(v, dtype=np.float64)
+            if v.shape[:1] != (W,):
+                raise ValueError(f"feature '{k}' needs one row per walker ({W}), got shape {v.shape}")
+            self.features[k] = np.tile(v, (P,) + (1,) * (v.ndim - 1))
         self.budget = int(max_atoms) if max_atoms else P * A
         self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
         self.retries = 0
@@ -247,6 +258,8 @@ class BeadForces:
         if getattr(self.tm, "dispersion", None) is not None:
             kw.update(cells=p["cells"], pbc=p["pbc"],
                       total_charges=None if self.charges is None else self.charges[s0:s1])
+        if self.features:
+            kw["features"] = {k: v[s0:s1] for k, v in self.features.items()}
         res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
                                     p["graph"]["version"], forces=True, virial=virial, **kw)
         if "forces" not in res or tuple(res["forces"].shape) != (r1 - r0, 3):

@@ -40,9 +40,50 @@ class _Energy(torch.autograd.Function):
         return (g.to(grad_e.dtype),) + (None,) * 9
 
 
+def _host(value):
+    """A fixed input as a host float64 array (tensors are detached and copied to the host)."""
+    import numpy as np
+
+    if torch.is_tensor(value):
+        value = value.detach().cpu()
+    return np.asarray(value, dtype=np.float64)
+
+
+def _embedding_features(model, features, total_charges, total_spins):
+    """``features`` completed from ``total_charges``/``total_spins`` for the joint embedding's charge and spin.
+
+    ``compute`` feeds the embedding, D4 and polar inputs from the same ``atoms.info`` charge and spin; the op
+    takes them as ``total_charges``/``total_spins``, so they must not be dropped by a nonpolar joint embedding
+    (#355). Values given both ways must agree.
+    """
+    import numpy as np
+
+    if features is not None:
+        for name, value in features.items():
+            if torch.is_tensor(value) and value.requires_grad:
+                raise ValueError(f"TurboMACE energy does not provide gradients with respect to feature '{name}'")
+    program = getattr(model, "program", None)
+    spec = (getattr(program, "meta", None) or {}).get("embedding")
+    if not spec:
+        return features
+    declared = {f["name"]: f for f in spec["features"]}
+    out = dict(features or {})
+    for name, value, arg in (("total_charge", total_charges, "total_charges"),
+                             ("total_spin", total_spins, "total_spins")):
+        if value is None or name not in declared or declared[name]["per"] != "graph":
+            continue
+        if name in out:
+            given, other = _host(out[name]), _host(value)
+            if given.size != other.size or not np.array_equal(given.reshape(-1), other.reshape(-1)):
+                raise ValueError(f"features['{name}'] and {arg} give different values for the joint embedding")
+            continue
+        out[name] = _host(value)
+    return out or features
+
+
 def energy(model, positions, species, system, sender, receiver, shifts, n_systems: int,
            version: int = -1, *, cells=None, pbc=None, atomic_numbers=None,
-           total_charges=None, total_spins=None, external_fields=None) -> torch.Tensor:
+           total_charges=None, total_spins=None, external_fields=None, features=None) -> torch.Tensor:
     """Evaluate per-system energies as a differentiable torch op.
 
     Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
@@ -80,6 +121,14 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         inputs; tensors requesting their gradients are rejected, as are differentiable Cartesian shifts.
     total_spins, external_fields : optional
         Polar models' spin multiplicities and external fields (see :mod:`turbomace.polar`), fixed inputs.
+    features : dict of str to array_like, optional
+        Joint-embedding input features by name, as in :meth:`~turbomace.model.TurboMACE.compute_torch`
+        (one row per system or atom, see :func:`turbomace.embedding.joint_embedding`); fixed inputs.
+        For a model whose joint embedding declares ``total_charge`` or ``total_spin``, a value missing from
+        ``features`` is taken from ``total_charges`` or ``total_spins`` when those are given, so that one
+        charge and spin per system feed the embedding, D4 and a polar model alike, as
+        :meth:`~turbomace.model.TurboMACE.compute` reads them from ``atoms.info``. Missing everywhere, they
+        default to charge 0 and multiplicity 1 (:data:`turbomace.embedding.DEFAULTS`).
 
     Returns
     -------
@@ -90,7 +139,9 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     ------
     TypeError, ValueError
         From :meth:`~turbomace.model.TurboMACE.compute_torch` if a tensor has the wrong type,
-        dtype, device, layout or shape, or ``n_systems`` is invalid.
+        dtype, device, layout or shape, or ``n_systems`` is invalid. ``ValueError`` also if a feature or
+        fixed input requests gradients, or if ``features`` and ``total_charges``/``total_spins`` give
+        different values for the same embedding feature.
     RuntimeError
         During backward, if gradient mode is enabled (``create_graph=True`` or a higher
         derivative is requested).
@@ -106,11 +157,13 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
                         ("external_fields", external_fields)):
         if torch.is_tensor(value) and value.requires_grad:
             raise ValueError(f"TurboMACE energy does not provide gradients with respect to {name}")
+    features = _embedding_features(model, features, total_charges, total_spins)
     metadata = {
         key: value
         for key, value in (("cells", cells), ("pbc", pbc),
                            ("atomic_numbers", atomic_numbers), ("total_charges", total_charges),
-                           ("total_spins", total_spins), ("external_fields", external_fields))
+                           ("total_spins", total_spins), ("external_fields", external_fields),
+                           ("features", features))
         if value is not None
     }
     return _Energy.apply(positions, model, species, system, sender, receiver, shifts,

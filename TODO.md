@@ -102,14 +102,15 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       tables with `python -m bench.report`. Warm the other tools' engines too (their times now include one
       spline-table
       build). The current set (`a100-relax-md-2026-10`) is single runs on a shared cluster.
-- [ ] Re-record the benchmark baselines on idle, controlled hardware (the Ice Lake CPU one is done:
+- [x] Re-record the benchmark baselines on idle, controlled hardware (the Ice Lake CPU one is done:
       `bench/baselines/icelake-cpu-controlled-2026-11/`, #283, repeated on main 30d33575 in
       `icelake-cpu-controlled-2026-11-15/`, #318): the M1 Max baseline (`bench/baselines/m1max-metal.json`) was taken
       on a busy laptop (up to 2x run-to-run variation). Rerun the M1 Max benchmarks (Metal and the CPU row of
       "Typical speed", whose comparison figures were removed in #318) and archive them: #354. Use repeats and report
-      spread.
+      spread. Done in `bench/baselines/m1max-2026-11-17/` (two rounds on an idle machine, 17 Nov).
 - [ ] Redo the symmetrix-xl comparison on one machine with matched threads and precision, ideally with a CUDA
-      comparison on the A100 (symmetrix has no Metal backend); keep the setup notes in `bench/README.md`
+      comparison on the A100 (the M1 Max one, against Symmetrix-XL on Metal and symmetrix 0.3.0 on the CPU, is in
+      `bench/baselines/m1max-2026-11-17/`); keep the setup notes in `bench/README.md`
       current.
 - [ ] Run `bench/compare_serial.py` and `bench/compare_batched.py` with a real checkpoint (e.g. MACE-MP-0
   medium) on
@@ -239,9 +240,12 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       88.0 s, host gaps 3.4 s (arena cudaMalloc after the release 1.3 s, Python setup 0.6 s), 1.1M kernel launches
       with 1.5 s of short gaps (4k-row tiles), the offload's row copy 7.8 s on its own stream, regeneration 3.5 s.
       Done: the counts-only graph after host-offload calls (25.4M 91.7 -> 89.8 s, 13.0M fp64 96.3 -> 95.2 s),
-      `TM_REGEN_ONCE` and `TM_TILE_DEV_KEEP` (opt-in, 10.0M 24.5 -> 23.0 s; 22.5 s with `TM_TILE_HOST_SHARE=0.5`, 4.45e5).
-      Recommendation: make the two opt-in switches the default (bit-identical; they use device memory the default
-      leaves free, 73 instead of 54 GiB at 10M atoms, and keep 300 bytes per atom for the next search and 3 GiB free).
+      `TM_REGEN_ONCE` and `TM_TILE_DEV_KEEP` (10.0M 24.5 -> 23.0 s; 22.5 s with `TM_TILE_HOST_SHARE=0.5`, 4.45e5).
+      Both were opt-in at first and are the default since the capacity runs of 17 November
+      (`bench/baselines/cuda-tiled-defaults-2026-11-17/`: `compute()` at 10-22M atoms fp32 and 6.5-11M fp64, sizes mixed
+      in one process, MD at 10-20M and relaxations at 2-16M atoms run as with both off, same results, no slower; they
+      use device memory the call leaves free, 73 instead of 54 GiB at 10M atoms, and keep 300 bytes per atom for the
+      next search and 3 GiB free). Graphs from 2^31 edges are never materialised.
       Tried and not kept: (a) the node arena mapped with CUDA virtual memory (512 MiB chunks) and trimmed from its end
       instead of released before the neighbour search (`TM_ARENA_VMM`, `trim_workspace`; patch in the #105 round-2 notes):
       25.4M atoms with the stored list 91.6/91.7 -> 92.5/92.7 s (mapping 78 GB in chunks is slower than one cudaMalloc),
@@ -554,8 +558,9 @@ this section; the finished parts are in `CHANGELOG.md`.
   last radial layer into the conv `_wm` kernels. The profile on #113 shows that the MLP GEMMs are 70% of the
   exact call and reading Wm is not, so recomputing the last layer in every conv pass would be slower. Plain TF32
   on the MLP GEMMs is out on accuracy (5e-4 eV/atom); the fp32 MLP GEMMs run on the 3xTF32 kernel (`TM_REX_TC`, -9%
-  per call). Left open, for exact-mode speed only: the activation and input passes (`k_rex_act`, `k_rex_in`,
-  14% at 98k) folded into the GEMMs.
+  per call). Tried and closed with #113: the input and activation passes (`k_rex_in`, `k_rex_act`, 14% at 98k)
+  folded into the GEMMs. An fp64 kernel for the basis and first layer gave -1.8% at 98k atoms and was slower below
+  2^17 edges (#424, closed); the fp32 passes in the 3xTF32 GEMM's epilogue gave no gain.
 - the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
@@ -1402,29 +1407,18 @@ coefficients per edge.
 - [ ] torch-sim's own `validate_model_outputs` fails on MPS inside torch-sim (int64 `allclose` under a float64
       default dtype); report upstream or work around.
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
-- [ ] Exact radial MLP on Metal (#23 F1, Mac follow-up; CUDA done): fp32 per-edge MLP kernel (value and d/dr),
-      `use_wm=1` conv with a dW/dr buffer, fallback with a notice past the budget instead of `fail(...)`
-      (`metal_engine.mm`), drop the guard in `model.py`; test against CPU fp32 exact.
 - [ ] Model-specialised Metal conv kernels for materialised weights (#23 O1, Mac follow-up; CUDA done,
   1.2-1.3x on
       attention models): `gen_conv_src` reading `Wm[e*K+col]` and writing `gWm` in the receiver pass; time it.
-- [ ] D3/D4 dispersion on Metal models (Mac follow-up to #23): the host float64 contexts
-      (`_core.HostDispersionContext`, `cpp/dispersion/src/host`) already build on macOS without CUDA; the
-      Metal host-array path (`compute`) can add them after `engine.compute` exactly as the CPU path in
-      `model.py` (`_add_host_dispersion`) does, in float64. Resident MPS tensors (`compute_device`) would need
-      a
-      copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
-      `tests/dispersion/test_dispersion_cpu.py`'s references on the M1 Max and document it in
-      `docs/guide/dispersion.md`.
 - [ ] Per-system joint-embedding rows on Metal (Mac follow-up to the #23 embedding work; CPU/CUDA done): Metal
       models still evaluate per-atom rows in numpy and upload `[N, D]` doubles on every call. Give
       `MetalEngine::set_input` a `per_system` flag and gather `inputs[id][system[j]]` in `MNodeInput` (host
       memory, the graph's internal `system`), then drop the `not self.is_metal` guard of `_hx_per_system` in
       `model.py`; `tests/backends/test_embedding_engine.py` shows the checks to port.
-- [ ] #23 work not yet on Metal: `nl_gate` (Metal keeps the three ops), a fused readout (dispatch-bound small
-      systems, no graph replay), the engine-owned graph / `release_workspace` / `memory_report` API, and the
-      depth-first union-walk symmetric contraction.
-- [ ] Batched relaxation and MD check on Metal (`device="metal"`, fp32).
+- [ ] #23 work not yet on Metal: a fused readout (dispatch-bound small systems, no graph replay), the
+      `release_workspace` / `memory_report` API, and the depth-first union-walk symmetric contraction.
+      (Done in #391: `nl_gate` #393, exact radial #394, D3/D4 #396, engine-owned graphs #400, MD and
+      relaxation on `mps` #411.)
 
 ### Metal background (M1 Max, for picking the work up)
 - Done: `device="metal"` (fp32), model-specialised conv/symcon kernels (`specialise.hpp`, compiled with fast
@@ -1452,10 +1446,30 @@ coefficients per edge.
   GEMMs cost about 4.6 ms of 26 ms GPU time, mostly launch/serialisation); forces and virial on the GPU for
   the host-array path (`TM_GPU_FORCES=1`, kept as an option: no measurable gain at 512-14k atoms, and it
   gives up float64 accumulation). Scaling: about 20 ms per 1000 atoms from 1.7k to 14k atoms.
-- Benchmarks: `bench/configs/metal.json` (20 cases, `device: metal`, fp32; `scope: mps` for resident MPS
-  tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json`.
+- Benchmarks: `bench/configs/metal.json` (21 cases, `device: metal`, fp32; `scope: mps` for resident MPS
+  tensors, torch-sim on `mps`) and `bench/baselines/m1max-metal.json` (re-recorded 17 Nov, `m1max-2026-11-17/`).
 - Metal fallback notices: tested for the symmetric contraction beyond the specialisation limits
   (`tests/backends/test_fallback_warnings.py`, a 16-component correlation-4 model).
+- 17-18 Nov 2026 (#391, PRs #392-#418): the symmetric contraction now runs one kernel per output block in tiles of
+  4 atoms. Layer 0's large L=1 block is register-limited to 384 threads per group, and 128-thread groups fill a core
+  in threes. Linear layers take one launch per layer and pass (`k_lin_fused`, `TM_METAL_LIN_FUSED`, up to 512
+  atoms; MPS above). MPS GEMM objects are reused between calls and commits are chunked (`TM_METAL_REPLAY`). A
+  64-atom MACE-MP-0 medium call is about 1.9 ms (was 2.5-3.6), and 1728 atoms runs at 74k atom-steps/s with the
+  ASE calculator (`bench/baselines/m1max-2026-11-17/`).
+- Convolution, measured 17 Nov: about 9 of 19 ms of GPU time at 1728 atoms. The passes stream about 16 bytes of
+  spline coefficients per (edge, path, channel) at about 730 GB/s through the cache hierarchy; the sender pass
+  without table reads is 0.65 ms instead of 3.65. Tried without a gain:
+  - sorting edges by distance;
+  - prefetching the next edge;
+  - register-aware group sizes;
+  - a 100x looser `spline_tol` (only 10-15%);
+  - receiver and sender passes fused through reverse edges (correct, but 1.6-2.3x slower: register spills, or
+    serialised behind the receiver kernel's per-edge barriers).
+
+  The remaining lever is fewer bytes per coefficient (e.g. fp16 for the quadratic and cubic terms, about -25% of
+  the traffic). That needs an accuracy study first.
+- Whole-call replay in an indirect command buffer is not possible while the linear layers are MPS kernels. Once
+  they are `k_lin_fused`, the remaining CPU encode cost is about 0.03 ms at 64 atoms, so it would gain little.
 
 ## Gaudi2 backend (branch `gaudi2`, in development)
 Tracked on GitHub: roadmap #150, one issue per item #151-#179 (merge, packaging, `bench.suite`, front ends,
@@ -1539,8 +1553,8 @@ and measurements: `archive/reports/gaudi.md`; ranked ideas: `archive/reports/gau
       pass `eeq_reverse` (54%), not by the solve; a matrix-free MINRES would trade the 4 N^2 bytes for
       recomputing the `erf`/Ewald entries every iteration, so it only pays together with a cheaper (real-space
       truncated) Coulomb kernel. The 10,000-atom warning and `TM_EEQ_MAX_BYTES` still apply to the packed matrix.
-- [ ] LAMMPS follow-ups (#40): Metal engine (needs a halo exchange there), per-atom virials, a 2-node scaling
-  run.
+- [ ] LAMMPS follow-ups (#40): Metal on several MPI ranks (one rank runs since #391; several need a halo exchange
+  in the Metal engine), per-atom virials, a 2-node scaling run.
 - [ ] LAMMPS on the CPU (#312, `bench/baselines/cpu-lammps-2026-11/`): one rank reaches 78-85% of the bare
       engine (MACE-OMAT-0 medium, 16 threads) since the parallel halo exchange (`TM_HALO_PAR`) and overwrite
       under a halo (`TM_HALO_OVW`), both done in #312 (they were 26-47% and 13-19% of the gap). What is left
