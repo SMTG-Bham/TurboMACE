@@ -120,7 +120,9 @@ the same bits.
 
 ## Limits
 
-- The CUDA engine runs polar models without CUDA-graph replay. Receiver tiles (`engine.tile_rows`, or chosen
+- On CUDA, small polar systems replay CUDA graphs like other models; a change of cells, periodicity, total charge,
+  spin or field is a new graph key, so the call after it runs directly and the next one captures again (#427). Under
+  NPT the cell changes every step, so those runs do not replay. Receiver tiles (`engine.tile_rows`, or chosen
   automatically when the untiled plan does not fit) cover each layer's conv and the ops before the long-range stage;
   the long-range stage itself (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) runs on the
   whole system after the tiles. The edge geometry stays graph-sized (`tile_geometry` is ignored). Layer

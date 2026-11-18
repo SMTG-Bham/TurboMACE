@@ -298,8 +298,8 @@ struct CudaEngineImpl {
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
   cudaEvent_t ev_in = nullptr, ev_out = nullptr;
-  int64_t gkey[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-  int64_t gwarm[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
   int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
@@ -893,6 +893,13 @@ struct CudaEngineImpl {
   DBuf<double> lr_pos, g_pos, g_strain;
   int64_t call_id = 0;
   std::shared_ptr<void> lr_geom;  // LrGeomC (cuda_polar.cu)
+  // graph replay of polar models (#427): the long-range ops' k-space cutoff and periodic handling (set when they are
+  // declared), the per-system inputs of the last call and their epoch, which is part of the graph key, so that a change
+  // runs directly once (uploading the new values outside any capture) before the next capture
+  double lr_kc = 0;
+  int lr_handling = 0;
+  SysIn lr_seen;
+  int64_t lr_epoch = 0;
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -1051,6 +1058,7 @@ std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& 
 std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
 // cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
 // bytes of the shared long-range geometry
+void lr_prepare(CudaEngineImpl& E);
 void lr_begin(CudaEngineImpl& E, const double* pos);
 void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);

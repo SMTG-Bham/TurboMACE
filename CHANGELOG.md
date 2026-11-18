@@ -1,5 +1,14 @@
 # Changelog
 
+Unreleased (#427, step 3): polar models replay CUDA graphs on small systems (`TM_GRAPH`, below 1280 atoms by
+default), as other models do; they ran eagerly before. The long-range ops' host geometry (k-vectors and per-system
+data, rebuilt and uploaded only when the graph, cells, periodicity or cutoff change, and the field upload) moved into
+`geometry_host`, which `lr_prepare` runs before every pipeline, so a capture never contains those synchronous uploads;
+the per-call power tables stay in the pipeline. The per-system inputs (cells, periodicity, total charge, spin, field)
+are tracked as `lr_epoch`, a ninth entry of the graph key: a change runs directly once, uploading the new values, and
+the next call captures again. Under NPT the cell changes every step, so those runs keep running directly. Non-polar
+models have the same key values as before (the epoch stays 0). Test: `tests/backends/cuda/test_cuda_polar_graphs.py`.
+
 Unreleased (#427, step 2): polar models run with receiver tiles on CUDA, set with `engine.tile_rows` or chosen
 automatically when the untiled plan does not fit; both raised or were skipped before. For a polar model only, a tiled
 layer ends before its first long-range op (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`): the
