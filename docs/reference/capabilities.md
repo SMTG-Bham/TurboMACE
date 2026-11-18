@@ -54,7 +54,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 |
 | Second derivatives (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
-| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **gap**: silently ignored: charge 0 and spin 1 are used (#355) | **gap**: silently ignored (#355) | **gap**: silently ignored in `torch_op` and PIMD (#355) | **gap**: silently ignored (#355) |
+| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **partial**: `domains=` does not forward them and raises `NotImplementedError` for a charge or spin other than 0 and 1 (#355) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** |
 | torch-sim model | **yes** | **yes** | **no**: `NotImplementedError` | **yes**: `mps` tensors in fp32; the neighbour list is built on the host |
 | LAMMPS `pair_style turbomace` | **yes** | **yes**: also KOKKOS | **no**: `device` takes cuda, metal, cpu or auto | **partial**: one MPI rank, fp32; polar models are not supported by the pair style on any backend |
 
@@ -96,10 +96,6 @@ These are limits of the hardware or of the design, not work waiting to be done.
 Rows marked **gap** are not boundaries. Nothing rejects the request, so it is easy to run it and get a wrong or
 unqualified result.
 
-- **Charge and spin inputs through MD, relaxation, PIMD and `torch_op.energy`** (#355, defect 1). `compute(atoms)`,
-  the ASE calculator and `compute_torch` read the joint embedding's features, but the batched drivers and
-  `torch_op.energy` do not forward them, so a charged or spin-polarised structure is evaluated as neutral
-  (charge 0, spin 1). Use `compute` or the ASE calculator for such models until this is fixed.
 - **Polar models on HIP** (#355, defect 2). The generated HIP sources omit the polar operations, and no check
   rejects a polar model at load. Do not load a polar model with `device="hip"`.
 - **PIMD with a HIP model.** The path-integral driver does not reject a HIP model and has not been run with one; it

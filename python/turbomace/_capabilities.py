@@ -146,11 +146,12 @@ FEATURES = (
         metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
     dict(id="embedding_frontends", group="frontends",
          label="Charge and spin inputs through MD, relaxation, PIMD and `torch_op`", cells=dict(
-             cpu=_c("gap", "silently ignored: charge 0 and spin 1 are used (#355)",
-                    ("probe", "frontends_drop_features")),
-             cuda=_c("gap", "silently ignored (#355)", ("probe", "frontends_drop_features")),
-             hip=_c("gap", "silently ignored in `torch_op` and PIMD (#355)", ("probe", "frontends_drop_features")),
-             metal=_c("gap", "silently ignored (#355)", ("probe", "frontends_drop_features")))),
+             cpu=_c("yes", "read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or "
+                           "`total_charges`/`total_spins`"),
+             cuda=_c("partial", "`domains=` does not forward them and raises `NotImplementedError` for a charge or "
+                                "spin other than 0 and 1 (#355)"),
+             hip=_c("yes", "`torch_op.energy`; HIP has no MD or relaxation drivers"),
+             metal=_c("yes"))),
     dict(id="torchsim", group="frontends", label="torch-sim model", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/torchsim.py",

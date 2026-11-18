@@ -81,6 +81,7 @@ def test_md_batches_keep_each_structures_features(model):
     results, stats = MD(model, ensemble=NVE(), max_systems=2).run(structures, steps=0, temperature=0,
                                                                   return_stats=True)
     assert stats.batches == 2  # the second batch selects structures 2 and 3
+    assert len(results) == len(structures)
     for a, res in zip(structures, results):
         assert not res.failed
         _check(model, a, res.energy, res.atoms.get_forces())
@@ -92,6 +93,7 @@ def test_relaxation_refill_keeps_each_structures_features(model):
     results, stats = Relaxation(model, cell=NoCell(), max_systems=2, refill="eager").run(
         structures, steps=3, fmax=1e6, return_stats=True)
     assert stats.refills >= 1
+    assert len(results) == len(structures)
     for a, res in zip(structures, results):
         assert not res.failed
         final = res.atoms.copy()
@@ -105,6 +107,7 @@ def test_pimd_bead_expansion_keeps_each_walkers_features(model, max_atoms):
     beads = 3
     res = pimd(structures, model, beads=beads, steps=0, init="classical", max_atoms=max_atoms)
     results = res if isinstance(res, list) else [res]
+    assert len(results) == len(structures) > 1
     for a, r in zip(structures, results):
         # classical start: every bead sits at the structure, so the bead-averaged potential is its energy
         assert abs(float(np.asarray(r.log["potential"])[0]) - model.compute(a)["energy"]) <= E_ATOM * len(a)
@@ -187,6 +190,19 @@ def test_per_atom_features_are_rejected_by_the_drivers():
     with pytest.raises(ValueError, match="per-atom"):
         driver_features(Stand(), sample_structures()[:1])
     assert driver_features(object(), sample_structures()[:1]) == {}  # no joint embedding: nothing to pass
+
+
+def test_domain_decomposition_rejects_nondefault_charge_and_spin(model):
+    from turbomace.domain_decomposition.execution import _reject_embedding_features
+
+    a = sample_structures()[0]
+    _reject_embedding_features(model, a)  # no info: the defaults, which the domains do evaluate
+    _reject_embedding_features(model, _neutral(a))
+    for info in ({"total_charge": 1.0}, {"spin": 3.0}):
+        b = a.copy()
+        b.info.update(info)
+        with pytest.raises(NotImplementedError, match="domains="):
+            _reject_embedding_features(model, b)
 
 
 metal = pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")
