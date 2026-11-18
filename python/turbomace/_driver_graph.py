@@ -223,6 +223,12 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     return out
 
 
+def _order_kw(tm, positions):
+    """``positions=`` for a CUDA engine's spatial node order (#109); nothing for other engines or stand-ins, whose
+    ``prepare_graph`` need not take the keyword."""
+    return {"positions": positions} if positions is not None and getattr(tm, "is_cuda", False) else {}
+
+
 def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, positions=None):
     """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
 
@@ -245,7 +251,7 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
                                       "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
         cells = graph.pop("cells", None)
         if cells is not None:
-            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], positions=positions)
+            tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], **_order_kw(tm, positions))
             del cells
             _release_cached(tm, species)
         return (None, None, None), {"cells": cell.contiguous()}
@@ -254,7 +260,7 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
         if images.dtype != torch.int32:
             images = images.to(torch.int32).contiguous()
         tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"],
-                         positions=positions)
+                         **_order_kw(tm, positions))
         cells = graph.pop("cells", None)
         if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
             tm.set_cell_list(cells)
