@@ -5,20 +5,20 @@ All examples assume a model converted with `turbomace-export` and saved as `mode
 ({doc}`export`), and that the model contains the elements the example uses.
 
 ```{mermaid}
-:alt: Convert a mace-torch model once, load it on a device, then compute directly, through ASE, torch-sim, PyTorch or LAMMPS, or with the batched relax, MD and search drivers.
+:alt: Convert a mace-torch model once, load it on a device, then compute directly, through ASE, torch-sim, PyTorch or LAMMPS, or with the batched relax and MD drivers.
 :align: center
 
 flowchart LR
     A("Convert<br/>turbomace-export") --> B[(".tmace")]
     B --> C("Load<br/>tm.load")
     C --> D("Compute<br/>compute · ASE · torch-sim<br/>torch op · LAMMPS")
-    C --> E("Simulate<br/>relax · md · search")
+    C --> E("Simulate<br/>relax · md")
 ```
 
 **Computing:** {doc}`compute` covers loading a model and evaluating structures; {doc}`interfaces`
 and {doc}`lammps` cover using TurboMACE from other software.
 
-**Simulating:** {doc}`relax`, {doc}`md` and {doc}`search` are TurboMACE's own batched drivers. They
+**Simulating:** {doc}`relax` and {doc}`md` are TurboMACE's own batched drivers. They
 run many structures at once on one device, without ASE or torch-sim in the loop.
 {doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
 electrostatics (MACE-POLAR). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
@@ -39,7 +39,6 @@ relax
 md
 pimd
 vibrations
-search
 constraints
 dispersion
 polar

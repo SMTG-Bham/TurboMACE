@@ -39,12 +39,17 @@ class DomainSystem:
     halo_buffer_mb : float, optional
         Size of each of the two per-layer exchange buffers. A layer whose rows do not fit is exchanged in
         column chunks (one message round per chunk); ``0`` sizes them for whole rows.
+    features : dict of str to array_like, optional
+        Joint-embedding features of the structure (e.g. ``total_charge``, ``total_spin``), one row each, as
+        :func:`turbomace.embedding.driver_features` returns them for it. Every rank passes the same row, so owned
+        atoms and ghosts get the structure's values (#355). ``None``: the defaults (charge 0, spin multiplicity 1).
     """
 
-    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
+    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None):
         if getattr(model, "is_hip", False):
             raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
+        self.features = features or None
         self.grid: Grid = atoms.grid
         self.skin = float(skin)
         self.halo_buffer_mb = float(halo_buffer_mb)
@@ -292,7 +297,8 @@ class DomainSystem:
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
-                                   forces=forces, virial=stress, node_energy=True, cells=self.cell_t)
+                                   forces=forces, virial=stress, features=self.features, node_energy=True,
+                                   cells=self.cell_t)
             torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()

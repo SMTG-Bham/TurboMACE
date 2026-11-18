@@ -71,7 +71,8 @@ are not supported: a constrained structure raises `NotImplementedError` (remove 
 `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
 the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
-the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported. Dispersion-corrected
+the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported, and a HIP model
+raises `NotImplementedError` until path-integral runs are qualified on AMD (#269). Dispersion-corrected
 models (D3, D4 with `atoms.info["total_charge"]`) work where the backend supports dispersion: every bead gets its
 walker's cell, periodicity and charge.
 

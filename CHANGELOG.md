@@ -10,6 +10,34 @@ mace-torch fp64: energy within 9e-8 meV/atom, forces 1.5e-4 meV/A, stress 5e-6 m
 CUDA error, the channel count, threads per block, registers and shared memory, and receiver launches above 48 KB of
 shared memory opt in to the larger limit as the forward kernels do. New test: `test_cuda_conv_recv_wide.py`.
 
+Unreleased (#355): path-integral runs reject a HIP model with `NotImplementedError` (`BeadForces`, so `pimd` and the
+isotope free-energy runs alike). Before, nothing rejected one: it took the CPU-tensor path, which has never been run or
+qualified on AMD (#269). The capability matrix cell is now **no**, and the matrix lists no known gaps.
+
+Unreleased (#355): `MD(..., domains=...)` and `Relaxation(..., domains=...)` evaluate a joint-embedding model with the
+structure's total charge and spin multiplicity, read from the `ase.Atoms` input's `info` as `compute` reads them
+(they raised `NotImplementedError` for anything other than charge 0 and spin 1). The embedding is a per-atom input to
+the first layer, so every rank passes the structure's row for its owned atoms and ghosts and no exchange changes. A
+`DistributedAtoms` input carries no `info` and gets the defaults. Tested with two ranks sharing one A100 against one
+GPU (`tests/domain_decomposition/test_embedding_domains.py`). New CUDA tests also run the other #355 frontend fixes on
+the GPU (`tests/backends/cuda/test_cuda_frontend_inputs.py`): charge and spin through MD, relaxation, PIMD and
+`torch_op.energy` in fp64/fp32, and torch-sim polar evaluation at a nonzero external field.
+
+Unreleased (#355, docs): the capability matrix gains rows for the limits found by the #355 audit that it did not
+list: polar models with tiling, checkpointing, `domains=` or graph replay on CUDA (#427), D4 with partial periodicity
+(#428), the exporter's model set, `torch_op` gradients other than positions, finite displacements over several ranks
+or GPUs and replicated phonons of embedding or charged D4 models (#431), LAMMPS with embedding models, per-atom
+virials or dispersion (#429), and `domains=` with UnitCell/StrainCell, per-atom ensemble checkpoints or constraints
+without the `ase.Atoms` (#430). Each "no" cell names its guard in the code; the exporter and gradient limits are
+listed as intentional boundaries.
+
+Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
+engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
+`SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises
+`ImportError`), the guide page `docs/guide/search.md`, the API page, the row of the capability matrix and
+`tests/search`. Relaxation and MD are unchanged. For basin hopping or minima hopping, ASE's `BasinHopping` and
+`MinimaHopping` run on the TurboMACE ASE calculator.
+
 Unreleased (#109): on CUDA, graphs from 16384 atoms (`TM_MORTON_MIN`) order the nodes along a Morton curve of their positions within each system and species, so a structure whose atoms come in random order runs as fast as one in cell order. MACE-OMAT-0 medium on an A100 80 GB (job 61864789, two rounds), atoms in random order: 1.0M atoms fp64 4882 -> 4370 ms per call (-10.5%), fp32 2401 -> 2126 ms (-11.5%); 102k atoms fp64 440.6 -> 419.4 ms (-4.8%), fp32 218.6 -> 207.5 ms (-5.1%). Atoms already in cell order run as before (102k: within 0.2%), and the arena is the same size. The order is internal: forces, per-atom energies and every other per-atom output come back in the caller's order (`test_morton_outputs_follow_the_input_order` checks a permuted structure against the ordered one). Results change at rounding level (summation order). `compute()` passes the positions; `prepare_graph` and `prepare_graph_counts` take `positions=`. `TM_MORTON=0` keeps the input order (A/B), `1` sorts any size.
 
 Unreleased (#391, Metal): the float64 host post-processing after the GPU backward (dE/dvec from dE/dY and dE/dr,

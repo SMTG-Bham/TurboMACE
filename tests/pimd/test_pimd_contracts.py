@@ -277,6 +277,17 @@ def test_polar_models_and_partial_pbc_are_rejected():
         BeadForces(trap, state)
 
 
+def test_hip_models_are_rejected():
+    """A HIP model raises instead of falling through to the CPU-tensor path, unqualified (#355, #269)."""
+    from ase.build import molecule
+
+    trap = HarmonicTrap(1.0)
+    trap.is_hip = True
+    state = state_from([molecule("H2O")], P=2)
+    with pytest.raises(NotImplementedError, match="HIP models"):
+        BeadForces(trap, state)
+
+
 @pytest.mark.cuda
 def test_bead_forces_cuda_tiled_match_cpu(synthetic):
     """CUDA (untiled and with receiver tiles, in microbatches) agrees with the CPU engine bead by bead."""
