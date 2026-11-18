@@ -65,8 +65,8 @@ FEATURES = (
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "untiled; no checkpointing or graph replay"),
-        hip=_c("gap", "not in the HIP build, but nothing rejects a polar model at load (#355)",
-               _src("tests/native/test_hip_transpile.py", '"make_cuda_polar_op"')),
+        hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
+               _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
     dict(id="dispersion", group="model", label="D3(BJ) / D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),

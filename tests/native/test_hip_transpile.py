@@ -40,7 +40,7 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
     manifest = json.loads((tmp_path / "source-manifest.json").read_text())
-    assert len(manifest) == len(translator.STAGES) * 2 + 5
+    assert len(manifest) == len(translator.STAGES) * 2 + 6  # + cuda_polar.cu, whose op kinds HIP rejects
     assert all(len(value) == 64 for value in manifest.values())
 
 
@@ -51,6 +51,67 @@ def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     # Factory dispatch is the actual lowered op contract, including fused ops.
     kinds = lambda text: set(re.findall(r'kind\s*==\s*"([a-z_]+)"', text))
     assert kinds(source) and kinds(source) == kinds(target)
+    # Every canonical op kind is either ported or rejected by name: the polar ops (not compiled for HIP, #355).
+    polar = kinds((ROOT / "cpp/src/cuda/cuda_polar.cu").read_text())
+    assert polar == set(translator.POLAR_KINDS) and not polar & kinds(source)
+    rejected = re.search(r"for \(const char\* polar : \{([^}]*)\}\)", (tmp_path / "hip_engine.hip").read_text())
+    assert rejected and set(re.findall(r'"([a-z_]+)"', rejected.group(1))) == polar
+
+
+_POLAR_FACTORY_HARNESS = r"""
+#include <cstdio>
+#include <memory>
+#include <stdexcept>
+#include <string>
+struct COp { virtual ~COp() = default; };
+struct Params {};
+std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params&) {
+  return kind == "linear" ? std::make_unique<COp>() : nullptr;
+}
+std::unique_ptr<COp> make_cuda_radial_op(const std::string&, const Params&) { return nullptr; }
+std::unique_ptr<COp> make_cuda_conv_op(const std::string&, const Params&) { return nullptr; }
+std::unique_ptr<COp> make_cuda_symcon_op(const std::string&, const Params&) { return nullptr; }
+GENERATED_FACTORY
+int main(int argc, char** argv) {
+  if (argc != 2) return 9;
+  try {
+    return make_cuda_op(argv[1], Params{}) ? 0 : 8;
+  } catch (const std::invalid_argument& e) {
+    std::printf("invalid_argument: %s\n", e.what());
+    return 2;
+  } catch (const std::runtime_error& e) {
+    std::printf("runtime_error: %s\n", e.what());
+    return 3;
+  }
+}
+"""
+
+
+def test_generated_factory_rejects_polar_ops_by_name(tmp_path, translator):
+    """Host stand-in for the generated HIP op factory (#355): a polar model fails at load with a clear error.
+
+    The generated make_cuda_op is extracted and compiled with stub stage factories; not a HIP build."""
+    from hip_generic_ops import _function
+    translator.generate(ROOT, tmp_path / "generated")
+    factory = _function((tmp_path / "generated/hip_engine.hip").read_text(),
+                        "std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p)")
+    source = tmp_path / "factory.cpp"
+    source.write_text(_POLAR_FACTORY_HARNESS.replace("GENERATED_FACTORY", factory))
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if compiler is None:
+        pytest.skip("a host C++ compiler is required")
+    executable = tmp_path / "factory"
+    subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)],
+                   check=True)
+    run = lambda kind: subprocess.run([str(executable), kind], capture_output=True, text=True, timeout=10)
+    for kind in translator.POLAR_KINDS:
+        result = run(kind)
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "polar (long-range) models are not supported by the HIP backend" in result.stdout
+        assert f"(op '{kind}')" in result.stdout
+    assert run("linear").returncode == 0
+    unknown = run("not_an_op")
+    assert unknown.returncode == 3 and "unknown op 'not_an_op'" in unknown.stdout
 
 
 _CODE_NOISE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
@@ -105,10 +166,9 @@ def _referenced(name, code):
     return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*[(<]", code) is not None
 
 
-# Polar operations are not part of the generic HIP port, but the generated engine still references their factory
-# and long-range entry points (#355, defect 2, tracked separately). Remove names here as that gap is closed; any
-# other reference to a CUDA definition the HIP build lacks fails below.
-KNOWN_MISSING_HIP_DEFINITIONS = {"make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes"}
+# Definitions the HIP build omits that the generated code used to reference (#355): tc_gemm (the removed NVIDIA
+# linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
+OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
 
 
 def _generated(tmp_path, translator):
@@ -144,7 +204,17 @@ def test_generated_sources_reference_no_missing_definition(tmp_path, translator)
     """A call into a function whose definition transpilation removed (or never ported) fails here, not at link
     time on a ROCm host (#355: tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
     missing = _missing_definitions(_generated(tmp_path, translator))
-    assert set(missing) <= KNOWN_MISSING_HIP_DEFINITIONS, missing
+    assert not missing, missing
+
+
+def test_generated_sources_do_not_name_omitted_definitions(tmp_path, translator):
+    """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link (#355)."""
+    generated = _generated(tmp_path, translator)
+    for name in OMITTED_HIP_DEFINITIONS:
+        users = sorted(file for file, text in generated.items() if re.search(rf"\b{name}\b", _code(text)))
+        assert not users, (name, users)
+    hip = "\n".join(path.read_text() for path in sorted((ROOT / "cpp/src/hip").iterdir()))
+    assert not set(OMITTED_HIP_DEFINITIONS) & _free_functions(hip)[0]
 
 
 def test_missing_definition_check_detects_a_removed_callee(tmp_path, translator):
@@ -156,6 +226,32 @@ def test_missing_definition_check_detects_a_removed_callee(tmp_path, translator)
     assert "tc_gemm" not in _code(generated["hip_engine_impl.cuh"])
     generated["hip_radial.hip"] = radial.replace(call, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc))" + call[3:])
     assert _missing_definitions(generated).get("tc_gemm") == ["hip_radial.hip"]
+
+
+def test_missing_definition_check_detects_polar_references(tmp_path, translator):
+    """Negative control: generated HIP with the polar factory and long-range calls put back is reported."""
+    generated = _generated(tmp_path, translator)
+    engine = generated["hip_engine.hip"]
+    anchor = "  if (auto op = make_cuda_symcon_op(kind, p)) return op;\n"
+    assert engine.count(anchor) == 1
+    engine = engine.replace(anchor, anchor + "  if (auto op = make_cuda_polar_op(kind, p)) return op;\n"
+                            "  if (E.lr) lr_begin(E, nullptr);\n  if (E.lr) lr_backward_begin(E);\n"
+                            "  (void)lr_geom_bytes(E);\n")
+    generated["hip_engine.hip"] = engine
+    missing = _missing_definitions(generated)
+    assert {name: missing.get(name) for name in OMITTED_HIP_DEFINITIONS[1:]} == \
+        dict.fromkeys(OMITTED_HIP_DEFINITIONS[1:], ["hip_engine.hip"])
+
+
+@pytest.mark.parametrize("anchor", ["  if (auto op = make_cuda_polar_op(kind, p)) return op;",
+                                    "  if (E.lr) lr_begin(E, (const double*)pos_p);",
+                                    "  if (E.lr) lr_backward_begin(E);",
+                                    " + int64_t(lr_geom_bytes(E));"])
+def test_polar_reference_anchor_changes_fail_closed(translator, anchor):
+    source = (ROOT / "cpp/src/cuda/cuda_engine.cu").read_text()
+    assert source.count(anchor) == 1
+    with pytest.raises(ValueError, match="expected one occurrence"):
+        translator.adapt("cuda_engine.cu", source.replace(anchor, anchor.replace("(", "( ", 1)))
 
 
 def test_exact_radial_gemm_anchor_change_fails_closed(translator):
@@ -249,3 +345,10 @@ def test_new_policy_anchor_changes_fail_closed(translator, filename, anchor):
     source = (ROOT / "cpp/src/cuda" / filename).read_text()
     with pytest.raises((ValueError, AssertionError)):
         translator.adapt(filename, source.replace(anchor, anchor.replace("()", "(int changed)")))
+
+
+def test_polar_kind_list_change_fails_closed(tmp_path, translator, monkeypatch):
+    """A polar op added to (or removed from) make_cuda_polar_op must be reviewed for the HIP rejection list."""
+    monkeypatch.setattr(translator, "POLAR_KINDS", translator.POLAR_KINDS[:-1])
+    with pytest.raises(ValueError, match="make_cuda_polar_op kinds changed"):
+        translator.generate(ROOT, tmp_path)
