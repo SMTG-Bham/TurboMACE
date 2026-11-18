@@ -6,18 +6,18 @@ TurboMACE runs trained [mace-torch](https://github.com/ACEsuit/mace) models with
 loop. You convert a model once to a `.tmace` file; the engine then evaluates it on the CPU, on CUDA
 (in fp64 or fp32) or on an Apple GPU through Metal (fp32). On top of the engine sit the tools you
 need for simulations: an ASE calculator, a torch-sim model, a differentiable PyTorch op, a LAMMPS
-pair style, and batched drivers for relaxation, molecular dynamics and global search that run many
+pair style, and batched drivers for relaxation and molecular dynamics that run many
 structures on one GPU at once.
 
 ```{mermaid}
-:alt: A mace-torch model is converted once to a .tmace file. The C++ engine runs it on CPU, CUDA or Metal, and is used from Python, ASE, torch-sim, PyTorch, LAMMPS and the built-in relax, MD and search drivers.
+:alt: A mace-torch model is converted once to a .tmace file. The C++ engine runs it on CPU, CUDA or Metal, and is used from Python, ASE, torch-sim, PyTorch, LAMMPS and the built-in relax and MD drivers.
 :align: center
 
 flowchart LR
     M("mace-torch<br/>.model") -->|turbomace-export| P[(".tmace")]
     P --> E("C++ engine<br/>CPU · CUDA · Metal")
     E --> A("Python API<br/>ASE · torch-sim · PyTorch")
-    E --> B("relax · md · search")
+    E --> B("relax · md")
     E --> C("LAMMPS")
 ```
 
@@ -65,8 +65,7 @@ ASE calculator, torch-sim model, PyTorch autograd op, and the {doc}`LAMMPS plugi
 :link: guide/relax
 :link-type: doc
 
-Batched {doc}`relaxation <guide/relax>`, {doc}`molecular dynamics <guide/md>` and
-{doc}`global search <guide/search>` on one device.
+Batched {doc}`relaxation <guide/relax>` and {doc}`molecular dynamics <guide/md>` on one device.
 :::
 
 :::{grid-item-card} Scale up

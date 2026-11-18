@@ -19,7 +19,7 @@ packages:
 | Extra | Installs | Needed for |
 | --- | --- | --- |
 | `export` | torch, mace-torch | `turbomace-export` (converting models) |
-| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md`, `search` |
+| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md` |
 | `torchsim` | torch, torch-sim-atomistic | the torch-sim model |
 
 ```bash
@@ -27,7 +27,7 @@ pip install '.[export,ase]'            # convert models and use the Python API
 pip install '.[ase,torchsim]'          # run with torch-sim as well
 ```
 
-The batched drivers (`turbomace.relax`, `turbomace.md`, `turbomace.search`) also need PyTorch, which
+The batched drivers (`turbomace.relax`, `turbomace.md`) also need PyTorch, which
 the `export` and `torchsim` extras install. Use `pip install -e .` instead of `pip install .` if you
 want to edit the Python code.
 

@@ -81,7 +81,7 @@ The adapters ({class}`~turbomace.ase.TurboMACECalculator`, {class}`~turbomace.to
 loaded model or a path; `radial` and `spline_tol` apply only to a path, and a value that conflicts with a
 loaded model raises `ValueError`. Both take `skin` (the ASE calculator `"auto"`: 1.0 Å under 1024 atoms on CUDA, else 0.5 Å; torch-sim 0.5 Å). See {doc}`../guide/interfaces`.
 
-The options of `relax`, `md`, `search`, {doc}`vibrations and phonons <../guide/vibrations>`, `MultiGPU`
+The options of `relax`, `md`, {doc}`vibrations and phonons <../guide/vibrations>`, `MultiGPU`
 and the constraints are listed on their guide pages and in the {doc}`API reference <api>`.
 
 ## Engine settings
