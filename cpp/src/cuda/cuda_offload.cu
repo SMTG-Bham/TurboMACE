@@ -276,11 +276,29 @@ void CudaEngineImpl::h_release_pinned() {
   h_host_reg = false;
 }
 
+// Ranks of one job sharing this node's host memory: TM_HOST_RANKS, else the launcher's tasks on this node
+// (LOCAL_WORLD_SIZE, SLURM_STEP_TASKS_PER_NODE / SLURM_TASKS_PER_NODE: leading count, e.g. "3(x2)"), else 1.
+static int host_ranks() {
+  for (const char* k : {"TM_HOST_RANKS", "LOCAL_WORLD_SIZE", "OMPI_COMM_WORLD_LOCAL_SIZE", "SLURM_STEP_TASKS_PER_NODE",
+                        "SLURM_TASKS_PER_NODE"})
+    if (const char* e = std::getenv(k); e && *e >= '1' && *e <= '9') return std::max(1, std::atoi(e));
+  return 1;
+}
+
 // Room for `bytes` of pinned host memory (counting what the offload already holds), keeping 4 GiB or a tenth free.
+// With a domain halo the ranks on a node allocate at about the same time from one pool: each takes at most its share
+// (1 / host_ranks) of what was available at its first offload decision, and leaves its share of the floor free.
 bool CudaEngineImpl::h_host_room(int64_t bytes) const {
   const int64_t avail = host_available();
   if (avail < 0) return true;  // unknown: the pinned allocation decides
-  const double room = double(avail) + double(h_host_n * sizeof(fp));
+  const double held = double(h_host_n * sizeof(fp));
+  const double room = double(avail) + held;
+  if (halo.on) {
+    const int r = host_ranks();
+    static const double first = room;  // (per process: before the node's ranks allocate)
+    const double share = first / r, floor = std::max(4.0 * 1073741824.0, 0.1 * first) / r;
+    return double(bytes) + floor <= share && double(bytes) <= room;
+  }
   return double(bytes) + std::max(4.0 * 1073741824.0, 0.1 * room) <= room;
 }
 
