@@ -118,8 +118,23 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 ### What is computed
 
 Energy, forces, per-atom energies (`compute pe/atom`) and the global virial (so `press` and NPT
-barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error.
-Models that need per-atom input features (charge or spin embeddings) are rejected.
+barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error (#429).
+
+A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
+cannot supply. Fix them when you export the model, and the pair style takes it (#429):
+
+```bash
+turbomace-export model.model -o model-q1-s3.tmace --total-charge 1 --total-spin 3
+```
+
+or, from an exported program, `turbomace.embedding.fix_features(program, total_charge=1.0, total_spin=3.0)`.
+The embedding's row for those values is folded into the element table, so the results equal the original
+model's with `atoms.info` set to them. A model that reads per-atom features is still rejected.
+
+The pair style has no dispersion option: `Dispersion(...)` is a `turbomace.load` setting, not part of the
+`.tmace` file. For D3, LAMMPS's own `pair_style dispersion/d3` (EXTRA-PAIR package) can be added with
+`pair_style hybrid/overlay`, with the damping and functional the model needs; TurboMACE does not test that
+combination. There is no D4 for LAMMPS, and polar models are rejected (#429).
 
 ## macOS and Metal
 

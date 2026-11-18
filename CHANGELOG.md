@@ -1,5 +1,13 @@
 # Changelog
 
+Unreleased (#429, LAMMPS): models with a total-charge and spin embedding run in `pair_style turbomace` once the
+charge and spin are fixed at export: `turbomace-export ... --total-charge Q --total-spin S`, or
+`turbomace.embedding.fix_features(program, total_charge=..., total_spin=...)`. The embedding's constant row is
+folded into the element table (the first layer is a table lookup by element), so the copy has no per-atom input
+and gives the original model's results with `atoms.info` set to those values. The pair style's error for such a
+model says so. `docs/guide/lammps.md` describes D3 through LAMMPS's own `pair_style dispersion/d3` with
+`hybrid/overlay` (untested here); per-atom virials, D4 and polar models in LAMMPS stay open in #429.
+
 Unreleased (#428): D4 dispersion runs on slabs and wires (partially periodic cells), on every backend; it raised
 `ValueError` before. The coordination-number, pair and three-body sums run only along the periodic directions, so
 no images interact across the vacuum (as D3 already did). The EEQ charge model keeps its 3D Ewald sum for any

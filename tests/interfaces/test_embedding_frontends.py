@@ -228,3 +228,30 @@ def test_metal_md_and_pimd_keep_features(exported):
     _check(tm, a, res.energy, res.atoms.get_forces(), e_tol=1e-6, f_tol=1e-5)
     pi = pimd(a, tm, beads=2, steps=0, init="classical")
     assert abs(float(np.asarray(pi.log["potential"])[0]) - ref["energy"]) <= 1e-6 * len(a)
+
+
+def test_fixed_features_fold_into_the_element_table(exported, model):
+    """fix_features (#429): a copy with the charge and spin folded into the element table has no per-atom input
+    and gives the original model's results for those values, on structures without charge or spin."""
+    from turbomace.embedding import fix_features
+
+    fixed_prog = fix_features(exported, total_charge=1.0, total_spin=3.0)
+    assert not any(o.op == "node_input" for o in fixed_prog.ops) and "embedding" not in fixed_prog.meta
+    assert fixed_prog.meta["fixed_features"] == {"total_charge": 1.0, "total_spin": 3.0}
+    assert any(o.op == "node_input" for o in exported.ops)  # the original is unchanged
+    fixed = load(fixed_prog, radial="exact")
+    for a in sample_structures():
+        charged = a.copy()
+        charged.info.update(total_charge=1.0, total_spin=3.0)
+        ref, got = model.compute(charged), fixed.compute(a)
+        assert abs(got["energy"] - ref["energy"]) <= E_ATOM * len(a)
+        np.testing.assert_allclose(got["forces"], ref["forces"], atol=F_TOL, rtol=0)
+    neutral = fix_features(exported)  # every feature at its default
+    a = sample_structures()[2]
+    assert abs(load(neutral, radial="exact").compute(a)["energy"] - model.compute(a)["energy"]) <= E_ATOM * len(a)
+    with pytest.raises(ValueError, match="unknown features"):
+        fix_features(exported, charge=1.0)
+    with pytest.raises(ValueError, match="total_charge"):
+        fix_features(exported, total_charge=9.0)  # outside the categorical table
+    with pytest.raises(ValueError, match="no joint embedding"):
+        fix_features(export_model(make_model()))
