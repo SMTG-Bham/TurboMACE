@@ -28,6 +28,7 @@ struct MLinear : MOp {
   std::vector<MBuf<float>> W;
   std::vector<std::pair<int, MBuf<float>>> bias;
   bool per_elem;
+  std::vector<MBuf<float>> WT;  // W transposed (backward)
   MLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -37,6 +38,18 @@ struct MLinear : MOp {
       MBuf<float> w;
       w.upload(p.reals("w" + std::to_string(k)));
       W.push_back(std::move(w));
+    }
+    // the same weights transposed, [Bo.mul][Bi.mul] per block (per element), for the backward pass (fast_gemm)
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+      const auto& src = p.reals("w" + std::to_string(k));
+      const size_t blk = size_t(mi * mo), nb = blk ? src.size() / blk : 0;
+      MBuf<float> t;
+      t.ensure(std::max<size_t>(src.size(), 1));
+      for (size_t b = 0; b < nb; ++b)
+        for (int64_t i = 0; i < mi; ++i)
+          for (int64_t o = 0; o < mo; ++o) t.p()[b * blk + size_t(o * mi + i)] = float(src[b * blk + size_t(i * mo + o)]);
+      WT.push_back(std::move(t));
     }
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks")) {
@@ -88,16 +101,22 @@ struct MLinear : MOp {
       const auto& Bi = ir_in.b[size_t(bi)];
       const auto& Bo = ir_out.b[size_t(bo)];
       const int64_t d = 2 * Bi.l + 1;
+      // gx += gy W^T: on the pre-transposed weights for small row counts (fast_gemm, see MetalEngineImpl)
+      auto bwd = [&](int64_t rows, Slice g_y, int64_t woff, Slice g_x) {
+        if (E.fast_gemm && rows <= Eng::kTransposedRows)
+          E.gemm(false, false, rows, Bi.mul, Bo.mul, 1.0f, g_y, Bo.mul, at(WT[k], woff), Bi.mul, 1.0f, g_x, Bi.mul);
+        else
+          E.gemm(false, true, rows, Bi.mul, Bo.mul, 1.0f, g_y, Bo.mul, at(W[k], woff), Bo.mul, 1.0f, g_x, Bi.mul);
+      };
       if (!per_elem) {
-        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off), Bo.mul, at(W[k]), Bo.mul, 1.0f,
-               at(gx, N * Bi.off), Bi.mul);
+        bwd(N * d, at(gy, N * Bo.off), 0, at(gx, N * Bi.off));
       } else {
         const auto& ep = E.g.elem_ptr_h;
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
-          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off + a * d * Bo.mul), Bo.mul,
-                 at(W[k], int64_t(e) * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(gx, N * Bi.off + a * d * Bi.mul), Bi.mul);
+          bwd((b - a) * d, at(gy, N * Bo.off + a * d * Bo.mul), int64_t(e) * Bi.mul * Bo.mul,
+              at(gx, N * Bi.off + a * d * Bi.mul));
         }
       }
     }
@@ -886,6 +905,19 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times) {
   E.prof_on = prof;
   E.prof_times = &times;
+  E.replay = !env_off("TM_METAL_REPLAY");
+  E.fast_gemm = !env_off("TM_METAL_FAST_GEMM");
+  // early commits (see MetalEngineImpl::replay): at op boundaries, once the open command buffer holds `chunk`
+  // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
+  // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
+  bool split = E.replay && !prof;
+  for (auto& op : E.ops) split = split && op->tag != "node_input" && !E.polar;
+  int chunk = 4;
+  auto boundary = [&] {
+    if (!split || E.cb_dispatches < chunk) return;
+    E.commit_async();
+    chunk *= 2;
+  };
   {
     auto step = [&](const std::string& name, auto&& fn) {
       if (!prof) {
@@ -896,7 +928,10 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
       E.flush();
       times.push_back({name, E.last_gpu_ms});
     };
-    for (auto& op : E.ops) step("fwd " + op->tag, [&] { op->forward(E); });
+    for (auto& op : E.ops) {
+      step("fwd " + op->tag, [&] { op->forward(E); });
+      boundary();
+    }
 
     const bool want_grad = need_grad && E.values[size_t(E.E_id)].needs_grad;
     if (want_grad) {
@@ -908,6 +943,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
         bool any = false;
         for (int i : (*it)->in) any = any || E.val(i).needs_grad;
         if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
+        boundary();
       }
     }
     return want_grad;
