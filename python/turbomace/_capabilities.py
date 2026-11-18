@@ -202,15 +202,6 @@ FEATURES = (
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
-    dict(id="domains_options", group="scale",
-         label="`domains=` with UnitCell/StrainCell, per-atom ensemble state in checkpoints, or constraints without "
-               "the `ase.Atoms`", cells=dict(
-             cpu=_c("n/a", "no `domains=`"),
-             cuda=_c("no", "each raises (#430); optimisers that need a context: #45",
-                     _src("python/turbomace/domain_decomposition/relax.py",
-                          "implemented for the single-device batched relax only")),
-             hip=_c("n/a", "no `domains=`"),
-             metal=_c("n/a", "no `domains=`"))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
         cpu=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
                ("probe", "multigpu_rejects_model")),

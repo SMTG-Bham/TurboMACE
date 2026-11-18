@@ -86,19 +86,39 @@ class DomainConstraints:
         )
 
 
+def _none_given(constraints):
+    return constraints in (None, "auto") or (isinstance(constraints, (list, tuple)) and not constraints)
+
+
+def constraint_structure(constraints, at_in, da, n_total, comm):
+    """The ``ase.Atoms`` the constraints bind to: ``at_in``, or, for a :class:`DistributedAtoms` input with
+    explicit constraints, the structure gathered from the ranks (numbers, masses, unwrapped positions, cell; every
+    rank calls it). :class:`DomainConstraints` gathers the full per-atom arrays at every call anyway, so a
+    constrained run already holds the whole structure on each rank (#430)."""
+    if at_in is not None or _none_given(constraints):
+        return at_in
+    from ase import Atoms
+
+    from .execution import gather_rows, unwrapped
+
+    f64 = torch.float64
+    num = gather_rows(da, n_total, comm, da.numbers.to(f64)).cpu().numpy().round().astype(int)
+    pos = gather_rows(da, n_total, comm, unwrapped(da)).cpu().numpy()
+    mass = gather_rows(da, n_total, comm, da.masses.to(f64)).cpu().numpy()
+    at = Atoms(numbers=num, positions=pos, cell=da.grid.cell, pbc=True)
+    at.set_masses(mass)
+    return at
+
+
 def domain_constraints(constraints, at_in, driver, variable_cell=False):
     """``(bound, has_any)`` of the one structure of a domains run (``constraints`` as for the drivers)."""
     from .. import constraints as cons_mod
 
     if at_in is None:
-        if constraints in (None, "auto") or (
-            isinstance(constraints, (list, tuple)) and not constraints
-        ):
+        if _none_given(constraints):
             return [], False
-        raise ValueError(
-            "constraints with domains= need the structure as an ase.Atoms (not DistributedAtoms or a "
-            "resumed checkpoint)"
-        )
+        raise ValueError("constraints with domains= need the structure: pass the ase.Atoms, or the gathered one "
+                         "from constraint_structure")
     bound = cons_mod.bind_all(
         cons_mod.per_structure(constraints, [at_in]),
         [at_in],

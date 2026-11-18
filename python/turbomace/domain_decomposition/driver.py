@@ -373,6 +373,8 @@ def _migrate(dom, extra=None):
     tensors = {name: getattr(at, name) for name in fields}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+        tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():
         sends = [v[r] for r in rows]
@@ -381,6 +383,7 @@ def _migrate(dom, extra=None):
         got[name] = torch.cat([v[~leave]] + recvs)
     for name in fields:
         setattr(at, name, got[name])
+    at.extra = {k: got[("atom_extra", k)] for k in getattr(at, "extra", {})}
     return {k: got[("extra", k)] for k in (extra or {})}
 
 
@@ -404,6 +407,8 @@ def _redistribute(dom, extra=None):
                if getattr(at, name) is not None}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+        tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():
         sends = list(torch.split(v[order], split))
@@ -413,6 +418,7 @@ def _redistribute(dom, extra=None):
     for name, v in got.items():
         if not isinstance(name, tuple):
             setattr(at, name, v)
+    at.extra = {k: got[("atom_extra", k)] for k in getattr(at, "extra", {})}
     return {k: got[("extra", k)] for k in (extra or {})}
 
 

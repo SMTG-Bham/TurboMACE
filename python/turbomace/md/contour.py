@@ -124,7 +124,7 @@ class ContourExploration(Component):
             st.vel.copy_(cs["dr"] / st.dt)
             return
         if getattr(st, "energy", None) is None:
-            raise NotImplementedError("ContourExploration runs on one device (not with domains=)")
+            raise NotImplementedError("ContourExploration needs the potential energy in the MD state")
         h = st.dt
         u = st.energy.to(st.vel.dtype)
         first = ~cs["started"]
