@@ -558,8 +558,9 @@ this section; the finished parts are in `CHANGELOG.md`.
   last radial layer into the conv `_wm` kernels. The profile on #113 shows that the MLP GEMMs are 70% of the
   exact call and reading Wm is not, so recomputing the last layer in every conv pass would be slower. Plain TF32
   on the MLP GEMMs is out on accuracy (5e-4 eV/atom); the fp32 MLP GEMMs run on the 3xTF32 kernel (`TM_REX_TC`, -9%
-  per call). Left open, for exact-mode speed only: the activation and input passes (`k_rex_act`, `k_rex_in`,
-  14% at 98k) folded into the GEMMs.
+  per call). Tried and closed with #113: the input and activation passes (`k_rex_in`, `k_rex_act`, 14% at 98k)
+  folded into the GEMMs. An fp64 kernel for the basis and first layer gave -1.8% at 98k atoms and was slower below
+  2^17 edges (#424, closed); the fp32 passes in the 3xTF32 GEMM's epilogue gave no gain.
 - the per-atom joint embedding (K6: 0.67 ms vs mace-torch 0.33 ms at 11k atoms) is the host NumPy path used only
   with per-atom features or `TM_EMB_SYSTEM=0`; the default per-system path gathers cached `[S, D]` rows in the
   engine (0.1-0.17 ms, faster than mace-torch at every size), so nothing was changed (W3);
@@ -1406,29 +1407,18 @@ coefficients per edge.
 - [ ] torch-sim's own `validate_model_outputs` fails on MPS inside torch-sim (int64 `allclose` under a float64
       default dtype); report upstream or work around.
 - [ ] A test for the conv compile-failure fallback notice (no trigger exists yet).
-- [ ] Exact radial MLP on Metal (#23 F1, Mac follow-up; CUDA done): fp32 per-edge MLP kernel (value and d/dr),
-      `use_wm=1` conv with a dW/dr buffer, fallback with a notice past the budget instead of `fail(...)`
-      (`metal_engine.mm`), drop the guard in `model.py`; test against CPU fp32 exact.
 - [ ] Model-specialised Metal conv kernels for materialised weights (#23 O1, Mac follow-up; CUDA done,
   1.2-1.3x on
       attention models): `gen_conv_src` reading `Wm[e*K+col]` and writing `gWm` in the receiver pass; time it.
-- [ ] D3/D4 dispersion on Metal models (Mac follow-up to #23): the host float64 contexts
-      (`_core.HostDispersionContext`, `cpp/dispersion/src/host`) already build on macOS without CUDA; the
-      Metal host-array path (`compute`) can add them after `engine.compute` exactly as the CPU path in
-      `model.py` (`_add_host_dispersion`) does, in float64. Resident MPS tensors (`compute_device`) would need
-      a
-      copy to the host or a float32 GPU port. Lift the `ValueError` in `TurboMACE.__init__`, test against
-      `tests/dispersion/test_dispersion_cpu.py`'s references on the M1 Max and document it in
-      `docs/guide/dispersion.md`.
 - [ ] Per-system joint-embedding rows on Metal (Mac follow-up to the #23 embedding work; CPU/CUDA done): Metal
       models still evaluate per-atom rows in numpy and upload `[N, D]` doubles on every call. Give
       `MetalEngine::set_input` a `per_system` flag and gather `inputs[id][system[j]]` in `MNodeInput` (host
       memory, the graph's internal `system`), then drop the `not self.is_metal` guard of `_hx_per_system` in
       `model.py`; `tests/backends/test_embedding_engine.py` shows the checks to port.
-- [ ] #23 work not yet on Metal: `nl_gate` (Metal keeps the three ops), a fused readout (dispatch-bound small
-      systems, no graph replay), the engine-owned graph / `release_workspace` / `memory_report` API, and the
-      depth-first union-walk symmetric contraction.
-- [ ] Batched relaxation and MD check on Metal (`device="metal"`, fp32).
+- [ ] #23 work not yet on Metal: a fused readout (dispatch-bound small systems, no graph replay), the
+      `release_workspace` / `memory_report` API, and the depth-first union-walk symmetric contraction.
+      (Done in #391: `nl_gate` #393, exact radial #394, D3/D4 #396, engine-owned graphs #400, MD and
+      relaxation on `mps` #411.)
 
 ### Metal background (M1 Max, for picking the work up)
 - Done: `device="metal"` (fp32), model-specialised conv/symcon kernels (`specialise.hpp`, compiled with fast
