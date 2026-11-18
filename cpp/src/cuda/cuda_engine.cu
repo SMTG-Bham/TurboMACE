@@ -1294,19 +1294,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
     const bool chooser_rows = rows == 0 && E.auto_tile && !E.lr;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
-    if (E.lr && (rows > 0 || E.checkpoint || E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("long-range (polar) models run untiled, without checkpointing, halo or owned rows");
+    // checkpointing replays only pure ops (the polar geometry is cached per call), so polar models take it (#427)
+    if (E.lr && (rows > 0 || E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("long-range (polar) models run untiled, without halo or owned rows");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     const bool skip_ghosts = !E.cover_full && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
-    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1;
-    // never polar models, which run without checkpointing)
+    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1; polar
+    // models too since #427)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
     const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts;
-    if (!E.checkpoint && !E.active_tile_rows && !E.lr && (E.ckpt_mode == 1 || !chooser_ran) &&
+    if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
         E.choose_checkpoint(N, Ne, grads))
       E.checkpoint = true;
     if (E.checkpoint != ckpt_prev) E.stale_graph();  // a captured graph has the other schedule

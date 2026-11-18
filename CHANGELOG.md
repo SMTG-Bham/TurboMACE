@@ -1,5 +1,14 @@
 # Changelog
 
+Unreleased (#427, step 1): polar models run with layer checkpointing on CUDA. `engine.checkpointing = True` raised for
+them, and the automatic choice (an untiled call whose plan does not fit) skipped them, so a polar system had to fit
+untiled with every layer's internals kept. A replayed layer runs its ops' forward again; the polar ops are pure
+functions of their inputs and of the call's cached k-space geometry, so the results are those of the plain call to
+rounding (fp64 within 1e-13 relative), and automatic checkpointing gives the forced results bit for bit. The
+checkpoint chooser's estimate now includes the long-range buffers a polar call allocates. Tiling, owned rows
+(`domains=`) and graph replay stay unavailable for polar models (#427, later steps). Non-polar models run unchanged
+code. Test: `tests/backends/cuda/test_cuda_polar_checkpoint.py`.
+
 Unreleased (#431): `Vibrations` and `Phonons` run beyond one rank and one device, and on charged supercells.
 
 - A `MultiGPU` model splits each batch of displaced structures over its devices (`max_atoms` per device).

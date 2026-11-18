@@ -1088,8 +1088,13 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const double avail = 0.85 * double(int64_t(free_b) + held);
   const bool ck0 = checkpoint;
   checkpoint = false;
+  // a polar model's long-range buffers (#427): positions and their gradient [N, 3] and the strain gradient [S, 9] in
+  // float64, as far as they are not allocated yet (allocated ones are not in free_b); the k-space geometry is
+  // already held from the call before
+  const int64_t lr_new =
+      lr ? std::max<int64_t>(0, (6 * N + 9 * g.S) * 8 - bytes(lr_pos) - bytes(g_pos) - bytes(g_strain)) : 0;
   const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                          conv_loc_bytes(*this, Ne);
+                          conv_loc_bytes(*this, Ne) + lr_new;
   checkpoint = ck0;
   ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
