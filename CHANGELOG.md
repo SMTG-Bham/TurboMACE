@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
+`NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
+(rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than
+the 64K registers of a block (`TM_RECV_CPT=2` was the workaround). A layer whose compiled receiver kernels cannot launch
+that many threads is now compiled again with two channels per thread; layers that fit keep one, so other models run
+the same code and give the same bits (MACE-OFF24 medium and MACE-MH-1 unchanged). Benzene crystal and molecule against
+mace-torch fp64: energy within 9e-8 meV/atom, forces 1.5e-4 meV/A, stress 5e-6 meV/A^3. The launch error now names the
+CUDA error, the channel count, threads per block, registers and shared memory, and receiver launches above 48 KB of
+shared memory opt in to the larger limit as the forward kernels do. New test: `test_cuda_conv_recv_wide.py`.
+
 Unreleased (#355): path-integral runs reject a HIP model with `NotImplementedError` (`BeadForces`, so `pimd` and the
 isotope free-energy runs alike). Before, nothing rejected one: it took the CPU-tensor path, which has never been run or
 qualified on AMD (#269). The capability matrix cell is now **no**, and the matrix lists no known gaps.

@@ -348,7 +348,9 @@ def test_batched_drivers_pass_inputs(cases):
     tm = load(prog, radial="exact")
     ats = [at for at, _ in singles[:3]]  # crystal, molecule, slab
     ref = [float(tm.compute(at)["energy"]) for at in ats]
-    res = MD(tm, ensemble=NVE(), log_interval=1).run(ats, temperature=50.0, steps=2)
+    # The random-weight model puts ~4500 eV/A on a hydrogen of the slab: at the default 1 fs its first half-kick
+    # moves it ~21 A per step, which the #382 runaway check rightly fails. 0.1 fs keeps every atom below 0.3 A.
+    res = MD(tm, ensemble=NVE(), log_interval=1, timestep=0.1).run(ats, temperature=50.0, steps=2)
     for r, e in zip(res, ref):
         assert not r.failed
         assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
