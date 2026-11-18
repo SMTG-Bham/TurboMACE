@@ -1,5 +1,18 @@
 # Changelog
 
+Unreleased (#430): three options that `domains=` rejected now run over the ranks.
+
+- `Relaxation(..., domains=...)` takes the linear cell variables `UnitCell` and `StrainCell`, through the filters'
+  own `gradients` and `advance` on the one system (`NoCell`, `ExpCell` and `FrechetCell` run as before).
+- `MD(..., domains=...)` checkpoints ensembles with per-atom state (`ContourExploration`): the state is written with
+  each rank's atoms (`DistributedAtoms.extra`, `x_*.npy` in the rank's part), moves with them at migrations and
+  load balancing, and is restored on resume, also on a different grid.
+- Constraints with a `DistributedAtoms` input bind to the structure gathered from the ranks once at the start
+  (numbers, masses, unwrapped positions, cell); the constraint calls gather the full arrays anyway.
+
+The capability-matrix row of #430 is removed. Tested with two ranks sharing one A100
+(`tests/domain_decomposition/test_domains_options.py`).
+
 Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
 `NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
 (rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than

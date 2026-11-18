@@ -69,7 +69,6 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
-| `domains=` with UnitCell/StrainCell, per-atom ensemble state in checkpoints, or constraints without the `ase.Atoms` | **n/a**: no `domains=` | **no**: each raises (#430); optimisers that need a context: #45 | **n/a**: no `domains=` | **n/a**: no `domains=` |
 | `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own |
 <!-- capability-matrix:end -->
 

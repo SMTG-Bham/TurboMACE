@@ -272,8 +272,9 @@ the constrained system.
 
 Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
 whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
-grows with the structure, not the number of constrained atoms. Constraints need the structure as an
-`ase.Atoms` (not `DistributedAtoms` or a resumed checkpoint).
+grows with the structure, not the number of constrained atoms. With a `DistributedAtoms` input, the structure the
+constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
+default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
 ## What is not supported
 
