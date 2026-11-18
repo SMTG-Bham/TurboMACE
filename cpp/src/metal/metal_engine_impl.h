@@ -336,8 +336,9 @@ struct MetalEngineImpl {
   // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
   // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
   // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
-  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 2.5%
-  // faster per call at 512 atoms, 2% slower at 1000 and 4% at 1728, where the MPS GEMMs are efficient).
+  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 3-4%
+  // faster per call at 512 atoms; forced, 0.7-1.4% slower at 1000 and 1.0-1.1% at 1728, where the MPS GEMMs are
+  // efficient). Single-GEMM layers with a short inner dimension stay on k_gemm_small (MLinear::run_fused).
   int lin_fused = -1;
   // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
   // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);

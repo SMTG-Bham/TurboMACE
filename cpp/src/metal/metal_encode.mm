@@ -99,6 +99,15 @@ struct MLinear : MOp {
     if (!fused_ok || !E.use_lin_fused(E.g.N)) return false;
     const int64_t N = E.g.N;
     const auto& ep = E.g.elem_ptr_h;
+    // a layer that is one GEMM with a short inner dimension (readout outputs and their gradients): k_gemm_small is
+    // faster there (TM_PROFILE at 64 atoms: 7-13 against 13-17 us); with K = 128 the tile kernel wins even for
+    // 1-16 output columns (18 against 25-49 us)
+    if (!per_elem && paths.size() == 1 && E.fast_gemm) {
+      const auto& Bi = ir_in.b[size_t(paths[0].first)];
+      const auto& Bo = ir_out.b[size_t(paths[0].second)];
+      const int64_t m = N * (2 * Bi.l + 1), k = bwd ? Bo.mul : Bi.mul;
+      if (k <= Eng::kSmallGemm && m <= Eng::kTransposedRows) return false;
+    }
     FusedPlan& P = plan[bwd ? 1 : 0];
     const int64_t T = E.lin_tile ? E.lin_tile : (N > Eng::kLinTile64N ? 64 : 32);  // output tile rows (32 columns)
     std::vector<int64_t> key{N, T};
