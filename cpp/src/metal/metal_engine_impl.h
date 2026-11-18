@@ -597,6 +597,30 @@ void check_owned_geometry(MetalEngineImpl& E, int64_t N, const float* positions)
 // therefore validate their shared-memory inputs without adding a device synchronization.
 // shift(e, ue, k): component k of internal edge e's shift (ue its caller's id); edges [e0, e1) are checked,
 // and the positions only when check_positions.
+// 0 when internal edge e is valid, else the code of its first failed check (validate_geometry_with's messages)
+template <typename Scalar, class Shift>
+static int edge_geometry_error(const MetalEngineImpl& E, const Scalar* positions, const Shift& shift,
+                               bool float_inverse, int64_t e) {
+  const int64_t ue = E.edge_perm.empty() ? e : E.edge_perm[e];
+  const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
+  Scalar v[3];
+  for (int k = 0; k < 3; ++k) {
+    const Scalar sh = shift(e, ue, k);
+    if (!std::isfinite(sh)) return 1;
+    v[k] = positions[3 * r + k] - positions[3 * s + k] + sh;
+    if (!std::isfinite(v[k])) return 2;
+  }
+  if (v[0] == 0 && v[1] == 0 && v[2] == 0) return 3;
+  const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  if (r2 == 0) return 4;
+  if (!std::isfinite(r2)) return 5;
+  const Scalar radius = std::sqrt(r2);
+  // Radial spline location consumes a float radius on both Metal paths.
+  if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius)))) return 4;
+  if (!std::isfinite(float(radius))) return 6;
+  return 0;
+}
+
 template <typename Scalar, class Shift>
 static void validate_geometry_with(MetalEngineImpl& E, int64_t N, const Scalar* positions, const Shift& shift,
                                    bool float_inverse, int64_t e0, int64_t e1, bool check_positions = true) {
@@ -606,39 +630,48 @@ static void validate_geometry_with(MetalEngineImpl& E, int64_t N, const Scalar* 
         if (!std::isfinite(positions[3 * i + k]))
           fail("geometry: nonfinite position for atom " + std::to_string(i));
   for (int64_t e = e0; e < e1; ++e) {
-    const int64_t ue = E.edge_perm.empty() ? e : E.edge_perm[e];
-    const int64_t s = E.node_perm[E.hg.sender[e]], r = E.node_perm[E.hg.receiver[e]];
-    Scalar v[3];
-    for (int k = 0; k < 3; ++k) {
-      const Scalar sh = shift(e, ue, k);
-      if (!std::isfinite(sh))
-        fail("geometry: nonfinite shift for edge " + std::to_string(ue));
-      v[k] = positions[3 * r + k] - positions[3 * s + k] + sh;
-      if (!std::isfinite(v[k]))
-        fail("geometry: nonfinite displacement for edge " + std::to_string(ue));
+    const int err = edge_geometry_error(E, positions, shift, float_inverse, e);
+    if (!err) continue;
+    const std::string ue = std::to_string(E.edge_perm.empty() ? e : E.edge_perm[e]);
+    switch (err) {
+      case 1: fail("geometry: nonfinite shift for edge " + ue);
+      case 2: fail("geometry: nonfinite displacement for edge " + ue);
+      case 3:
+        fail("geometry: coincident atoms " + std::to_string(E.node_perm[E.hg.sender[e]]) + " and " +
+             std::to_string(E.node_perm[E.hg.receiver[e]]) + " on edge " + ue);
+      case 5: fail("geometry: nonfinite squared distance for edge " + ue);
+      case 6: fail("geometry: nonfinite float radius for edge " + ue);
+      default: fail("geometry: edge " + ue + " distance is too small to evaluate safely");
     }
-    if (v[0] == 0 && v[1] == 0 && v[2] == 0)
-      fail("geometry: coincident atoms " + std::to_string(s) + " and " + std::to_string(r) +
-           " on edge " + std::to_string(ue));
-    const Scalar r2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    if (r2 == 0)
-      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
-    if (!std::isfinite(r2))
-      fail("geometry: nonfinite squared distance for edge " + std::to_string(ue));
-    const Scalar radius = std::sqrt(r2);
-    // Radial spline location consumes a float radius on both Metal paths.
-    if (float(radius) == 0 || (float_inverse && !std::isfinite(float(1.0 / radius))))
-      fail("geometry: edge " + std::to_string(ue) + " distance is too small to evaluate safely");
-    if (!std::isfinite(float(radius)))
-      fail("geometry: nonfinite float radius for edge " + std::to_string(ue));
   }
 }
 
+// The edges are checked in parallel (TM_METAL_HOST_POST=0: serially, as before): the positions first, then every
+// chunk finds its first invalid edge without raising, and the serial check runs from the first of them, so the
+// error is the serial check's (the first invalid edge in edge order).
 template <typename Scalar>
 static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
                               const Scalar* positions, const Scalar* shifts, bool float_inverse) {
-  validate_geometry_with(E, N, positions, [shifts](int64_t, int64_t ue, int k) { return shifts[3 * ue + k]; },
-                         float_inverse, 0, Ne);
+  auto shift = [shifts](int64_t, int64_t ue, int k) { return shifts[3 * ue + k]; };
+  if (Ne < 4096 || env_off("TM_METAL_HOST_POST")) {
+    validate_geometry_with(E, N, positions, shift, float_inverse, 0, Ne);
+    return;
+  }
+  validate_geometry_with(E, N, positions, shift, float_inverse, 0, 0);  // the positions
+  const int64_t nch = std::min<int64_t>(64, (Ne + 1023) / 1024);
+  std::vector<int64_t> first(size_t(nch), Ne);
+  par_chunks(nch, [&](int64_t c) {
+    for (int64_t e = Ne * c / nch; e < Ne * (c + 1) / nch; ++e)
+      if (edge_geometry_error(E, positions, shift, float_inverse, e)) {
+        first[size_t(c)] = e;
+        break;
+      }
+  });
+  for (int64_t c = 0; c < nch; ++c)
+    if (first[size_t(c)] < Ne) {
+      validate_geometry_with(E, N, positions, shift, float_inverse, first[size_t(c)], Ne, false);
+      return;
+    }
 }
 
 }  // namespace metal_impl

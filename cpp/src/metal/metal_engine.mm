@@ -286,7 +286,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const int64_t* eperm = E.edge_perm.data();
       const int L_ = E.sh_lmax;
       const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;
-      par_for(Ne, [&](int64_t e) {
+      auto edge = [&](int64_t e, double* a) {  // a: the harmonics' arguments
         const int64_t ue = eperm[e];
         const int64_t s = nperm[hg.sender[size_t(e)]], t = nperm[hg.receiver[size_t(e)]];
         double v[3];
@@ -303,11 +303,43 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
             dvecp[3 * e + k] = float(v[k]);
             dunitp[3 * e + k] = float(v[k] * inv);
           }
-        double Yl[kMaxY];
-        sph::eval<double>(L_, v[c0] * inv, v[c1] * inv, v[c2] * inv, Yl);  // (y, z, x) in the PolarMACE frame
-        for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
+        a[0] = v[c0] * inv;  // (y, z, x) in the PolarMACE frame
+        a[1] = v[c1] * inv;
+        a[2] = v[c2] * inv;
         rp[e] = float(len);
-      });
+      };
+      auto edge_y = [&](int64_t e) {
+        double a[3], Yl[kMaxY];
+        edge(e, a);
+        sph::eval<double>(L_, a[0], a[1], a[2], Yl);
+        for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
+      };
+      if (!env_off("TM_METAL_HOST_POST") && nY == (L_ + 1) * (L_ + 1)) {
+        // the harmonics four edges at a time in 4-lane float64 vectors (the same operations lane by lane)
+        typedef double d4 __attribute__((ext_vector_type(4)));
+        const int64_t nq = Ne / 4;
+        const int64_t nch = Ne < 2048 ? 1 : std::min<int64_t>(64, (Ne + 1023) / 1024);
+        par_chunks(nch, [&](int64_t c) {
+          for (int64_t q = nq * c / nch; q < nq * (c + 1) / nch; ++q) {
+            const int64_t e = 4 * q;
+            d4 x, y, z;
+            for (int l = 0; l < 4; ++l) {
+              double a[3];
+              edge(e + l, a);
+              x[l] = a[0];
+              y[l] = a[1];
+              z[l] = a[2];
+            }
+            d4 Yl[kMaxY];
+            sph::eval<d4>(L_, x, y, z, Yl);
+            for (int l = 0; l < 4; ++l)
+              for (int k = 0; k < nY; ++k) Yp[(e + l) * nY + k] = float(Yl[k][l]);
+          }
+        });
+        for (int64_t e = 4 * nq; e < Ne; ++e) edge_y(e);
+      } else {
+        par_for(Ne, edge_y);
+      }
     }
     for (auto& op : E.ops)
       if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) r->R.locate_edges(hg, Ne);

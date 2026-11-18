@@ -93,3 +93,30 @@ def test_host_post_polar(monkeypatch):
     ats = with_inputs(structures())
     old, new = _both(monkeypatch, lambda: met.compute(ats))
     _equal(old, new, ("energy", "forces", "stress", "charges", "dipoles"))
+
+
+@pytest.mark.parametrize("bad", ["nan_shift", "coincident", "two"])
+def test_host_post_parallel_validation(bad, monkeypatch):
+    """The geometry checks of a graph above 4096 edges run in parallel and raise the serial check's error: the first
+    invalid edge in edge order (here past the first chunks; "two": two invalid edges in different chunks)."""
+    from support.helpers import make_model
+
+    tm = load(export_model(make_model(r_max=4.5, hidden="8x0e+8x1o")), device="metal", precision="fp32")
+    graph, _, _ = build_graph([_atoms(3, 0), _atoms(3, 1)], tm.r_max, tm.species_of)
+    ne = graph.sender.size
+    assert ne > 8192
+    rng = np.random.default_rng(0)
+    for e in sorted(rng.choice(np.arange(ne // 2, ne), size=2 if bad == "two" else 1, replace=False)):
+        if bad == "nan_shift":
+            graph.shifts[e, 1] = np.nan
+        else:  # receiver on top of the sender's image
+            graph.shifts[e] = graph.positions[graph.sender[e]] - graph.positions[graph.receiver[e]]
+    msgs = []
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_METAL_HOST_POST", mode)
+        graph.version = next_graph_version()
+        with pytest.raises(RuntimeError) as exc:
+            tm.compute_graph(graph)
+        msgs.append(str(exc.value))
+    monkeypatch.delenv("TM_METAL_HOST_POST")
+    assert msgs[0] == msgs[1] and msgs[1].startswith("Metal backend: geometry:") and "edge" in msgs[1], msgs
