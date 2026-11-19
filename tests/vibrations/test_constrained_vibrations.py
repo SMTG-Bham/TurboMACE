@@ -91,10 +91,13 @@ def test_partial_constraints_match_the_projected_hessian(case, nfree, method, qu
     assert len(energies) == free
     # the whole-atom path's Hessian (same stencil and convention) projected on the free directions: forces are
     # linear in the positions without the quartic term, so the finite differences agree to rounding; with it they
-    # differ by the stencils' O(delta^2) truncation along other directions
+    # differ by the stencils' O(delta^2) truncation along other directions (4e-5 relative here). Frederiksen's
+    # correction cancels these independent springs' own blocks, leaving modes near zero: an absolute floor of 1e-7 eV
+    # covers the eigenvalues' rounding (sqrt of 1e-17 eV^2)
     ref = _whole_atoms(model, atoms, selected, nfree, method)
-    tol = 1e-10 if not quartic else 1e-6
-    np.testing.assert_allclose(np.sort_complex(energies), np.sort_complex(ref), atol=tol * np.abs(ref).max())
+    tol = 1e-10 if not quartic else 1e-4
+    np.testing.assert_allclose(np.sort_complex(energies), np.sort_complex(ref),
+                               atol=max(tol * np.abs(ref).max(), 1e-7))
     if method == "standard":  # and the analytic Hessian, projected (Frederiksen changes it on purpose)
         exact = _analytic(model, atoms, selected)
         tol = 1e-9 if not quartic else 1e-4
