@@ -238,7 +238,8 @@ pair_style turbomace {path} precision fp64 charge 2.0 {{extra}}
 pair_coeff * * {' '.join(order)}
 run 0
 """
-    rc, log = run_lammps(tmp_path, 1, head + "boundary p p f\n" + rest.format(extra=extra), RUN, check=False)
+    # shrink-wrapped in z (m): the atoms stay inside the box
+    rc, log = run_lammps(tmp_path, 1, head + "boundary p p m\n" + rest.format(extra=extra), RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
     assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
     rc, log = run_lammps(tmp_path, 1, head + "boundary p p p\n" + rest.format(extra="device cpu"), RUN, check=False)
