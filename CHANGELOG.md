@@ -1,5 +1,18 @@
 # Changelog
 
+Unreleased (#429, LAMMPS): polar models run in `pair_style turbomace` on CUDA; the library refused them. New keywords
+`charge` and `spin` give the whole structure's total charge and spin multiplicity; the box is passed every step
+(NPT). As under `domains=` (#427), each rank's long-range sums over its owned atoms are all-reduced over the ranks,
+now through `MPI_Allreduce` (host-staged, or on the device with `gpu_aware yes`), and the per-k-vector strain terms
+count on rank 0. The LAMMPS C table is version 8: `set_polar` (cell, periodic flags, charge, spin, the all-reduce
+callback) and `tm_model_info.long_range`. Polar models need a box periodic in all three directions (open and slab
+boxes sum in real space over pairs of atoms, which would need every atom on every rank), and refuse an external
+field, the CPU and Metal engines, the KOKKOS style and per-atom virials. The native `.tmace` reader now records the
+model's harmonics frame (`Lowered::sh_yzx`, from `meta.sh_frame`) and `add_ops` sets it: a PolarMACE loaded by the
+LAMMPS library computed its harmonics in (x, y, z) before (no polar model could load there). Tests:
+`test_lammps.py::test_lammps_polar_model_matches_turbomace` (CUDA and host-staged exchange, one and two ranks),
+`test_lammps_polar_model_needs_cuda_and_a_periodic_box`, and `tests/export/test_tmace_reader.py` (the frame).
+
 Unreleased (#429, LAMMPS): per-atom virials (`compute stress/atom`) with `pair_style turbomace` on the CPU and
 CUDA; the pair style raised for them. Each edge's vector times dE/dvec, symmetrised, goes half to its sender and
 half to its receiver (mace-torch's `atomic_virials` convention), ghosts included: LAMMPS sums them back to their

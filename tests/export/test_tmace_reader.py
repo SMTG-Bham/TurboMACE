@@ -23,6 +23,7 @@ def _compare(path):
     assert meta["atomic_numbers"] == list(prog.meta["atomic_numbers"])
     assert meta["node_inputs"] == any(o.op == "node_input" for o in prog.ops)
     assert meta["long_range"] == any(o.op in ("lr_feat", "lr_energy") for o in prog.ops)
+    assert meta["sh_yzx"] == (prog.meta.get("sh_frame", "xyz") == "yzx")  # PolarMACE's harmonics frame (#429)
     assert len(ops) == len(rec.ops)
     for j, ((kind, ins, out, ints, reals), (k2, i2, o2, I2, F2)) in enumerate(zip(rec.ops, ops)):
         assert (kind, ins, out) == (k2, i2, o2), j

@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -67,9 +68,14 @@ struct State {
   std::vector<int> atomic_numbers;
   double r_max = 0.0;
   bool node_inputs = false;
+  // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
+  bool long_range = false, polar_set = false, polar_first = false;
+  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0;
+  tm_allreduce_fn allreduce = nullptr;
+  void* allreduce_user = nullptr;
 #ifdef TURBOMACE_CUDA
   Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells, atom_vir;
-  Pinned hsend, hrecv;
+  Pinned hsend, hrecv, hred;  // hred: the polar all-reduce staged through the host (#429)
 #endif
   int64_t version = -1, n_rows = -1, n_edges = -1;
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
@@ -204,6 +210,24 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
     s.atom_vir.ensure(size_t(N) * 9 * sizeof(double));
     e.set_atom_virial_output(s.atom_vir.u());
   }
+  if (s.long_range) {  // a polar model (#429): the structure's inputs, and its long-range sums over the ranks
+    if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+    const double field[3] = {0.0, 0.0, 0.0};
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, field);
+    e.set_halo_allreduce(  // after set_halo, which resets it; the engine has synchronised its stream
+        [&s, dex](uintptr_t p, int64_t n) {
+          if (dex) {  // a GPU-aware MPI sums the device buffer in place
+            s.allreduce(s.allreduce_user, reinterpret_cast<double*>(p), n, 1);
+            return;
+          }
+          const size_t b = size_t(n) * sizeof(double);
+          s.hred.ensure(b);
+          ck(cudaMemcpy(s.hred.p, reinterpret_cast<void*>(p), b, cudaMemcpyDeviceToHost), "polar sums out");
+          s.allreduce(s.allreduce_user, static_cast<double*>(s.hred.p), n, 0);
+          ck(cudaMemcpy(reinterpret_cast<void*>(p), s.hred.p, b, cudaMemcpyHostToDevice), "polar sums in");
+        },
+        s.polar_first);
+  }
   e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
   if (atom_virial9) {
@@ -306,13 +330,17 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
     const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
-    if (L.long_range)  // the pair style has no per-system cells, charge, spin or field for the electrostatics
-      throw std::invalid_argument("polar (long-range electrostatic) models are not supported by pair_style turbomace");
+    // polar models (#429): the CUDA engine all-reduces the long-range sums over the ranks; the CPU and Metal engines
+    // do not run them with a halo
+    if (L.long_range && device < 0)
+      throw std::invalid_argument("polar (long-range electrostatic) models run on CUDA only in pair_style turbomace "
+                                  "(device cuda)");
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
+    s->long_range = L.long_range;
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -451,6 +479,35 @@ void tm_info(void* state, tm_model_info* out) {
   out->node_inputs = s.node_inputs ? 1 : 0;
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
   out->on_metal = s.kind == kMetal;
+  out->long_range = s.long_range ? 1 : 0;
+}
+
+int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
+                 tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!s.long_range) throw std::invalid_argument("set_polar: not a polar model");
+    if (!cell || !pbc || !allreduce) throw std::invalid_argument("set_polar needs the cell, pbc and allreduce");
+    if (!(pbc[0] && pbc[1] && pbc[2]))
+      throw std::invalid_argument("polar models need a box periodic in all three directions in pair_style turbomace: "
+                                  "the long-range sums of open and slab boxes need every atom on every rank");
+    if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
+      throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
+    for (int k = 0; k < 9; ++k)
+      if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
+    std::copy(cell, cell + 9, s.cell);
+    for (int k = 0; k < 3; ++k) s.pbc[k] = 1.0;
+    s.total_charge = total_charge;
+    s.total_spin = total_spin;
+    s.allreduce = allreduce;
+    s.allreduce_user = user;
+    s.polar_first = first != 0;
+    s.polar_set = true;
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
 }
 
 int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
@@ -502,7 +559,7 @@ int tm_metal_devices(void) {
 }
 
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices};
+                         tm_set_option, tm_metal_devices, tm_set_polar};
 
 }  // namespace
 

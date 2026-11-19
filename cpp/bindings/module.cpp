@@ -342,6 +342,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
     meta["long_range"] = L.long_range;
+    meta["sh_yzx"] = L.sh_yzx;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;
