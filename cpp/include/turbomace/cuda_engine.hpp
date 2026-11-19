@@ -75,6 +75,11 @@ class CudaEngine {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Per-atom virial: [N][9] float64 (row-major, symmetrised) in the caller's atom order, written to device memory p
+  // by the calls with forces or the virial while it is set (0: off). Each edge's vec (x) dE/dvec, symmetrised, goes
+  // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
+  // (#429); not for polar models; no CUDA-graph replay while set.
+  void set_atom_virial_output(uintptr_t p);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)
@@ -263,6 +268,11 @@ class CudaEngineF32 {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Per-atom virial: [N][9] float64 (row-major, symmetrised) in the caller's atom order, written to device memory p
+  // by the calls with forces or the virial while it is set (0: off). Each edge's vec (x) dE/dvec, symmetrised, goes
+  // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
+  // (#429); not for polar models; no CUDA-graph replay while set.
+  void set_atom_virial_output(uintptr_t p);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)

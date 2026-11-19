@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from support.lammps_helpers import (ALL, check_single_point, lammps_structure, lammps_variant, model_exporter,
-                                   reference_device, run_lammps)
+                                   reference_device, run_lammps, thermo_row)
 
 pytestmark = pytest.mark.cuda
 
@@ -69,6 +69,60 @@ def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant)
     """An attention block reads its sender term (edge_mlp) as well as the conv features at ghosts: both are
     exchanged (two ranks: images on the device and MPI)."""
     _check_single_point(tmp_path, variant, "fp64", model_path, kind="att")
+
+
+@pytest.mark.parametrize("variant", ["plain", "staged", "cpu"])
+def test_lammps_per_atom_virials_match_mace(tmp_path, variant):
+    """compute stress/atom (#429): each edge's symmetrised vec (x) dE/dvec half at its sender and half at its
+    receiver, ghosts summed back to their owners, as mace-torch's atomic_virials (compute_atomic_stresses), on one
+    and two ranks. stress/atom with NULL virial is -nktv2p times the per-atom virial; its rows sum to minus the
+    volume times the virial pressure."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    import torch
+    from ase.io import write
+
+    from support.helpers import make_model, mace_batch
+    from support.lammps_helpers import BAR
+    from support.model_cases import VARIANTS as MODELS
+    from turbomace.export.mace_export import export_model
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = make_model(**MODELS["residual"])
+        path = str(tmp_path / "m.tmace")
+        export_model(model).save(path)
+        atoms = lammps_structure()
+        out = model(mace_batch(model, [atoms]).to_dict(), compute_force=True, compute_stress=True,
+                    compute_atomic_stresses=True, training=False)
+    finally:
+        torch.set_default_dtype(old)
+    av = out["atomic_virials"].detach().numpy()
+    ref = -BAR * av[:, [0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]]  # xx yy zz xy xz yz
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    for n in (1, 2):
+        out = run_lammps(tmp_path, n, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 {extra}
+pair_coeff * * H C O
+compute s all stress/atom NULL virial
+compute vir all pressure NULL virial
+thermo_style custom step c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
+thermo_modify format float %.15g
+dump d all custom 1 s.dump id c_s[1] c_s[2] c_s[3] c_s[4] c_s[5] c_s[6]
+dump_modify d sort id format float %.15g
+run 0
+""", RUN)
+        s = np.loadtxt(tmp_path / "s.dump", skiprows=9)
+        s = s[np.argsort(s[:, 0]), 1:7]
+        scale = np.abs(ref).max()
+        assert np.abs(s - ref).max() < 1e-8 * scale, (n, np.abs(s - ref).max(), scale)
+        p = np.array([float(v) for v in thermo_row(out, "Step")[1:7]])
+        assert np.abs(-s.sum(0) / atoms.get_volume() - p).max() < 1e-9 * max(1.0, np.abs(p).max()), n
 
 
 @pytest.mark.parametrize("ranks", [1, 2])

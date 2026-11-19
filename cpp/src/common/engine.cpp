@@ -737,6 +737,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
+  if (need_positions && atom_vir_out_)
+    throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
+                                "long-range strain terms belong to no atom");
   if (need_positions && halo.on)
     throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
   ++call_id;
@@ -910,6 +913,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (!values[E_id].needs_grad) {  // energy independent of positions
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
     if (virial) std::fill(virial, virial + 9 * S, 0.0);
+    if (atom_vir_out_) std::fill(atom_vir_out_, atom_vir_out_ + 9 * N, 0.0);
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
@@ -989,6 +993,21 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         for (int k = 0; k < 3; ++k) f[k] -= g_pos[size_t(3 * j + k)];
       const int64_t u = node_perm[j];
       for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
+    }
+  }
+  if (atom_vir_out_) {  // per-atom virials (#429): half of each edge's symmetrised vec (x) dE/dvec to each end
+    auto half = [&](double* W, int64_t e) {
+      for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+          W[3 * a + b] += 0.25 * (g.vec[3 * e + a] * g_vec[3 * e + b] + g.vec[3 * e + b] * g_vec[3 * e + a]);
+    };
+    TM_PARALLEL_FOR
+    for (int64_t j = 0; j < N; ++j) {
+      double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      for (int64_t e = g.row_ptr[j]; e < g.row_ptr[j + 1]; ++e) half(W, e);
+      for (int64_t q = g.send_ptr[j]; q < g.send_ptr[j + 1]; ++q) half(W, g.send_edges[q]);
+      const int64_t u = node_perm[j];
+      for (int k = 0; k < 9; ++k) atom_vir_out_[9 * u + k] = W[k];
     }
   }
   lap.stage(ProfileRecord::Forces);

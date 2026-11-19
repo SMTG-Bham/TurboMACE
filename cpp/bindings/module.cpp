@@ -173,6 +173,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,

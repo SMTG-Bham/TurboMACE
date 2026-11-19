@@ -68,7 +68,7 @@ struct State {
   double r_max = 0.0;
   bool node_inputs = false;
 #ifdef TURBOMACE_CUDA
-  Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells;
+  Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells, atom_vir;
   Pinned hsend, hrecv;
 #endif
   int64_t version = -1, n_rows = -1, n_edges = -1;
@@ -78,6 +78,7 @@ struct State {
   // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
   std::vector<int32_t> owner, m_sender, m_system;
   std::vector<double> m_shifts;
+  std::vector<double> atom_vir9;  // the per-atom virials of a call that asks for them, [rows][9] (#429)
 };
 
 #ifdef TURBOMACE_CUDA
@@ -85,7 +86,8 @@ struct State {
 template <class Eng>
 void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
-         tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial) {
+         tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
+         double* atom_virial9) {
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
@@ -187,16 +189,28 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
     };
     e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
   }
-  struct Clear {
+  struct Clear {  // the halo and the per-atom virial output (#429) only for this call
     Eng& e;
-    ~Clear() { e.clear_halo(); }
+    ~Clear() {
+      e.clear_halo();
+      e.set_atom_virial_output(0);
+    }
   } clear{e};
   s.energy.ensure(sizeof(double));
   s.forces.ensure(size_t(N) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
   s.node_e.ensure(size_t(N) * sizeof(double));
+  if (atom_virial9) {
+    s.atom_vir.ensure(size_t(N) * 9 * sizeof(double));
+    e.set_atom_virial_output(s.atom_vir.u());
+  }
   e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
+  if (atom_virial9) {
+    ck(cudaDeviceSynchronize(), "compute");
+    ck(cudaMemcpy(atom_virial9, s.atom_vir.p, size_t(N) * 9 * sizeof(double), cudaMemcpyDeviceToHost),
+       "per-atom virials");
+  }
   ck(cudaDeviceSynchronize(), "compute");
   if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), out_kind), "energies");
   ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), out_kind), "forces");
@@ -363,19 +377,27 @@ void tm_destroy(void* state) {
 }
 int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
                const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
-               tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial, char* err,
-               int errlen) {
+               tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
+               double* atom_virial, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
+    const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
+    double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below (#429)
+    if (atom_virial) {
+      if (s.kind == kMetal)
+        throw std::invalid_argument("per-atom virials are not available on the Metal engine (use device cpu or cuda)");
+      s.atom_vir9.assign(size_t(std::max<int64_t>(rows, 1)) * 9, 0.0);
+      av9 = s.atom_vir9.data();
+    }
     switch (s.kind) {
 #ifdef TURBOMACE_CUDA
       case kCuda64:
         run<turbomace::CudaEngine>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
-                                   exchange, user, node_energy, forces, virial);
+                                   exchange, user, node_energy, forces, virial, av9);
         break;
       case kCuda32:
         run<turbomace::CudaEngineF32>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
-                                      exchange, user, node_energy, forces, virial);
+                                      exchange, user, node_energy, forces, virial, av9);
         break;
 #endif
       case kCpu64:
@@ -384,7 +406,7 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
           throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
         (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
-                                                           node_energy, forces, virial);
+                                                           node_energy, forces, virial, av9);
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
@@ -394,6 +416,17 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
 #endif
       default: throw std::logic_error("bad engine kind");
     }
+    if (atom_virial)  // xx yy zz xy xz yz of the symmetric [3][3]
+      for (int64_t i = 0; i < rows; ++i) {
+        const double* w = av9 + 9 * i;
+        double* o = atom_virial + 6 * i;
+        o[0] = w[0];
+        o[1] = w[4];
+        o[2] = w[8];
+        o[3] = w[1];
+        o[4] = w[2];
+        o[5] = w[5];
+      }
     return 0;
   } catch (const std::exception& ex) {
     s.version = -1;  // rebuild everything next time

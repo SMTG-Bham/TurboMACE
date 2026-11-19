@@ -172,10 +172,16 @@ FEATURES = (
                             "backend"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
-             **{b: _c("no", "per-atom virials and per-atom features raise; no dispersion option (#429); fix a charge and spin at export",
-                      _src("lammps/pair_turbomace.cpp", "does not compute per-atom virials"))
-                for b in ("cpu", "cuda", "metal")},
-             hip=_c("n/a", "no HIP device in LAMMPS"))),
+             cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
+                               "charge and spin at export); D3 through LAMMPS's own pair style; no D4, whose EEQ "
+                               "charges are a global solve (#429)",
+                    _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")),
+             cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` raises for per-atom virials",
+                     _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
+             hip=_c("n/a", "no HIP device in LAMMPS"),
+             metal=_c("no", "per-atom virials and per-atom features raise; no D4 (#429); fix a charge and spin at "
+                            "export",
+                      _src("cpp/bindings/lammps_api.cpp", "per-atom virials are not available on the Metal engine")))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),

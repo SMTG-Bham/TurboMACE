@@ -102,7 +102,7 @@ void TM_SFX(tm_cpu_report)(void* engine, const TmLammpsCpu& s) {
 void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user,
-                        double* node_energy, double* forces, double* virial) {
+                        double* node_energy, double* forces, double* virial, double* atom_virial9) {
   using clk = std::chrono::steady_clock;
   const bool prof = glue_profile();
   const clk::time_point t0 = prof ? clk::now() : clk::time_point{};
@@ -153,6 +153,11 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(N));
   const clk::time_point t1 = prof ? clk::now() : clk::time_point{};
+  struct Unset {  // the per-atom virial output (#429) only for this call
+    TmCpuEngine& e;
+    ~Unset() { e.set_atom_virial_output(nullptr); }
+  } unset{e};
+  e.set_atom_virial_output(atom_virial9);
   e.compute(N, E, 1, x, species, s.system.data(), sender, receiver, s.shifts.data(), version, true,
             virial != nullptr, &energy, forces, vir, s.node_e.data());
   const clk::time_point t2 = prof ? clk::now() : clk::time_point{};

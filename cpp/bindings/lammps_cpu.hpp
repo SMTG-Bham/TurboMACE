@@ -52,6 +52,6 @@ inline void tm_take_halo(const tm_halo_spec* halo, std::vector<int64_t>& send_of
   void tm_cpu_run_##sfx(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, \
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,                   \
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange,       \
-                        void* user, double* node_energy, double* forces, double* virial);
+                        void* user, double* node_energy, double* forces, double* virial, double* atom_virial9);
 TM_LAMMPS_CPU_DECL(64)
 TM_LAMMPS_CPU_DECL(32)

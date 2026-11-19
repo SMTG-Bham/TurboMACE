@@ -117,8 +117,12 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 
 ### What is computed
 
-Energy, forces, per-atom energies (`compute pe/atom`) and the global virial (so `press` and NPT
-barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error (#429).
+Energy, forces, per-atom energies (`compute pe/atom`), the global virial (so `press` and NPT barostats work) and
+per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU and CUDA. Each bond's
+contribution, its vector times the energy's gradient with respect to it (symmetrised), goes half to each of its
+two atoms, the convention of mace-torch's atomic stresses; the atoms' values sum to the global virial. The
+KOKKOS style (`turbomace/kk`) and the Metal engine raise an error for per-atom virials, and polar models have none
+(their long-range strain terms belong to no atom).
 
 A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
 cannot supply. Fix them when you export the model, and the pair style takes it (#429):
@@ -217,6 +221,7 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine on more than one rank, per-atom virials, polar (long-range electrostatic) models,
+the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
+electrostatic) models, D4 dispersion,
 and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

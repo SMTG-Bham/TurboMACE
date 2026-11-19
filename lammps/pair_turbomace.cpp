@@ -276,12 +276,14 @@ void PairTurboMACE::compute(int eflag, int vflag)
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
   double vir[9] = {0};
+  if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
   const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
                               sender.data(), receiver.data(), &halo, version, chunk_width(),
                               &exchange_trampoline, this,
-                              node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
+                              node_e.data(), frc.data(), vflag_global ? vir : nullptr,
+                              vflag_atom ? avir.data() : nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace: {}", err);
 
   for (int64_t i = 0; i < N; ++i)
@@ -290,7 +292,9 @@ void PairTurboMACE::compute(int eflag, int vflag)
     for (int i = 0; i < nlocal; ++i) eng_vdwl += node_e[size_t(i)];
   if (eflag_atom)
     for (int i = 0; i < nlocal; ++i) eatom[i] += node_e[size_t(i)];
-  if (vflag_atom) error->all(FLERR, "pair_style turbomace does not compute per-atom virials");
+  if (vflag_atom)  // each edge's half at its sender and its receiver, ghosts too: newton pair sums them back (#429)
+    for (int64_t i = 0; i < N; ++i)
+      for (int k = 0; k < 6; ++k) vatom[i][k] -= avir[size_t(6 * i + k)];
   if (vflag_global) {  // this rank's edges (LAMMPS sums the ranks): W = -dE/dstrain, xx yy zz xy xz yz
     virial[0] -= vir[0];
     virial[1] -= vir[4];
