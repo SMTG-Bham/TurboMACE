@@ -148,5 +148,6 @@ run 0
         assert abs(vals[1] - E) / len(atoms) < tol_e * se, (n, vals[1], E)
         assert abs(vals[8] - E) / len(atoms) < tol_e * se, (n, "per-atom energies", vals[8], E)
         assert np.abs(fl - F).max() < tol_f * sf, (n, np.abs(fl - F).max())
-        assert np.abs(np.array(vals[2:8]) - p_ref).max() < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), n
+        dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+        assert dp < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), (n, dp, np.abs(p_ref).max())
     return out
