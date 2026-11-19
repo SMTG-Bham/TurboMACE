@@ -370,21 +370,40 @@ def test_torchsim_model_matches_mace_torchsim(cases):
     from turbomace import TurboMACEWarning, load
     from turbomace.torchsim import TorchSimModel
 
+    import inspect
+    import warnings
+
+    def to_state(ats):
+        # torch-sim >= 0.6 reads atoms.info into the state only when asked (system_extras_map); older releases
+        # read charge and spin always, 0 when absent
+        kw = {}
+        if "system_extras_map" in inspect.signature(ts.io.atoms_to_state).parameters:
+            kw["system_extras_map"] = {"charge": "charge", "spin": "spin"}
+        return ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64, **kw)
+
+    def matches(state):
+        ours = TorchSimModel(load(prog, radial="exact"))(state)
+        ref = MaceTorchSimModel(model, device=torch.device("cpu"))(state)
+        for k in ("energy", "forces", "stress"):
+            scale = max(1.0, float(ref[k].abs().max()))
+            assert float((ours[k] - ref[k].to(ours[k].dtype)).abs().max()) <= 1e-9 * scale, k
+
     model, prog, singles, _, _ = cases["dipoles"]
     ats = [singles[0][0].copy(), singles[3][0].copy()]  # both periodic (torch-sim needs equal pbc)
     ats[0].info.update(charge=1.0, spin=2.0)
     ats[1].info.update(charge=0.0, spin=1.0)
-    state = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
-    ours = TorchSimModel(load(prog, radial="exact"))(state)
-    ref = MaceTorchSimModel(model, device=torch.device("cpu"))(state)
-    for k in ("energy", "forces", "stress"):
-        scale = max(1.0, float(ref[k].abs().max()))
-        assert float((ours[k] - ref[k].to(ours[k].dtype)).abs().max()) <= 1e-9 * scale, k
+    state = to_state(ats)
+    assert state.spin.tolist() == [2.0, 1.0] and state.charge.tolist() == [1.0, 0.0]  # really on the state
+    matches(state)
     for at in ats:
-        at.info.pop("spin")
-    zero = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)  # torch-sim's spin 0
+        at.info["spin"] = 0.0
     with pytest.warns(TurboMACEWarning, match="total_spin = 0"):
-        TorchSimModel(load(prog, radial="exact"))(zero)
+        TorchSimModel(load(prog, radial="exact"))(to_state(ats))
+    bare = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
+    if getattr(bare, "spin", None) is None:  # torch-sim >= 0.6 without extras: both default to charge 0, spin 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", TurboMACEWarning)
+            matches(bare)
 
 
 @needs_oracle

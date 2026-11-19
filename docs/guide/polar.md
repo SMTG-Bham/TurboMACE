@@ -52,8 +52,10 @@ print(ion.get_potential_energy(), ion.get_forces())
 The calculator recomputes when any of the three inputs changes. The batched drivers ({doc}`relax`, {doc}`md`,
 `MultiGPU`) read them from `atoms.info` of each structure. The torch-sim model reads
 `state.charge` and `state.spin` (or `total_charge`, `total_spin`) as mace-torch's torch-sim model does: the spin
-is the multiplicity, used as given. torch-sim's `atoms_to_state` sets it to 0 when `atoms.info` has no `spin`, so
-both warn when every system has 0; set `state.spin = torch.ones(...)` for singlets. With prebuilt graphs pass the
+is the multiplicity, used as given; a state without them takes charge 0 and multiplicity 1. torch-sim 0.6 and later
+read `atoms.info` into the state only when asked (`atoms_to_state(..., system_extras_map={"charge": "charge",
+"spin": "spin"})`); older releases always read them and set the spin to 0 when `atoms.info` has no `spin`. Both
+models warn when every system has spin 0; set `state.spin = torch.ones(...)` for singlets. With prebuilt graphs pass the
 inputs explicitly:
 
 ```python

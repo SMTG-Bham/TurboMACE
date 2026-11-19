@@ -57,7 +57,9 @@ def test_cold_libsci_tables_serialize_engines_and_openmp(tmp_path):
     # The unguarded build proves this workload exercises actual overlapping GEMMs.
     for guarded in (False, True):
         binary = tmp_path / f"tables-{guarded}"
-        run([compiler, "-std=c++20", "-O2", "-pthread", "-fopenmp", "-DTM_RADIAL_TABLE_OPENMP",
+        # position independent, as the shipped library: in a non-PIE executable (EasyBuild's GCC default) the
+        # provider check's &cblas_dgemm is the executable's PLT entry and the LibSci stand-in goes undetected
+        run([compiler, "-std=c++20", "-O2", "-fPIE", "-pie", "-pthread", "-fopenmp", "-DTM_RADIAL_TABLE_OPENMP",
              *(["-DTM_HIP_HOST_TABLES"] if guarded else []),
              f"-I{tmp_path}", f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
              str(ROOT / "tests/native/hip_table_concurrency_test.cpp"),

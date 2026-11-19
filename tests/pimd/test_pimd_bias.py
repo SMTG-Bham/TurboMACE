@@ -18,6 +18,8 @@ from turbomace import units
 from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
 
+trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy < 2, as in BlueBEAR's module stack
+
 torch.set_default_dtype(torch.float64)
 
 
@@ -42,9 +44,9 @@ def exact_distance_moments(kappa, at, T):
     beta = 1 / (units.kB * T)
     r = np.linspace(1e-6, at + 12 / np.sqrt(beta * kappa), 200001)
     w = r ** 2 * np.exp(-0.5 * beta * kappa * (r - at) ** 2)
-    w /= np.trapezoid(w, r)
-    mean = np.trapezoid(r * w, r)
-    return mean, np.trapezoid((r - mean) ** 2 * w, r)
+    w /= trapezoid(w, r)
+    mean = trapezoid(r * w, r)
+    return mean, trapezoid((r - mean) ** 2 * w, r)
 
 
 def centroid_distance(res):
