@@ -21,7 +21,7 @@
   "noisy_spread": 0.03,
   "known_limits": [
     "the job waited from 15 to 19 November for an exclusive Emerald Rapids node; the node's one-minute load average was 0.1 when it started and 2.5 or less at the start of each run",
-    "16-thread fp32 calls at 135 atoms vary from process to process by up to 9% (4.81-5.17 ms under v4, 4.95-5.40 ms under v3); the cases whose spread exceeds 3% are marked in the generated table",
+    "16-thread fp32 calls at 135 atoms vary from process to process by up to 9% (4.81-5.17 ms under v4, 4.95-5.40 ms under v3); the round medians of the base side, which the tables use, spread by 1.8% or less in every case, so the generated table marks none; a few 16-thread cases spread by more on the candidate side (`spread_flagged_cases` in each run's gate.json)",
     "some runs report up to 2.6 cores used by other processes on the exclusive node (system activity), mostly before the timed calls: see runs.jsonl",
     "paths in the files are replaced by <project>, <worktree>, <bear-apps>, <home>, <user> and <account>"
   ]
