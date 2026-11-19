@@ -10,7 +10,7 @@ CUDA and on Metal.
 | | |
 | --- | --- |
 | Models | `PolarMACE` with `AgnosticEmbeddedOneBodyVariableUpdate` field updates and the `OneBodyMLPFieldReadout`, charges and dipoles (l <= 1), field features l <= 1, any number of field steps (MACE-POLAR-1-S/M/L) |
-| Devices | CPU (fp64 and fp32), CUDA (fp64 and fp32) and Metal (fp32; the polar ops run on the host, see Limits). Not the LAMMPS pair style |
+| Devices | CPU (fp64 and fp32), CUDA (fp64 and fp32) and Metal (fp32; the polar ops run on the host, see Limits). The LAMMPS pair style on CUDA, in periodic boxes ({doc}`lammps`) |
 | Precision | The electrostatics are computed in float64 in both precisions; CPU polar readout/field linear maps, MLP internals and tensor-product sums also use float64, with fp32 feature buffers when requested |
 | Inputs | Per structure: cell and periodic flags, total charge, spin multiplicity, external field |
 

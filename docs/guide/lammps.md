@@ -93,6 +93,8 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
+| `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
+| `spin` | number | `1` | Polar models: its spin multiplicity |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
@@ -138,7 +140,22 @@ model's with `atoms.info` set to them. A model that reads per-atom features is s
 The pair style has no dispersion option: `Dispersion(...)` is a `turbomace.load` setting, not part of the
 `.tmace` file. For D3, LAMMPS's own `pair_style dispersion/d3` (EXTRA-PAIR package) can be added with
 `pair_style hybrid/overlay`, with the damping and functional the model needs; TurboMACE does not test that
-combination. There is no D4 for LAMMPS, and polar models are rejected (#429).
+combination. There is no D4 for LAMMPS (#429).
+
+### Polar models
+
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429). Give the whole
+structure's total charge and spin multiplicity as keywords; the box is read from LAMMPS every step, so NPT works:
+
+```
+pair_style turbomace polar.tmace precision fp64 charge 0 spin 1
+```
+
+Each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own atoms, and
+MPI adds them up over all ranks, as under `domains=` in Python (#427). This needs a box periodic in all three
+directions (`boundary p p p`): the sums of open and slab boxes run in real space over pairs of atoms and would need
+every atom on every rank. An external field, the CPU and Metal engines and the KOKKOS style are not available for
+polar models, and they have no per-atom virials.
 
 ## macOS and Metal
 
@@ -222,6 +239,6 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
 the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
-electrostatic) models, D4 dispersion,
+electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
 and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.
