@@ -17,6 +17,8 @@ from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
 from turbomace.pimd import rpmd_rate
 
+trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy < 2, as in BlueBEAR's module stack
+
 torch.set_default_dtype(torch.float64)
 
 V0, A, MH = 0.425, 0.388, 1.008
@@ -51,7 +53,7 @@ def exact_rate(T, m=MH):
     log_cosh = np.logaddexp(y, -y) - np.log(2)
     log_sinh = x + np.log1p(-np.exp(-2 * x)) - np.log(2)
     prob = 1.0 / (1.0 + np.exp(np.minimum(2 * (log_cosh - log_sinh), 700.0)))
-    return np.sqrt(beta / (2 * np.pi * m)) * np.trapezoid(prob * np.exp(-beta * e), e) * units.fs
+    return np.sqrt(beta / (2 * np.pi * m)) * trapezoid(prob * np.exp(-beta * e), e) * units.fs
 
 
 def classical_rate(T, m=MH):
@@ -127,7 +129,7 @@ def double_well_tst(T, x_r=-1.2):
     beta = 1.0 / (units.kB * T)
     x = np.linspace(x_r, 0.0, 200001)
     v = DW_V0 * ((x / DW_B) ** 2 - 1) ** 2
-    return np.sqrt(1.0 / (2 * np.pi * beta * MH)) * units.fs / np.trapezoid(np.exp(-beta * (v - DW_V0)), x)
+    return np.sqrt(1.0 / (2 * np.pi * beta * MH)) * units.fs / trapezoid(np.exp(-beta * (v - DW_V0)), x)
 
 
 def test_bound_reactant_classical_limit():

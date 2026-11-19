@@ -45,7 +45,9 @@ def test_cuda_exact_fp32_matches_mace(name, variant_cases):
         n_atoms = np.bincount(o["batch"])
         de = np.abs((o["energy"] - r["energy"]) / n_atoms).max() / max(1.0, np.abs(o["energy"] / n_atoms).max())
         df = np.abs(o["forces"] - r["forces"]).max() / max(1.0, np.abs(o["forces"]).max())
-        ds = np.abs(o["stress"] - r["stress"]).max() / max(1.0, np.abs(o["stress"]).max())
+        # stress of the periodic systems only, as check(): mace-torch 0.3.17 reports 0 for the open-boundary
+        # molecule (0.3.16 reported dE/dstrain over its 40 A box)
+        ds = np.abs(o["stress"][:2] - r["stress"][:2]).max() / max(1.0, np.abs(o["stress"][:2]).max())
         assert de < 2e-5 and df < 2e-4 and ds < 2e-5, (de, df, ds)
 
 

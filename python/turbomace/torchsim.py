@@ -302,8 +302,9 @@ class TorchSimModel(ModelInterface):
             spin = getattr(state, "total_spin", None)
             if spin is None:
                 spin = getattr(state, "spin", None)
-            # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim's
-            # atoms_to_state defaults it to 0), with the same warning when every system has 0
+            # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim < 0.6's
+            # atoms_to_state defaults it to 0; absent, the engine takes 1), with the same warning when every system
+            # has 0
             if (spin is not None and not getattr(self, "_warned_spin", False)
                     and bool((torch.as_tensor(spin) == 0).all())):
                 import warnings
