@@ -227,22 +227,31 @@ def test_lammps_polar_model_needs_cuda_and_a_periodic_box(tmp_path):
     """Polar models run on the CUDA engine only (the CPU engine has no long-range sums over ranks) and in a box
     periodic in all three directions (the real-space sums of open and slab boxes need every atom on every rank)."""
     PLUGIN, RUN, extra = lammps_variant("staged")
-    path, order, _ = _polar_case(tmp_path)
-    head = f"""units metal
+    from ase.io import write
+
+    path, order, atoms = _polar_case(tmp_path)
+    box = atoms.copy()  # an orthorhombic box with vacuum, so LAMMPS takes it with a non-periodic boundary
+    box.pbc = False
+    box.set_cell([0.0, 0.0, 0.0])
+    box.center(vacuum=8.0)
+    write(tmp_path / "box.lmp", box, format="lammps-data", specorder=order, masses=True)
+
+    def script(boundary, data, more):
+        return f"""units metal
 atom_style atomic
+boundary {boundary}
 atom_modify map array
-"""
-    rest = f"""read_data data.lmp
+read_data {data}
 plugin load {PLUGIN}
-pair_style turbomace {path} precision fp64 charge 2.0 {{extra}}
+pair_style turbomace {path} precision fp64 charge 2.0 {more}
 pair_coeff * * {' '.join(order)}
 run 0
 """
-    # shrink-wrapped in z (m): the atoms stay inside the box
-    rc, log = run_lammps(tmp_path, 1, head + "boundary p p m\n" + rest.format(extra=extra), RUN, check=False)
+
+    rc, log = run_lammps(tmp_path, 1, script("p p f", "box.lmp", extra), RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
     assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
-    rc, log = run_lammps(tmp_path, 1, head + "boundary p p p\n" + rest.format(extra="device cpu"), RUN, check=False)
+    rc, log = run_lammps(tmp_path, 1, script("p p p", "data.lmp", "device cpu"), RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
     assert rc != 0 and any("run on CUDA only" in l for l in errors), errors or log[-3000:]
 
