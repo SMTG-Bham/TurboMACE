@@ -73,14 +73,14 @@ def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant)
 
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_lammps_cpu_profile_bit_identical(tmp_path, monkeypatch, precision, ranks):
+def test_lammps_cpu_profile_bit_identical(tmp_path, monkeypatch, model_path, precision, ranks):
     """#312: TM_LAMMPS_PROFILE=1 prints each rank's engine time record (CPU engines) when the pair style is
     destroyed, and changes no result bit: energies, per-atom energy sums, virial and forces over NVE steps with
     neighbour-list rebuilds are the same text with and without it."""
     PLUGIN, RUN, extra = lammps_variant("cpu")
     from ase.io import write
 
-    model = _model(tmp_path)
+    model = model_path()
     write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
     script = f"""units metal
 atom_style atomic
