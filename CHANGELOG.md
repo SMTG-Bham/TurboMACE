@@ -1,5 +1,18 @@
 # Changelog
 
+Unreleased (#429, LAMMPS): per-atom virials (`compute stress/atom`) with `pair_style turbomace` on the CPU and
+CUDA; the pair style raised for them. Each edge's vector times dE/dvec, symmetrised, goes half to its sender and
+half to its receiver (mace-torch's `atomic_virials` convention), ghosts included: LAMMPS sums them back to their
+owners. The engines compute them when asked (`set_atom_virial_output`, also bound in Python), from their own edge
+lists in a fixed order, and scatter them to the caller's atom order: the CPU engine after its forces, the CUDA
+engine after `k_dvec` with graph-sized geometry and per tile (both halves) with per-tile geometry. Polar models
+refuse (their long-range strain terms belong to no atom), and a call that asks for them does not replay a CUDA
+graph. The LAMMPS C table is version 7: `compute` takes an `atom_virial` output ([rows][6]). The KOKKOS style and
+the Metal engine still raise for per-atom virials. D4 stays unavailable in LAMMPS (its EEQ charges are a global
+solve), recorded in the capability matrix. Tests: `tests/interfaces/test_atom_virials.py` (engines against
+mace-torch, CUDA receiver tiles with and without per-tile geometry, polar refusal) and
+`test_lammps.py::test_lammps_per_atom_virials_match_mace` (CUDA, staged and CPU pair styles on one and two ranks).
+
 Unreleased (#445): polar models compute their edge geometry and harmonics per receiver tile on CUDA
 (`tile_geometry`), like other models; they kept them graph-sized. The wrong energies that per-tile geometry gave
 were not a long-range problem: PolarMACE's harmonics are of (y, z, x) (`set_sh_frame`), which `k_geom` honoured, but

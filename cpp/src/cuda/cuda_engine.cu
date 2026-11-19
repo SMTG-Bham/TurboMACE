@@ -129,6 +129,57 @@ __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snode
   const int64_t s = fperm ? fperm[snodes[b]] : snodes[b];
   for (int a = 0; a < 3; ++a) f[3 * s + a] += fs[a];
 }
+// Per-atom virial (set_atom_virial_output, #429): half of each edge's symmetrised vec (x) dE/dvec to each end, summed
+// per atom in a fixed order (its receiver edges, then its sender edges)
+__device__ __forceinline__ void add_half_sym(double* W, const double* v, const double* g) {
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) W[3 * a + b] += 0.25 * (v[a] * g[b] + v[b] * g[a]);
+}
+// graph-sized geometry: straight into the caller's atom order
+__global__ void k_atom_virial(int64_t N, const int64_t* __restrict__ row_ptr, const int64_t* __restrict__ send_ptr,
+                              const int32_t* __restrict__ send_edges, const int64_t* __restrict__ node_perm,
+                              const double* __restrict__ vec, const double* __restrict__ gvec, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t e = row_ptr[j]; e < row_ptr[j + 1]; ++e) add_half_sym(W, vec + 3 * e, gvec + 3 * e);
+  for (int64_t q = send_ptr[j]; q < send_ptr[j + 1]; ++q) {
+    const int64_t e = send_edges[q];
+    add_half_sym(W, vec + 3 * e, gvec + 3 * e);
+  }
+  const int64_t u = node_perm[j];
+  for (int k = 0; k < 9; ++k) out[9 * u + k] = W[k];
+}
+// per-tile geometry: the tile's receivers' halves (row e - e0 of the tile buffers) into w (internal order)
+__global__ void k_tile_atom_virial_recv(int64_t nt, int64_t n0, const int64_t* __restrict__ row_ptr, int64_t e0,
+                                        const double* __restrict__ vec, const double* __restrict__ dvec, double* w) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= nt) return;
+  const int64_t n = n0 + j;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) add_half_sym(W, vec + 3 * (e - e0), dvec + 3 * (e - e0));
+  for (int k = 0; k < 9; ++k) w[9 * n + k] += W[k];
+}
+// and its senders' halves (the edge ids as k_tile_send_forces reads them)
+__global__ void k_tile_atom_virial_send(int64_t ns, const int32_t* __restrict__ snodes, const int64_t* __restrict__ sptr,
+                                        const int32_t* __restrict__ sedges, int64_t e0, const double* __restrict__ vec,
+                                        const double* __restrict__ dvec, double* w) {
+  const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b >= ns) return;
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t q = sptr[b]; q < sptr[b + 1]; ++q) {
+    const int64_t i = sedges[q] - e0;
+    add_half_sym(W, vec + 3 * i, dvec + 3 * i);
+  }
+  const int64_t s = snodes[b];
+  for (int k = 0; k < 9; ++k) w[9 * s + k] += W[k];
+}
+__global__ void k_scatter9(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ w, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  const int64_t u = perm[j];
+  for (int k = 0; k < 9; ++k) out[9 * u + k] = w[9 * j + k];
+}
 // internal-order forces to user order
 __global__ void k_scatter3(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ f, double* out) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -859,6 +910,7 @@ void TM_ENGINE::set_tile_geometry(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::tile_geometry() const { return impl->geo_mode; }
+void TM_ENGINE::set_atom_virial_output(uintptr_t p) { impl->atom_vir_out = reinterpret_cast<double*>(p); }
 bool TM_ENGINE::geometry_tiled() const { return impl->geo_tiled; }
 void TM_ENGINE::set_lazy_tile_lists(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("lazy_tile_lists must be -1 (auto), 0 or 1");
@@ -1435,6 +1487,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
                                "not fully tiled: prepare the graph again");
   }
+  if (E.atom_vir_out && E.lr)
+    throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
+                                "long-range strain terms belong to no atom");
   const int nYc = int(E.values[E.Y_id].cols);
   for (size_t k = 0; k < E.values.size(); ++k) {
     DValue& v = E.values[k];
@@ -1653,6 +1708,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (!E.values[E.E_id].needs_grad) {
     if (fo_p && N) CK(cudaMemsetAsync((void*)fo_p, 0, 3 * N * sizeof(double), E.stream));
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
+    if (E.atom_vir_out && N) CK(cudaMemsetAsync(E.atom_vir_out, 0, 9 * N * sizeof(double), E.stream));
     return;
   }
   if (E.lr) lr_backward_begin(E);
@@ -1671,6 +1727,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     if (N) CK(cudaMemsetAsync(f_acc, 0, 3 * N * sizeof(double), E.stream));
     if (N && !E.vir_per_sys) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
     if (S && E.vir_per_sys) CK(cudaMemsetAsync(E.vir_acc.p, 0, 9 * S * sizeof(double), E.stream));
+    if (E.atom_vir_out && N) {  // per-atom virials (#429): the tiles add both halves, internal order
+      E.atom_w.ensure(size_t(9 * N));
+      CK(cudaMemsetAsync(E.atom_w.p, 0, 9 * N * sizeof(double), E.stream));
+    }
   } else if (E.y_tiled && Ne) {
     CK(cudaMemsetAsync(E.g_vec.p, 0, 3 * Ne * sizeof(double), E.stream));  // tiles add into it
   }
@@ -1808,6 +1868,15 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
                 E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_dvec.p, f_acc,
                 f_perm);  // (row of id q: q + send_base - e0, #112)
+          if (E.atom_vir_out) {  // per-atom virials (#429): this tile's receivers' and senders' halves
+            if (t.n1 > t.n0)
+              k_tile_atom_virial_recv<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
+                  t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.atom_w.p);
+            if (E.gv.n_snd)
+              k_tile_atom_virial_send<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
+                  E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_vec.p,
+                  E.tile_dvec.p, E.atom_w.p);
+          }
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY, int(E.sh_yzx));
@@ -1863,6 +1932,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         k_sub_perm3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.g_pos.p, (double*)fo_p);
       if (need_virial && vi_p && S) k_add_sym9<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.g_strain.p, (double*)vi_p);
     }
+    if (E.atom_vir_out && N)
+      k_scatter9<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.atom_w.p, E.atom_vir_out);
     prof.end();
     if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left (#35)
       size_t f = 0, t = 0;
@@ -1874,6 +1945,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
+  if (E.atom_vir_out && N)  // per-atom virials (#429)
+    k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
+                                                         g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
   // small graphs: forces and virial partials in one launch (k_forces_virial_small, TM_TAIL_SMALL=0 off, 1 any size;
   // default: N <= 1280 atoms)
   static const int tail_mode = [] {
@@ -1932,7 +2006,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     const char* v = std::getenv("TM_INPUT_GRAPH");
     return !(v && v[0] == '0');
   }();
-  const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0;
+  const bool graph_eligible =
+      graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 && !E.atom_vir_out;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
   // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
   // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled

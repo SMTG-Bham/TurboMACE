@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 6
+#define TM_LAMMPS_API_VERSION 7
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -77,13 +77,17 @@ typedef struct tm_lammps_api {
   /* Energy per owned atom (node_energy[nlocal]), forces on every row (forces[(nlocal+nghost)*3], written, not
      added; ghosts included: the caller sums them back to their owners) and, when virial is not NULL, this
      rank's edges' dE/dstrain (virial[9], host, row-major: the sum over edges of vec (x) dE/dvec, symmetrised;
-     the global value is the sum over ranks). graph_version: change it whenever the edges, the halo or the
+     the global value is the sum over ranks). When atom_virial is not NULL (v7; host memory, CPU and CUDA
+     engines), each row's share of it: atom_virial[(nlocal+nghost)*6], xx yy zz xy xz yz, each edge's symmetrised
+     vec (x) dE/dvec split half to its sender and half to its receiver, ghosts included (the caller sums them back
+     to their owners); the rows' sum is `virial`. graph_version: change it whenever the edges, the halo or the
      species change (the engine rebuilds its graph only then; positions may change on every call). The halo
      arrays are host memory. Returns 0, or nonzero with a message in err. */
   int (*compute)(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
                  const int32_t* species, const int32_t* sender, const int32_t* receiver,
                  const tm_halo_spec* halo, int64_t graph_version, int64_t chunk_width, tm_exchange_fn exchange,
-                 void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
+                 void* user, double* node_energy, double* forces, double* virial, double* atom_virial, char* err,
+                 int errlen);
   /* CUDA devices visible to this process (0 without CUDA or without a device) */
   int (*cuda_devices)(void);
   /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets

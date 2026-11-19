@@ -891,6 +891,8 @@ struct CudaEngineImpl {
   // checkpointing or CUDA-graph replay. sh_yzx: edge harmonics of (y, z, x) (PolarMACE's frame).
   bool lr = false;
   bool sh_yzx = false;
+  double* atom_vir_out = nullptr;  // set_atom_virial_output: [N][9], caller order (#429)
+  DBuf<double> atom_w;             // its internal-order sums when tiles add them (geo_tiled)
   struct SysIn {
     std::vector<double> cells, pbc, charge, spin, field;
   } sysin;

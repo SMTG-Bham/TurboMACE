@@ -63,7 +63,7 @@ class PairTurboMACE : public Pair {
   std::vector<int> model_z;          // atomic numbers of the model, in species order
 
   // per step
-  std::vector<double> pos, node_e, frc;
+  std::vector<double> pos, node_e, frc, avir;  // avir: per-atom virials, [rows][6] (#429)
   std::vector<int32_t> species, sender, receiver;
   int64_t version = 0, last_rows = -1;
   // owner discovery at rebuild: (rank, row) per atom, LAMMPS order
