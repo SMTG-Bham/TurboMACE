@@ -50,7 +50,12 @@ def lammps_variant(name):
     return plugin, run + suffix, extra
 
 
-def reference_device():
+def reference_device(variant=None):
+    """The device turbomace.compute runs on as the reference for a LAMMPS `variant`: the CPU engine for the cpu
+    variant (CPU and CUDA fp64 sum in different orders and differ at 1e-10 relative, #440), else CUDA when a device is
+    visible."""
+    if variant == "cpu":
+        return "cpu"
     import torch
     return "cuda" if (_core.has_cuda and torch.cuda.is_available()) else "cpu"
 
@@ -104,7 +109,7 @@ def thermo_row(out, first):
 
 def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="", reference=None):
     """pair_style turbomace on lammps_structure() against turbomace.compute (on `reference`, a (device, precision)
-    pair; default reference_device() at `precision`): total and per-atom energies, forces and the virial pressure,
+    pair; default reference_device(variant) at `precision`): total and per-atom energies, forces and the virial pressure,
     on each rank count."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     extra = f"{extra} {more}".strip()
@@ -113,11 +118,14 @@ def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="
 
     atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
-    ref_device, ref_precision = reference or (reference_device(), precision)
+    ref_device, ref_precision = reference or (reference_device(variant), precision)
     ref = load(model, device=ref_device, precision=ref_precision).compute(atoms)
     E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
     p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
-    tol_e, tol_f, tol_p = (1e-10, 1e-10, 1e-6) if precision == "fp64" else (1e-6, 1e-5, 2.0)
+    # pressure: an absolute floor (bar) and a relative bound; fp64 1e-11 relative, as the synthetic att model's
+    # 7e9 bar virial differs between the CPU pair style and the CPU engine's stress by 1.4e-12 relative (summation
+    # order, #440; CPU and CUDA engine stresses differ by 1.5e-10 and both match finite differences)
+    tol_e, tol_f, tol_p, rel_p = (1e-10, 1e-10, 1e-6, 1e-11) if precision == "fp64" else (1e-6, 1e-5, 2.0, 2e-6)
     for n in ranks:
         out = run_lammps(tmp_path, n, f"""units metal
 atom_style atomic
@@ -143,5 +151,6 @@ run 0
         assert abs(vals[1] - E) / len(atoms) < tol_e * se, (n, vals[1], E)
         assert abs(vals[8] - E) / len(atoms) < tol_e * se, (n, "per-atom energies", vals[8], E)
         assert np.abs(fl - F).max() < tol_f * sf, (n, np.abs(fl - F).max())
-        assert np.abs(np.array(vals[2:8]) - p_ref).max() < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), n
+        dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+        assert dp < max(tol_p, rel_p * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
     return out
