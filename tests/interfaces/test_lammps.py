@@ -239,9 +239,11 @@ pair_coeff * * {' '.join(order)}
 run 0
 """
     rc, log = run_lammps(tmp_path, 1, head + "boundary p p f\n" + rest.format(extra=extra), RUN, check=False)
-    assert rc != 0 and "periodic in all three directions" in log, log[-2000:]
+    errors = [l for l in log.splitlines() if "ERROR" in l]
+    assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
     rc, log = run_lammps(tmp_path, 1, head + "boundary p p p\n" + rest.format(extra="device cpu"), RUN, check=False)
-    assert rc != 0 and "run on CUDA only" in log, log[-2000:]
+    errors = [l for l in log.splitlines() if "ERROR" in l]
+    assert rc != 0 and any("run on CUDA only" in l for l in errors), errors or log[-3000:]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
