@@ -1,8 +1,8 @@
 """Receiver tiling (#25) of polar models on CUDA (#427, step 2).
 
 A tiled layer of a polar model covers its conv and the row-local ops before the first long-range op; the long-range
-stage runs whole after the tiles, and the edge geometry stays graph-sized (asking for it per tile is ignored). Forced
-tiles must give the untiled results to the
+stage runs whole after the tiles. The edge geometry and the harmonics, of (y, z, x) for PolarMACE, are per tile when
+asked (tile_geometry=1, #445) or graph-sized (0). Forced tiles must give the untiled results to the
 rounding tests/backends/cuda/test_cuda_tiling.py allows for the other models, on the structures of
 tests/parity/test_polar.py alone and as one batch, and the automatic choice must tile a polar model whose untiled
 plan does not fit (engine.reserve_external).
@@ -66,7 +66,7 @@ def test_tiled_polar_model_matches_untiled(program, precision, geometry, radial)
         out = tm.compute(batch, forces=True, stress=True)
         if n > 7:
             assert e.memory_report()["tile_rows_active"] == 7
-            assert not e.geometry_tiled  # polar models keep the edge geometry graph-sized (#427)
+            assert e.geometry_tiled == bool(geometry)  # per tile when asked, as other models (#445)
         _close(out, ref, tol, (n, geometry))
         again = tm.compute(batch, forces=True, stress=True)
         for k in ("energy", "forces", "stress"):

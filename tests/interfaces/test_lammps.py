@@ -163,5 +163,5 @@ write_dump all custom final.dump id type x y z fx fy fz modify sort id format fl
     d = np.loadtxt(tmp_path / "final.dump", skiprows=9)
     numbers = np.array([(1, 6, 8)[int(t) - 1] for t in d[:, 1]])
     final = Atoms(numbers=numbers, positions=d[:, 2:5], cell=atoms.cell, pbc=True)
-    ref = load(model, device=reference_device(), precision="fp64").compute(final)
+    ref = load(model, device=reference_device(variant), precision="fp64").compute(final)
     assert np.abs(np.asarray(ref["forces"]) - d[:, 5:8]).max() < 1e-9

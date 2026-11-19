@@ -65,22 +65,33 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   }
 }
 
-// Shared angular contraction; callers retain their radial term and add/set policy.
+// Shared angular contraction; callers retain their radial term and add/set policy. yzx: the harmonics are of
+// (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
 __device__ __forceinline__ void add_angular_dvec(int L, int nY, const double u[3], double inv_r,
-                                                const fp* gY, double out[3]) {
-  sph_dvec(L, nY, u, inv_r, gY, out);
+                                                const fp* gY, double out[3], int yzx) {
+  if (yzx) {
+    const double up[3] = {u[1], u[2], u[0]};
+    double o[3] = {0, 0, 0};
+    sph_dvec(L, nY, up, inv_r, gY, o);
+    out[1] += o[0];
+    out[2] += o[1];
+    out[0] += o[2];
+  } else {
+    sph_dvec(L, nY, u, inv_r, gY, out);
+  }
 }
 
 // dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
 __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
-                            const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY) {
+                            const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY,
+                            int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   double out[3] = {0, 0, 0};
   if (r[i] > 0) {
     double u[3];
     edge_unit(vec, r, i, u);
-    add_angular_dvec(L, nY, u, 1.0 / r[i], gY + i * nY, out);
+    add_angular_dvec(L, nY, u, 1.0 / r[i], gY + i * nY, out, yzx);
     for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
   }
   for (int k = 0; k < 3; ++k) dvec[3 * i + k] = out[k];
@@ -157,7 +168,7 @@ __global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, c
 
 // add dE/dY of edges [e0, e0 + n) (tile buffer, row e - e0) to dE/dvec (#26)
 __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
-                           const fp* __restrict__ gY, double* gvec, int L, int nY) {
+                           const fp* __restrict__ gY, double* gvec, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
@@ -165,7 +176,7 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   double u[3];
   double out[3] = {0, 0, 0};
   edge_unit(vec, r, e, u);
-  add_angular_dvec(L, nY, u, 1.0 / r[e], gY + i * nY, out);
+  add_angular_dvec(L, nY, u, 1.0 / r[e], gY + i * nY, out, yzx);
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
@@ -180,16 +191,7 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* 
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY && yzx) {
-      const double up[3] = {u[1], u[2], u[0]};
-      double o[3] = {0, 0, 0};
-      add_angular_dvec(L, nY, up, 1.0 / r[e], gY + e * nY, o);
-      out[1] += o[0];
-      out[2] += o[1];
-      out[0] += o[2];
-    } else if (gY) {
-      add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out);
-    }
+    if (gY) add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
@@ -261,6 +263,22 @@ __global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restr
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) acc[9 * s + k] += W[k];
 }
+// the long-range (polar) ops' dE/dpos (internal order) taken from forces in user order, after a tiled call (#427)
+__global__ void k_sub_perm3(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ g, double* out) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j >= N) return;
+  const int64_t u = perm[j];
+  for (int a = 0; a < 3; ++a) out[3 * u + a] -= g[3 * j + a];
+}
+
+// the long-range ops' strain derivatives, symmetrised, added to a system's virial after a tiled call (#427)
+__global__ void k_add_sym9(int64_t S, const double* __restrict__ g, double* virial) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] += 0.5 * (g[9 * s + 3 * a + b] + g[9 * s + 3 * b + a]);
+}
+
 __global__ void k_sys_virial_sym(int64_t S, const double* __restrict__ acc, double* virial) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
@@ -1777,7 +1795,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         if (E.geo_tiled) {  // this tile's dE/dvec straight into forces and the per-atom virial (#29)
           if (ne)
             k_tile_dvec<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p,
-                                                                E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY);
+                                                                E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY,
+                                                                int(E.sh_yzx));
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                 t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, f_acc,
@@ -1791,7 +1810,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
                 f_perm);  // (row of id q: q + send_base - e0, #112)
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
-                                                             E.sh_lmax, nY);
+                                                             E.sh_lmax, nY, int(E.sh_yzx));
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
@@ -1839,6 +1858,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     else if (need_virial && vi_p && S)
       k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                                  E.w_node.p, (double*)vi_p);
+    if (E.lr) {  // the long-range ops' dE/dpos and strain derivatives, as k_forces and k_sys_virial_fin add them (#427)
+      if (need_forces && fo_p && N)
+        k_sub_perm3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.g_pos.p, (double*)fo_p);
+      if (need_virial && vi_p && S) k_add_sym9<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.g_strain.p, (double*)vi_p);
+    }
     prof.end();
     if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left (#35)
       size_t f = 0, t = 0;
