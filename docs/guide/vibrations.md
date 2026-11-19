@@ -53,15 +53,21 @@ Use `indices` to vibrate selected atoms while holding their environment fixed:
 adsorbate = Vibrations(model).run(slab, indices=[24, 25])
 ```
 
-With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. Other constraint
-types are rejected: this version calculates complete Cartesian coordinates of selected atoms, not a
-Hessian in arbitrary constrained coordinates. A periodic input is also accepted for vibrations; that
-calculates the finite cell's modes, rather than a wavevector-dependent phonon spectrum.
+With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. `FixCartesian`,
+`FixedPlane` and `FixedLine` keep part of an atom free (#431): it is displaced only along its free directions (the
+unfixed axes, two directions in the plane, or the line; several constraints on one atom intersect), and it
+contributes one mode per free direction. The modes are those of the Hessian in the free directions, mass
+weighted per atom; `get_modes()` gives them in Cartesian coordinates, moving each atom only along its free
+directions. ASE's `VibrationsData` has no notion of partial constraints, so `to_ase()` returns the Hessian in
+Cartesian coordinates with one extra zero-energy mode per constrained direction. Other constraints (bond lengths,
+internal coordinates, springs) are rejected. A periodic input is also accepted for vibrations; that calculates the
+finite cell's modes, rather than a wavevector-dependent phonon spectrum.
 
 ## Periodic phonons
 
 Supply a relaxed input cell with periodicity in all three directions and an explicit positive
-supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
+supercell repeat. Diagonal repeats only, and no constraints: phonons are the periodic crystal's modes, with every
+atom free (as in ASE's `Phonons`).
 
 `Phonons` also accepts a native HIP model through host batches, with both feature precisions and
 radial modes. ASE performs the force-constant assembly, acoustic correction, bands and DOS analysis

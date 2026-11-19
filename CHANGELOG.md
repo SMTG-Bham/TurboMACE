@@ -1,5 +1,27 @@
 # Changelog
 
+Unreleased (#431): per-atom embedding features and partial constraints in finite displacements.
+
+- A joint embedding's per-atom features are read from `atoms.arrays[name]` (then its aliases; a missing array
+  takes the feature's default on every atom, or raises naming `atoms.arrays`) by `compute(Atoms)`, the ASE
+  calculator, MD, relaxation, PIMD (`BeadForces` tiles the atom rows over the beads and slices microbatches by atom),
+  `bead_energies`, `Vibrations` and `Phonons`; they all refused such models. The rows travel with the atoms, so
+  batches, refills, displaced copies and `atoms.repeat` supercells keep them. `driver_features` keeps them per
+  structure (`PerAtom`) and `select_features` concatenates the selected structures' rows. `domains=` refuses them
+  (`NotImplementedError`): the rows would have to migrate with the atoms.
+- `Vibrations` accepts `FixCartesian`, `FixedPlane` and `FixedLine` (it raised for anything but `FixAtoms`). A
+  partly constrained atom is displaced only along an orthonormal basis of its free directions (the free axes for
+  `FixCartesian`; several constraints on one atom intersect), the Hessian in those directions is assembled with
+  ASE's formulas (`nfree` 2 or 4, the Frederiksen correction, symmetrised) and diagonalised mass weighted: one mode
+  per free direction. `to_ase()` returns ASE `VibrationsData` with the Hessian in Cartesian coordinates (one extra
+  zero mode per constrained direction). Structures with whole-atom constraints only keep ASE's `Vibrations`. Other
+  constraints and constrained `Phonons` stay refused, recorded in the capability matrix.
+
+Tests: `tests/interfaces/test_per_atom_features.py` (uniform per-atom spins equal the per-system model; every
+frontend against `compute()`; Vibrations and Phonons against ASE's own classes through `TurboMACECalculator`),
+`tests/vibrations/test_constrained_vibrations.py` (five constraint sets, both stencils and conventions, against the
+whole-atom path's Hessian projected on the free directions and the analytic Hessian).
+
 Unreleased (#429, LAMMPS): polar models run in `pair_style turbomace` on CUDA; the library refused them. New keywords
 `charge` and `spin` give the whole structure's total charge and spin multiplicity; the box is passed every step
 (NPT). As under `domains=` (#427), each rank's long-range sums over its owned atoms are all-reduced over the ranks,

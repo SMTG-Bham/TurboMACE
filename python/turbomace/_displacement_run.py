@@ -7,7 +7,8 @@ import math
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
-from ._displacement_evaluation import DisplacementJob, _check_model_features, evaluate_displacements
+from ._displacement_evaluation import DisplacementJob, evaluate_displacements
+from .embedding import features_from_atoms
 from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
@@ -30,11 +31,14 @@ def validate_settings(delta, max_atoms, max_batch, method):
 
 
 def _inputs(structures, kind, indices):
+    """Copies of the inputs, the atoms each one vibrates, whether each is a single structure, and per input the free
+    directions of its atoms when a selected atom is only partly constrained (else None: ASE's Vibrations)."""
     from ase import Atoms
-    from ase.constraints import FixAtoms
+
+    from ._constrained_vibrations import free_bases, partial
 
     items, single = _structure_list(structures)
-    copied, selections = [], []
+    copied, selections, plans = [], [], []
     for source in items:
         if not isinstance(source, Atoms):
             raise TypeError("structures must contain ASE Atoms objects")
@@ -52,15 +56,14 @@ def _inputs(structures, kind, indices):
         if kind == "phonons":
             if not periodic.all():
                 raise ValueError("Phonons requires a fully periodic cell")
-            if atoms.constraints:
-                raise ValueError("Phonons does not support constrained structures")
-            selected = None
+            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence (#431)
+                raise ValueError("Phonons does not support constrained structures: phonons are the periodic "
+                                 "crystal's modes, with every atom free")
+            selected = bases = None
         else:
-            fixed = set()
-            for constraint in atoms.constraints:
-                if not isinstance(constraint, FixAtoms):
-                    raise ValueError("Vibrations supports only FixAtoms constraints")
-                fixed.update(int(i) for i in constraint.get_indices())
+            # FixAtoms, FixCartesian, FixedPlane, FixedLine (#431): each atom's free directions; none = fixed
+            bases = free_bases(atoms)
+            fixed = {i for i, b in enumerate(bases) if b.shape[1] == 0}
             if indices is None:
                 selected = np.asarray([i for i in range(len(atoms)) if i not in fixed], dtype=int)
             else:
@@ -72,15 +75,18 @@ def _inputs(structures, kind, indices):
                 if len(set(selected.tolist())) != len(selected):
                     raise ValueError("indices must not contain duplicates")
                 if fixed.intersection(selected.tolist()):
-                    raise ValueError("indices overlaps FixAtoms constraints")
+                    raise ValueError("indices overlaps atoms fixed by constraints")
                 selected = selected.astype(int, copy=True)
             if not len(selected):
                 raise ValueError("Vibrations requires at least one active atom in indices")
+            if not partial(bases, selected):
+                bases = None  # whole atoms only: ASE's Vibrations, as before
         # Validate metadata before starting expensive force evaluation.
         geometry_key(atoms)
         copied.append(atoms)
         selections.append(selected)
-    return copied, selections, single
+        plans.append(bases)
+    return copied, selections, single, plans
 
 
 def _phonon_kwargs(config):
@@ -145,7 +151,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                                   "write the same store")
     if comm is not None and comm.size == 1:
         comm = None
-    atoms_list, selections, single = _inputs(structures, kind, indices)
+    atoms_list, selections, single, plans = _inputs(structures, kind, indices)
     stats = config._stats_type()
     if not atoms_list:
         return ([], stats) if return_stats else []
@@ -157,7 +163,12 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     else:
         model = config._resolve_model()
         reference_model = model
-    _check_model_features(reference_model)
+    # embedding features of every input read up front (a missing one fails before any evaluation): per-system ones
+    # from atoms.info, per-atom ones from atoms.arrays (#431), which displaced copies and atoms.repeat supercells
+    # carry along
+    program = getattr(reference_model, "program", None)
+    if (getattr(program, "meta", None) or {}).get("embedding"):
+        features_from_atoms(program, atoms_list)
 
     physical_options = {k: v for k, v in config._options.items()
                         if k not in ("max_atoms", "max_batch", "domains")}
@@ -168,13 +179,17 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
 
     with checkpoint_store(checkpoint_dir, manifest) as store:
         analyses, records = [], []
-        for i, (atoms, selected) in enumerate(zip(atoms_list, selections)):
+        for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
             # ASE uses this name for its cache identity; the read-only adapter
             # below supplies force records without creating an ASE cache tree.
             name = str(store.directory / "analysis" / str(i))
-            if kind == "vibrations":
+            if bases is not None:  # partly constrained atoms: displaced along their free directions only (#431)
+                from ._constrained_vibrations import ConstrainedPlan
+
+                analysis = ConstrainedPlan(working, selected, bases, config.delta, config.nfree)
+            elif kind == "vibrations":
                 from ase.vibrations import Vibrations as ASEVibrations
 
                 analysis = ASEVibrations(working, indices=selected, name=name,
@@ -193,7 +208,9 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
 
         def jobs():
             for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
-                if kind == "vibrations":
+                if hasattr(analysis, "geometries"):  # ConstrainedPlan
+                    geometries = analysis.geometries()
+                elif kind == "vibrations":
                     geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
                 else:
                     from itertools import chain
@@ -268,7 +285,14 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
-                if kind == "vibrations":
+                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian (#431)
+                    def forces_of(label, records=records[parent]):
+                        got = store.get_by_key(*records[label]) if label in records else None
+                        return None if got is None else got[1]
+
+                    data = analysis.assemble(forces_of, config.method)
+                    result = config._result_type(atoms=atoms, energy=energy, _data=data)
+                elif kind == "vibrations":
                     data = analysis.get_vibrations(method=config.method, direction="central")
                     result = config._result_type(atoms=atoms, energy=energy, _data=data)
                 else:

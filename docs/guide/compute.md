@@ -287,6 +287,17 @@ A missing value uses the model's default (`total_charge` 0, `total_spin` 1). A v
 but has no default for raises `ValueError`. The ASE calculator recomputes when these values change,
 and the torch-sim model reads them from the state's `charge` and `spin`.
 
+A model whose embedding declares a feature per atom reads it from `atoms.arrays`, one row per atom (#431):
+
+```python
+atoms.arrays["total_spin"] = spins   # shape (len(atoms),) or (len(atoms), width)
+```
+
+The rows travel with the atoms: copies, MD and relaxation batches, PIMD beads, the displaced structures of
+`Vibrations` and the supercells of `Phonons` (`atoms.repeat`) keep them. A missing array takes the feature's
+default on every atom, or raises `ValueError` naming `atoms.arrays` when there is none. `domains=` does not take
+per-atom features (their rows would have to move with the atoms between ranks).
+
 ## Your own neighbour lists
 
 If you build neighbour lists yourself, pass them as a {class}`turbomace.Graph` to `compute_graph`.

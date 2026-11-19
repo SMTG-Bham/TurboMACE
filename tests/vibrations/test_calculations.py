@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from ase import Atoms, units
 from ase.build import molecule as ase_molecule
-from ase.constraints import FixAtoms, FixCartesian
+from ase.constraints import FixAtoms, FixBondLength
 from ase.phonons import Phonons as ASEPhonons
 from ase.spectrum.dosdata import RawDOSData
 from ase.thermochemistry import CrystalThermo, HarmonicThermo, IdealGasThermo
@@ -488,8 +488,8 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
 
 def test_unsupported_constraints_and_empty_selection_are_explicit():
     atoms = molecule()
-    atoms.set_constraint(FixCartesian(0, mask=(True, False, False)))
-    with pytest.raises((ValueError, NotImplementedError), match="constraint|FixCartesian"):
+    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported (#431)
+    with pytest.raises((ValueError, NotImplementedError), match="constraint|FixBondLength"):
         Vibrations(HarmonicModel()).run(atoms)
     atoms.set_constraint(FixAtoms(indices=[0, 1]))
     with pytest.raises(ValueError, match="active|indices|fixed|empty"):

@@ -80,7 +80,9 @@ FEATURES = (
                                                     "splined GTO radial integrals are not supported"))
              for b in BACKENDS}),
     dict(id="embedding", group="model", label="Joint embeddings (charge, spin)", cells=dict(
-        cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+        cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
+        cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
+        hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
     dict(id="num_threads", group="model", label="`num_threads` (OpenMP threads per model)", cells=dict(
@@ -138,6 +140,13 @@ FEATURES = (
         metal=_c("yes", "state on the host; polar models rejected on every backend"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
+    dict(id="vibrations_constraints", group="frontends",
+         label="Vibrations with constraints other than FixAtoms, FixCartesian, FixedPlane and FixedLine; constrained "
+               "Phonons", cells={
+             b: _c("no", "`ValueError`: a partial constraint keeps an atom's free directions (#431), others have no "
+                         "per-atom free directions; phonons are the periodic crystal's modes with every atom free",
+                   _src("python/turbomace/_constrained_vibrations.py", "Vibrations supports"))
+             for b in BACKENDS}),
     dict(id="torch_op", group="frontends", label="Autograd op `torch_op.energy` (first derivatives)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "resident ROCm tensors"),
         metal=_c("yes", "`mps` tensors in fp32"))),

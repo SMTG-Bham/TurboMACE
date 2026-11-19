@@ -29,10 +29,11 @@ def _host_hip(model):
     return model
 
 
-def test_host_hip_vibrations_reject_per_atom_embeddings():
+def test_host_hip_vibrations_need_per_atom_features_in_atoms_arrays():
+    """A per-atom embedding feature is read from atoms.arrays (#431): a missing one fails before any evaluation."""
     model = _host_hip(HarmonicModel())
     model.program = SimpleNamespace(meta={"embedding": {"features": [{"name": "spin", "per": "atom"}]}})
-    with pytest.raises(ValueError, match="per-atom embedding"):
+    with pytest.raises(ValueError, match="per-atom feature .spin."):
         Vibrations(model, max_atoms=100).run(molecule())
     assert not model.calls
 

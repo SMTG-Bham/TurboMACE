@@ -111,8 +111,12 @@ def _embedding_features(tm, at):
     embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
     without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
     multiplicity 1)."""
-    from ..embedding import driver_features
+    from ..embedding import driver_features, per_atom_names
 
+    per_atom = per_atom_names(getattr(tm, "program", None))
+    if per_atom:  # their rows would have to migrate with the atoms between the ranks (#431)
+        raise NotImplementedError(f"domains= does not support per-atom embedding features ({sorted(per_atom)}); run "
+                                  "without domains=")
     if at is None:
         return None
     return driver_features(tm, [at]) or None
