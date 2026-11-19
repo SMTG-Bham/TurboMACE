@@ -51,20 +51,6 @@ class DisplacementStats:
     failed: int = 0
 
 
-def _check_model_features(model):
-    # compute(Atoms) collects graph features from atoms.info, but does not read
-    # arbitrary per-atom embeddings. Reject that unsupported contract explicitly.
-    program = getattr(model, "program", None)
-    spec = getattr(program, "meta", {}).get("embedding")
-    if spec:
-        missing = [f["name"] for f in spec["features"] if f["per"] != "graph"]
-        if missing:
-            raise ValueError(
-                "finite-displacement ASE inputs do not supply per-atom embedding "
-                "features: " + ", ".join(missing)
-            )
-
-
 def _submit(model, jobs, budget, kind, stats):
     """Return host results, or a sentinel after a device allocation failure.
 
@@ -132,7 +118,6 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
     # a MultiGPU model (#431) splits each batch over its devices: the budget is per device, a batch fills them all
     members = list(getattr(model, "models", None) or [model])
     ref = members[0]
-    _check_model_features(ref)
 
     import torch
 

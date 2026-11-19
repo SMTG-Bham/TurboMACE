@@ -7,7 +7,8 @@ import math
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
-from ._displacement_evaluation import DisplacementJob, _check_model_features, evaluate_displacements
+from ._displacement_evaluation import DisplacementJob, evaluate_displacements
+from .embedding import driver_features
 from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
@@ -157,7 +158,9 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     else:
         model = config._resolve_model()
         reference_model = model
-    _check_model_features(reference_model)
+    # embedding features of every input, checked up front: per-system ones from atoms.info, per-atom ones from
+    # atoms.arrays (#431), which displaced copies and atoms.repeat supercells carry along
+    driver_features(reference_model, atoms_list)
 
     physical_options = {k: v for k, v in config._options.items()
                         if k not in ("max_atoms", "max_batch", "domains")}

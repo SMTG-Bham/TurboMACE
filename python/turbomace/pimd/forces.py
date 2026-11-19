@@ -54,7 +54,8 @@ class BeadForces:
     charges : sequence of float, optional
         Total charge of every walker, for a dispersion-corrected (D4) model.
     features : dict of str to array_like, optional
-        Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker
+        Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker, or one row per
+        atom of the walkers (state order) for a per-atom feature (#431)
         (:func:`turbomace.embedding.driver_features`). Every bead of a walker gets its walker's row. Required for a
         model with a joint embedding whose walkers are not at the default charge and spin.
     """
@@ -96,12 +97,18 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
-        # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's
+        # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's;
+        # a per-atom feature (#431) has one row per atom of the walkers (state order), and row p A + a is bead p's
+        from ..embedding import per_atom_names
+
+        self.per_atom = per_atom_names(getattr(tm, "program", None))
         self.features = {}
         for k, v in (features or {}).items():
             v = np.asarray(v, dtype=np.float64)
-            if v.shape[:1] != (W,):
-                raise ValueError(f"feature '{k}' needs one row per walker ({W}), got shape {v.shape}")
+            rows = A if k in self.per_atom else W
+            if v.shape[:1] != (rows,):
+                what = "atom of the walkers" if k in self.per_atom else "walker"
+                raise ValueError(f"feature '{k}' needs one row per {what} ({rows}), got shape {v.shape}")
             self.features[k] = np.tile(v, (P,) + (1,) * (v.ndim - 1))
         self.budget = int(max_atoms) if max_atoms else P * A
         self.parts = [self._part(a, b) for a, b in self._partition(0, self.S)]
@@ -263,7 +270,7 @@ class BeadForces:
             kw.update(cells=p["cells"], pbc=p["pbc"],
                       total_charges=None if self.charges is None else self.charges[s0:s1])
         if self.features:
-            kw["features"] = {k: v[s0:s1] for k, v in self.features.items()}
+            kw["features"] = {k: v[r0:r1] if k in self.per_atom else v[s0:s1] for k, v in self.features.items()}
         res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
                                     p["graph"]["version"], forces=True, virial=virial, **kw)
         if "forces" not in res or tuple(res["forces"].shape) != (r1 - r0, 3):

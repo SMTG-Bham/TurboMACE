@@ -178,7 +178,11 @@ def test_invalid_feature_fails_before_the_run(model):
         MD(model, ensemble=NVE()).run(a, steps=0, temperature=0)
 
 
-def test_per_atom_features_are_rejected_by_the_drivers():
+def test_per_atom_features_come_from_atoms_arrays():
+    """The drivers read a per-atom feature from atoms.arrays (#431; tests/interfaces/test_per_atom_features.py runs
+    them): one array per structure, selected in batch order; a missing one fails by name before the run."""
+    from turbomace.embedding import PerAtom, select_features
+
     identity = {"fn": "identity", "cst": 1.0}
 
     class Stand:
@@ -187,8 +191,15 @@ def test_per_atom_features_are_rejected_by_the_drivers():
                           "act": identity}],
             "proj": "w", "proj_act": identity}}, ops=[], tensors={"w": np.eye(1)})
 
-    with pytest.raises(ValueError, match="per-atom"):
-        driver_features(Stand(), sample_structures()[:1])
+    structures = sample_structures()[:2]
+    with pytest.raises(ValueError, match="per-atom feature 'site'"):
+        driver_features(Stand(), structures)
+    for i, a in enumerate(structures):
+        a.arrays["site"] = np.arange(len(a), dtype=float) + 100 * i
+    feats = driver_features(Stand(), structures)
+    assert isinstance(feats["site"], PerAtom) and len(feats["site"]) == 2
+    np.testing.assert_array_equal(select_features(feats, [1, 0])["site"].ravel(),
+                                  np.concatenate([structures[1].arrays["site"], structures[0].arrays["site"]]))
     assert driver_features(object(), sample_structures()[:1]) == {}  # no joint embedding: nothing to pass
 
 

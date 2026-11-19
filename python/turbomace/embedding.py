@@ -205,12 +205,43 @@ def joint_embedding(program, system: np.ndarray, n_systems: int,
     return _embed_rows(program, spec, rows, len(system))
 
 
+def _atoms_value(store, name):
+    """The value of feature ``name`` in ``store`` (``atoms.info`` or ``atoms.arrays``), by name then alias."""
+    v = store.get(name)
+    for alias in ALIASES.get(name, ()):
+        v = store.get(alias, v) if v is None else v
+    return v
+
+
+def _per_atom_parts(feature, atoms_list):
+    """One float64 array per structure, ``(len(atoms), width)``, of a per-atom feature from ``atoms.arrays``
+    (#431); a missing array takes the feature's default on every atom when it has one."""
+    name = feature["name"]
+    parts = []
+    for at in atoms_list:
+        v = _atoms_value(at.arrays, name)
+        if v is None:
+            if name not in DEFAULTS:
+                raise ValueError(f"model needs per-atom feature '{name}' (atoms.arrays['{name}'], one row per atom)")
+            v = np.full(len(at), DEFAULTS[name])
+        v = np.asarray(v)
+        if np.iscomplexobj(v):
+            raise ValueError(f"feature '{name}' must contain real values")
+        v = np.asarray(v, dtype=np.float64)
+        if v.ndim == 0 or v.shape[0] != len(at):
+            raise ValueError(f"feature '{name}' needs one row per atom ({len(at)}); got shape {v.shape}")
+        parts.append(v.reshape(len(at), -1))
+    return parts
+
+
 def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
-    """Collect the per-system embedding features of ASE structures from ``atoms.info``.
+    """Collect the embedding features of ASE structures: per-system ones from ``atoms.info``, per-atom ones from
+    ``atoms.arrays`` (#431).
 
     Each feature is looked up by its name and then by its aliases (see :data:`ALIASES`); a
-    missing ``total_charge`` or ``total_spin`` takes its value from :data:`DEFAULTS`. Features
-    declared per atom are not read here.
+    missing ``total_charge`` or ``total_spin`` takes its value from :data:`DEFAULTS` (on every atom for a per-atom
+    feature). ``atoms.arrays`` travel with the atoms: copies, displaced structures and ``atoms.repeat`` supercells
+    keep their rows.
 
     Parameters
     ----------
@@ -222,28 +253,29 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
     Returns
     -------
     dict of str to numpy.ndarray
-        Float64 array with one row per structure for every per-system feature, keyed by feature
-        name. Empty if the model has no joint embedding.
+        Float64 array for every feature, keyed by feature name: one row per structure for a per-system feature,
+        one row per atom (the structures' atoms in batch order) for a per-atom feature. Empty if the model has no
+        joint embedding.
 
     Raises
     ------
     ValueError
-        If a feature without a default is missing from ``atoms.info`` or contains complex
-        values.
+        If a feature without a default is missing, contains complex values, or a per-atom array has not one row
+        per atom.
     """
     spec = program.meta.get("embedding")
     if not spec:
         return {}
     out = {}
     for f in spec["features"]:
-        if f["per"] != "graph":
-            continue
         name = f["name"]
+        if f["per"] != "graph":
+            parts = _per_atom_parts(f, atoms_list)
+            out[name] = (np.concatenate(parts) if parts else np.zeros((0, 1)))
+            continue
         vals = []
         for at in atoms_list:
-            v = at.info.get(name)
-            for alias in ALIASES.get(name, ()):
-                v = at.info.get(alias, v) if v is None else v
+            v = _atoms_value(at.info, name)
             if v is None:
                 if name not in DEFAULTS:
                     raise ValueError(f"model needs per-{f['per']} feature '{name}'")
@@ -256,13 +288,25 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
     return out
 
 
+class PerAtom(list):
+    """A per-atom feature of a workflow run (#431): one ``(n_atoms, width)`` float64 array per structure, in the
+    run's structure order. :func:`select_features` concatenates the arrays of the selected structures."""
+
+
+def per_atom_names(program) -> set:
+    """Names of the joint-embedding features ``program`` declares per atom (empty without an embedding)."""
+    spec = (getattr(program, "meta", None) or {}).get("embedding")
+    return {f["name"] for f in spec["features"] if f["per"] != "graph"} if spec else set()
+
+
 def driver_features(model, structures) -> Dict[str, np.ndarray]:
-    """Per-structure embedding features of a workflow run (MD, relaxation, PIMD), read and checked up front.
+    """Embedding features of a workflow run (MD, relaxation, PIMD), read and checked up front.
 
     The batched drivers evaluate structures through ``compute_torch``, so they must hand the joint embedding the
-    same ``atoms.info`` values :meth:`~turbomace.model.TurboMACE.compute` reads (:func:`features_from_atoms`);
-    each batch or bead expansion then selects the rows of its structures. The values are validated here,
-    before the first evaluation, so an invalid charge or spin fails at setup rather than mid-run.
+    same values :meth:`~turbomace.model.TurboMACE.compute` reads (:func:`features_from_atoms`: per-system features
+    from ``atoms.info``, per-atom ones from ``atoms.arrays``); each batch or bead expansion then selects the rows of
+    its structures (:func:`select_features`). The values are validated here, before the first evaluation, so an
+    invalid charge or spin fails at setup rather than mid-run.
 
     Parameters
     ----------
@@ -273,34 +317,61 @@ def driver_features(model, structures) -> Dict[str, np.ndarray]:
 
     Returns
     -------
-    dict of str to numpy.ndarray
-        One row per structure for every per-system feature; empty if the model has no joint embedding.
+    dict
+        One row per structure (a numpy array) for every per-system feature, and a :class:`PerAtom` (one array per
+        structure) for every per-atom feature (#431); empty if the model has no joint embedding.
 
     Raises
     ------
     ValueError
-        If the model's joint embedding declares a per-atom feature (``atoms.info`` cannot supply one, so the
-        workflow drivers do not support it), or a feature value is missing or invalid.
+        If a feature value is missing or invalid.
     """
     program = getattr(model, "program", None)
     meta = getattr(program, "meta", None) or {}
     spec = meta.get("embedding")
     if not spec:
         return {}
-    per_atom = [f["name"] for f in spec["features"] if f["per"] != "graph"]
-    if per_atom:
-        raise ValueError(f"the joint embedding declares per-atom feature(s) {per_atom}; MD, relaxation and PIMD "
-                         "read only per-system features from atoms.info, so they do not support this model")
-    feats = features_from_atoms(program, structures)
-    graph_embedding(program, len(structures), feats)  # validate every structure's values before evaluation
+    feats = {}
+    for f in spec["features"]:
+        if f["per"] == "graph":
+            continue
+        feats[f["name"]] = PerAtom(_per_atom_parts(f, structures))
+    per_graph = features_from_atoms(_GraphOnly(program), structures)
+    feats.update(per_graph)
+    # validate every structure's values before evaluation, as one batch
+    if per_system(program):
+        graph_embedding(program, len(structures), feats)
+    else:
+        counts = np.fromiter((len(a) for a in structures), dtype=np.int64, count=len(structures))
+        system = np.repeat(np.arange(len(structures)), counts)
+        joint_embedding(program, system, len(structures), select_features(feats, list(range(len(structures)))))
     return feats
 
 
+class _GraphOnly:
+    """A program view whose embedding lists only the per-system features (for :func:`driver_features`)."""
+
+    def __init__(self, program):
+        spec = dict(program.meta["embedding"])
+        spec["features"] = [f for f in spec["features"] if f["per"] == "graph"]
+        self.meta = {"embedding": spec}
+
+
 def select_features(features: Dict[str, np.ndarray], index) -> Optional[Dict[str, np.ndarray]]:
-    """Rows ``index`` of every per-structure feature (``None`` when there are none, for stand-in models)."""
+    """The features of structures ``index`` (``None`` when there are none, for stand-in models): their rows of
+    every per-structure feature, and their atoms' rows, concatenated in ``index`` order, of every per-atom feature
+    (:class:`PerAtom`, #431)."""
     if not features:
         return None
-    return {k: np.ascontiguousarray(v[index]) for k, v in features.items()}
+    out = {}
+    for k, v in features.items():
+        if isinstance(v, PerAtom):
+            idx = np.arange(len(v))[index] if not isinstance(index, (list, tuple)) else index
+            parts = [v[int(i)] for i in np.atleast_1d(idx)]
+            out[k] = np.ascontiguousarray(np.concatenate(parts) if parts else np.zeros((0, 1)))
+        else:
+            out[k] = np.ascontiguousarray(v[index])
+    return out
 
 
 def fix_features(program, **features):
