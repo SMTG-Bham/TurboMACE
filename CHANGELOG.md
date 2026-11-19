@@ -10,7 +10,11 @@ same arithmetic as before. Test: `tests/backends/cuda/test_cuda_polar_tiling.py`
 
 Unreleased (#440): the CPU variant of the LAMMPS tests compares with the CPU engine
 (`tests/support/lammps_helpers.reference_device(variant)`); on a GPU node it compared with the CUDA engine, whose fp64
-forces differ by about 5e-10 eV/Å through summation order, above the 1e-10 tolerance.
+forces differ by about 5e-10 eV/Å through summation order, above the 1e-10 tolerance. Against the CPU engine, the
+attention model's fp64 pressure (7e9 bar for the synthetic model) differed by 1.4e-12 relative, above the old bound
+of 1e-12 relative; the fp64 pressure bound is now 1e-11 relative (with the 1e-6 bar floor), still ten times tighter
+than the forces'. `test_lammps_cpu_profile_bit_identical` called a helper the test trim removed (`_model`) and failed
+with `NameError`; it uses the `model_path` fixture.
 
 Unreleased (#427, step 4): polar models run with `domains=` (one structure over several GPUs); the engine raised for
 owned rows before. Every global sum over the structure's atoms (the structure factors of `lr_feat` and `lr_energy`,

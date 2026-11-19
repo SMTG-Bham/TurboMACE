@@ -122,7 +122,10 @@ def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="
     ref = load(model, device=ref_device, precision=ref_precision).compute(atoms)
     E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
     p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
-    tol_e, tol_f, tol_p = (1e-10, 1e-10, 1e-6) if precision == "fp64" else (1e-6, 1e-5, 2.0)
+    # pressure: an absolute floor (bar) and a relative bound; fp64 1e-11 relative, as the synthetic att model's
+    # 7e9 bar virial differs between the CPU pair style and the CPU engine's stress by 1.4e-12 relative (summation
+    # order, #440; CPU and CUDA engine stresses differ by 1.5e-10 and both match finite differences)
+    tol_e, tol_f, tol_p, rel_p = (1e-10, 1e-10, 1e-6, 1e-11) if precision == "fp64" else (1e-6, 1e-5, 2.0, 2e-6)
     for n in ranks:
         out = run_lammps(tmp_path, n, f"""units metal
 atom_style atomic
@@ -149,5 +152,5 @@ run 0
         assert abs(vals[8] - E) / len(atoms) < tol_e * se, (n, "per-atom energies", vals[8], E)
         assert np.abs(fl - F).max() < tol_f * sf, (n, np.abs(fl - F).max())
         dp = np.abs(np.array(vals[2:8]) - p_ref).max()
-        assert dp < tol_p * max(1.0, np.abs(p_ref).max() * 1e-6), (n, dp, np.abs(p_ref).max())
+        assert dp < max(tol_p, rel_p * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
     return out
