@@ -74,9 +74,11 @@ def test_lammps_attention_model_matches_turbomace(tmp_path, model_path, variant)
 @pytest.mark.parametrize("variant", ["plain", "staged", "cpu"])
 def test_lammps_per_atom_virials_match_mace(tmp_path, variant):
     """compute stress/atom (#429): each edge's symmetrised vec (x) dE/dvec half at its sender and half at its
-    receiver, ghosts summed back to their owners, as mace-torch's atomic_virials (compute_atomic_stresses), on one
-    and two ranks. stress/atom with NULL virial is -nktv2p times the per-atom virial; its rows sum to minus the
-    volume times the virial pressure."""
+    receiver, ghosts summed back to their owners, on one and two ranks. Against the engine's own per-atom virials
+    (set_atom_virial_output, the pair style's spline radial) to rounding, and against mace-torch's atomic_virials
+    (compute_atomic_stresses, exact radial) to the spline's accuracy (2e-7 relative here; the exact-radial engines
+    match mace-torch to 1e-8 in tests/interfaces/test_atom_virials.py). stress/atom with NULL virial is -nktv2p times
+    the per-atom virial; its rows sum to minus the volume times the virial pressure."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     import torch
     from ase.io import write
@@ -84,6 +86,7 @@ def test_lammps_per_atom_virials_match_mace(tmp_path, variant):
     from support.helpers import make_model, mace_batch
     from support.lammps_helpers import BAR
     from support.model_cases import VARIANTS as MODELS
+    from turbomace import load
     from turbomace.export.mace_export import export_model
 
     old = torch.get_default_dtype()
@@ -97,8 +100,20 @@ def test_lammps_per_atom_virials_match_mace(tmp_path, variant):
                     compute_atomic_stresses=True, training=False)
     finally:
         torch.set_default_dtype(old)
-    av = out["atomic_virials"].detach().numpy()
-    ref = -BAR * av[:, [0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]]  # xx yy zz xy xz yz
+    voigt = ([0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2])  # xx yy zz xy xz yz
+    mace = -BAR * out["atomic_virials"].detach().numpy()[(slice(None),) + voigt]
+    dev = reference_device(variant)
+    tm = load(path, device=dev, precision="fp64")
+    buf = torch.zeros((len(atoms), 9), dtype=torch.float64, device=dev)
+    tm.engine.set_atom_virial_output(buf.data_ptr())
+    try:
+        tm.compute(atoms, forces=True, stress=True)
+    finally:
+        tm.engine.set_atom_virial_output(0)
+    if dev == "cuda":
+        torch.cuda.synchronize()
+    ref = BAR * buf.cpu().numpy().reshape(-1, 3, 3)[(slice(None),) + voigt]
+    scale = np.abs(ref).max()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
     for n in (1, 2):
         out = run_lammps(tmp_path, n, f"""units metal
@@ -119,8 +134,8 @@ run 0
 """, RUN)
         s = np.loadtxt(tmp_path / "s.dump", skiprows=9)
         s = s[np.argsort(s[:, 0]), 1:7]
-        scale = np.abs(ref).max()
-        assert np.abs(s - ref).max() < 1e-8 * scale, (n, np.abs(s - ref).max(), scale)
+        assert np.abs(s - ref).max() < 1e-9 * scale, (n, np.abs(s - ref).max(), scale)
+        assert np.abs(s - mace).max() < 1e-6 * scale, (n, np.abs(s - mace).max(), scale)
         p = np.array([float(v) for v in thermo_row(out, "Step")[1:7]])
         assert np.abs(-s.sum(0) / atoms.get_volume() - p).max() < 1e-9 * max(1.0, np.abs(p).max()), n
 
