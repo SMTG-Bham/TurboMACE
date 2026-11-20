@@ -448,6 +448,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: relaxations no longer re-permute the skin list's image shifts every step (#409)
+
+- **Measured** (#409; gaudi003, job 2085836, MP-0 medium, one card). One card relaxing one 8-card worker's share
+  of 4,284 atoms takes the same time per step as that worker in the 8-card run, so `MultiHPU` adds no per-step
+  cost. Each model evaluation was about 43 ms wall, against about 20 ms of card kernels (launch-synced, an upper
+  bound). The rest is host work:
+  - live-edge compaction, about 14 ms (cProfile);
+  - the L-BFGS step on CPU tensors, about 10 ms.
+- **Cause.** About 9.4 ms of the compaction was re-permuting the 334k image shifts into the stored order on every
+  evaluation. The relaxation driver forms a new shift tensor each step even with a fixed cell, and the cache
+  matched it by identity.
+- **Fix.** `compute_torch` now compares new shifts with the last call's by value (about 1 ms) and passes its
+  private copy on when they match, so the stored grouping keeps its permuted shifts.
+- **Effect.** Relaxations of the share 343–369 → 320–364 ms (−7 to −9%). Results are unchanged.
+- **Not changed.** Setting torch to 1 thread for the L-BFGS step was 20% slower. Moving the optimiser onto the
+  card is #168's open relaxation item.
+- **Test.** `test_skin_shifts_compared_by_value` (host and device geometry).
+
 ### Gaudi2: a device-geometry step could replay a host-geometry launch plan (fixed, #167)
 
 - **What went wrong.** The launch-plan key did not record which geometry path a step took. A skin-list step with

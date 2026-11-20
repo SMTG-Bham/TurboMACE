@@ -520,6 +520,42 @@ def test_compute_torch_matches_compute(model):
     assert abs(float(res["node_energy"].sum()) - float(res["energy"][0])) < 1e-8 * len(at)
 
 
+@pytest.mark.parametrize("dgeo", [False, True])
+def test_skin_shifts_compared_by_value(model, dgeo):
+    """compute_torch on a skin list (version >= 0): a new shift tensor with the same values keeps the stored
+    permuted shifts (the drivers form a new one every step, #409), and changed values replace them."""
+    import torch
+
+    from turbomace.neighbors import build_graph
+
+    at, _ = atoms_of("mp0_864")
+    g, _, _ = build_graph([at], model.r_max, model.species_of)
+    t = lambda a, d: torch.from_numpy(np.array(a, dtype=d))  # noqa: E731
+
+    def call(shifts, version):
+        return model.compute_torch(t(g.positions, np.float64), t(g.species, np.int32), t(g.system, np.int32),
+                                   t(g.sender, np.int32), t(g.receiver, np.int32), t(shifts, np.float64), 1,
+                                   version=version)
+
+    old = model.device_geometry
+    model.device_geometry = dgeo
+    try:
+        r0 = call(g.shifts, 7001)
+        sh0 = model._topo["sh"]
+        r1 = call(g.shifts, 7001)  # a new tensor, same values
+        assert model._topo["sh"] is sh0
+        assert torch.equal(r0["forces"], r1["forces"]) and torch.equal(r0["energy"], r1["energy"])
+        moved = np.asarray(g.shifts) * 1.002
+        r2 = call(moved, 7001)
+        assert model._topo["sh"] is not sh0
+        r3 = call(moved, -1)  # no stored grouping
+        assert np.abs(r2["forces"].numpy() - r3["forces"].numpy()).max() < 1e-5
+        assert abs(float(r2["energy"][0]) - float(r3["energy"][0])) < 1e-6 * len(at)
+        assert abs(float(r2["energy"][0]) - float(r0["energy"][0])) > 1e-6
+    finally:
+        model.device_geometry = old
+
+
 def test_plan_key_separates_geometry_paths(model):
     """A host-geometry step and a device-geometry step of the same sizes (#167) must not share a launch plan: the
     device-geometry step replayed the host plan, which re-uploaded the last host call's edge vectors."""

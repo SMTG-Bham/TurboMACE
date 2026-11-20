@@ -1109,7 +1109,7 @@ class GaudiModel:
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
-        self._shift_cache = None  # (key, shift tensor, host array) of the last compute_torch call
+        self._shift_cache = None  # (key, shift tensor, private host copy) of the last compute_torch call
         # a call that runs out of device memory releases the workspace kept from earlier calls and is repeated once,
         # if the release freed memory held before the call (#403); not under a halo (the other ranks are mid-exchange)
         self.oom_retry = True
@@ -2958,8 +2958,11 @@ class GaudiModel:
         sp = host(species, np.int32)
         sys_ = host(system, np.int64)
         snd, rcv = host(sender, np.int32), host(receiver, np.int32)
-        # the same shift tensor (unchanged) as the last call gives the same array object: the stored skin-list
-        # grouping re-permutes its shifts only when that object changes (_graph_edges_host)
+        # Cartesian shifts equal to the last call's give the same (private) array object: the stored skin-list
+        # grouping re-permutes its shifts only when that object changes (_graph_edges_host). They are compared by
+        # value, because the drivers form a new shift tensor every step even when the cell is fixed: matching by
+        # identity re-permuted 334k shifts on every step of a relaxation (9.4 ms at 4,284 atoms, #409); the
+        # comparison costs about 1 ms there. An unchanged tensor (same object and version) skips it.
         key = (id(shifts), getattr(shifts, "_version", None), None if cells is None else id(cells),
                getattr(cells, "_version", None))
         last = self._shift_cache
@@ -2973,6 +2976,10 @@ class GaudiModel:
                     raise ValueError("integer shifts need cells")
                 c = host(cells, np.float64).reshape(-1, 3, 3)
                 sh = np.einsum("ei,eij->ej", sh.astype(np.float64), c[sys_[rcv]])
+            if last is not None and last[2].shape == sh.shape and np.array_equal(last[2], sh):
+                sh = last[2]
+            else:
+                sh = np.array(sh, np.float64, order="C")  # a private copy: the caller may reuse its tensor's memory
             self._shift_cache = (key, shifts, sh)
         disp = None
         if self.dispersion is not None:
