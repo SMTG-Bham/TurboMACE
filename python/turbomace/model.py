@@ -23,6 +23,7 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from . import _cuda_io
+from ._env import env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._hip_backend import serialized as _hip_serialized
@@ -80,7 +81,7 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
         return
     if per_atom:  # the search needs this much, not the list estimate below
-        if os.environ.get("TM_NL_RELEASE", "") != "1":
+        if not env_is("TM_NL_RELEASE", "1"):
             try:
                 import torch
 
@@ -92,7 +93,7 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
                 pass
         engine.release_workspace()
         return
-    if os.environ.get("TM_NL_RELEASE", "") != "1":
+    if not env_is("TM_NL_RELEASE", "1"):
         try:
             import torch
             rep = engine.memory_report()
@@ -101,7 +102,7 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
                 edges = 1.05 * e_prev * n_atoms / n_prev
                 free, _ = torch.cuda.mem_get_info(device)
                 free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-                if os.environ.get("TM_DEBUG"):
+                if env_set("TM_DEBUG"):
                     need = _LIST_BYTES_PER_EDGE * edges + (1 << 30)
                     print(f"neighbour list: free {free / 2**30:.1f} GiB, estimate {need / 2**30:.1f} GiB "
                           f"({_LIST_BYTES_PER_EDGE} B x {edges:.3g} edges)", file=sys.stderr)
@@ -833,7 +834,7 @@ class TurboMACE:
         (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
         regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
         """
-        mode = os.environ.get("TM_COUNTS_GRAPH", "")
+        mode = env_str("TM_COUNTS_GRAPH")
         if mode == "0" or not regen or not self.is_cuda or n_atoms <= 0:
             return False
         if mode == "1":
@@ -1642,7 +1643,7 @@ class TurboMACE:
         self._counts_offload_failed = True
         self.engine.release_workspace()
         torch.cuda.empty_cache()
-        if os.environ.get("TM_DEBUG"):
+        if env_set("TM_DEBUG"):
             print("compute: out of device memory with the counts-only graph after a host-offload call; repeating with "
                   "the stored list (and from now on)", file=sys.stderr)
         return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)

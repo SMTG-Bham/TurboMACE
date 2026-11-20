@@ -353,7 +353,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         # about 1 ms per rebuild of a relaxation batch of ~100 systems)
         per = pbc_np.any(axis=1)
         frame, cinv = cell_np.copy(), np.empty_like(cell_np)
-        if os.environ.get("TM_NL_PREP", "") == "0":  # TM_NL_PREP=0: one LAPACK call per system (A/B)
+        if env_off("TM_NL_PREP"):  # TM_NL_PREP=0: one LAPACK call per system (A/B)
             for s in range(S):
                 if per[s]:
                     with np.errstate(over="ignore", invalid="ignore"):
@@ -810,7 +810,7 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
         if mode == "strain":
             out["frac"] = torch.einsum("ni,nij->nj", pos, cinv[system])
         return out
-    if host is not None and os.environ.get("TM_SKIN_HOST", "") != "0":
+    if host is not None and not env_off("TM_SKIN_HOST"):
         out = _skin_reference_host(pos, cell, system, *host, tab=tab)
     else:
         out = _skin_reference(pos, cell, pbc, system)
@@ -844,7 +844,7 @@ def _skin_reference_host(pos, cell, system, cell_h, pbc_h, lin=None, tab=None):
 
     S = cell_h.shape[0]
     if (tab is not None and S and pos.shape[0] and lin is not None and lin[1] is not None
-            and os.environ.get("TM_SKIN_TABLE", "") != "0" and os.environ.get("TM_NL_PREP", "") != "0"
+            and not env_off("TM_SKIN_TABLE") and not env_off("TM_NL_PREP")
             and bool(np.asarray(pbc_h).all()) and tab.device == cell.device and cell.dtype == torch.float64
             and tuple(cell.shape) == (S, 3, 3) and tab.dtype == torch.uint8 and tab.numel() == S * _NLSYS.itemsize):
         det, cinv = lin
