@@ -448,6 +448,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: the ASE calculator ignored charge and spin (fixed, #162)
+
+- **Bug.** `GaudiModel._compute_built`, the ASE calculator's path, did not read `total_charge` and `total_spin`
+  from `atoms.info`, as `compute()` does. A model with a joint embedding therefore used the features of its last
+  `compute()` call, or the defaults (charge 0, spin 1). On the 64-channel embedding variant this was off by up to
+  66 eV.
+- **How it was found.** An extended plan-key audit, interleaving call modes on one model.
+- **Fix.** `_compute_built` now sets the features from the structures.
+- **Test.** `test_ase_calculator_passes_charge_and_spin` (`test_gaudi_variants.py`) fails without the fix.
+- **Same audit, no mismatches:** card D3 (24 calls) and `md_nve` between calls (30 calls).
+
 ### Gaudi2: the host malloc setting applies from the first large step (#404 follow-up)
 
 - **Regression found.** A 3% gate run (`bench.suite`, `bench/configs/gaudi2.json`) compared HEAD with the start

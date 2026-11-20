@@ -3149,6 +3149,10 @@ class GaudiModel:
                                                                 node_energy, single, disp))
 
     def _compute_built_once(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
+        if self.node_inputs:  # the ASE calculator's path: charge and spin from atoms.info, as compute() reads them
+            from ..embedding import features_from_atoms
+
+            self.set_features(None, len(atoms_list), features_from_atoms(self.program, atoms_list))
         batch = len(cells) > 1
         perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                               version=-1 if batch else int(getattr(g, "version", -1)),

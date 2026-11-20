@@ -318,3 +318,25 @@ def test_device_geometry_off_for_host_terms(name):
     from turbomace.gaudi.model import GaudiModel
 
     assert not GaudiModel(_program(name)).device_geometry
+
+
+def test_ase_calculator_passes_charge_and_spin():
+    """The ASE calculator's path (_compute_built) reads charge and spin from atoms.info as compute() does: it used
+    the features of the model's last compute() call, or the defaults, so a skin-list run ignored them."""
+    from ase.build import bulk
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi.model import GaudiModel
+
+    prog = _program("embedding", 64)
+    model, ref = GaudiModel(prog), GaudiModel(prog, plans=False)
+    calc = TurboMACECalculator(model, skin=0.3)
+    base = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+    base.set_atomic_numbers(np.random.default_rng(3).choice((1, 6, 8), size=len(base)))
+    rng = np.random.default_rng(0)
+    for i in range(4):
+        a = base.copy()
+        a.positions += rng.normal(0, 0.02, a.positions.shape)
+        a.info.update(total_charge=float(i % 3 - 1), total_spin=float(1 + i % 2))
+        x = a.copy()
+        x.calc = calc
+        assert abs(x.get_potential_energy() - float(ref.compute(a)["energy"])) < 1e-5 * len(a), i
