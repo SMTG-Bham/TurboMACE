@@ -2,7 +2,8 @@
 
 The modules keep their own policies (whether booleans count as numbers, the bounds, the wording of the error); the
 helpers here take those as arguments, so every module raises the messages it always has. :func:`plain` is the reverse
-direction: the plain-Python form of a checked parameter, for ``repr`` and ``to_dict``.
+direction: the plain-Python form of a checked parameter, for ``repr`` and ``to_dict``; :class:`Params` derives
+``to_dict``, ``repr``, equality and the hash of a configuration object from its parameter names.
 """
 
 import math
@@ -83,6 +84,26 @@ def real(v) -> bool:
 def integral(v) -> bool:
     """An integral scalar (Python or NumPy int, or an integral float), not a bool."""
     return real(v) and math.isfinite(float(v)) and float(v).is_integer()
+
+
+class Params:
+    """Mixin of configuration objects described by their constructor arguments: ``params`` names them (each is
+    also an attribute), and ``to_dict``, ``repr``, equality and the hash follow from it. Used by the MD components
+    (:class:`turbomace.md.component.Component`) and :class:`turbomace.pimd.PILE`."""
+
+    params: tuple = ()
+
+    def to_dict(self) -> dict:
+        return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
+
+    def __repr__(self):
+        return f"{type(self).__name__}({', '.join(f'{p}={getattr(self, p)!r}' for p in self.params)})"
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self.to_dict() == other.to_dict()
+
+    def __hash__(self):
+        return hash(repr(self))
 
 
 def plain(v):
