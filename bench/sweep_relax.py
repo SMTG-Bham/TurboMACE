@@ -68,18 +68,11 @@ def build_parser():
 
 
 def structures_of(n_atoms, count, seed):
-    import numpy as np
-    from ase.build import bulk
+    """``count`` strained, rattled MgO cells of about ``n_atoms`` atoms (strains seeded with ``seed + n_atoms``)."""
+    from bench.structures import mgo
 
     r = max(1, round((n_atoms / 8) ** (1 / 3)))
-    rng = np.random.default_rng(seed + n_atoms)
-    out = []
-    for i in range(count):
-        at = bulk("MgO", "rocksalt", a=4.21, cubic=True) * (r, r, r)
-        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
-        at.rattle(0.05, seed=seed + i)
-        out.append(at)
-    return out
+    return mgo((r, r, r), count, seed, rng_seed=seed + n_atoms)
 
 
 def main(argv=None):

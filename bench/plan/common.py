@@ -98,8 +98,8 @@ def resolve(name):
     path = CACHE / f"syn-{variant}-{ch or 'def'}.model"
     if not path.exists():
         import torch
-        from support.helpers import make_model
-        from support.model_cases import VARIANTS
+        from support.model_cases import VARIANTS  # the test package's variant table (tests/ on PYTHONPATH)
+        from turbomace._testing import make_model
         kw = dict(VARIANTS[variant])
         if ch:
             kw["hidden"] = f"{ch}x0e+{ch}x1o"

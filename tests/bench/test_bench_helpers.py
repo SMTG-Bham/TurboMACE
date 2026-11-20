@@ -59,3 +59,32 @@ def test_plan_drivers_keep_other_failures_failed(message):
     from bench.plan import drv, kernels
 
     assert not drv.is_oom(message) and not kernels.is_oom(message)
+
+
+def _same_atoms(a, b):
+    import numpy as np
+
+    return (np.array_equal(a.numbers, b.numbers) and np.array_equal(a.positions, b.positions)
+            and np.array_equal(a.cell.array, b.cell.array) and np.array_equal(a.pbc, b.pbc))
+
+
+def test_perovskite_builders_are_one_builder():
+    pytest.importorskip("ase")
+    from bench.plan import probe
+    from bench.structures import perovskite
+
+    case = {"structure": {"kind": "perovskite", "repeat": 2, "seed": 4}, "batch": 2}
+    suite_atoms = suite._structures(case, [8, 22, 38])
+    assert all(_same_atoms(at, perovskite(2, seed=4 + i)) for i, at in enumerate(suite_atoms))
+    assert _same_atoms(probe.perovskite(135, seed=3), perovskite(3, seed=3))
+    assert len(probe.perovskite(1001)) == 1080 and len(perovskite((2, 3, 4))) == 120
+
+
+def test_mgo_builders_share_one_recipe():
+    pytest.importorskip("ase")
+    from bench.structures import mgo
+    from bench.sweep_relax import structures_of
+
+    assert all(_same_atoms(a, b) for a, b in zip(structures_of(64, 3, 2), mgo((2, 2, 2), 3, 2, rng_seed=66)))
+    first, second = mgo((1, 1, 1), 2), mgo((1, 1, 1), 2, seed=0)
+    assert all(_same_atoms(a, b) for a, b in zip(first, second)) and not _same_atoms(first[0], first[1])

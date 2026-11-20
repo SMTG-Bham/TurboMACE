@@ -75,40 +75,20 @@ def build_model(cfg):
     path = CACHE / f"model-{cfg_key(cfg)}.pt"
     if path.exists():
         return torch.load(path, map_location="cpu", weights_only=False)
-    sys.path.insert(0, str(TILING / "tests"))
-    import numpy as np
-    from e3nn import o3
-    from mace import modules
-    from mace.modules import blocks
-    from helpers import EMBEDDING_SPECS
+    from turbomace._testing import make_model
     torch.set_default_dtype(torch.float64)
     kw0 = VARIANT_KW[cfg["variant"]]
     C, hl = cfg["C"], cfg.get("hid_l", 1)
-    hidden = "+".join([f"{C}x0e", f"{C}x1o", f"{C}x2e", f"{C}x3o"][: hl + 1])
-    zs = tuple(cfg.get("zs", Z3))
-    heads = kw0.get("heads")
-    n_heads = len(heads) if heads else 1
-    cls = getattr(blocks, kw0.get("block", "RealAgnosticResidualInteractionBlock"))
-    first = getattr(blocks, kw0.get("first_block", kw0.get("block", "RealAgnosticResidualInteractionBlock")))
-    torch.manual_seed(0)
-    mkw = dict(r_max=cfg.get("r_max", 6.0), num_bessel=cfg.get("nb", 8), num_polynomial_cutoff=5, max_ell=cfg["lmax"],
-               interaction_cls=cls, interaction_cls_first=first, num_interactions=2, num_elements=len(zs),
-               hidden_irreps=o3.Irreps(hidden), MLP_irreps=o3.Irreps("16x0e"),
-               atomic_energies=np.random.default_rng(0).normal(size=(n_heads, len(zs)) if heads else len(zs)),
-               avg_num_neighbors=cfg.get("avg_nn", 74.0), atomic_numbers=list(zs), correlation=cfg["corr"],
-               gate=torch.nn.functional.silu, pair_repulsion=kw0.get("pair_repulsion", False),
-               distance_transform=kw0.get("distance_transform", "None"), apply_cutoff=True,
-               readout_cls=getattr(blocks, kw0.get("readout", "NonLinearReadoutBlock")), use_reduced_cg=False,
-               use_agnostic_product=False, radial_MLP=cfg.get("mlp", [64, 64, 64]), heads=heads,
-               radial_type="bessel", embedding_specs=EMBEDDING_SPECS if cfg["variant"] == "embedding" else None,
-               use_embedding_readout=cfg["variant"] == "embedding")
-    sc = [1.3 + 0.1 * i for i in range(n_heads)] if heads else 1.3
-    sh = [-0.2 + 0.05 * i for i in range(n_heads)] if heads else -0.2
-    model = modules.ScaleShiftMACE(atomic_inter_scale=sc, atomic_inter_shift=sh, **mkw)
-    with torch.no_grad():
-        for p in model.parameters():
-            p.add_(0.3 * torch.randn_like(p))
-    model = model.double().eval()
+    block = kw0.get("block", "RealAgnosticResidualInteractionBlock")
+    model = make_model(block=block, first_block=kw0.get("first_block", block),
+                       hidden="+".join([f"{C}x0e", f"{C}x1o", f"{C}x2e", f"{C}x3o"][: hl + 1]),
+                       max_ell=cfg["lmax"], correlation=cfg["corr"], num_interactions=2, zs=tuple(cfg.get("zs", Z3)),
+                       pair_repulsion=kw0.get("pair_repulsion", False),
+                       distance_transform=kw0.get("distance_transform", "None"), apply_cutoff=True,
+                       readout=kw0.get("readout", "NonLinearReadoutBlock"), heads=kw0.get("heads"), agnostic=False,
+                       r_max=cfg.get("r_max", 6.0), seed=0, scale_shift=True, radial_type="bessel",
+                       embedding=cfg["variant"] == "embedding", mlp="16x0e", num_bessel=cfg.get("nb", 8),
+                       avg_num_neighbors=cfg.get("avg_nn", 74.0), radial_MLP=cfg.get("mlp", [64, 64, 64]))
     CACHE.mkdir(parents=True, exist_ok=True)
     torch.save(model, path)
     return model

@@ -313,6 +313,22 @@ def _model(case):
     return export_model(model), model, source
 
 
+def perovskite(repeat, seed=0, rattle=0.02):
+    """Cubic SrTiO3 (a = 3.905 A) repeated ``repeat`` (n or (nx, ny, nz)) times, rattled by ``rattle`` A with ``seed``.
+
+    The one perovskite builder of the bench tools (bench.structures, the perovskite structure of the suite, the
+    capacity probe). It lives here because the suite's worker runs this file as a script.
+    """
+    import numpy as np
+    from ase import Atoms
+
+    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
+                 cell=np.eye(3) * 3.905, pbc=True)
+    at = unit * ((repeat,) * 3 if np.ndim(repeat) == 0 else tuple(repeat))
+    at.rattle(rattle, seed=seed)
+    return at
+
+
 def _structures(case, atomic_numbers):
     import numpy as np
     from ase import Atoms
@@ -327,14 +343,7 @@ def _structures(case, atomic_numbers):
         # rattled by 0.02 A. It needs a checkpoint that covers Sr, Ti and O (use --model); synthetic models do not.
         if not {38, 22, 8} <= set(int(z) for z in atomic_numbers):
             raise UnsupportedCase("the perovskite structure needs a model with Sr, Ti and O (pass --model)")
-        unit = Atoms("SrTiO3", scaled_positions=[(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
-                     cell=[3.905] * 3, pbc=True)
-        out = []
-        for system in range(case["batch"]):
-            at = unit.repeat((spec["repeat"],) * 3)
-            at.rattle(0.02, seed=spec["seed"] + system)
-            out.append(at)
-        return out
+        return [perovskite(spec["repeat"], seed=spec["seed"] + system) for system in range(case["batch"])]
     atoms = []
     for system in range(case["batch"]):
         seed = spec["seed"] + system
