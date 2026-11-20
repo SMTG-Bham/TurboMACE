@@ -2,6 +2,8 @@
 #include <hip/hiprtc.h>
 #if defined(TEST_COMGR)
 extern "C" int amd_comgr_get_version() { return 3; }
+#elif defined(TEST_UNRELATED)
+extern "C" int unrelated_host_library() { return 7; }
 #elif defined(TEST_RUNTIME)
 extern "C" int hipRuntimeGetVersion(int* result) { *result = 60342134; return 0; }
 #else

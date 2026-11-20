@@ -4,7 +4,7 @@
 
 int main(int argc,char** argv) {
   using namespace turbomace::hip_detail::rtc;
-  assert(argc==4);
+  assert(argc==5);
   auto compiler=CompilerLibrary::open(argv[1]);
   cache::RuntimeProvider runtime(argv[2]);
   const std::filesystem::path input=argv[3];
@@ -31,5 +31,17 @@ int main(int argc,char** argv) {
   try{(void)cache::provider_snapshot(compiler,nullptr);assert(false);}catch(const std::runtime_error&){}
   try{(void)cache::provider_snapshot(compiler,runtime.symbol(),{"relative"});assert(false);}catch(const std::invalid_argument&){}
   try{cache::RuntimeProvider wrong(argv[1]);assert(false);}catch(const std::runtime_error&){}
-  std::cout<<"provider ownership, loaded closure, extra input mutation and failure contracts passed\n";
+  // A library the host application loads that the compiler does not need is not an
+  // identity input: loading it changes neither the files nor the dependency digest.
+  const auto before=cache::provider_snapshot(compiler,runtime.symbol());
+  void* unrelated=dlopen(argv[4],RTLD_NOW|RTLD_LOCAL);
+  assert(unrelated);
+  const auto after=cache::provider_snapshot(compiler,runtime.symbol());
+  const auto unrelated_path=std::filesystem::canonical(argv[4]).string();
+  assert(std::none_of(after.files.begin(),after.files.end(),[&](const auto& file){return file.path==unrelated_path;}));
+  assert(after.fingerprints.dependencies==before.fingerprints.dependencies);
+  assert(std::any_of(after.files.begin(),after.files.end(),[](const auto& file){
+    return file.path.find("ld-linux")!=std::string::npos;}));
+  dlclose(unrelated);
+  std::cout<<"provider ownership, needed closure, unrelated-library exclusion, extra input mutation and failure contracts passed\n";
 }
