@@ -4,7 +4,8 @@ Only this repository's own CUDA sources are inputs. This is a deliberately small
 checked adaptation, not a general CUDA translator. Structural edits fail closed
 when their anchors change. Generated files live in the build directory; changes
 to canonical GPU algorithms are therefore shared rather than copied indefinitely.
-NVIDIA-only linear kernels and runtime compilation/replay are excluded.
+NVIDIA-only linear kernels and runtime compilation/replay are excluded. Native
+HIPRTC add and conservative staged HIP graph replay are separately opt-in.
 """
 from __future__ import annotations
 
@@ -48,6 +49,47 @@ def adapt(name: str, source: str) -> str:
         source = once(source, _function(source, "static bool local_ids()"),
                       "static bool local_ids() { return false; }\n")
     if name == "cuda_node_ops.cu":
+        source = once(source, "struct CAdd : COp {", """struct CAdd : COp {
+  bool rtc_attempted = false;
+  std::unique_ptr<hip_detail::rtc::PreparedAdd> rtc_add;
+  void prepare(CudaEngineImpl& E) override {
+    if (rtc_attempted || !hip_detail::rtc::add_enabled()) return;
+    hip_detail::rtc::check_prior_error(); // Outside every optional fallback catch.
+    rtc_attempted = true;
+    auto notice = [&](const std::string& reason) {
+      if (!E.rtc_add_notice) {
+        E.rtc_add_notice = true;
+        E.notices.push_back("experimental HIPRTC add uses generic fallback: " + reason);
+      }
+    };
+    if (!E.rtc_add_context_tried) {
+      E.rtc_add_context_tried = true;
+      try { E.rtc_add_context = std::make_shared<hip_detail::rtc::AddContext>(E.device); }
+      catch (const std::exception& error) { notice(error.what()); }
+    }
+    if (!E.rtc_add_context) return;
+    try {
+      rtc_add = std::make_unique<hip_detail::rtc::PreparedAdd>(E.rtc_add_context, E.device,
+                                                            E.val(out).width(), sizeof(fp) == 4);
+    } catch (const std::exception& error) { notice(error.what()); }
+  }
+""")
+        add_begin = source.index("struct CAdd : COp {")
+        add_end = source.index("struct CAct : COp {")
+        add = source[add_begin:add_end]
+        forward = _function(add, "  void forward(")
+        generated = once(forward, "    const int64_t n = size(E);", """    const int64_t n = size(E);
+    if (rtc_add) {
+      std::string diagnostic;
+      if (rtc_add->launch(E.gv.N, E.val(in[0]).data.p, E.val(in[1]).data.p,
+                          E.val(out).data.p, E.stream, diagnostic)) return;
+      if (!diagnostic.empty() && !E.rtc_add_notice) {
+        E.rtc_add_notice = true;
+        E.notices.push_back("experimental HIPRTC add uses generic fallback: " + diagnostic);
+      }
+    }""")
+        add = once(add, forward, generated)
+        source = source[:add_begin] + add + source[add_end:]
         source = region(source, "// ---------------------------------------------------------------- small-row linear",
                         "// ============================================================================ ops",
                         "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
@@ -69,11 +111,20 @@ def adapt(name: str, source: str) -> str:
                       '               "off. Let the spline "',
                       '               "%.2f GiB for %lld edges, with %.2f GiB available. HIP receiver tiling retains graph-sized exact weights. "\n'
                       '               "Let the spline "')
+        from hip_graph_adapter import graph_pipeline
         source = region(source, "  // Graph replay removes per-kernel launch cost;",
-                        "  } catch (const cuda_detail::OutOfMemory&)",
-                        "  // Generic HIP execution is eager; capture/replay has a separate acceptance gate.\n"
-                        "  pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);\n"
-                        "  CK(cudaGetLastError());\n")
+                        "  } catch (const cuda_detail::OutOfMemory&)", graph_pipeline(source))
+        source = once(source, "  CK(cudaSetDevice(E.device));\n  E.stream = user;",
+                      "  if (hip_detail::experimental_graph_enabled())\n"
+                      "    CK(cudaPeekAtLastError());  // do not hide a prior generic failure in optional capture\n"
+                      "  CK(cudaSetDevice(E.device));\n"
+                      "  if (E.hip_replay && E.stream != user) E.hip_graph_invalidate(false);\n"
+                      "  E.stream = user;")
+        source = once(source, "void TM_ENGINE::set_static_io(bool on) { impl->static_io = on; }",
+                      "void TM_ENGINE::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
+        source = once(source, "void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
+                      "void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
+                      "  impl->drop_graph();\n")
         source = once(source, "  CB(cublasCreate(&E.blas));",
                       "  CB(cublasCreate(&E.blas));\n"
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
@@ -85,6 +136,18 @@ def adapt(name: str, source: str) -> str:
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
+                      '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations.load() : 0;\n'
+                      '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits.load() : 0;\n'
+                      '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
+                      '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
+                      '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  m["experimental_graph_warmups"] = E.hip_graph_warmups;\n'
+                      '  m["experimental_graph_captures"] = E.hip_graph_captures;\n'
+                      '  m["experimental_graph_updates"] = E.hip_graph_updates;\n'
+                      '  m["experimental_graph_reinstantiates"] = E.hip_graph_reinstantiates;\n'
+                      '  m["experimental_graph_replays"] = E.hip_graph_replays;\n'
+                      '  m["experimental_graph_fallbacks"] = E.hip_graph_fallbacks;\n'
+                      '  m["experimental_graph_unsupported"] = E.hip_graph_unsupported;\n'
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
                       '  m["tile_layer_count"] = int64_t(E.tsegs.size());\n'
                       '  m["tile_lists_lazy"] = E.lazy_lists ? 1 : 0;\n'
@@ -145,6 +208,41 @@ def adapt(name: str, source: str) -> str:
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
         source = source.replace('#include <cuda.h>\n', '').replace('#include <nvrtc.h>\n', '')
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
+        source = '#include "hip_graph.hpp"\n#include "hip_rtc_add.hpp"\n' + source
+        source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
+  bool hip_graph_drop_deferred = false;
+  int64_t hip_graph_warmups = 0, hip_graph_captures = 0, hip_graph_updates = 0;
+  int64_t hip_graph_reinstantiates = 0, hip_graph_replays = 0, hip_graph_fallbacks = 0, hip_graph_unsupported = 0;
+  void hip_graph_invalidate(bool drop) {
+    if (!hip_replay) return;
+    if (hip_replay->callback_active()) {
+      hip_replay->invalidate();  // defers draining until capture has ended
+      hip_graph_drop_deferred = hip_graph_drop_deferred || drop;
+      return;
+    }
+    try {
+      hip_replay->invalidate();  // checked drain before any storage-changing drop
+      if (drop) { hip_replay.reset(); hip_graph_drop_deferred = false; }
+    }
+    catch (const hip_detail::RuntimeError&) { poisoned = true; throw; }
+  }
+  void hip_graph_abort() noexcept {
+    if (!hip_replay) return;
+    try { hip_replay->invalidate(); }
+    catch (...) { poisoned = true; }  // a failed drain must never permit engine reuse
+    hip_replay.reset();
+    hip_graph_drop_deferred = false;
+  }
+  cudaGraphExec_t gexec = nullptr;""")
+        source = once(source, "  void drop_graph() {\n", "  void drop_graph() {\n    hip_graph_invalidate(true);\n")
+        source = once(source, "  void stale_graph() {\n", "  void stale_graph() {\n    hip_graph_invalidate(false);\n")
+        source = once(source, "  void release_workspace() {\n", "  void release_workspace() {\n    hip_graph_invalidate(false);\n    hip_graph_invalidate(true);\n")
+        source = once(source, "  void abort_compute(cudaStream_t user) noexcept {\n",
+                      "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
+        source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
+        source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  bool rtc_add_context_tried = false, rtc_add_notice = false;
+  std::vector<std::unique_ptr<COp>> ops;""")
         source = once(source, '#include "cuda_compile.hpp"', '#include "hip_subgroup.hpp"')
         source = once(source, '#include "cuda_math_source.hpp"',
                       '')
@@ -152,6 +250,10 @@ def adapt(name: str, source: str) -> str:
         # device/*.cuh implementation header paths.
         source = re.sub(r'#include <cub/device/[^>]+>\n', '', source)
         source = '#include <hipcub/hipcub.hpp>\n' + source
+    if name == "cuda_plan.cu":
+        source = once(source, "    return arena_used;\n  static const bool enabled",
+                      "    return arena_used;\n  if (!dry) hip_graph_invalidate(false);  // drain before replan releases storage\n"
+                      "  static const bool enabled")
     # Preserve logical groups of 32 on wave32 and wave64. Never replace a
     # subgroup barrier by a block barrier: divergent edge loops would deadlock.
     for intrinsic, helper in (("__shfl_down_sync", "shuffle_down32"),

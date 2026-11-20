@@ -257,3 +257,5 @@ make -C docs html            # output in docs/_build/html
 ```
 
 The documentation builds without compiling TurboMACE: the compiled module is mocked.
+
+HIP runtime compilation and graph replay are experimental, opt-in and not GPU-qualified. Defaults remain generic. A local build or cache hit alone does not prove an optional kernel or graph ran; use actual dispatch counters during hardware validation. See [runtime preparation](guide/hip-runtime-preparation.md) for switches and unsupported combinations.

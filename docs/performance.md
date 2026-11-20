@@ -514,3 +514,5 @@ scripts archived with each set under `bench/baselines/`; `python -m bench.report
 generated tables. `python -m bench.compare_serial` and `python -m bench.compare_batched` compare TurboMACE with
 mace-torch (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
 result sets.
+
+Experimental HIP preparation deduplicates full-key code objects within an engine and optionally persists them on disk. Measure cold compiler/provider hashing, warm cache startup, retained code memory and steady-state inference separately. Experimental graph replay stages geometry and outputs on each call; reduced launch overhead must outweigh these copies. Neither experiment has a GPU speed or 3% regression acceptance claim yet; see [runtime preparation](guide/hip-runtime-preparation.md).

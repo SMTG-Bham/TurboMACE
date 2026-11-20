@@ -384,3 +384,12 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `TURBOMACE_PROFILE_CONV` | `ON`, `OFF` | `OFF` | Diagnostic: per-thread clocks in the CPU convolution split its time in the engine's time record into spline evaluation, receiver groups, dE/dY scatter and sender part. Slows the convolution; never for timing runs. |
 
 See {doc}`../getting-started/installation` for complete build commands.
+
+HIP runtime preparation and replay are experimental, disabled by default, and not GPU-qualified. Preparation failures may use generic execution only after checked cleanup; failed graph launches propagate because retrying could execute work twice. See [runtime preparation](../guide/hip-runtime-preparation.md).
+
+| Experimental variable | Effect |
+|---|---|
+| `TM_HIP_RTC_ADD=1` | Opt into the unqualified generated CAdd forward candidate. Unset/other values retain generic execution; `TM_JIT=0` always disables the candidate. |
+| `TM_HIP_RTC_LIBRARY` | Absolute path to the pinned HIPRTC provider. Required by the candidate; preparation failure selects generic execution with one notice per engine. |
+| `TM_HIP_RTC_CACHE` | Optional absolute persistent-cache root. Unset/empty uses preparation without disk storage. |
+| `TM_HIP_EXPERIMENTAL_GRAPH=1` | Opt into unqualified HIP graph capture/replay for eligible untiled, non-halo inference without node inputs, profiling or HIPRTC add. `TM_GRAPH=0` vetoes it. Other schedules execute eagerly. |

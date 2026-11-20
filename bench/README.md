@@ -771,3 +771,5 @@ Notes for reading the numbers:
 * The calculators' own neighbour handling is included (TurboMACE and symmetrix reuse a Verlet skin; mace-torch builds a
   list every step), as in MD. Timings on a busy laptop vary by up to 2x: use more `--steps` and compare minima.
 
+
+For experimental HIP runtime compilation and graph replay, preserve a generic reference and require positive optional dispatch/replay counters. Compare identical hardware, model, outputs and streams with unchanged accuracy/3% gates; record wall time, atom-steps/s, peak native/Torch/host memory and cold preparation separately. Include cold/warm cache, topology/output changes, caller-stream lifetimes and failure recovery. Local build/fault tests are not GPU benchmark evidence; see [runtime preparation](../docs/guide/hip-runtime-preparation.md).

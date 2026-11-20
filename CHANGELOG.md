@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased, experimental (#208/#220/#209): add optional HIPRTC ownership, identity-keyed disk and bounded in-memory caching, and generated node-add integration. Add opt-in graph capture/replay with staged inputs, checked invalidation and recovery. Defaults remain generic; On an MI210 both pass with positive dispatch counters and neither is faster (`docs/development/hip-runtime-preparation-wip.md`).
+
 Unreleased (#457): loading the HIP backend imports an installed PyTorch before `turbomace._hip`. With the
 native extension loaded first, ROCm PyTorch's bundled HIP runtime and the system ROCm runtime were both in
 the process, and whichever opened the device first left the other with no GPU (`torch.cuda.init()`: "No HIP

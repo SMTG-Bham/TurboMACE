@@ -20,13 +20,13 @@ notebook up to early November 2026.
 
 ## AMD engine (#198, initial implementation #125)
 
-Next active group: [host-array and ASE transfer overhead #218](https://github.com/SMTG-Bham/TurboMACE/issues/218),
-starting from the qualified PR #271 squash. Reuse owned topology uploads only for an unchanged
-nonnegative graph version and matching counts; always upload positions and Cartesian shifts.
-Invalidate cached uploads on errors, workspace release and resident/prepared transitions, and
-publish reuse only after successful synchronous completion. Validate version/count changes,
-geometry/features/outputs and failure recovery, then retain the change only with measured
-whole-compute/ASE benefit, copy counts and host/device memory on the reserved MI210 hardware.
+HIP runtime preparation (#208/#220) and graph replay (#209) are on main as opt-in experiments (#279);
+MI210 results are in `docs/development/hip-runtime-preparation-wip.md`: both pass their hardware tests
+with positive dispatch counters, neither is faster, and the measured cost of a small call is in the
+generic conv and symcon kernels. Defaults remain generic. Still to do: caller streams and unsupported
+schedules with replay on hardware, host/Torch memory, and the unchanged 3% gate on controlled hardware. Non-DSO compiler inputs must remain
+explicitly pinned. Offline compilation does not qualify Radeon/wave32 execution; all three
+issues remain open. See [preparation contracts](docs/guide/hip-runtime-preparation.md).
 
 The [AMD optimisation and feature-parity parent issue](https://github.com/SMTG-Bham/TurboMACE/issues/198)
 tracks the individual acceptance criteria and dependencies. The current ARCHER2 work starts with a
@@ -1672,3 +1672,5 @@ coefficients per edge.
   four
       times (two `check_state`, the state copy in `calculate`, `_compute_built`); ~0.065 ms per step together,
       ~2.5% of a 64-atom CUDA step (#23 embedding follow-up, `archive/ab-experiments/emb/aseprof.py`).
+
+Runtime preparation (#208/#220/#209) is experimental and opt-in (#279): generated node add and staged graph replay pass on an MI210 but are not faster than the generic path; see `docs/development/hip-runtime-preparation-wip.md`. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.

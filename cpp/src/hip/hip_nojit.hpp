@@ -4,9 +4,10 @@
 
 namespace turbomace::hip_detail {
 
-// Lifecycle compatibility for the shared generic engine. There is no compiler,
-// cache, worker thread, module loader or submit method in this backend: any new
-// compilation call in a retained source therefore fails at compile time.
+// Lifecycle compatibility for the shared generic engine. This shim owns no
+// compiler/cache/worker/module or submit method: retained NVIDIA compilation
+// calls fail at compile time. Experimental native HIPRTC add owns separate,
+// explicitly opt-in resources and does not change this default lifecycle.
 class NvrtcPrefetch {
  public:
   static NvrtcPrefetch& get() {
