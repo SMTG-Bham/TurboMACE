@@ -121,19 +121,16 @@ class Exporter:
     Parameters
     ----------
     model : torch.nn.Module
-        A mace-torch ``MACE`` or ``ScaleShiftMACE`` model.
+        A mace-torch ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model.
     head : str, optional
         Head to export for a multihead model. If omitted, the head named ``"Default"``
         (case-insensitive) is used if present, else the first head, with a warning. Ignored
         for single-head models.
     polar_pair_repulsion : bool, optional
         For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
-        repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. Released mace-torch (up to
-        0.3.17 at least) computes the term for ``PolarMACE`` and leaves it out of the energy (ACEsuit/mace#1776),
-        so a model trained with it was fitted without the term. The default, ``False``, leaves it out and matches
-        that; ``True`` includes it, for a model trained with the upstream fix (ACEsuit/mace#1799). Either way a
-        :class:`~turbomace.TurboMACEWarning` names the choice. It changes nothing for a ``PolarMACE`` without pair
-        repulsion; other model classes always include their pair repulsion and refuse the argument.
+        repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
+        the energy used in training by mace-torch through 0.3.17 (ACEsuit/mace#1776). Set ``True`` for models
+        trained with ACEsuit/mace#1799. A :class:`~turbomace.TurboMACEWarning` records the convention on export.
 
     Attributes
     ----------
@@ -163,6 +160,8 @@ class Exporter:
         if polar_pair_repulsion is not None and cls != "PolarMACE":
             raise ValueError(f"polar_pair_repulsion applies to PolarMACE only; a {cls} always includes its pair "
                              "repulsion, as in mace-torch")
+        if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
+            raise TypeError("polar_pair_repulsion must be True, False or None")
         self.polar_pair_repulsion = bool(polar_pair_repulsion)
         self.model = model.double().eval()
         for p in self.model.parameters():
@@ -353,25 +352,21 @@ class Exporter:
         """Whether the exported energy includes the model's ZBL pair repulsion (scaled with the interaction energy).
 
         ``MACE`` and ``ScaleShiftMACE`` include it whenever the model has it, as mace-torch does. A ``PolarMACE``
-        with pair repulsion follows ``polar_pair_repulsion`` and warns either way: released mace-torch leaves the
-        term out of its energy (ACEsuit/mace#1776), the open upstream fix adds it (ACEsuit/mace#1799), and the
-        checkpoint does not say which code trained it.
+        with pair repulsion follows ``polar_pair_repulsion`` and warns on export. Mace-torch through 0.3.17
+        omits the term (ACEsuit/mace#1776). Training code with ACEsuit/mace#1799 includes it.
         """
         if not hasattr(self.model, "pair_repulsion"):
             return False
         if self.cls != "PolarMACE":
             return True
         if self.polar_pair_repulsion:
-            msg = ("PolarMACE with pair_repulsion: the energy, forces and stress INCLUDE the ZBL pair repulsion "
-                   "(polar_pair_repulsion=True), as the upstream fix ACEsuit/mace#1799 does. Released mace-torch "
-                   "leaves it out (ACEsuit/mace#1776), so a model trained with a released mace-torch was fitted "
-                   "without it and differs from this export wherever two atoms are inside the ZBL cutoff; export "
-                   "such a model with polar_pair_repulsion=False")
+            msg = ("PolarMACE energy, forces and stress INCLUDE ZBL (polar_pair_repulsion=True), matching "
+                   "training with ACEsuit/mace#1799. For models trained with mace-torch through 0.3.17 "
+                   "(ACEsuit/mace#1776), export with polar_pair_repulsion=False.")
         else:
-            msg = ("PolarMACE with pair_repulsion: the energy, forces and stress LEAVE OUT the ZBL pair repulsion "
-                   "(polar_pair_repulsion=False, the default), as released mace-torch does (ACEsuit/mace#1776), so "
-                   "they match the code a released mace-torch trained the model with. A model trained with the "
-                   "upstream fix (ACEsuit/mace#1799) includes the term: export it with polar_pair_repulsion=True")
+            msg = ("PolarMACE energy, forces and stress LEAVE OUT ZBL (polar_pair_repulsion=False, the "
+                   "default), matching training with mace-torch through 0.3.17 (ACEsuit/mace#1776). For "
+                   "models trained with ACEsuit/mace#1799, export with polar_pair_repulsion=True.")
         warnings.warn(msg, TurboMACEWarning, stacklevel=3)
         return self.polar_pair_repulsion
 
@@ -988,8 +983,8 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
         there is one, otherwise the first head (a warning is logged).
     polar_pair_repulsion : bool, optional
         ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
-        repulsion out of the energy, as released mace-torch does (ACEsuit/mace#1776); ``True`` includes it, as the
-        upstream fix ACEsuit/mace#1799 does. Both warn. See :class:`Exporter`.
+        repulsion out of the energy, matching mace-torch through 0.3.17 (ACEsuit/mace#1776). ``True`` includes
+        it for a model trained with ACEsuit/mace#1799. Both warn. See :class:`Exporter`.
 
     Returns
     -------

@@ -22,7 +22,7 @@ def main(argv=None):
         (:func:`turbomace.embedding.fix_features`; the default of a feature left out), and
         ``--polar-pair-repulsion {omit,include}`` for a ``PolarMACE`` trained with pair repulsion
         (``polar_pair_repulsion`` of :func:`~turbomace.export.mace_export.export_model`; default ``omit``, as
-        released mace-torch).
+        in mace-torch through 0.3.17).
 
     Raises
     ------
@@ -43,9 +43,8 @@ def main(argv=None):
     ap.add_argument("--total-spin", type=float, default=None,
                     help="fix the joint embedding's spin multiplicity (as --total-charge)")
     ap.add_argument("--polar-pair-repulsion", choices=("omit", "include"), default=None,
-                    help="PolarMACE trained with pair repulsion: leave the ZBL term out of the energy, as released "
-                         "mace-torch does (omit, the default), or include it, as the upstream fix "
-                         "ACEsuit/mace#1799 does (include)")
+                    help="ZBL convention for PolarMACE models trained with pair repulsion. Use omit (default) "
+                         "for mace-torch through 0.3.17, or include for training with ACEsuit/mace#1799.")
     a = ap.parse_args(argv)
 
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")

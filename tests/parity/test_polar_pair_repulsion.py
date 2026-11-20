@@ -1,7 +1,7 @@
 """PolarMACE trained with pair repulsion (#384).
 
-Released mace-torch computes the ZBL term of a PolarMACE and leaves it out of the energy (ACEsuit/mace#1776); the
-open upstream fix adds it, scaled with the interaction energy as in ScaleShiftMACE (ACEsuit/mace#1799). TurboMACE
+Mace-torch through 0.3.17 computes the ZBL term of a PolarMACE and leaves it out of the energy (ACEsuit/mace#1776).
+The upstream fix adds it, scaled with the interaction energy as in ScaleShiftMACE (ACEsuit/mace#1799). TurboMACE
 leaves it out by default and includes it with ``polar_pair_repulsion=True``, and warns either way.
 
 References, so both hold whichever convention the installed mace-torch follows:
@@ -62,9 +62,12 @@ def _zbl(model, o):
     scale = torch.atleast_1d(model.scale_shift.scale)[0]
     e = scale * scatter_sum(node, batch, dim=-1, dim_size=n_g)
     g_pos, g_disp = torch.autograd.grad(e.sum(), (pos, disp))
-    vol = torch.abs(torch.linalg.det(cell))
-    return {"energy": e.detach().numpy(), "forces": -g_pos.numpy(),
-            "stress": (g_disp / vol[:, None, None]).numpy()}
+    result = {"energy": e.detach().numpy(), "forces": -g_pos.numpy()}
+    # Bulk stress is defined for the periodic crystal. The oracle reports zero for an isolated molecule.
+    if b["pbc"].all():
+        vol = torch.abs(torch.linalg.det(cell))
+        result["stress"] = (g_disp / vol[:, None, None]).numpy()
+    return result
 
 
 @pytest.fixture(scope="module")
@@ -99,12 +102,15 @@ def _export(model, value):
 
 
 def test_mace_torch_follows_one_convention(setup):
-    """The installed mace-torch gives the omitted energy (released) or the included one (with the upstream fix)."""
+    """The installed oracle uses the same convention for energies, forces and stress in every system."""
     _, cases = setup
+    _, omit, inc, mace = cases[0]
+    includes_zbl = abs(mace["energy"][0] - inc["energy"][0]) < abs(mace["energy"][0] - omit["energy"][0])
     for at, omit, inc, mace in cases:
-        de_omit = abs(float(mace["energy"][0] - omit["energy"][0]))
-        de_inc = abs(float(mace["energy"][0] - inc["energy"][0]))
-        assert min(de_omit, de_inc) < 1e-10, (at.get_chemical_formula(), de_omit, de_inc)
+        ref = inc if includes_zbl else omit
+        for key in ("energy", "forces", "stress"):
+            np.testing.assert_allclose(mace[key], ref[key], rtol=1e-11, atol=1e-10,
+                                       err_msg=f"{at.get_chemical_formula()} {key}")
 
 
 @pytest.mark.parametrize("value", [None, False, True])
@@ -164,6 +170,8 @@ def test_argument_contract():
     torch.set_default_dtype(torch.float64)
     with pytest.raises(ValueError, match="PolarMACE only"):
         export_model(make_model(pair_repulsion=True), polar_pair_repulsion=False)
+    with pytest.raises(TypeError, match="True, False or None"):
+        export_model(make_polar_model(pair_repulsion=True), polar_pair_repulsion="omit")
     with warnings.catch_warnings():
         warnings.simplefilter("error", TurboMACEWarning)
         prog = export_model(make_polar_model(num_interactions=1), polar_pair_repulsion=True)
