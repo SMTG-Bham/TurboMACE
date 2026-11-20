@@ -42,6 +42,7 @@
 
 #include "../common/checked_math.hpp"
 #include "../common/d3_math.hpp"
+#include "../common/env.hpp"
 #include "../core/d4_model.hpp"
 #include "../core/ewald.hpp"
 #include "../core/lattice.hpp"
@@ -88,10 +89,7 @@ std::size_t host_memory_bytes() {
 
 // TM_PROFILE=1 (as for the engines): per-stage wall times of each evaluation on stderr.
 bool profiling() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_PROFILE");
-    return v != nullptr && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
-  }();
+  static const bool on = env::flag("TM_PROFILE");
   return on;
 }
 

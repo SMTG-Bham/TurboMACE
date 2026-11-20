@@ -13,6 +13,7 @@
 #include "vanderfast/host_context.hpp"
 
 #include "bridge_common.hpp"
+#include "src/common/env.hpp"
 
 namespace turbomace {
 using namespace dispersion_detail;
@@ -23,18 +24,6 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
   else out[index] = value;
 }
 
-// A whole non-negative number from the environment; false when the variable is unset or empty.
-bool env_count(const char* name, unsigned long long& value) {
-  const char* text = std::getenv(name);
-  if (text == nullptr || text[0] == '\0') return false;
-  char* end = nullptr;
-  value = std::strtoull(text, &end, 10);
-  if (end == text || *end != '\0' || text[0] == '-') {
-    throw std::invalid_argument(std::string(name) + " must be a nonnegative integer");
-  }
-  return true;
-}
-
 // The A/B switches of the host paths (#317), read when a context is created.
 //   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
@@ -42,12 +31,12 @@ bool env_count(const char* name, unsigned long long& value) {
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
   unsigned long long value = 0;
-  if (env_count("TM_ATM_SIMD", value)) options.atm_simd = value != 0;
-  if (env_count("TM_C6_CACHE_MB", value)) {
+  if (vanderfast::env::count("TM_ATM_SIMD", value)) options.atm_simd = value != 0;
+  if (vanderfast::env::count("TM_C6_CACHE_MB", value)) {
     const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;
     options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
   }
-  if (env_count("TM_EEQ_MINRES", value)) {
+  if (vanderfast::env::count("TM_EEQ_MINRES", value)) {
     options.minres_min_atoms =
         static_cast<std::size_t>(std::min<unsigned long long>(value, std::numeric_limits<std::size_t>::max()));
   }
@@ -73,12 +62,8 @@ struct HostDispersionContext::Impl {
       vanderfast::EeqOptions eeq;
       eeq.ewald = ewald == "upstream" ? vanderfast::EwaldMode::Upstream : vanderfast::EwaldMode::Converged;
       // TM_EEQ_MAX_BYTES: cap of the dense host EEQ matrix (default: half of the physical memory).
-      if (const char* limit = std::getenv("TM_EEQ_MAX_BYTES"); limit != nullptr && limit[0] != '\0') {
-        char* end = nullptr;
-        const unsigned long long bytes = std::strtoull(limit, &end, 10);
-        if (end == limit || *end != '\0' || limit[0] == '-') {
-          throw std::invalid_argument("TM_EEQ_MAX_BYTES must be a nonnegative integer number of bytes");
-        }
+      if (unsigned long long bytes = 0;
+          vanderfast::env::count("TM_EEQ_MAX_BYTES", bytes, "a nonnegative integer number of bytes")) {
         eeq.max_matrix_bytes = static_cast<std::size_t>(bytes);
       }
       d4 = std::make_unique<vanderfast::D4HostContext>(number_data, n, d4_parameters, skin, charge, eeq,
