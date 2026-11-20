@@ -63,3 +63,17 @@ def test_swap_rejects_undefined_moves():
     at.set_constraint(FixAtoms([1]))
     with pytest.raises(NotImplementedError, match="unconstrained"):
         mc.run(at, temperature=300)
+
+
+@pytest.mark.cuda
+def test_hybrid_native_cuda_energies(variant_cases, cuda_device):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    model = load(variant_cases()[0][0], device="cuda:0")
+    structures = sample_structures()[:2]
+    mc = SwapMonteCarlo(model, seed=3)
+    results = mc.run(structures, temperature=400, cycles=2, swaps_per_cycle=3, md_steps=2, timestep=0.2)
+    ref = model.compute([r.atoms for r in results], forces=False, stress=False)
+    np.testing.assert_allclose([r.energy for r in results], ref["energy"], atol=1e-9, rtol=0)
+    assert all(r.attempts == 6 for r in results)

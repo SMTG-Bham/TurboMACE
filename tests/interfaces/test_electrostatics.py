@@ -123,3 +123,16 @@ def test_mlip_plus_charges_with_different_cutoffs(variant_cases):
     mace_result = mlip.compute(run.atoms)
     np.testing.assert_allclose(run.energy, mace_result["energy"] + charge_result["energy"], atol=1e-9)
     np.testing.assert_allclose(run.atoms.get_forces(), mace_result["forces"] + charge_result["forces"], atol=1e-9)
+
+
+def test_direct_ewald_force_blocks_match_the_primitive_cell():
+    # 72 atoms at 17^3 Fourier modes exercises the bounded-memory backward pass.
+    primitive = salt()
+    primitive.rattle(0.02, seed=8)
+    supercell = primitive.repeat((3, 3, 4))
+    model = Electrostatics("ewald", cutoff=12.0, alpha=0.4)
+    unit = model.compute(primitive)
+    repeated = model.compute(supercell)
+    np.testing.assert_allclose(repeated["energy"] / 36, unit["energy"], atol=1e-7, rtol=0)
+    np.testing.assert_allclose(repeated["forces"], np.tile(unit["forces"], (36, 1)), atol=1e-7, rtol=0)
+    np.testing.assert_allclose(repeated["stress"], unit["stress"], atol=1e-8, rtol=0)
