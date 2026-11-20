@@ -23,8 +23,6 @@ from turbomace import units
 from turbomace.pimd import rpmd
 from turbomace.pimd.rpmd import autocorrelation
 
-trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy < 2, as in BlueBEAR's module stack
-
 torch.set_default_dtype(torch.float64)
 
 T, MH, K_TRAP = 300.0, 1.008, 1.0
@@ -181,7 +179,7 @@ def test_spectrum_of_a_cosine_has_its_line_and_area():
         dnu = nu[1] - nu[0]
         line = w / (2 * np.pi * 2.99792458e-5)  # cm^-1
         assert abs(nu[np.argmax(spec)] - line) <= dnu
-        assert trapezoid(spec, 2 * np.pi * 2.99792458e-5 * nu) / np.pi == pytest.approx(3.0, rel=2e-3)
+        assert np.trapezoid(spec, 2 * np.pi * 2.99792458e-5 * nu) / np.pi == pytest.approx(3.0, rel=2e-3)
     nu, spec = spectrum(t, c)
     _, spec_q = spectrum(t, c, temperature=T)
     j = np.argmax(spec)
