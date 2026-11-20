@@ -1581,7 +1581,8 @@ coefficients per edge.
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
 - [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
       GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
-      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers
+      electrostatics (item 16) and native swap/hybrid Monte Carlo (item 17) remain open. Fixed-composition swaps and alternating swap/MD sweeps
+      with the torch-sim adapter are tested in `tests/interfaces/test_torchsim.py`. The new optimisers
       do not run with `domains=` (`ContourExploration` does since #430); the iterative constraint solvers check convergence once per
       batch, so batches agree with single runs only to their tolerance.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies

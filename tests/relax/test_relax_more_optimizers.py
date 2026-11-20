@@ -20,7 +20,7 @@ from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
                                   strained_argon as argon)
-from turbomace.relax import (RFO, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
+from turbomace.relax import (RFO, BFGSLineSearch, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
                              TrustRegionQuasiNewton, Relaxation)
 from turbomace.relax.linesearch import BRACKET, IDLE
 from turbomace.relax.optimizers import Layout
@@ -379,7 +379,8 @@ def test_gpmin_with_updates_reaches_the_ase_minimum():
 
 # ---------------------------------------------------------------- minima against ASE (black box)
 
-FIXED_REF = {ConjugateGradient: "SciPyFminCG", TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS", GPMin: "GPMin"}
+FIXED_REF = {ConjugateGradient: "SciPyFminCG", BFGSLineSearch: "SciPyFminBFGS",
+             TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS", GPMin: "GPMin"}
 
 
 @pytest.mark.parametrize("cls", list(FIXED_REF))
