@@ -20,6 +20,9 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   a small cell raises `ValueError` naming the domain thickness.
 - Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
   field on every rank, see {doc}`constraints`.
+- On newly allocated nodes the first `import torch` and `import turbomace` from a slow shared file system can take
+  minutes. `init_from_slurm` waits up to 30 minutes for every rank to start (`TM_DD_CONNECT_TIMEOUT`, in seconds, or
+  `init_from_slurm(connect_timeout_s=...)`); collectives later in the run keep torch.distributed's 10 minutes.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 
