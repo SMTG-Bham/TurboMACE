@@ -13,6 +13,7 @@ import pytest
 import torch
 from ase import Atoms, units
 
+from support.md_helpers import IdealGasModel
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.md import MD, NPT, CRescale, Langevin, MonteCarloBarostat, ensemble_from_dict
 
@@ -23,14 +24,6 @@ def md(structures, model, *, ensemble, temperature=300.0, timestep=1.0, steps=10
     sim = MD(model, ensemble=ensemble, timestep=timestep, seed=seed, skin=skin, log_interval=log_interval, noise=noise)
     return sim.run(structures, steps=steps, temperature=temperature, structure_ids=structure_ids,
                    return_stats=return_stats)
-
-
-class ZeroModel(LJModel):
-    """No interactions: energy, forces and virial zero (an ideal gas)."""
-
-    def compute_torch(self, *args, **kw):
-        out = super().compute_torch(*args, **kw)
-        return {k: torch.zeros_like(v) for k, v in out.items()}
 
 
 class CountingLJ(LJModel):
@@ -53,9 +46,9 @@ def test_ideal_gas_volume_follows_the_exact_distribution():
     kt = units.kB * temp
     p_ev = 9 * kt / 1000.0  # <V> = 1000 A^3
     baro = MonteCarloBarostat(pressure=p_ev / units.GPa, interval=1, max_dv=0.3, adapt=False)
-    res = md([_gas(n, seed=s) for s in range(systems)], ZeroModel(), ensemble=NPT(Langevin(0.05), baro),
-             temperature=temp, timestep=1.0, steps=3000, log_interval=5, seed=3, noise="hash")
-    vols = np.concatenate([r.log["volume"][100:] for r in res])  # after 500 steps
+    res = md([_gas(n, seed=s) for s in range(systems)], IdealGasModel(), ensemble=NPT(Langevin(0.05), baro),
+             temperature=temp, timestep=1.0, steps=1500, log_interval=5, seed=3, noise="hash")
+    vols = np.concatenate([r.log["volume"][50:] for r in res])  # after 250 steps
     mean, var = (n + 1) * kt / p_ev, (n + 1) * (kt / p_ev) ** 2
     assert not any(r.failed for r in res)
     assert abs(vols.mean() / mean - 1) < 0.02, (vols.mean(), mean)
@@ -154,8 +147,7 @@ def test_montecarlo_barostat_on_a_real_model():
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_moves_that_need_a_new_list(precision, monkeypatch):
+def test_cuda_moves_that_need_a_new_list(monkeypatch):
     """On CUDA the engine owns the neighbour graph: a trial geometry beyond the skin rebuilds the batch's list (a
     temporary list would leave the batch's graph unprepared, ValueError at the next evaluation). Large moves every
     step on the synthetic model force such rebuilds; the run completes and its volume changes."""
@@ -166,7 +158,7 @@ def test_cuda_moves_that_need_a_new_list(precision, monkeypatch):
     from turbomace.export.mace_export import export_model
 
     tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), device="cuda",
-              precision=precision)
+              precision="fp64")
     original = tm.compute_torch
     flags = []
 

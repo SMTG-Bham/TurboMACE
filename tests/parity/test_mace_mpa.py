@@ -1,8 +1,8 @@
 """MACE-MPA-0 medium (density-normalised blocks, Agnesi transform, ZBL) against mace-torch.
 
 Needs the checkpoint (``mace_mp(model="medium-mpa-0")`` caches it as ``macempa0mediummodel``) at
-``$TM_MPA0_MODEL``; skipped otherwise. Rattled SrTiO3 (135 atoms) with energy, forces and stress; tolerances as
-in ``test_mace_off.py``: fp64 1e-6 eV/atom and 1e-4 eV/A, fp32 2e-5 eV/atom and 5e-4 eV/A. Measured on the A100
+``$TM_MPA0_MODEL``; skipped otherwise. Rattled SrTiO3 (135 atoms) with energy, forces and stress; tolerances
+(the spline-mode targets): fp64 1e-6 eV/atom and 1e-4 eV/A, fp32 2e-5 eV/atom and 5e-4 eV/A. Measured on the A100
 node (#23 density): fp64 1.3e-10 eV/atom and 1.4e-7 eV/A on CPU and CUDA, fp32 below 2.8e-7 and 3e-6.
 """
 

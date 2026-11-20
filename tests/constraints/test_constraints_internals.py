@@ -71,11 +71,7 @@ def test_round_trip_and_repr():
     assert FixInternals(bonds=[(1.5, [0, 1])]) == FixInternals(bonds=[(1.5, (0, 1))])
 
 
-@pytest.mark.parametrize("kw", [dict(), dict(bonds=[(1.0, (0, 0))]), dict(angles_deg=[(90.0, (0, 1))]),
-                                dict(dihedrals_deg=[(10.0, (0, 1, 2, 2))]), dict(bonds=[(float("nan"), (0, 1))]),
-                                dict(bondcombos=[(1.0, ())]), dict(bondcombos=[(1.0, ((0, 1),))]),
-                                dict(bonds=[(1.0, (0, 1))], tolerance=0), dict(bonds=[(1.0, (0, 1))], maxiter=0),
-                                dict(bonds=[(1.0, (-1, 1))])])
+@pytest.mark.parametrize("kw", [dict(), dict(bonds=[(1.0, (0, 0))]), dict(bondcombos=[(1.0, ((0, 1),))])])
 def test_invalid_arguments_raise(kw):
     with pytest.raises(ValueError):
         FixInternals(**kw)

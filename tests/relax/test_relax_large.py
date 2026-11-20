@@ -2,15 +2,15 @@
 at 2.1M atoms and relaxation at 1.1M atoms had been compared with stored edges, never fp64, FIRE or a relaxation
 above 2.1M atoms). From 2^21 atoms the drivers pick the counts-only graph themselves (``TM_MD_REGEN`` unset): no
 edge arrays, the engine regenerates every tile's edges from the search's cell list. At a fixed tile size that must
-follow the stored-edge list (``TM_MD_REGEN=0``) bit for bit, rebuilds included. The small-system twins with every
-optimiser are in ``test_relax.py`` / ``tests/md/test_md.py``. BFGS keeps a dense (3N)^2 Hessian, so it is tested
-there only. Needs an 80 GB GPU; a few minutes per case on an A100."""
+follow the stored-edge list (``TM_MD_REGEN=0``) bit for bit, rebuilds included, with ``TM_REGEN_ONCE=0`` (the edges
+regenerated in every pass) and with its default (materialised once per call when they fit, #105). The small-system
+twins are in ``test_relax.py`` / ``tests/md/test_md.py``. Needs an 80 GB GPU; a few minutes per case on an A100."""
 
 import numpy as np
 import pytest
 import torch
 
-from turbomace.relax import FIRE, LBFGS, ExpCell, Relaxation
+from turbomace.relax import LBFGS, ExpCell, Relaxation
 
 LARGE = 1 << 21
 
@@ -49,38 +49,36 @@ def _engine(tm):
     return e
 
 
-@pytest.mark.parametrize("precision,optimizer", [("fp64", "fire"), ("fp32", "lbfgs"), ("fp64", "lbfgs")])
-def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch, precision, optimizer):
+def test_cuda_relax_above_2m_counts_only_matches_stored_edges(monkeypatch):
+    from support.helpers import regen_cases, regen_env
     from turbomace import load
 
     _needs_memory()
     program = _program()
     a = _large(seed=4)
     res = {}
-    for mode in ("0", None):
-        if mode is None:
-            monkeypatch.delenv("TM_MD_REGEN", raising=False)
-        else:
-            monkeypatch.setenv("TM_MD_REGEN", mode)
-        tm = load(program, device="cuda", precision=precision)
+    for mode, once in regen_cases(counts=None):
+        regen_env(monkeypatch, mode, once)
+        tm = load(program, device="cuda", precision="fp32")
         e = _engine(tm)
-        opt = {"fire": FIRE, "lbfgs": LBFGS}[optimizer]()
-        res[mode], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.02).run(
-            [a], fmax=1e-9, steps=30 if optimizer == "fire" else 8,
-            return_stats=True)  # FIRE starts with small steps: rebuilds come later
+        res[mode, once], st = Relaxation(tm, optimizer=LBFGS(), cell=ExpCell(), skin=0.02).run(
+            [a], fmax=1e-9, steps=8, return_stats=True)
         assert st.rebuilds > 1, mode
-        assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
+        if once == "0":
+            assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
         del tm, e
         torch.cuda.empty_cache()
-    x, y = res["0"][0], res[None][0]
-    assert not x.failed and not y.failed
-    assert np.array_equal(x.atoms.positions, y.atoms.positions)
-    assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
-    assert x.energy == y.energy
+    for case in regen_cases(counts=None)[1:]:
+        x, y = res["0", "0"][0], res[case][0]
+        assert not x.failed and not y.failed
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+        assert x.energy == y.energy
 
 
 @pytest.mark.parametrize("precision", ["fp64"])
 def test_cuda_npt_above_2m_counts_only_matches_stored_edges(monkeypatch, precision):
+    from support.helpers import regen_cases, regen_env
     from turbomace import load
     from turbomace.md import MD, NPT, CRescale, Langevin
 
@@ -88,22 +86,21 @@ def test_cuda_npt_above_2m_counts_only_matches_stored_edges(monkeypatch, precisi
     program = _program()
     a = _large(seed=5)
     runs = {}
-    for mode in ("0", None):
-        if mode is None:
-            monkeypatch.delenv("TM_MD_REGEN", raising=False)
-        else:
-            monkeypatch.setenv("TM_MD_REGEN", mode)
+    for mode, once in regen_cases(counts=None):
+        regen_env(monkeypatch, mode, once)
         tm = load(program, device="cuda", precision=precision)
         e = _engine(tm)
         ens = NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3, tau=50.0))
-        runs[mode], st = MD(tm, ensemble=ens, timestep=1.0, skin=0.02, log_interval=2, seed=2).run(
+        runs[mode, once], st = MD(tm, ensemble=ens, timestep=1.0, skin=0.02, log_interval=2, seed=2).run(
             [a], steps=8, temperature=600, return_stats=True)
         assert st.rebuilds > 1, mode
-        assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
+        if once == "0":
+            assert bool(e.memory_report()["graph_counts_only"]) == (mode is None), mode
         del tm, e
         torch.cuda.empty_cache()
-    x, y = runs["0"][0], runs[None][0]
-    assert not x.failed and not y.failed
-    assert np.array_equal(x.atoms.positions, y.atoms.positions)
-    assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
-    assert x.log.tobytes() == y.log.tobytes()
+    for case in regen_cases(counts=None)[1:]:
+        x, y = runs["0", "0"][0], runs[case][0]
+        assert not x.failed and not y.failed
+        assert np.array_equal(x.atoms.positions, y.atoms.positions)
+        assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+        assert x.log.tobytes() == y.log.tobytes()

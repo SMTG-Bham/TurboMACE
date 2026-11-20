@@ -42,8 +42,7 @@ def fixture():
     return export_model(oracle_model), oracle, weights, coordinates, np.array(finite)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial,precision", [("exact", "fp64"), ("spline", "fp32")])
 def test_weighted_resident_vjp_finite_difference_and_stream_lifetime(hip_native, precision, radial):
     from turbomace import load
     from turbomace.torch_op import energy

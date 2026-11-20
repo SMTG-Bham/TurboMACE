@@ -106,6 +106,69 @@ print(np.linalg.norm(pos[1] - pos[0]), np.linalg.norm(water.positions[1] - water
 The temperature and the thermostats count `3n` minus the constrained degrees of freedom (minus 3 more when
 `fix_com=True` and no constraint anchors the structure).
 
+### Larger time steps: rigid X-H bonds and heavier hydrogens
+
+The fastest motions in organic and biological systems are the bonds to hydrogen. Constraining them and moving
+mass from each heavy atom onto its hydrogens (hydrogen mass repartitioning: Feenstra, Hess and Berendsen 1999;
+Hopkins et al. 2015) lets the time step grow from 0.5 fs to 4 fs (pure water to 5 fs; see the measurements below):
+
+```python
+from turbomace.constraints import FixBondLengths, hydrogen_bonds
+from turbomace.md import MD, NVT, Bussi, repartition_masses
+
+system = repartition_masses(water_box, hydrogen_mass=3.024)  # a copy; total mass unchanged
+rigid = FixBondLengths(hydrogen_bonds(system))                 # every X-H bond
+r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).run(system, temperature=300, steps=25000)
+```
+
+- `hydrogen_bonds(atoms, scale=1.2)` pairs each hydrogen with its nearest non-hydrogen atom within `scale` times the
+  sum of the covalent radii (minimum image across periodic boundaries); H2 and isolated hydrogens get none. A
+  hydrogen with several non-hydrogen atoms in range (bridging H as in B2H6, metal hydrides, H on a metal surface)
+  is paired with the nearest one and a warning names it: there is no single X-H bond to make rigid there, so check
+  those pairs or pass your own list to `FixBondLengths`.
+- `FixBondLengths` keeps each pair at its length in the starting structure, so start from a relaxed or
+  representative geometry: from a thermal snapshot every X-H bond is frozen at a slightly different length. To
+  impose chosen lengths instead, pass them: `FixBondLengths(pairs, bondlengths=[...])`.
+- `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
+  `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
+  set is respected), keeps the velocities of a structure that has them (for example the atoms of an earlier run's
+  result), and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and `domains=` both
+  take the structure's masses; for `domains=` that means an in-memory `ase.Atoms`, since structures read out of core
+  (`turbomace.domain_decomposition.io.convert`, `read_gro`, `read_pdb`) get per-element masses.
+- An explicit `constraints=` list replaces the default `"auto"`, so the structure's own ASE constraints (a
+  `FixAtoms` on a slab, say) are dropped unless you add them:
+  `constraints=[rigid, *constraints_from_ase(system)]` (`turbomace.constraints.constraints_from_ase`).
+- In a batch each structure has its own pairs: pass one list per structure. `FixBondLengths` needs at least one
+  pair, so give a structure without X-H bonds an empty list:
+
+  ```python
+  per = [[FixBondLengths(p)] if (p := hydrogen_bonds(a)) else [] for a in batch]
+  r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=per).run(batch, temperature=300, steps=1000)
+  ```
+- Static properties do not depend on the masses; dynamical ones (diffusion, spectra) do.
+- Keep to 4 fs with organic molecules: repartitioning makes their heavy atoms light (a methyl carbon drops to
+  about 6 amu), so their C-C, C=O and C-N stretches get faster; 5 fs blew up with acetamide in water.
+
+Measured on water (216 molecules, MACE-OFF23 small, fp64, one A100, 2 ps per run; #42):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.008 | 307.9 +- 10.4 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid O-H | -0.0007 | 309.8 +- 12.0 |
+| 5 fs | heavier H + rigid O-H | +0.0009 | 304.7 +- 10.4 |
+
+With a peptide group (one acetamide, CH3CONH2, in 207 waters; rigid C-H, N-H and O-H):
+
+| Time step | Setup | NVE drift (meV/atom/ps) | NVT mean T at 300 K (K) |
+| --- | --- | --- | --- |
+| 0.5 fs | plain | -0.005 | 307.4 +- 11.0 |
+| 2 fs | plain | blows up | |
+| 2 fs | heavier H + rigid X-H | +0.002 | 311.2 +- 11.7 |
+| 3 fs | heavier H + rigid X-H | -0.014 | 302.8 +- 11.8 |
+| 4 fs | heavier H + rigid X-H | -0.019 | 304.5 +- 12.1 |
+| 5 fs | heavier H + rigid X-H | blows up | |
+
 ### Hold a dihedral during a relaxation
 
 ```python
@@ -209,8 +272,9 @@ the constrained system.
 
 Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
 whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
-grows with the structure, not the number of constrained atoms. Constraints need the structure as an
-`ase.Atoms` (not `DistributedAtoms` or a resumed checkpoint).
+grows with the structure, not the number of constrained atoms. With a `DistributedAtoms` input, the structure the
+constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
+default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
 ## What is not supported
 

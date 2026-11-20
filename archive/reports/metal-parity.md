@@ -1,5 +1,12 @@
 # Metal parity checklist (#23)
 
+This is the original gap inventory. The [Metal follow-up](https://github.com/SMTG-Bham/TurboMACE/issues/391)
+closed after the supported features landed and the remaining backend limits were documented. The current
+[capability matrix](../../docs/reference/capabilities.md) lists those limits. The
+[M1 Max measurements](../../bench/baselines/m1max-2026-11-17/README.md) cover the shipped implementation.
+The Metal oracle tests in `tests/backends/metal/` now select every architecture in the shared registry for
+both radial modes, including all exported heads and the independent Chebyshev force reference.
+
 The engine-parity review of issue #23 inventoried the CPU, CUDA and Metal engines and verified every gap
 against the code. The CPU and CUDA items were done on Linux. The Metal items below need an Apple GPU to
 build and test (`device="metal"` is fp32 only, so fp64 items do not apply). For the optimisations, keep a change

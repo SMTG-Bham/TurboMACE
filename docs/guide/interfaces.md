@@ -21,13 +21,14 @@ print(atoms.get_stress())                  # Voigt 6-vector, eV/Å³
 print(atoms.get_potential_energies()[:3])  # per-atom energies, eV
 ```
 
-The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom). Use it
-with any ASE tool: optimisers, filters, MD integrators, NEB, phonons.
+The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom), and for polar
+models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers, filters, MD integrators, NEB,
+phonons.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
-| `skin` | `0.5` | Verlet skin (Å) for reusing the neighbour list between calls; `0` builds a fresh list every call |
+| `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
 
@@ -103,6 +104,41 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
 Stress is zero for systems that are not periodic in all three directions.
+
+### Species-swap Monte Carlo
+
+For a mixture, torch-sim 0.5 can drive fixed-composition Metropolis swaps using TurboMACE energies.
+Load a model trained for every element in the mixture. The RNG persists across steps, and `kT` is in eV.
+
+```python
+from ase import units
+
+state = ts.io.atoms_to_state(mixed_structures, device=device, dtype=torch.float64)
+loaded = tm.load("model.tmace", device=device.type)
+potential = TorchSimModel(loaded, compute_forces=False, compute_stress=False)
+mc = ts.swap_mc_init(state, potential)
+rng = torch.Generator(device=device).manual_seed(7)
+for _ in range(100):
+    mc = ts.swap_mc_step(mc, potential, kT=units.kB * 300, rng=rng)
+structures = mc.to_atoms()
+```
+
+For a hybrid swap/MD sweep, use the accepted sites as the initial coordinates of a fixed-cell NVT leg.
+Draw fresh velocities at the same temperature. Use a different MD seed for each leg and keep the
+swap generator across sweeps.
+
+```python
+from turbomace.md import Langevin, MD, NVT
+
+for atoms in structures:
+    atoms.set_momenta(None)
+md = MD(loaded, ensemble=NVT(Langevin(friction=0.02)), timestep=0.25, seed=123, fix_com=False)
+runs = md.run(structures, steps=100, temperature=300)
+if any(result.failed for result in runs):
+    raise RuntimeError("MD leg failed")
+state = ts.io.atoms_to_state([result.atoms for result in runs], device=device, dtype=torch.float64)
+mc = ts.swap_mc_init(state, potential)
+```
 
 ## PyTorch autograd op
 

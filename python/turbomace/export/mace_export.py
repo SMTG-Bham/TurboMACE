@@ -10,17 +10,19 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import warnings
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
 
+from .._warn import TurboMACEWarning
 from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -119,11 +121,16 @@ class Exporter:
     Parameters
     ----------
     model : torch.nn.Module
-        A mace-torch ``MACE`` or ``ScaleShiftMACE`` model.
+        A mace-torch ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model.
     head : str, optional
         Head to export for a multihead model. If omitted, the head named ``"Default"``
         (case-insensitive) is used if present, else the first head, with a warning. Ignored
         for single-head models.
+    polar_pair_repulsion : bool, optional
+        For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
+        repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
+        the energy used in training by mace-torch through 0.3.17 (ACEsuit/mace#1776). Set ``True`` for models
+        trained with ACEsuit/mace#1799. A :class:`~turbomace.TurboMACEWarning` records the convention on export.
 
     Attributes
     ----------
@@ -139,15 +146,23 @@ class Exporter:
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE`` or ``ScaleShiftMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``.
     ValueError
-        If ``head`` is not one of the model's heads.
+        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
+        than ``PolarMACE``.
     """
 
-    def __init__(self, model: torch.nn.Module, head: Optional[str] = None):
+    def __init__(self, model: torch.nn.Module, head: Optional[str] = None,
+                 polar_pair_repulsion: Optional[bool] = None):
         cls = type(model).__name__
         if cls not in SUPPORTED_MODELS:
             raise UnsupportedModelError(f"model class {cls} is not supported")
+        if polar_pair_repulsion is not None and cls != "PolarMACE":
+            raise ValueError(f"polar_pair_repulsion applies to PolarMACE only; a {cls} always includes its pair "
+                             "repulsion, as in mace-torch")
+        if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
+            raise TypeError("polar_pair_repulsion must be True, False or None")
+        self.polar_pair_repulsion = bool(polar_pair_repulsion)
         self.model = model.double().eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
@@ -314,6 +329,47 @@ class Exporter:
         return {"basis": basis, "cutoff": cutoff, "transform": transform,
                 "apply_cutoff": apply_cutoff}
 
+    def warn_cutoff_jump(self, radial: dict) -> None:
+        """Warn when element embeddings enter the radial MLP while the envelope is folded into the radial features.
+
+        With ``apply_cutoff=True`` the NonLinear and attention blocks append element embeddings to the
+        radial features after the envelope, so the edge MLP output does not vanish at ``r_max`` and the energy
+        steps when a pair crosses it (ACEsuit/mace#1784). The evaluation stays identical to mace-torch.
+        """
+        if not radial["apply_cutoff"]:
+            return
+        names = sorted({type(i).__name__ for i in self.model.interactions
+                        if type(i).__name__ in NONLINEAR_BLOCKS + ATT_BLOCKS})
+        if names:
+            warnings.warn(
+                f"interaction block(s) {', '.join(names)} with apply_cutoff=True: the element embeddings in the radial "
+                "MLP input do not vanish at r_max, so the energy jumps when a pair crosses the cutoff (a step at "
+                "neighbour-list changes in MD and relaxation; see ACEsuit/mace#1784). The model is exported "
+                "unchanged, matching mace-torch; train with apply_cutoff=False to avoid the discontinuity",
+                TurboMACEWarning, stacklevel=2)
+
+    def include_pair_repulsion(self) -> bool:
+        """Whether the exported energy includes the model's ZBL pair repulsion (scaled with the interaction energy).
+
+        ``MACE`` and ``ScaleShiftMACE`` include it whenever the model has it, as mace-torch does. A ``PolarMACE``
+        with pair repulsion follows ``polar_pair_repulsion`` and warns on export. Mace-torch through 0.3.17
+        omits the term (ACEsuit/mace#1776). Training code with ACEsuit/mace#1799 includes it.
+        """
+        if not hasattr(self.model, "pair_repulsion"):
+            return False
+        if self.cls != "PolarMACE":
+            return True
+        if self.polar_pair_repulsion:
+            msg = ("PolarMACE energy, forces and stress INCLUDE ZBL (polar_pair_repulsion=True), matching "
+                   "training with ACEsuit/mace#1799. For models trained with mace-torch through 0.3.17 "
+                   "(ACEsuit/mace#1776), export with polar_pair_repulsion=False.")
+        else:
+            msg = ("PolarMACE energy, forces and stress LEAVE OUT ZBL (polar_pair_repulsion=False, the "
+                   "default), matching training with mace-torch through 0.3.17 (ACEsuit/mace#1776). For "
+                   "models trained with ACEsuit/mace#1799, export with polar_pair_repulsion=True.")
+        warnings.warn(msg, TurboMACEWarning, stacklevel=3)
+        return self.polar_pair_repulsion
+
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
         """Append the ops of the convolution tensor product ``tp`` and return the output name."""
@@ -460,7 +516,7 @@ class Exporter:
         e0 = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         e0 = e0[:, self.head_idx if e0.shape[1] > 1 else 0].copy()
         scale, shift = 1.0, 0.0
-        if self.cls == "ScaleShiftMACE":
+        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
             s = np.atleast_1d(_np(m.scale_shift.scale))
             t = np.atleast_1d(_np(m.scale_shift.shift))
             scale = float(s[self.head_idx] if s.size > 1 else s[0])
@@ -487,6 +543,7 @@ class Exporter:
                      {"table": P.add_tensor("embed", table)})
 
         # radial: all per-layer edge MLPs evaluated from one basis
+        self.warn_cutoff_jump(radial)
         groups = []
         col = 0
         layer_cols = []
@@ -550,7 +607,8 @@ class Exporter:
         if groups:
             P.add_op("radial", ["r"], "R", rattrs, rparams)
 
-        if hasattr(m, "pair_repulsion"):
+        zbl = self.include_pair_repulsion()
+        if zbl:
             zb = m.pair_repulsion_fn
             P.add_op("zbl", ["r"], "e_zbl", {
                 "c": _np(zb.c).tolist(), "p": int(zb.p),
@@ -560,7 +618,7 @@ class Exporter:
 
         h = "h0"
         h_irreps = emb_irreps
-        energy_terms = ["e_zbl"] if hasattr(m, "pair_repulsion") else []
+        energy_terms = ["e_zbl"] if zbl else []
         feats = []
         for i, (inter, prod) in enumerate(zip(m.interactions, m.products)):
             cname = type(inter).__name__
@@ -604,13 +662,25 @@ class Exporter:
             feats.append((h, h_irreps))
 
         # readouts
-        for i, ro in enumerate(m.readouts):
-            fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
-            energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+        polar = None
+        if self.cls == "PolarMACE":  # every layer through readouts[min(i, n - 1)] (mace's PolarMACE.forward)
+            from .polar import PolarExporter
+
+            polar = PolarExporter(self)
+            n_ro = len(m.readouts)
+            for i, (fh, f_irreps) in enumerate(feats):
+                ro = m.readouts[-1 if n_ro == 1 else min(i, n_ro - 1)]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+            unscaled += polar.emit(feats)
+        else:
+            for i, ro in enumerate(m.readouts):
+                fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
+                energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
 
         P.add_op("energy", energy_terms + unscaled, "E",
                  {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                  {"e0": P.add_tensor("e0", e0)})
+        polar_meta = P.meta.get("polar")
         P.meta = {
             "model_class": self.cls,
             "atomic_numbers": Z,
@@ -621,6 +691,13 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if polar_meta is not None:
+            P.meta["polar"] = polar_meta
+            if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows
+                P.meta["polar"]["pair_repulsion"] = "included" if zbl else "omitted"
+            # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
+            # l >= 1 features are in that frame: the engines do the same
+            P.meta["sh_frame"] = "yzx"
         return P
 
     def export_joint_embedding(self, je, specs) -> Dict:
@@ -754,6 +831,15 @@ class Exporter:
         if _irreps(gate.irreps_in) != irreps_in:
             raise UnsupportedModelError("gate input irreps mismatch")
         ns = sum(m for m, l, _ in irreps_out if l == 0)
+        if len(irreps_in) == 1 and irreps_in == irreps_out and irreps_in[0][1] == 0:  # nothing gated: act
+            xs = np.linspace(-3, 3, 61)
+            with torch.no_grad():
+                act = _fit_act(xs, _np(gate(torch.as_tensor(np.repeat(xs[:, None], ns, 1))))[:, 0])
+            xr = np.random.default_rng(0).normal(size=(7, ns))
+            with torch.no_grad():
+                if not np.allclose(_np_act(xr, act), _np(gate(torch.as_tensor(xr))), rtol=1e-11, atol=1e-11):
+                    raise RuntimeError("gate layout not understood")
+            return self.prog.add_op("act", [x], out, act)
         assert irreps_in[0][1] == 0 and all(l > 0 for _, l, _ in irreps_in[1:])
         ng = irreps_in[0][0] - ns
         gated = []  # (in_block, out_block, gate offset)
@@ -884,17 +970,21 @@ def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:
     return act["cst"] * y
 
 
-def export_model(model, head: Optional[str] = None) -> Program:
+def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None) -> Program:
     """Compile a mace-torch model into a TurboMACE op program.
 
     Parameters
     ----------
     model : torch.nn.Module
-        A ``MACE`` or ``ScaleShiftMACE`` model. It is converted to float64, set to eval mode
+        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is converted to float64, set to eval mode
         and its parameters are frozen in place.
     head : str, optional
         Head to export for a multihead model. Defaults to the head named ``"Default"`` if
         there is one, otherwise the first head (a warning is logged).
+    polar_pair_repulsion : bool, optional
+        ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
+        repulsion out of the energy, matching mace-torch through 0.3.17 (ACEsuit/mace#1776). ``True`` includes
+        it for a model trained with ACEsuit/mace#1799. Both warn. See :class:`Exporter`.
 
     Returns
     -------
@@ -907,6 +997,7 @@ def export_model(model, head: Optional[str] = None) -> Program:
     UnsupportedModelError
         If the model or one of its components is not supported (a subclass of ``ValueError``).
     ValueError
-        If ``head`` is not one of the model's heads.
+        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
+        than ``PolarMACE``.
     """
-    return Exporter(model, head).export()
+    return Exporter(model, head, polar_pair_repulsion=polar_pair_repulsion).export()

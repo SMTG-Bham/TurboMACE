@@ -69,9 +69,11 @@ def cuda_available():
     return core.has_cuda and torch.cuda.is_available()
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
-@pytest.mark.parametrize(("value", "profiled"), [(None, False), ("", False), ("0", False), ("1", True),
-                                                 ("yes", True)])
+# CPU TM_PROFILE=1: tests/backends/cpu/test_cpu_profile.py (one parser, env_flag, for both engines)
+@pytest.mark.parametrize(("device", "value", "profiled"), [
+    ("cpu", None, False), ("cpu", "", False), ("cpu", "0", False), ("cpu", "yes", True),
+    pytest.param("cuda", "0", False, marks=pytest.mark.cuda), pytest.param("cuda", "1", True, marks=pytest.mark.cuda),
+])
 def test_tm_profile_semantics(device, value, profiled, profile_inputs):
     if device == "cuda" and not cuda_available():
         pytest.skip("needs CUDA build and device")

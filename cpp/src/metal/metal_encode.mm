@@ -28,6 +28,20 @@ struct MLinear : MOp {
   std::vector<MBuf<float>> W;
   std::vector<std::pair<int, MBuf<float>>> bias;
   bool per_elem;
+  std::vector<MBuf<float>> WT;  // W transposed (backward)
+  // fused path (TM_METAL_LIN_FUSED, k_lin_fused): every path's weights (all elements) in one buffer followed by the
+  // biases, the transposed weights at the same offsets in another, and per pass a table of segments, terms and
+  // tiles rebuilt when the node count or element ranges change
+  MBuf<float> Wf, WTf;
+  std::vector<int64_t> woff;  // per path: offset of its weights in Wf and WTf
+  std::vector<int64_t> boff;  // per output block: offset of its bias in Wf, -1 none
+  bool fused_ok = true;
+  struct FusedPlan {
+    bool valid = false;
+    std::vector<int64_t> key;
+    MBuf<int32_t> tab;
+    int64_t term0 = 0, tile0 = 0, ntile = 0;
+  } plan[2];
   MLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -38,12 +52,126 @@ struct MLinear : MOp {
       w.upload(p.reals("w" + std::to_string(k)));
       W.push_back(std::move(w));
     }
+    // the same weights transposed, [Bo.mul][Bi.mul] per block (per element), for the backward pass (fast_gemm)
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+      const auto& src = p.reals("w" + std::to_string(k));
+      const size_t blk = size_t(mi * mo), nb = blk ? src.size() / blk : 0;
+      MBuf<float> t;
+      t.ensure(std::max<size_t>(src.size(), 1));
+      for (size_t b = 0; b < nb; ++b)
+        for (int64_t i = 0; i < mi; ++i)
+          for (int64_t o = 0; o < mo; ++o) t.p()[b * blk + size_t(o * mi + i)] = float(src[b * blk + size_t(i * mo + o)]);
+      WT.push_back(std::move(t));
+    }
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks")) {
         MBuf<float> b;
         b.upload(p.reals("b" + std::to_string(bo)));
         bias.push_back({int(bo), std::move(b)});
       }
+    // the packed weights of the fused path
+    std::vector<float> wf, wtf;
+    for (size_t k = 0; k < paths.size(); ++k) {
+      const auto& Bi = ir_in.b[size_t(paths[k].first)];
+      const auto& Bo = ir_out.b[size_t(paths[k].second)];
+      fused_ok = fused_ok && Bi.l == Bo.l;
+      woff.push_back(int64_t(wf.size()));
+      const auto& src = p.reals("w" + std::to_string(k));
+      wf.insert(wf.end(), src.begin(), src.end());
+      wtf.insert(wtf.end(), WT[k].p(), WT[k].p() + src.size());
+    }
+    boff.assign(ir_out.b.size(), -1);
+    for (auto& bb : bias) {
+      fused_ok = fused_ok && ir_out.b[size_t(bb.first)].l == 0;
+      boff[size_t(bb.first)] = int64_t(wf.size());
+      const auto& src = p.reals("b" + std::to_string(bb.first));
+      wf.insert(wf.end(), src.begin(), src.end());
+    }
+    fused_ok = fused_ok && wf.size() < size_t(INT32_MAX);
+    wtf.resize(wf.size(), 0.0f);
+    Wf.upload(wf.empty() ? std::vector<float>{0.0f} : wf);
+    WTf.upload(wtf.empty() ? std::vector<float>{0.0f} : wtf);
+  }
+  // The fused pass: one segment per output block (backward: per input block a path reads) and element range, its
+  // terms the paths into it. Returns false (unfused path) for shapes the kernel does not cover.
+  bool run_fused(Eng& E, bool bwd, const MBuf<float>& x, const MBuf<float>& y) {
+    if (!fused_ok || !E.use_lin_fused(E.g.N)) return false;
+    const int64_t N = E.g.N;
+    const auto& ep = E.g.elem_ptr_h;
+    // a layer that is one GEMM with a short inner dimension (readout outputs and their gradients): k_gemm_small is
+    // faster there (TM_PROFILE at 64 atoms: 7-13 against 13-17 us); with K = 128 the tile kernel wins even for
+    // 1-16 output columns (18 against 25-49 us)
+    if (!per_elem && paths.size() == 1 && E.fast_gemm) {
+      const auto& Bi = ir_in.b[size_t(paths[0].first)];
+      const auto& Bo = ir_out.b[size_t(paths[0].second)];
+      const int64_t m = N * (2 * Bi.l + 1), k = bwd ? Bo.mul : Bi.mul;
+      if (k <= Eng::kSmallGemm && m <= Eng::kTransposedRows) return false;
+    }
+    FusedPlan& P = plan[bwd ? 1 : 0];
+    const int64_t T = E.lin_tile ? E.lin_tile : (N > Eng::kLinTile64N ? 64 : 32);  // output tile rows (32 columns)
+    std::vector<int64_t> key{N, T};
+    if (per_elem) key.insert(key.end(), ep.begin(), ep.end());
+    if (!P.valid || P.key != key) {
+      P.valid = false;
+      std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
+      std::vector<int64_t> rel;
+      if (!per_elem) {
+        rng.push_back({0, N});
+        rel.push_back(0);
+      } else {
+        // the unfused forward zeroes all N rows first: the ranges must cover them
+        if (ep.size() < 2 || ep.front() != 0 || ep.back() != N) return false;
+        for (size_t e = 0; e + 1 < ep.size(); ++e)
+          if (ep[e + 1] > ep[e]) {
+            rng.push_back({ep[e], ep[e + 1]});
+            rel.push_back(int64_t(e));
+          }
+      }
+      const Irreps& ir_y = bwd ? ir_in : ir_out;
+      const Irreps& ir_x = bwd ? ir_out : ir_in;
+      std::vector<int64_t> segs, terms, tiles;
+      for (size_t by = 0; by < ir_y.b.size(); ++by) {
+        const auto& By = ir_y.b[by];
+        const int64_t d = 2 * By.l + 1;
+        std::vector<size_t> ks;
+        for (size_t k = 0; k < paths.size(); ++k)
+          if (size_t(bwd ? paths[k].first : paths[k].second) == by) ks.push_back(k);
+        if (bwd && ks.empty()) continue;  // gradients of input blocks no path reads are left alone
+        for (size_t r = 0; r < rng.size(); ++r) {
+          const int64_t a = rng[r].first, rows = (rng[r].second - a) * d;
+          if (rows == 0 || By.mul == 0) continue;
+          const int64_t seg = int64_t(segs.size() / 6);
+          segs.insert(segs.end(), {N * By.off + a * d * By.mul, rows, By.mul, bwd ? -1 : boff[by],
+                                   int64_t(terms.size() / 3), int64_t(ks.size())});
+          for (size_t k : ks) {
+            const auto& Bx = ir_x.b[size_t(bwd ? paths[k].second : paths[k].first)];
+            const int64_t mi = ir_in.b[size_t(paths[k].first)].mul, mo = ir_out.b[size_t(paths[k].second)].mul;
+            terms.insert(terms.end(), {N * Bx.off + a * d * Bx.mul, woff[k] + rel[r] * mi * mo, Bx.mul});
+          }
+          for (int64_t r0 = 0; r0 < rows; r0 += T)
+            for (int64_t c0 = 0; c0 < By.mul; c0 += 32) tiles.insert(tiles.end(), {seg, r0, c0});
+        }
+      }
+      std::vector<int32_t> tab;
+      tab.reserve(segs.size() + terms.size() + tiles.size() + 1);
+      for (const auto* v : {&segs, &terms, &tiles})
+        for (int64_t q : *v) {
+          if (q > INT32_MAX || q < INT32_MIN) return false;
+          tab.push_back(int32_t(q));
+        }
+      tab.push_back(0);
+      P.tab = MBuf<int32_t>{};  // a new buffer: an earlier command buffer may still hold the old one
+      P.tab.upload(tab);
+      P.term0 = int64_t(segs.size());
+      P.tile0 = int64_t(segs.size() + terms.size());
+      P.ntile = int64_t(tiles.size() / 3);
+      P.key = std::move(key);
+      P.valid = true;
+    }
+    E.run_groups(E.pso(T == 64 ? "k_lin_fused_64" : "k_lin_fused"), P.ntile, 128, 0, at(x), at(y), bwd ? WTf : Wf, at(P.tab), at(P.tab, P.term0),
+                 at(P.tab, P.tile0), I(bwd ? 1 : 0));
+    return true;
   }
   void declare(Eng& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -53,6 +181,7 @@ struct MLinear : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& x = E.val(in[0]).data;
     const MBuf<float>& y = E.val(out).data;
+    if (run_fused(E, false, x, y)) return;
     E.zero(y, 0, N * ir_out.dim);
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
@@ -83,21 +212,28 @@ struct MLinear : MOp {
     const int64_t N = E.g.N;
     const MBuf<float>& gy = E.val(out).grad;
     const MBuf<float>& gx = X.grad;
+    if (run_fused(E, true, gy, gx)) return;
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[size_t(bi)];
       const auto& Bo = ir_out.b[size_t(bo)];
       const int64_t d = 2 * Bi.l + 1;
+      // gx += gy W^T: on the pre-transposed weights for small row counts (fast_gemm, see MetalEngineImpl)
+      auto bwd = [&](int64_t rows, Slice g_y, int64_t woff, Slice g_x) {
+        if (E.fast_gemm && rows <= Eng::kTransposedRows)
+          E.gemm(false, false, rows, Bi.mul, Bo.mul, 1.0f, g_y, Bo.mul, at(WT[k], woff), Bi.mul, 1.0f, g_x, Bi.mul);
+        else
+          E.gemm(false, true, rows, Bi.mul, Bo.mul, 1.0f, g_y, Bo.mul, at(W[k], woff), Bo.mul, 1.0f, g_x, Bi.mul);
+      };
       if (!per_elem) {
-        E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off), Bo.mul, at(W[k]), Bo.mul, 1.0f,
-               at(gx, N * Bi.off), Bi.mul);
+        bwd(N * d, at(gy, N * Bo.off), 0, at(gx, N * Bi.off));
       } else {
         const auto& ep = E.g.elem_ptr_h;
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
-          E.gemm(false, true, (b - a) * d, Bi.mul, Bo.mul, 1.0f, at(gy, N * Bo.off + a * d * Bo.mul), Bo.mul,
-                 at(W[k], int64_t(e) * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(gx, N * Bi.off + a * d * Bi.mul), Bi.mul);
+          bwd((b - a) * d, at(gy, N * Bo.off + a * d * Bo.mul), int64_t(e) * Bi.mul * Bo.mul,
+              at(gx, N * Bi.off + a * d * Bi.mul));
         }
       }
     }
@@ -184,6 +320,77 @@ struct MGate : MOp {
   }
 };
 
+// NonLinear block's node_div -> add -> gate chain (turbomace.lowering.fuse_nl_gate): in = [m1, rho, res],
+// y = gate(m1 / (a rho + b) + res); res_blocks[j] = the gate input block that res block j adds to.
+struct MNlGate : MOp {
+  Irreps ir_in, ir_out;
+  NlGateDev G{};
+  std::vector<int64_t> res_blocks, gin;  // gin[k] = gate input block of gated entry k
+  MBuf<int32_t> in_off, out_off, d, mul, goff, roff;
+  explicit MNlGate(const Params& p) : res_blocks(p.ints("res_blocks")) {
+    ir_in = Irreps::from(p.ints("irreps_in"));
+    ir_out = Irreps::from(p.ints("irreps_out"));
+    G.ns = int(p.i("n_scalars"));
+    G.S0 = int(ir_in.b[0].mul);
+    G.fs = int(p.ints("acts")[0]);
+    G.fg = int(p.ints("acts")[1]);
+    G.cs = float(p.reals("csts")[0]);
+    G.cg = float(p.reals("csts")[1]);
+    G.a = float(p.f("a"));
+    G.b = float(p.f("b"));
+    if (ir_in.b[0].l != 0) fail("nl_gate: the first input block must be scalars");
+    std::vector<int32_t> io, oo, vd, vm, vg;
+    const auto& gg = p.ints("gated");
+    for (size_t k = 0; k + 2 < gg.size(); k += 3) {
+      gin.push_back(gg[k]);
+      io.push_back(to_i32(ir_in.b[size_t(gg[k])].off, "nl_gate offset"));
+      oo.push_back(to_i32(ir_out.b[size_t(gg[k + 1])].off, "nl_gate offset"));
+      vd.push_back(2 * ir_in.b[size_t(gg[k])].l + 1);
+      vm.push_back(int32_t(ir_in.b[size_t(gg[k])].mul));
+      vg.push_back(int32_t(gg[k + 2]));
+    }
+    G.n_g = int(vd.size());
+    for (int64_t rb : res_blocks)
+      if (rb < 0 || rb >= int64_t(ir_in.b.size())) fail("nl_gate: res block out of range");
+    in_off.upload(io); out_off.upload(oo); d.upload(vd); mul.upload(vm); goff.upload(vg);
+  }
+  void declare(Eng& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = ir_out;
+    const Irreps& im = E.val(in[0]).ir;
+    const Irreps& ir = E.val(in[2]).ir;
+    bool ok = im.b.size() == ir_in.b.size() && ir.b.size() == res_blocks.size();
+    for (size_t k = 0; ok && k < im.b.size(); ++k) ok = im.b[k].mul == ir_in.b[k].mul && im.b[k].l == ir_in.b[k].l;
+    for (size_t j = 0; ok && j < res_blocks.size(); ++j)
+      ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
+    if (!ok) fail("nl_gate: input irreps do not match the gate");
+    // res row offset of each x block (-1: res does not reach it)
+    std::vector<int32_t> rmap(ir_in.b.size(), -1);
+    for (size_t j = 0; j < res_blocks.size(); ++j) rmap[size_t(res_blocks[j])] = to_i32(ir.b[j].off, "nl_gate offset");
+    G.r0off = rmap[0];
+    std::vector<int32_t> ro;
+    for (int64_t k : gin) ro.push_back(rmap[size_t(k)]);
+    roff.upload(ro);
+  }
+  void forward(Eng& E) override {
+    if (!E.g.N) return;
+    E.run_groups(E.pso("k_nl_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, roff,
+                 E.val(in[0]).data, E.val(in[1]).data, E.val(in[2]).data, E.val(out).data);
+  }
+  void backward(Eng& E) override {
+    MValue& M = E.val(in[0]);
+    MValue& Rh = E.val(in[1]);
+    MValue& Rs = E.val(in[2]);
+    if (!E.g.N || !(M.needs_grad || Rh.needs_grad || Rs.needs_grad)) return;
+    NlGateDev g = G;
+    g.gm = M.needs_grad;
+    g.grho = Rh.needs_grad;
+    g.gr = Rs.needs_grad;
+    E.run_groups(E.pso("k_nl_gate_bwd"), E.g.N, 128, 0, L(E.g.N), g, in_off, out_off, d, mul, goff, roff, M.data,
+                 Rh.data, Rs.data, E.val(out).grad, M.needs_grad ? M.grad : E.none_f(),
+                 Rh.needs_grad ? Rh.grad : E.none_f(), Rs.needs_grad ? Rs.grad : E.none_f());
+  }
+};
 
 struct MEdgeSum : MOp {
   int64_t col;
@@ -505,7 +712,7 @@ struct MSymcon : MOp {
   id<MTLLibrary> lib = nil;
   id<MTLLibrary> jit = nil;  // monomials and entries baked in; nil = generic kernels
   bool jit_tried = false;
-  MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to 8 atoms for the specialised kernels
+  MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to kSymTile atoms for the specialised kernels
   int n_tiles = 0;
   int64_t tiles_epoch = -1;
   explicit MSymcon(const Params& p) : host(p) {
@@ -616,6 +823,12 @@ struct MSymcon : MOp {
       total += B.pM.size() + size_t(n_store);
     }
     if (env_flag("TM_DEBUG"))
+      for (const auto& B : host.blocks) {
+        int ns = 0;
+        for (auto pr : B.parent) ns = std::max(ns, pr + 1);
+        fprintf(stderr, "metal symcon block: L=%d entries=%zu monomials=%zu stored=%d\n", B.L, B.pM.size(), B.parent.size(), ns);
+      }
+    if (env_flag("TM_DEBUG"))
       fprintf(stderr, "metal symcon: %d components, %zu blocks, %zu entries+stored in total, specialised: %s\n", int(host.n_comp),
               host.blocks.size(), total, (small && total <= 4000) ? "yes" : "no");
     if (!small || total > 4000) {
@@ -636,8 +849,7 @@ struct MSymcon : MOp {
     if (E.g.N == 0) return;
     if (jit) {
       build_tiles(E);
-      auto pj = E.pso("symcon_fwd_jit", jit);
-      run_jit(E, pj, false);
+      for (size_t b = 0; b < blks.size(); ++b) run_jit(E, E.pso("symcon_fwd_jit_b" + std::to_string(b), jit), false);
       return;
     }
     auto p = E.pso("k_symcon_fwd", lib);
@@ -649,8 +861,7 @@ struct MSymcon : MOp {
     if (E.g.N == 0 || !E.val(in[0]).needs_grad) return;
     if (jit) {
       build_tiles(E);
-      auto pj = E.pso("symcon_bwd_jit", jit);
-      run_jit(E, pj, true);
+      for (size_t b = 0; b < blks.size(); ++b) run_jit(E, E.pso("symcon_bwd_jit_b" + std::to_string(b), jit), true);
       return;
     }
     auto p = E.pso("k_symcon_bwd", lib);
@@ -791,6 +1002,7 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "add") return std::make_unique<MAdd>();
   if (kind == "act") return std::make_unique<MAct>(p);
   if (kind == "gate") return std::make_unique<MGate>(p);
+  if (kind == "nl_gate") return std::make_unique<MNlGate>(p);
   if (kind == "radial") return std::make_unique<MRadialOp>(p);
   if (kind == "edge_sum") return std::make_unique<MEdgeSum>(p);
   if (kind == "node_div") return std::make_unique<MNodeDiv>(p);
@@ -800,6 +1012,7 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "symcon") return std::make_unique<MSymcon>(p);
   if (kind == "edge_mlp") return std::make_unique<MEdgeMlp>(p);
   if (kind == "node_input") return std::make_unique<MNodeInput>(p);
+  if (auto op = make_polar_metal_op(kind, p)) return op;  // fukui, dot/scale_uvu, node_mlp, lr_feat, lr_energy
   fail("unknown op '" + kind + "'");
 }
 
@@ -809,6 +1022,25 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times) {
   E.prof_on = prof;
   E.prof_times = &times;
+  E.replay = !env_off("TM_METAL_REPLAY");
+  E.fast_gemm = !env_off("TM_METAL_FAST_GEMM");
+  {
+    const char* v = std::getenv("TM_METAL_LIN_FUSED");
+    E.lin_fused = v && *v ? (std::string(v) == "0" ? 0 : std::string(v) == "1" ? 1 : -1) : -1;
+    const char* vt = std::getenv("TM_METAL_LIN_TILE");
+    E.lin_tile = vt && std::string(vt) == "32" ? 32 : vt && std::string(vt) == "64" ? 64 : 0;
+  }
+  // early commits (see MetalEngineImpl::replay): at op boundaries, once the open command buffer holds `chunk`
+  // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
+  // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
+  bool split = E.replay && !prof;
+  for (auto& op : E.ops) split = split && op->tag != "node_input" && !E.polar;
+  int chunk = 4;
+  auto boundary = [&] {
+    if (!split || E.cb_dispatches < chunk) return;
+    E.commit_async();
+    chunk *= 2;
+  };
   {
     auto step = [&](const std::string& name, auto&& fn) {
       if (!prof) {
@@ -819,7 +1051,10 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
       E.flush();
       times.push_back({name, E.last_gpu_ms});
     };
-    for (auto& op : E.ops) step("fwd " + op->tag, [&] { op->forward(E); });
+    for (auto& op : E.ops) {
+      step("fwd " + op->tag, [&] { op->forward(E); });
+      boundary();
+    }
 
     const bool want_grad = need_grad && E.values[size_t(E.E_id)].needs_grad;
     if (want_grad) {
@@ -831,6 +1066,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
         bool any = false;
         for (int i : (*it)->in) any = any || E.val(i).needs_grad;
         if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
+        boundary();
       }
     }
     return want_grad;

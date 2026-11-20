@@ -792,7 +792,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
             v0 += S.bias[col];
             v1 += S.bias[col + 1];
           }
-          float2* yp = reinterpret_cast<float2*>(S.y + int64_t(row) * S.cols + col);
+          float2* yp = reinterpret_cast<float2*>(S.y + int64_t(row) * (S.pad ? S.pad : S.cols) + col);  // pad: row stride (tc_gemm)
           if (a.acc) {
             const float2 o = *yp;
             v0 += o.x;
@@ -803,6 +803,36 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
       }
   }
 }
+
+}  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
+
+// Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, #113: the exact radial
+// MLP). False when it does not apply (fp64, TM_REX_TC=0, engine.tf32, k or n not a multiple of 4, unaligned
+// pointers, more rows than one segment holds); the caller then uses cuBLAS.
+bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
+  static const bool on = [] { const char* v = std::getenv("TM_REX_TC"); return !(v && std::string(v) == "0"); }();
+  if constexpr (sizeof(fp) != 4) return false;
+  if (!on || E.tf32 || m <= 0 || n <= 0 || k % 4 || n % 4 || ldc % 2 || ldc > INT32_MAX || m > INT32_MAX ||
+      ((uintptr_t(A) | uintptr_t(B)) & 15) || (uintptr_t(C) & 7))
+    return false;
+  const int64_t ncta = (m + lsm::T2M - 1) / lsm::T2M * ((n + lsm::T2N - 1) / lsm::T2N);
+  if (ncta > INT32_MAX) return false;
+  lsm::Args a{};
+  a.nseg = 1;
+  a.s[0].y = C;
+  a.s[0].rows = int(m);
+  a.s[0].cols = int(n);
+  a.s[0].pad = ldc == n ? 0 : int(ldc);
+  a.s[0].nt = 1;
+  a.t[0].x = A;
+  a.t[0].w = B;
+  a.t[0].K = int(k);
+  CK(cudaFuncSetAttribute(k_lin_tc2<sizeof(fp) == 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
+  k_lin_tc2<sizeof(fp) == 4><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
+  return true;
+}
+
+namespace {
 
 // ============================================================================ ops
 struct CEmbed : COp {

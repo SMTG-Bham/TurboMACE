@@ -1,0 +1,28 @@
+{
+  "title": "Controlled Emerald Rapids CPU set (#372, follow-up of #318): the #283 procedure on main 30d33575, the SrTiO3 matrix under the three ISA modules",
+  "date": "2026-11-19",
+  "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+  "same_engine": "measured on the commit of the Ice Lake and Sapphire Rapids sets, so the three CPU types compare one engine; the later changes to the x86 CPU engine sources up to main 5b120f40 (git diff 30d33575 5b120f40 -- cpp/src/cpu) are the cost text of the exact-radial fallback notice (kExactCostCpu, #372), a macro rename in symcon_host.hpp, arm64-only defaults, and a restatement of the forward-convolution sums for Clang's FMA contraction (e12003a8) that the commit states GCC compiles to the same contraction; none of them is re-measured here",
+  "jobs": "job 61849856 (node bear-pg0201u35a), clean worktree of main 30d33575 built with the node's own BEAR 2024a tree (reports: dirty false)",
+  "cpu_name": "Xeon Platinum 8570 (Emerald Rapids)",
+  "cpu_short": "Emerald Rapids",
+  "hardware": "2 sockets x 56 cores, no SMT, BlueBEAR emerald-shared; exclusive node, socket 0 pinned (`numactl --cpunodebind=0 --membind=0`, `OMP_PLACES=cores OMP_PROC_BIND=close`)",
+  "model": "MACE-OMAT-0 medium (`omat.tmace`) on cubic SrTiO3 supercells of 40-10985 atoms",
+  "scope": "energy, forces and stress on a prebuilt graph (`bench.suite` scope `graph`)",
+  "method": "`scripts/cluster/cpu_gate.slurm` with `BASE=CAND` and `ENV_SH` set to the node type's software tree (the #283 procedure: 3 interleaved rounds, a fresh process per case, build and round, one socket pinned); each time is the median of the three round medians of the base side (`base.json`).",
+  "software": "BEAR 2024a tree loaded on the Emerald Rapids node (EL8-spr, the tree BlueBEAR serves on Sapphire and Emerald Rapids: GCC 13.3, OpenBLAS 0.3.27, Python 3.12.3), torch 2.14.1 and mace-torch from the project's shared pip environment, CPU-only build",
+  "runs": {
+    "srtio3-omat-v4": {"module": "v4", "isa_env": "TM_ISA unset (the automatic choice, v4)", "config": "cpu-real with SKIP=sweep and --model omat.tmace (20 cases)", "job": 61849856},
+    "srtio3-omat-v3": {"module": "v3", "isa_env": "TM_ISA=v3", "config": "as srtio3-omat-v4", "job": 61849856},
+    "srtio3-omat-base": {"module": "base", "isa_env": "TM_ISA=base", "config": "as srtio3-omat-v4", "job": 61849856}
+  },
+  "table_run": "srtio3-omat-v4",
+  "modules": [["srtio3-omat-v4", "v4"], ["srtio3-omat-v3", "v3"], ["srtio3-omat-base", "base"]],
+  "noisy_spread": 0.03,
+  "known_limits": [
+    "the job waited from 15 to 19 November for an exclusive Emerald Rapids node; the node's one-minute load average was 0.1 when it started and 2.5 or less at the start of each run",
+    "16-thread fp32 calls at 135 atoms vary from process to process by up to 9% (4.81-5.17 ms under v4, 4.95-5.40 ms under v3); the round medians of the base side, which the tables use, spread by 1.8% or less in every case, so the generated table marks none; a few 16-thread cases spread by more on the candidate side (`spread_flagged_cases` in each run's gate.json)",
+    "some runs report up to 2.6 cores used by other processes on the exclusive node (system activity), mostly before the timed calls: see runs.jsonl",
+    "paths in the files are replaced by <project>, <worktree>, <bear-apps>, <home>, <user> and <account>"
+  ]
+}

@@ -1,0 +1,219 @@
+#pragma once
+// NUMA-split dynamic schedule of the CPU conv node loops (#298, TM_CONV_NUMA).
+//
+// The conv's node loops hand out chunks of rows (nodes, or senders in the sender pass) to the threads as they
+// become free, which balances the uneven cost per row. When the team spans several NUMA nodes (a run over both
+// sockets of a two-socket machine), one shared counter makes the threads of every socket walk the same part of the
+// rows at the same time, so the neighbour rows they read sit in both sockets' caches and move between them.
+// Here the rows are cut into one contiguous share per NUMA node, in proportion to the team's threads on that node,
+// and each node's threads take chunks of their own share first; a thread whose share is finished takes chunks of
+// the others' shares, so the load stays balanced. Every row is still taken exactly once, by one thread, and the
+// conv's result never depends on which thread computes a row: results are bit-identical to the single counter.
+//
+// The split applies only when the OpenMP threads may run on CPUs of more than one NUMA node (read once; Linux
+// only). Otherwise, and with TM_CONV_NUMA=0, the loops hand out the chunks as before (schedule(dynamic) over the
+// rows, see TM_CONV_LOOP below).
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "turbomace/parallel.hpp"
+
+#if defined(__linux__)
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+namespace tm_conv_numa {
+
+constexpr int kMaxNodes = 8;  // threads on node k >= kMaxNodes - 1 share the last group
+
+#if defined(__linux__)
+// True when the CPUs the OpenMP threads may run on belong to two or more NUMA nodes (/sys/devices/system/node).
+// Those CPUs are the union of the OpenMP places when places are defined (OMP_PLACES / OMP_PROC_BIND: the runtime
+// has then already pinned the calling thread to its own place, so its affinity mask alone would show one core),
+// else the calling thread's affinity mask.
+inline bool affinity_spans_nodes() {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  bool have = false;
+#ifdef TURBOMACE_OPENMP
+  const int places = omp_get_num_places();
+  for (int pl = 0; pl < places; ++pl) {
+    const int np = omp_get_place_num_procs(pl);
+    if (np <= 0) continue;
+    std::vector<int> ids(static_cast<size_t>(np));
+    omp_get_place_proc_ids(pl, ids.data());
+    for (int id : ids)
+      if (id >= 0 && id < CPU_SETSIZE) CPU_SET(id, &set), have = true;
+  }
+#endif
+  if (!have && sched_getaffinity(0, sizeof(set), &set) != 0) return false;
+  int first = -1;
+  for (int node = 0; node < 1024; ++node) {
+    char path[96];
+    std::snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/cpulist", node);
+    FILE* f = std::fopen(path, "r");
+    if (!f) {
+      if (node > 64) break;  // node numbers can have gaps; stop well past the last one
+      continue;
+    }
+    char buf[4096];
+    const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+    std::fclose(f);
+    buf[n] = 0;
+    // cpulist: "0-35,72-107"
+    bool used = false;
+    for (char* p = buf; *p && !used;) {
+      char* end = nullptr;
+      const long a = std::strtol(p, &end, 10);
+      if (end == p) break;
+      long b = a;
+      p = end;
+      if (*p == '-') {
+        b = std::strtol(p + 1, &end, 10);
+        p = end;
+      }
+      for (long c = a; c <= b && !used; ++c)
+        if (c >= 0 && c < CPU_SETSIZE && CPU_ISSET(int(c), &set)) used = true;
+      while (*p == ',' || *p == '\n' || *p == ' ') ++p;
+    }
+    if (!used) continue;
+    if (first < 0) first = node;
+    else if (node != first) return true;
+  }
+  return false;
+}
+#endif
+
+// 0: one share (TM_CONV_NUMA=0, or one NUMA node); 1: split by the threads' NUMA nodes (default when the process
+// may run on more than one node); 2: TM_CONV_NUMA=2, split into two shares by thread number (first half of the team,
+// second half) on any machine, so tests exercise the shares and the stealing without a two-socket node.
+inline int split_mode() {
+  static const int mode = [] {
+    const char* v = std::getenv("TM_CONV_NUMA");
+    if (v && v[0] == '0') return 0;
+    if (v && v[0] == '2') return 2;
+#if defined(__linux__) && defined(TURBOMACE_OPENMP)
+    return affinity_spans_nodes() ? 1 : 0;
+#else
+    return 0;
+#endif
+  }();
+  return mode;
+}
+
+inline int current_node(int mode) {
+#ifdef TURBOMACE_OPENMP
+  if (mode == 2) return omp_get_thread_num() * 2 / omp_get_num_threads();
+#endif
+#if defined(__linux__) && defined(SYS_getcpu)
+  unsigned cpu = 0, node = 0;
+  if (syscall(SYS_getcpu, &cpu, &node, nullptr) == 0) return node < unsigned(kMaxNodes) ? int(node) : kMaxNodes - 1;
+#endif
+  (void)mode;
+  return 0;
+}
+
+// Shared state of one loop; built before the parallel region, joined by every thread of the team.
+struct Split {
+  int64_t n;      // rows
+  int64_t chunk;  // rows per grab
+  int mode;
+  bool split;
+  int64_t nq;     // chunks (the OpenMP loop's trip count): ceil(n / chunk), or with the split the sum over the shares
+  alignas(64) std::atomic<int64_t> next[kMaxNodes];
+  alignas(64) std::atomic<int> threads[kMaxNodes];
+  int64_t hi[kMaxNodes];
+  Split(int64_t rows, int c)
+      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk) {
+    for (int g = 0; g < kMaxNodes; ++g) {
+      next[g].store(g == 0 ? 0 : n, std::memory_order_relaxed);
+      threads[g].store(0, std::memory_order_relaxed);
+      hi[g] = n;
+    }
+  }
+  // Called once by every thread at the start of the region; returns the thread's share (its NUMA node). With the
+  // split, the shares are set after all threads have registered: share g holds rows [N*t(<g)/T, N*t(<=g)/T).
+  int join() {
+    if (!split) return 0;
+    const int node = current_node(mode);
+    threads[node].fetch_add(1, std::memory_order_relaxed);
+#ifdef TURBOMACE_OPENMP
+#pragma omp barrier
+#pragma omp single
+#endif
+    {
+      int T = 0;
+      for (int g = 0; g < kMaxNodes; ++g) T += threads[g].load(std::memory_order_relaxed);
+      int64_t lo = 0, cum = 0, q = 0;
+      for (int g = 0; g < kMaxNodes; ++g) {
+        cum += threads[g].load(std::memory_order_relaxed);
+        const int64_t h = cum == T ? n : n * cum / T;
+        next[g].store(lo, std::memory_order_relaxed);
+        hi[g] = h;
+        q += (h - lo + chunk - 1) / chunk;
+        lo = h;
+      }
+      nq = q;
+    }  // the single's implicit barrier publishes the shares and nq
+    return node;
+  }
+  // Rows [a, b) of chunk number q: without the split rows [q chunk, (q + 1) chunk); with it the next chunk of the
+  // thread's share (or of another share, once its own is done).
+  void chunk_rows(int node, int64_t q, int64_t& a, int64_t& b) {
+    if (!split) {
+      a = q * chunk;
+      b = a + chunk < n ? a + chunk : n;
+      return;
+    }
+    if (!take(node, a, b)) a = b = 0;  // not reached: there are as many chunk numbers as chunks
+  }
+  // Next chunk [a, b): from the thread's own share, else from the others' (each row is handed out once).
+  bool take(int node, int64_t& a, int64_t& b) {
+    const int G = split ? kMaxNodes : 1;
+    for (int k = 0; k < G; ++k) {
+      const int g = (node + k) % kMaxNodes;
+      if (next[g].load(std::memory_order_relaxed) >= hi[g]) continue;
+      const int64_t x = next[g].fetch_add(chunk, std::memory_order_relaxed);
+      if (x < hi[g]) {
+        a = x;
+        b = x + chunk < hi[g] ? x + chunk : hi[g];
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+}  // namespace tm_conv_numa
+
+// TM_CONV_LOOP(var, count, chunk) { body } TM_CONV_LOOP_END(var): a parallel loop over var in [0, count). The chunks
+// are numbered 0 .. nq-1 and handed out by an OpenMP loop with schedule(dynamic, 1), so without the split this is the
+// loop as it always ran (schedule(dynamic, chunk) over the rows: chunk q is rows [q chunk, (q + 1) chunk)). With the
+// split, the thread that gets a chunk number takes its rows from its own node's share (Split::take; there are as many
+// numbers as chunks in all shares, so it always finds one). The body may `continue` (to the next row); it must not
+// `break` or `return`.
+#ifdef TURBOMACE_OPENMP
+#define TM_CONV_LOOP(var, count, c)                                                    \
+  tm_conv_numa::Split tm_split_##var(count, c);                                        \
+  TM_PRAGMA(omp parallel)                                                              \
+  {                                                                                    \
+    const int tm_share_##var = tm_split_##var.join();                                  \
+    const int64_t tm_nq_##var = tm_split_##var.nq;                                     \
+    TM_PRAGMA(omp for schedule(dynamic, 1))                                            \
+    for (int64_t tm_q_##var = 0; tm_q_##var < tm_nq_##var; ++tm_q_##var) {             \
+      int64_t tm_a_##var = 0, tm_b_##var = 0;                                          \
+      tm_split_##var.chunk_rows(tm_share_##var, tm_q_##var, tm_a_##var, tm_b_##var);   \
+      for (int64_t var = tm_a_##var; var < tm_b_##var; ++var)
+#define TM_CONV_LOOP_END(var) \
+  }                           \
+  }
+#else
+#define TM_CONV_LOOP(var, count, c) for (int64_t var = 0; var < (count); ++var)
+#define TM_CONV_LOOP_END(var)
+#endif

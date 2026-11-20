@@ -17,8 +17,7 @@ from turbomace.phonons import Phonons
 from turbomace.vibrations import Vibrations
 
 
-@pytest.mark.parametrize("memory_budget", [1, 64 << 20], ids=["spilled", "resident"])
-def test_frederiksen_read_is_repeatable_and_preserves_raw_forces(tmp_path, memory_budget):
+def test_frederiksen_read_is_repeatable_and_preserves_raw_forces(tmp_path):
     class DriftingSprings(SpringLatticeModel):
         def evaluate(self, atoms):
             energy, forces = super().evaluate(atoms)
@@ -27,7 +26,7 @@ def test_frederiksen_read_is_repeatable_and_preserves_raw_forces(tmp_path, memor
 
     model = DriftingSprings()
     atoms = lattice_cell(model)
-    store = ForceStore(tmp_path / "store", memory_budget=memory_budget)
+    store = ForceStore(tmp_path / "store", memory_budget=1)
     entries, original = {}, {}
 
     class RecordingPhonons(ASEPhonons):

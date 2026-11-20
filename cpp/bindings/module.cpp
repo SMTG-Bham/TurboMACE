@@ -1,6 +1,11 @@
 #include "engine_binding.hpp"
 #include "lowering_binding.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <vector>
+
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
@@ -19,20 +24,112 @@ void bind_engine_f32(nb::module_& m);  // engine_f32_binding.cpp
 void bind_metal_engine(nb::module_& m);  // metal_binding.cpp
 #endif
 
-// A 1-D (or [n, 3]) int32 NumPy array that takes ownership of ``v``. The first entry of ``shape``
+// A 1-D (or [n, 3]) NumPy array that takes ownership of the vector ``v``. The first entry of ``shape``
 // is replaced by the number of rows.
-static nb::ndarray<nb::numpy, int32_t> own_array(std::vector<int32_t>&& v,
-                                                std::initializer_list<size_t> shape) {
-  auto* owner_vec = new std::vector<int32_t>(std::move(v));
+template <class Vec>
+static nb::ndarray<nb::numpy, typename Vec::value_type> own_array(Vec&& v, std::initializer_list<size_t> shape) {
+  using T = typename Vec::value_type;
+  auto* owner_vec = new Vec(std::move(v));
   if (owner_vec->capacity() == 0) owner_vec->reserve(1);  // a non-null data pointer for empty arrays
-  nb::capsule owner(owner_vec, [](void* p) noexcept { delete static_cast<std::vector<int32_t>*>(p); });
+  nb::capsule owner(owner_vec, [](void* p) noexcept { delete static_cast<Vec*>(p); });
   const size_t cols = shape.size() > 1 ? *(shape.begin() + 1) : 1;
   const size_t rows = owner_vec->size() / cols;
-  if (shape.size() > 1) return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows, cols}, owner);
-  return nb::ndarray<nb::numpy, int32_t>(owner_vec->data(), {rows}, owner);
+  if (shape.size() > 1) return nb::ndarray<nb::numpy, T>(owner_vec->data(), {rows, cols}, owner);
+  return nb::ndarray<nb::numpy, T>(owner_vec->data(), {rows}, owner);
 }
 
 #ifdef TURBOMACE_CUDA
+// One rounded double operation: a volatile store keeps the compiler from contracting a*b + c into an FMA, so every
+// step below rounds as the numpy operation it mirrors does.
+static inline double rnd(double x) {
+  volatile double v = x;
+  return v;
+}
+
+// The GPU search's bin table, operation for operation the numpy code in neighbors._cuda_nl_search it replaces (the
+// tables, hence the edges, are bit-identical; tests/backends/cuda/test_cuda_neighbors.py compares both). ``frame``
+// and ``cinv`` (S, 3, 3), ``pbc`` (S, 3) and ``used`` (S) as 0/1 bytes, ``fmin``/``fmax`` (S, 3) the fractional
+// extent of the atoms (read only on non-periodic axes of used systems). ``tab`` must be zeroed (the pad field).
+// When the bins exceed 8 N + 64 S, returns 3 with the uncapped bin count in ``total_bins`` unless ``shrink`` (> 0)
+// gives np.cbrt(max_bins / that count).
+static int nl_table_host(int64_t S, int64_t N, const double* frame, const double* cinv, const uint8_t* pbc,
+                         const double* fmin, const double* fmax, const uint8_t* used, double cutoff, double shrink,
+                         NlSys* tab, int64_t* total_bins) {
+  std::vector<double> ext(3 * S), len(3 * S);
+  std::vector<int64_t> n(3 * S);
+  for (int64_t s = 0; s < S; ++s)
+    for (int k = 0; k < 3; ++k) {
+      const double* c = cinv + 9 * s;
+      // np.linalg.norm(cinv, axis=1): sqrt of the squares added row by row, then h = 1 / norm
+      const double nrm = std::sqrt(rnd(rnd(rnd(c[k] * c[k]) + rnd(c[3 + k] * c[3 + k])) + rnd(c[6 + k] * c[6 + k])));
+      const double h = 1.0 / nrm;
+      double e = 0.0;
+      if (used[s]) {
+        if (pbc[3 * s + k]) {
+          e = 1.0;
+        } else {
+          const double d = fmax[3 * s + k] - fmin[3 * s + k];
+          e = (d >= 0.0 || d != d) ? d : 0.0;  // np.maximum(d, 0.0), NaN propagating
+        }
+      }
+      const double l = e * h;
+      if (!(std::isfinite(h) && h > 0.0 && std::isfinite(l))) return 1;
+      ext[3 * s + k] = e;
+      len[3 * s + k] = l;
+    }
+  const double half = cutoff / 2.0;
+  int64_t tot = 0;
+  for (int64_t s = 0; s < S; ++s) {
+    int64_t p = 1;
+    for (int k = 0; k < 3; ++k) {
+      const double f = std::floor(len[3 * s + k] / half);
+      n[3 * s + k] = int64_t(std::min(std::max(f, 1.0), 1024.0));  // np.clip(., 1, 1024).astype(int64)
+      p *= n[3 * s + k];
+    }
+    tot += p;
+  }
+  const double total = double(tot), max_bins = 8.0 * double(N) + 64.0 * double(S);
+  if (total > max_bins) {
+    // np.cbrt(max_bins / total) from the caller (numpy's cbrt may round differently from libm's): code 3 asks for it
+    if (!(shrink > 0.0)) {
+      *total_bins = tot;
+      return 3;
+    }
+    for (auto& v : n) v = std::max<int64_t>(1, int64_t(double(v) * shrink));
+  }
+  std::vector<double> reach(3 * S);
+  for (int64_t i = 0; i < 3 * S; ++i) {
+    const double w = len[i] / double(n[i]);
+    double r = w > 0.0 ? std::ceil(cutoff / w) : 1.0;
+    r = pbc[i] ? std::max(r, 1.0) : std::min(std::max(r, 1.0), double(n[i]));
+    if (r > double(1 << 20)) return 2;
+    reach[i] = r;
+  }
+  int64_t off = 0;
+  for (int64_t s = 0; s < S; ++s) {
+    NlSys& T = tab[s];
+    for (int j = 0; j < 9; ++j) {
+      T.cell[j] = frame[9 * s + j];
+      T.cinv[j] = cinv[9 * s + j];
+    }
+    int64_t nb_ = 1;
+    for (int k = 0; k < 3; ++k) {
+      const int64_t i = 3 * s + k;
+      const bool scaled = !pbc[i] && ext[i] > 0.0 && n[i] > 1;
+      T.fmin[k] = (used[s] && !pbc[i]) ? fmin[i] : 0.0;
+      T.fscale[k] = scaled ? double(n[i]) / ext[i] : 0.0;
+      T.n[k] = int32_t(n[i]);
+      T.reach[k] = int32_t(int64_t(reach[i]));
+      T.periodic[k] = pbc[i] ? 1 : 0;
+      nb_ *= n[i];
+    }
+    T.bin_off = off;
+    off += nb_;
+  }
+  *total_bins = off;
+  return 0;
+}
+
 template <class Engine>
 void bind_cuda_engine(nb::module_& m, const char* name) {
   auto cls = nb::class_<Engine>(m, name)
@@ -49,6 +146,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
            },
            nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &Engine::set_present_elements)
+      .def("prepare", &Engine::prepare, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("spline_error", &Engine::spline_error)
       .def_prop_ro("notices", &Engine::notices)
       .def("memory_report", &Engine::memory_report)
@@ -75,6 +173,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
@@ -88,10 +188,48 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
                          cb(kind, width);
                        });
           })
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            nb::object cb = callback;  // called with the GIL released (compute_ptr): take it for the Python call
+            e.set_halo_allreduce(
+                [cb](uintptr_t ptr, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(ptr, n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
+      .def("set_order_positions", &Engine::set_order_positions)
+      .def(
+          "set_system_inputs",
+          [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
+            // polar models (see Engine::set_system_inputs): host arrays, an empty one leaves the default
+            auto ptr = [S](const F64& a, int64_t w, const char* what) -> const double* {
+              if (a.size() == 0) return nullptr;
+              if (int64_t(a.size()) != S * w) throw nb::value_error((std::string(what) + ": wrong size").c_str());
+              return a.data();
+            };
+            e.set_system_inputs(S, ptr(cells, 9, "cells"), ptr(pbc, 3, "pbc"), ptr(charge, 1, "total_charge"),
+                                ptr(spin, 1, "total_spin"), ptr(field, 3, "external_field"));
+          },
+          nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
+          nb::arg("external_field"))
+      .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def_prop_ro("long_range", &Engine::long_range)
+      .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("value_width", &Engine::value_width, nb::arg("id"))
+      // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
+      // columns cols into out [N, len(cols)]
+      .def("node_output_ptr", &Engine::node_output, nb::arg("id"), nb::arg("out"), nb::arg("stream"),
+           nb::arg("cols") = std::vector<int>(), nb::call_guard<nb::gil_scoped_release>())
+      // per-system sums of the device array x [N, w] (float64, user order) into out [S, w], deterministic
+      .def("system_sums_ptr", &Engine::system_sums, nb::arg("x"), nb::arg("w"), nb::arg("out"), nb::arg("stream"),
+           nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("graph_owned", &Engine::graph_owned)
@@ -203,6 +341,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     for (int z : L.atomic_numbers) zs.append(z);
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
+    meta["long_range"] = L.long_range;
+    meta["sh_yzx"] = L.sh_yzx;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;
@@ -250,6 +390,18 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.attr("has_metal") = false;
 #endif
   m.def("num_threads", &tm_max_threads);
+  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
+  m.def("blas_info", [] {
+    const turbomace::blas::Info i = turbomace::blas::info();
+    nb::dict d;
+    d["name"] = i.name;
+    d["path"] = i.path;
+    d["version"] = i.version;
+    d["control"] = i.control;
+    d["openblas_threading"] = i.openblas_threading;
+    d["threads"] = i.threads;
+    return d;
+  });
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");
@@ -257,7 +409,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       throw nb::value_error("neighbour list: cell must have shape [3, 3]");
     if (pbc.size() != 3)
       throw nb::value_error("neighbour list: pbc must contain exactly three flags");
-    std::vector<int32_t> s, r, sh;
+    NlVec s, r, sh;
     bool p[3] = {pbc.at(0), pbc.at(1), pbc.at(2)};
     {
       nb::gil_scoped_release release;
@@ -267,6 +419,35 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     // list and back cost more than the search itself)
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
+  });
+  // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
+  // turbomace.neighbors.batched_neighbor_list on the CPU. Returns sender, receiver (atom indices of `pos`),
+  // shifts [E, 3] and the edge offsets [S + 1] of the systems.
+  m.def("neighbor_list_batch", [](F64 pos, F64 cells, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc,
+                                  double cutoff, nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu> atom_off) {
+    if (pos.ndim() != 2 || pos.shape(1) != 3)
+      throw nb::value_error("neighbour list: positions must have shape [N, 3]");
+    if (cells.ndim() != 3 || cells.shape(1) != 3 || cells.shape(2) != 3)
+      throw nb::value_error("neighbour list: cells must have shape [S, 3, 3]");
+    const int64_t nsys = int64_t(cells.shape(0));
+    if (pbc.ndim() != 2 || int64_t(pbc.shape(0)) != nsys || pbc.shape(1) != 3)
+      throw nb::value_error("neighbour list: pbc must have shape [S, 3]");
+    if (atom_off.ndim() != 1 || int64_t(atom_off.shape(0)) != nsys + 1)
+      throw nb::value_error("neighbour list: atom offsets must have shape [S + 1]");
+    const int64_t* off = atom_off.data();
+    for (int64_t k = 0; k < nsys; ++k)
+      if (off[k] < 0 || off[k + 1] < off[k])
+        throw nb::value_error("neighbour list: atom offsets must be nondecreasing and nonnegative");
+    if (off[nsys] > int64_t(pos.shape(0)) || off[nsys] > std::numeric_limits<int32_t>::max() || off[0] < 0)
+      throw nb::value_error("neighbour list: atom offsets exceed the positions or the int32 index range");
+    NlVec s, r, sh;
+    std::vector<int64_t> eoff;
+    {
+      nb::gil_scoped_release release;
+      neighbor_list_batch(nsys, off, pos.data(), cells.data(), pbc.data(), cutoff, s, r, sh, eoff);
+    }
+    return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
+                           own_array(std::move(sh), {size_t(0), size_t(3)}), own_array(std::move(eoff), {size_t(0)}));
   });
 
   bind_engine(m, "Engine");
@@ -306,6 +487,28 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);
+  });
+  m.def("nl_extent", [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems, uintptr_t out,
+                        uintptr_t stream) {
+    nb::gil_scoped_release release;
+    cuda_nl_extent(n, pos, system, cinv, n_systems, out, stream);
+  });
+  // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
+  // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no
+  // finite search box, 2 = periodic image count beyond 2^20, 3 = call again with ``shrink`` = np.cbrt(max_bins /
+  // total_bins). TM_NL_TABLE=0 keeps the numpy code (A/B).
+  m.def("nl_table", [](F64 frame, F64 cinv, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc, F64 fmin,
+                       F64 fmax, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> used, double cutoff,
+                       int64_t n_atoms, double shrink, nb::ndarray<uint8_t, nb::c_contig, nb::device::cpu> tab) {
+    const int64_t S = int64_t(used.size());
+    auto rows3 = [&](size_t n) { return n == size_t(3 * S); };
+    if (frame.size() != size_t(9 * S) || cinv.size() != size_t(9 * S) || !rows3(pbc.size()) || !rows3(fmin.size()) ||
+        !rows3(fmax.size()) || tab.size() != size_t(S) * sizeof(NlSys))
+      throw nb::value_error("nl_table: frame/cinv (S, 3, 3), pbc/fmin/fmax (S, 3), used (S,), tab of S rows");
+    int64_t total = 0;
+    const int code = nl_table_host(S, n_atoms, frame.data(), cinv.data(), pbc.data(), fmin.data(), fmax.data(),
+                                   used.data(), cutoff, shrink, reinterpret_cast<NlSys*>(tab.data()), &total);
+    return std::make_tuple(code, total);
   });
 
   // fused integrator halves of the MD step graphs (turbomace.md._stepgraph, TM_MD_FUSED)

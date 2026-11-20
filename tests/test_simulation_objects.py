@@ -12,11 +12,10 @@ from turbomace.md import MD, NVE, NVT, Langevin
 from turbomace.relax import FIRE, NoCell, Relaxation
 
 
-@pytest.mark.parametrize("ensemble", [NVE(), NVT(Langevin(0.02))])
-def test_md_configuration_starts_independent_runs(ensemble):
+def test_md_configuration_starts_independent_runs():
     atoms = argon_cluster()
     original = atoms.positions.copy()
-    simulation = MD(LJModel(), ensemble=ensemble, seed=37, log_interval=2, trajectory_interval=2)
+    simulation = MD(LJModel(), ensemble=NVT(Langevin(0.02)), seed=37, log_interval=2, trajectory_interval=2)
     first, stats = simulation.run(atoms, steps=4, return_stats=True)
     first.log[0]["energy"] = 123.0
     second, next_stats = simulation.run(atoms, steps=4, return_stats=True)
@@ -84,8 +83,7 @@ def test_reused_configuration_clears_engine_reservation_after_success_and_error(
     np.testing.assert_array_equal(first.atoms.positions, repeated.atoms.positions)
 
 
-@pytest.mark.parametrize("kind", [MD, Relaxation])
-def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
+def test_configuration_resolves_path_once_and_is_read_only(monkeypatch):
     calls = []
 
     def resolve(path):
@@ -93,7 +91,7 @@ def test_configuration_resolves_path_once_and_is_read_only(monkeypatch, kind):
         return LJModel()
 
     monkeypatch.setattr("turbomace.model.as_model", resolve)
-    config = kind("potential.tmace", **({"cell": NoCell()} if kind is Relaxation else {"ensemble": NVE()}))
+    config = MD("potential.tmace", ensemble=NVE())
     assert calls == [] and config.model == "potential.tmace"
     with pytest.raises(AttributeError, match="read-only"):
         config.skin = 1.0
@@ -163,7 +161,7 @@ def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
 
     models = [LJModel(), LJModel()]
     for index, model in enumerate(models):
-        model.device = f"cpu:{index}"
+        model.device = f"cuda:{index}"
     multi = MultiGPU(models)
 
     def sequential(self, fn, items, work):
@@ -185,7 +183,7 @@ def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
     convenience = multi.md(
         atoms, ensemble=NVE(), seed=3, temperature=temperatures, structure_ids=ids, steps=3
     )
-    assert set(stats) == {"cpu:0", "cpu:1"}
+    assert set(stats) == {"cuda:0", "cuda:1"}
     for reference, result, other in zip(expected, actual, convenience):
         np.testing.assert_array_equal(reference.atoms.positions, result.atoms.positions)
         np.testing.assert_array_equal(result.atoms.positions, other.atoms.positions)

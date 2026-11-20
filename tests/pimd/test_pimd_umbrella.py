@@ -1,0 +1,190 @@
+"""Stage 2 workflow (#61): WHAM/MBAR free-energy profiles and batched, restartable umbrella windows."""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace import units
+from turbomace.pimd import PILE, UmbrellaWindows, free_energy_profile, statistical_inefficiency, umbrella, umbrella_pmf
+from turbomace.pimd.analysis import harmonic_bias, mbar, overlap_matrix
+
+torch.set_default_dtype(torch.float64)
+T = 300.0
+KT = units.kB * T
+
+
+def true_free_energy(x):
+    """A double well with a 0.12 eV barrier and an asymmetry."""
+    return 0.12 * (x * x - 1.0) ** 2 + 0.02 * x
+
+
+def sample_windows(centres, kappa, n, seed):
+    """Exact independent samples of exp(-beta (F + B_k)) on a fine grid."""
+    rng = np.random.default_rng(seed)
+    grid = np.linspace(-2.5, 2.5, 50001)
+    out = []
+    for c in centres:
+        w = np.exp(-(true_free_energy(grid) + 0.5 * kappa * (grid - c) ** 2) / KT)
+        cdf = np.cumsum(w)
+        cdf /= cdf[-1]
+        out.append(np.interp(rng.random(n), cdf, grid))
+    return out
+
+
+@pytest.mark.parametrize("method", ["mbar", "wham"])
+def test_profile_recovers_an_analytic_free_energy(method):
+    centres = np.linspace(-1.6, 1.6, 17)
+    kappa = 2.0
+    x_k = sample_windows(centres, kappa, 2000, seed=1)
+    pmf = free_energy_profile(x_k, harmonic_bias(centres, kappa), T, bins=np.linspace(-1.5, 1.5, 31), method=method,
+                              n_bootstrap=20)
+    ref = true_free_energy(pmf.grid)
+    ref -= ref[np.nanargmin(pmf.free_energy)]
+    dev = pmf.free_energy - pmf.free_energy[np.nanargmin(pmf.free_energy)] - ref
+    assert np.nanmax(np.abs(dev)) < 0.01  # eV
+    assert np.mean(np.abs(dev) < 4 * pmf.error + 1e-3) > 0.9  # the bootstrap errors cover the deviations
+    O = pmf.overlap
+    np.testing.assert_allclose(O.sum(1), 1.0, rtol=1e-10)
+    assert all(O[k, k + 1] > 0.03 for k in range(len(centres) - 1))
+    assert "PMF" in pmf.label and pmf.method == method
+
+
+def test_wham_takes_a_temperature():
+    """``wham`` takes the temperature in K, like ``free_energy_profile`` (#95)."""
+    from turbomace.pimd.analysis import wham
+
+    centres = np.linspace(-0.8, 0.8, 9)
+    x_k = sample_windows(centres, 2.0, 500, seed=3)
+    edges = np.linspace(-0.8, 0.8, 17)
+    _, F, _ = wham(x_k, harmonic_bias(centres, 2.0), T, edges)
+    pmf = free_energy_profile(x_k, harmonic_bias(centres, 2.0), T, bins=edges, method="wham", n_bootstrap=0,
+                              decorrelate=False)
+    np.testing.assert_allclose(F, pmf.free_energy, rtol=0, atol=1e-12)
+
+
+def test_mbar_reproduces_known_window_free_energies():
+    """Harmonic windows on a flat landscape have analytic free energies: f_k equal for unconfined windows."""
+    centres = np.array([0.0, 0.15, 0.3])
+    n = 40000  # the statistical error of f_k is then about 0.01
+    x_k = [np.random.default_rng(k).normal(c, np.sqrt(KT / 3.0), n) for k, c in enumerate(centres)]
+    u = harmonic_bias(centres, 3.0)(np.concatenate(x_k)) / KT
+    f, logw = mbar(u, [n] * 3)
+    np.testing.assert_allclose(f, 0.0, atol=0.03)
+    assert np.isfinite(logw).all()
+    O = overlap_matrix(u, np.array([n] * 3), f)
+    assert O[0, 2] < O[0, 1] < O[0, 0]
+
+
+def test_mbar_against_pymbar():
+    pymbar = pytest.importorskip("pymbar")
+    centres = np.linspace(-1.2, 1.2, 7)
+    x_k = sample_windows(centres, 3.0, 500, seed=4)
+    u = harmonic_bias(centres, 3.0)(np.concatenate(x_k)) / KT
+    f, _ = mbar(u, [500] * 7)
+    ref = pymbar.MBAR(u, np.array([500] * 7)).compute_free_energy_differences()["Delta_f"][0]
+    np.testing.assert_allclose(f, ref, atol=1e-6)
+
+
+def test_windows_without_overlap_or_samples_raise():
+    """Windows that share no overlap leave their relative free energies undetermined: a clear error, not a
+    singular matrix; MBAR itself still returns finite values on such data."""
+    rng = np.random.default_rng(2)
+    centres = np.array([0.0, 0.1, 3.0, 3.1])
+    x_k = [rng.normal(c, 0.02, 300) for c in centres]
+    bias = harmonic_bias(centres, 40.0)
+    f, logw = mbar(bias(np.concatenate(x_k)) / KT, [300] * 4)
+    assert np.isfinite(f).all() and np.isfinite(logw).all()
+    with pytest.raises(ValueError, match=r"do not overlap.*\[\[0, 1\], \[2, 3\]\]"):
+        free_energy_profile(x_k, bias, T, bins=20)
+    with pytest.raises(ValueError, match="no samples"):
+        free_energy_profile([x_k[0], x_k[1][:0]], harmonic_bias(centres[:2], 40.0), T, bins=20)
+
+
+def test_statistical_inefficiency_of_an_ar1_series():
+    rng = np.random.default_rng(0)
+    phi = 0.9
+    x = np.zeros(200000)
+    for i in range(1, len(x)):
+        x[i] = phi * x[i - 1] + rng.normal()
+    assert statistical_inefficiency(x) == pytest.approx((1 + phi) / (1 - phi), rel=0.1)
+
+
+def test_windows_write_absolute_inputs(tmp_path):
+    win = UmbrellaWindows.proton_transfer(0, 1, 2, np.linspace(-0.5, 0.5, 3), 4.0, tmp_path / "pt")
+    paths = win.write()
+    text = paths[1].read_text()
+    assert "AT=0.0" in text and "KAPPA=4.0" in text and f"FILE={tmp_path}/pt/window_001/COLVAR" in text
+    assert "ATOMS=1,2" in text and "ATOMS=3,2" in text
+    assert win.write() == paths  # idempotent
+    other = UmbrellaWindows.proton_transfer(0, 1, 2, np.linspace(-0.6, 0.5, 3), 4.0, tmp_path / "pt")
+    with pytest.raises(ValueError, match="other windows"):
+        other.write()
+    with pytest.raises(ValueError, match="placeholder"):
+        UmbrellaWindows("RESTRAINT ARG=x AT=1 KAPPA=1", [0.0], 1.0, tmp_path)
+    # argument checks (#98)
+    with pytest.raises(ValueError, match="stride"):
+        UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "s", stride=0)
+    with pytest.raises(ValueError, match="finite"):
+        UmbrellaWindows.proton_transfer(0, 1, 2, [0.0, np.nan], 4.0, tmp_path / "n")
+    template = UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "t").template
+    with pytest.raises(ValueError, match="cv='x'"):
+        UmbrellaWindows(template, [0.0], 4.0, tmp_path / "cv", cv="x").write()
+
+
+def _has_plumed():
+    from pathlib import Path
+
+    from turbomace.pimd.plumed import plumed_kernel
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        return False
+    k = plumed_kernel()
+    return bool(k) and Path(k).exists()
+
+
+@pytest.mark.skipif(not _has_plumed(), reason="needs PLUMED's binding and kernel (PLUMED_KERNEL)")
+def test_umbrella_windows_run_restart_and_reconstruct(tmp_path):
+    """A toy donor-H-acceptor in traps: batched windows, interrupted and resumed, give a centroid PMF whose
+    curvature matches the trap's (the proton coordinate of a harmonic trap is harmonic)."""
+    mol = Atoms("OHO", positions=[[-1.2, 0, 0], [0.1, 0, 0], [1.2, 0, 0]])
+
+    class Traps(HarmonicTrap):
+        """Each atom in its own trap about its starting position (heavy atoms stiff, H soft)."""
+
+        def compute_torch(self, positions, species, system, *a, **k):
+            centre = torch.tensor([[-1.2, 0, 0], [0.0, 0, 0], [1.2, 0, 0]] * (len(positions) // 3))
+            d = positions - centre
+            kk = torch.where(species == 1, 1.0, 20.0)[:, None]
+            out = {"energy": positions.new_zeros(int(a[3])).index_add(0, system.long(), 0.5 * (kk * d * d).sum(1)),
+                   "forces": -kk * d}
+            return out
+
+    centres = np.linspace(-0.6, 0.6, 7)
+    win = UmbrellaWindows.proton_transfer(0, 1, 2, centres, 3.0, tmp_path / "run", stride=5)
+    kw = dict(beads=4, temperature=T, timestep=0.5, thermostat=PILE(tau=20.0), seed=3, checkpoint_interval=500,
+              log_interval=50)
+    first = umbrella(mol, Traps(1.0), win, steps=1500, **kw)
+    assert all(r.steps == 1500 for r in first)
+    assert win.run == {"temperature": T, "beads": 4, "timestep": 0.5,
+                       "checkpoint_dir": str(tmp_path / "run" / "checkpoint")}
+    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values (#99)
+        umbrella(mol, Traps(1.0), win, steps=3000, **dict(kw, beads=8))
+    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone (#99)
+    assert loaded.template == win.template
+    again = umbrella(mol, Traps(1.0), loaded, steps=3000, **kw)
+    assert all(r.steps == 3000 for r in again)
+    with pytest.raises(ValueError, match="differs from the run"):
+        umbrella_pmf(tmp_path / "run", T + 10)
+    raw = umbrella_pmf(tmp_path / "run", bins=np.linspace(-0.6, 0.6, 13), discard=100.0, n_bootstrap=0,
+                       decorrelate=False)
+    assert raw.samples.sum() > 6 * 500  # every sample kept
+    pmf = umbrella_pmf(tmp_path / "run", bins=np.linspace(-0.6, 0.6, 13), discard=100.0, n_bootstrap=30)
+    assert pmf.label == "centroid PMF of pt"
+    assert all(pmf.overlap[k, k + 1] > 0.03 for k in range(len(centres) - 1))
+    ok = np.isfinite(pmf.free_energy)
+    curv = np.polyfit(pmf.grid[ok], pmf.free_energy[ok], 2)[0]
+    # pt = 2 x_H for a fixed frame; x_H has stiffness 1 eV/A^2 (heavy atoms nearly fixed): F(pt) ~ 0.125 pt^2
+    assert curv == pytest.approx(0.125, rel=0.35)

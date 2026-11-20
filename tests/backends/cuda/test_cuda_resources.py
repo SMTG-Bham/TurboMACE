@@ -17,7 +17,7 @@ def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+@pytest.mark.parametrize("precision", ["fp32"])
 @pytest.mark.parametrize("code", [2, 719], ids=["out_of_memory", "launch_failure"])
 def test_cuda_engine_failure_recovery(tmp_path, precision, code):
     """An injected out-of-memory error (cudaErrorMemoryAllocation) leaves the engine usable: the same

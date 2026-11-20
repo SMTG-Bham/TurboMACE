@@ -87,6 +87,41 @@ def _resume(directory, comm, tm, skin, dev):
     return restart(directory, grid, comm.rank, dev)
 
 
+def _polar_inputs(tm, at):
+    """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
+    them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
+    and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
+    barycentre, which the ranks see wrapped differently."""
+    if not getattr(tm, "is_polar", False):
+        return None
+    if at is None:
+        return {"total_charge": 0.0, "total_spin": 1.0}
+    from ..polar import inputs_from_atoms
+
+    p = inputs_from_atoms([at])
+    if np.any(np.asarray(p["external_field"]) != 0):
+        raise NotImplementedError("domains= runs polar models without an external field: its energy depends on the "
+                                  "positions relative to the barycentre, which the ranks wrap differently")
+    return {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+
+
+def _embedding_features(tm, at):
+    """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
+    ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
+    embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
+    without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
+    multiplicity 1)."""
+    from ..embedding import driver_features, per_atom_names
+
+    per_atom = per_atom_names(getattr(tm, "program", None))
+    if per_atom:  # their rows would have to migrate with the atoms between the ranks (#431)
+        raise NotImplementedError(f"domains= does not support per-atom embedding features ({sorted(per_atom)}); run "
+                                  "without domains=")
+    if at is None:
+        return None
+    return driver_features(tm, [at]) or None
+
+
 def setup(
     structures,
     model,
@@ -175,7 +210,8 @@ def setup(
         da.velocities = _hash_normal(da.ids, 2 * int(seed) + 1) * torch.sqrt(kt / da.masses)[:, None]
         if fix_com:
             _remove_com(da, comm)
-    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb)
+    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb,
+                       features=_embedding_features(tm, at), polar=_polar_inputs(tm, at))
     return tm, dev, comm, dom, at, n_total, single, step0
 
 
@@ -183,10 +219,14 @@ class SkinRule:
     """When the domains' neighbour lists and ghosts must be rebuilt: the rule of
     :func:`turbomace.neighbors.skin_bound` (``2 u + eps (r_max + skin) >= skin``, ``u`` the largest displacement
     from the affinely deformed positions of the last build, ``eps`` the strain since then), the largest over the
-    ranks. With a fixed cell it is ``u >= skin / 2``."""
+    ranks. With a fixed cell it is ``u >= skin / 2``.
 
-    def __init__(self, dom, r_list):
+    ``dt`` (MD, ASE time units): the same reduction also carries the largest ``|v| dt`` over the ranks, and above
+    :data:`turbomace.md.driver._RUNAWAY_STEP` :meth:`due` raises :class:`RunawayStep` on every rank (#387)."""
+
+    def __init__(self, dom, r_list, dt=None):
         self.dom, self.r_list = dom, float(r_list)
+        self.dt = None if dt is None else float(dt)
         self.take()
 
     def take(self):
@@ -203,12 +243,36 @@ class SkinRule:
             if len(at)
             else torch.zeros(1, dtype=torch.float64, device=at.device)
         )
+        if self.dt is not None:  # the step's largest displacement |v| dt, in the same reduction (#387)
+            s = (
+                torch.linalg.vector_norm(at.velocities, dim=-1).max().reshape(1) * self.dt
+                if len(at)
+                else torch.zeros(1, dtype=torch.float64, device=at.device)
+            )
+            u = torch.cat([u, s])
         self.dom.comm.allreduce(u, "max")
+        vals = u.tolist()  # the step's one host sync
         eps = float(np.linalg.norm(self.cinv @ (g.cell - self.cell)))
-        bound = 2 * float(u.item()) + eps * self.r_list
+        bound = 2 * vals[0] + eps * self.r_list
         if not math.isfinite(bound):
             raise FloatingPointError("non-finite positions or cell")
+        if self.dt is not None:
+            from ..md.driver import _RUNAWAY_STEP
+
+            if not vals[1] <= _RUNAWAY_STEP:
+                raise RunawayStep(vals[1])
         return bound >= self.dom.skin
+
+
+class RunawayStep(FloatingPointError):
+    """An atom moved more than :data:`turbomace.md.driver._RUNAWAY_STEP` in one step (``|v| dt``, the largest over
+    the ranks, so every rank raises it at the same step); the message is the batched driver's reason (#387)."""
+
+    def __init__(self, step_length):
+        from ..md.driver import _fast_reason
+
+        self.step_length = float(step_length)
+        super().__init__(_fast_reason(self.step_length, 1.0))
 
 
 def _remove_com(da, comm):

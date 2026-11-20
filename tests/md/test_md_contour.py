@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import torch
 
-from support.relax_helpers import LJModel
+from support.relax_helpers import LJCalculator, LJModel
 from support.md_helpers import HarmonicModel, argon
 from turbomace.md import Contour, ContourExploration, Ensemble, ensemble_from_dict, MD
 
@@ -28,7 +28,8 @@ def test_round_trip_and_validation():
     assert eval(repr(ens)) == ens
     assert ContourExploration().alpha == pytest.approx(1.1 + 0.6 * 0.1)
     for kw in (dict(maxstep=0), dict(angle_limit=0), dict(angle_limit=180), dict(parallel_drift=1.0),
-               dict(parallel_drift=-0.1), dict(potentiostat_step_scale=0), dict(energy_target=float("nan"))):
+               dict(parallel_drift=-0.1), dict(initialization_step_scale=0), dict(initialization_step_scale=1.1),
+               dict(potentiostat_step_scale=0), dict(energy_target=float("nan"))):
         with pytest.raises(ValueError):
             ContourExploration(**kw)
     with pytest.raises(ValueError):
@@ -42,9 +43,8 @@ def _displaced(seed, amp=0.4):
     return at, ref
 
 
-@pytest.mark.parametrize("angle", [10.0, 30.0])
-def test_harmonic_contour_is_a_hypersphere(angle):
-    k = 0.7
+def test_harmonic_contour_is_a_hypersphere():
+    k, angle = 0.7, 30.0
     at, ref = _displaced(1)
     model = HarmonicModel([ref], k)
     d0 = at.positions - ref.positions
@@ -103,3 +103,21 @@ def test_batching_invariance():
     alone = MD._run_with_options([a], LJModel(), **kw)[0]
     both = MD._run_with_options([b, a], LJModel(), structure_ids=[1, 0], **kw)[1]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10
+
+
+@pytest.mark.parametrize("scale", [0.01, 0.25])
+def test_initial_contour_displacement_matches_ase(scale):
+    from ase import Atoms
+    from ase.md.contour_exploration import ContourExploration as ASEContour
+
+    atoms = Atoms("Ar3", positions=[[0, 0, 0], [3.8, 0, 0], [2.1, 3.5, 0]])
+    atoms.set_velocities([[0, 0, 0.1], [0, 0, -0.2], [0, 0, 0.1]])
+    ref = atoms.copy()
+    ref.calc = LJCalculator()
+    options = dict(maxstep=0.4, initialization_step_scale=scale, parallel_drift=0.0)
+    ASEContour(ref, **options, logfile=None).run(1)
+    ensemble = Contour(ContourExploration(**options))
+    assert ensemble_from_dict(ensemble.to_dict()) == ensemble
+    out = MD(LJModel(), ensemble=ensemble, fix_com=False).run([atoms], steps=1)[0]
+    np.testing.assert_allclose(out.atoms.positions, ref.positions, atol=1e-12, rtol=0)
+    assert np.linalg.norm(out.atoms.positions - atoms.positions) == pytest.approx(scale * options["maxstep"])

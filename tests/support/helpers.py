@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 # e3nn 0.4.4 (pinned by mace) loads its constants with a pickle that torch>=2.6 refuses
@@ -32,9 +33,47 @@ def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
     return model
 
 
+@contextlib.contextmanager
+def gpu_spline_table():
+    """CPU fp64 tables built inside this block are the double table the GPU backends upload (TM_SPLINE_PACK=0).
+
+    The CPU fp64 engine reads a packed table by default (#294) whose grid also meets spline_tol with float C and D
+    coefficients, so its results differ from the GPU's at the level of the spline tolerance (a relative 1e-10 to
+    1e-9 on the synthetic models). Tests that compare a GPU engine with a CPU reference at a tighter tolerance than
+    that build the reference here, so both engines read the same table. The tables are built at the first call,
+    so the CPU reference's first compute must run inside the block.
+    """
+    old = os.environ.get("TM_SPLINE_PACK")
+    os.environ["TM_SPLINE_PACK"] = "0"
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("TM_SPLINE_PACK", None)
+        else:
+            os.environ["TM_SPLINE_PACK"] = old
+
+
 def assert_spline_tables_used(model):
     """Reject partial or total exact fallback in tests claiming spline coverage."""
     assert not any("falling back to the exact radial MLP" in message for message in model.notices), model.notices
+
+
+def regen_cases(counts="1"):
+    """(TM_MD_REGEN, TM_REGEN_ONCE) cases of the drivers' counts-only-graph tests: stored edges; the counts-only graph
+    with every tile's edges regenerated in each pass (``TM_REGEN_ONCE=0``, the path of calls with no room for the
+    edges); and the counts-only graph with the default ``TM_REGEN_ONCE``, which materialises the edges once per call
+    when they fit (#105), so the engine reports a counts-only graph only until that call."""
+    return (("0", "0"), (counts, "0"), (counts, None))
+
+
+def regen_env(monkeypatch, mode, once):
+    """Set (``None``: unset) ``TM_MD_REGEN`` and ``TM_REGEN_ONCE`` before a model is loaded."""
+    for name, value in (("TM_MD_REGEN", mode), ("TM_REGEN_ONCE", once)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
 
 
 FEATURES = {"total_charge": [1.0, -2.0, 0.0], "total_spin": [1.0, 3.0, 2.0]}

@@ -190,3 +190,55 @@ def test_non_periodic_structures_still_work(model):
     mol = sample_structures()[2]
     mol.calc = TurboMACECalculator(model)
     assert mol.get_forces().shape == (len(mol), 3)
+
+
+def test_auto_skin_follows_size_and_device():
+    """``skin="auto"`` (#118): 1.0 for calls of under 1024 atoms on CUDA, 0.5 otherwise; a number is itself."""
+    from turbomace.neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin
+
+    assert AUTO_SKIN_ATOMS == 1024
+    assert resolve_skin("auto", 64, True) == 1.0 and resolve_skin("auto", 1023, True) == 1.0
+    assert resolve_skin("auto", 1024, True) == 0.5 and resolve_skin("auto", 64, False) == 0.5
+    assert resolve_skin(0.3, 64, True) == 0.3 and resolve_skin(0, 5000, True) == 0.0
+    assert check_skin("auto") == "auto" and check_skin(0.25) == 0.25
+    # the atoms of one engine call: every structure, the largest max_systems of them, or the budget
+    assert call_atoms([500, 700, 500], 10**6) == 1700 and call_atoms([500, 700, 500], 10**6, 1) == 700
+    assert call_atoms([500, 700], 600) == 600
+    for bad in ("big", -0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="skin"):
+            check_skin(bad)
+
+
+def test_auto_skin_in_the_builder_and_the_drivers():
+    from support.relax_helpers import LJModel, thermal_argon
+    from turbomace.md import MD
+    from turbomace.relax import Relaxation
+
+    small, large = cu(), bulk("Cu", cubic=True) * (7, 7, 6)  # 32 and 1176 atoms
+    host = SkinGraphBuilder(CUT, species_of, skin="auto")
+    host(small)
+    assert host.skin == 0.5  # not a CUDA model
+    gpu = SkinGraphBuilder(CUT, species_of, skin="auto", cuda=True)
+    gpu(small)
+    assert gpu.skin == 1.0 and gpu.n_builds == 1
+    moved = small.copy()
+    moved.positions += 0.2  # 0.35 A: inside the 1.0 A skin, outside a 0.5 A one
+    gpu(moved)
+    assert gpu.n_builds == 1
+    gpu(large)
+    assert gpu.skin == 0.5 and gpu.n_builds == 2
+    gpu(small)  # back to the small structure: its skin again, and a list for it
+    assert gpu.skin == 1.0 and gpu.n_builds == 3
+    with pytest.raises(ValueError, match="skin"):
+        SkinGraphBuilder(CUT, species_of, skin="wide")
+    # the drivers: the CPU stand-in keeps 0.5, a number is taken as given, and the statistics report it
+    argon = [thermal_argon((2, 2, 2), temperature=40, seed=0)]
+    _, stats = MD._run_with_options(argon, LJModel(), steps=3, return_stats=True)
+    assert stats.skin == 0.5
+    _, stats = MD._run_with_options(argon, LJModel(), steps=3, skin=0.3, return_stats=True)
+    assert stats.skin == 0.3
+    _, stats = Relaxation._run_with_options(argon, LJModel(), steps=3, return_stats=True)
+    assert stats.skin == 0.5
+    for driver in (MD, Relaxation):
+        with pytest.raises(ValueError, match="skin"):
+            driver._run_with_options(argon, LJModel(), steps=3, skin="wide")

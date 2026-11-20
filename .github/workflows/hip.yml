@@ -1,0 +1,98 @@
+name: HIP qualification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ROCM_PATH: /opt/rocm-6.3.4
+  TURBOMACE_HIP: "ON"
+  TURBOMACE_CUDA: "OFF"
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the ROCm 6.3.4 compiler and libraries
+        run: |
+          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/rocm.gpg >/dev/null
+          echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/6.3.4 noble main' | sudo tee /etc/apt/sources.list.d/rocm.list
+          printf 'Package: *\nPin: origin repo.radeon.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/rocm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends hipcc hip-dev hipblas-dev hipcub-dev rocm-device-libs libopenblas-dev python3-venv python3-dev ninja-build
+      - name: Build and import the dual-target wheel without a GPU
+        shell: bash
+        run: |
+          set -o pipefail
+          /usr/bin/python3.12 -m venv build/hip-env
+          source build/hip-env/bin/activate
+          pip install 'scikit-build-core>=0.10,<0.12' 'nanobind>=2.4,<3' numpy safetensors
+          mkdir -p build/hip-wheel
+          export CMAKE_PREFIX_PATH="$ROCM_PATH" LD_LIBRARY_PATH="$ROCM_PATH/lib" PATH="$ROCM_PATH/bin:$PATH"
+          pip wheel -v --no-deps --no-build-isolation . -w build/hip-wheel -Cbuild-dir=build/hip-ci \
+            -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
+            -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' \
+            -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF 2>&1 | tee build/hip-build.log
+          for engine in hip_engine hip_engine_f32; do
+            object="build/hip-ci/CMakeFiles/turbomace_hip.dir/hip-generated/$engine.hip.o"
+            "$ROCM_PATH/llvm/bin/llvm-objcopy" --dump-section ".hip_fatbin=build/$engine.fatbin" "$object" /dev/null
+            "$ROCM_PATH/llvm/bin/clang-offload-bundler" --type=o --list --input="build/$engine.fatbin" > "build/$engine.targets"
+            for arch in gfx90a gfx1100; do grep -Fxq "hipv4-amdgcn-amd-amdhsa--$arch" "build/$engine.targets"; done
+          done
+          pip install --no-deps build/hip-wheel/*.whl
+          python -c 'from turbomace import _core, _hip; b = _hip.build_info(); assert not _core.has_cuda and _hip.has_inference and set(b["architectures"].split(",")) == {"gfx90a", "gfx1100"} and (b["fp32_feature_bytes"], b["fp64_feature_bytes"]) == (4, 8), b'
+          python build_tools/record_build.py --build-dir build/hip-ci
+          (cd build/hip-wheel && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hip-wheel
+          path: build/hip-wheel/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hip-build-evidence
+          path: |
+            build/hip-build.log
+            build/hip_engine*.targets
+            build/hip-ci/CMakeCache.txt
+            build/hip-ci/hip-generated/source-manifest.json
+            build/provenance/
+
+  mi210:
+    needs: compile
+    # Only trusted main executes on the repository's MI210. PR builds stay on GitHub-hosted runners.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.TURBOMACE_MI210_CI == 'true'
+    runs-on: [self-hosted, linux, x64, mi210]
+    container:
+      image: rocm/dev-ubuntu-24.04@sha256:76e99e263ef6ce69ba5d32905623c801fff3f85a6108e931820f6eb1d13eac67
+      options: --device=/dev/kfd --device=/dev/dri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hip-wheel
+          path: build/hip-wheel
+      - name: Qualify the compiled wheel on gfx90a
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv libopenblas0-pthread
+          /usr/bin/python3.12 -m venv build/hip-env
+          source build/hip-env/bin/activate
+          (cd build/hip-wheel && sha256sum --check SHA256SUMS)
+          export LD_LIBRARY_PATH="$ROCM_PATH/lib"
+          pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/rocm6.3
+          pip install -r build_tools/requirements-dev.txt build/hip-wheel/*.whl
+          python -c 'import torch; from turbomace import _hip; assert torch.version.hip and torch.cuda.is_available(); assert _hip.device_info(0)["architecture"].split(":")[0] == "gfx90a"'
+          python scripts/hip/validate.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hip-mi210-results
+          path: build/hip-validation/

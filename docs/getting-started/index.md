@@ -2,7 +2,7 @@
 
 TurboMACE evaluates MACE interatomic potentials. You train a model with mace-torch as usual, convert
 it once to a `.tmace` file, and then use TurboMACE for everything that only needs energies, forces and
-stress: single-point calculations, relaxations, molecular dynamics and structure search, from Python,
+stress: single-point calculations, relaxations and molecular dynamics, from Python,
 ASE, torch-sim or LAMMPS.
 
 What you need:

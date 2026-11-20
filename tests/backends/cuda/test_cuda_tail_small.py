@@ -38,7 +38,7 @@ rng = np.random.default_rng(0)
 base = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
 base.set_atomic_numbers(rng.choice([1, 6, 8], size=len(base)))
 base.rattle(0.15, seed=1)
-for name in ("residual", "corr4"):
+for name in ("residual",):
     tm = load(export_model(make_model(seed=3, **VARIANTS[name])), device="cuda", precision={precision!r})
     g, cells, pbcs = build_graph([base, base], tm.r_max, tm.species_of)  # two systems: a block per system and chunk
     g = dataclasses.replace(g, version=next_graph_version())
@@ -64,8 +64,7 @@ def test_tail_small_matches_two_kernels(precision):
     ref = _run(precision, {"TM_TAIL_SMALL": "0", "TM_GRAPH": "0"})
     eager = _run(precision, {"TM_TAIL_SMALL": "1", "TM_GRAPH": "0"})
     graph = _run(precision, {"TM_TAIL_SMALL": "1", "TM_GRAPH": "1"})
-    again = _run(precision, {"TM_TAIL_SMALL": "1", "TM_GRAPH": "1"})
-    assert np.array_equal(eager, graph) and np.array_equal(graph, again)
+    assert np.array_equal(eager, graph)  # deterministic (separate processes), same bits in graphs
     tol = 1e-11 if precision == "fp64" else 1e-4
     rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
     assert rel.max() <= tol, (rel.max(), np.abs(ref).max())

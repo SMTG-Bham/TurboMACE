@@ -1,0 +1,4838 @@
+{
+  "config_sha256": "1772e188e7be925128aada6a280290084d1abfa37beb8b6c16ad8604e2b95511",
+  "controlled": false,
+  "expected_case_ids": [
+    "real-exact-320-t1-fp64-2c73ce0e7228",
+    "real-exact-320-t1-fp32-3283b15991c8",
+    "real-exact-320-t16-fp64-202ce468fa12",
+    "real-exact-320-t16-fp32-9f627e1f66f2",
+    "real-exact-1080-t1-fp64-47914f0f86ef",
+    "real-exact-1080-t1-fp32-a319d5b8e9e4",
+    "real-exact-1080-t16-fp64-180f8ecd3b8c",
+    "real-exact-1080-t16-fp32-40b5ab8d9910",
+    "real-exact-10985-t1-fp64-ed4547a9a459",
+    "real-exact-10985-t1-fp32-9b5043582a8b",
+    "real-exact-10985-t16-fp64-20ea3e0d028e",
+    "real-exact-10985-t16-fp32-d238f0b3879b"
+  ],
+  "finished_utc": "2026-11-15T17:49:14Z",
+  "metadata": {
+    "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
+    "config_environment": {
+      "CUDA_VISIBLE_DEVICES": null,
+      "HIP_VISIBLE_DEVICES": null,
+      "HSA_OVERRIDE_GFX_VERSION": null,
+      "MKL_NUM_THREADS": null,
+      "NUMEXPR_NUM_THREADS": null,
+      "OMP_NUM_THREADS": "72",
+      "OMP_PLACES": "cores",
+      "OMP_PROC_BIND": "close",
+      "OPENBLAS_NUM_THREADS": null,
+      "ROCR_VISIBLE_DEVICES": null,
+      "TM_DEBUG": null,
+      "TM_FASTMATH": null,
+      "TM_FUSE": null,
+      "TM_GPU_FORCES": null,
+      "TM_GRAPH": null,
+      "TM_ISA": null,
+      "TM_JIT": null,
+      "TM_PLAN": null,
+      "TM_PROFILE": null,
+      "TM_RECV_J": null,
+      "TURBOMACE_CUDA": null,
+      "TURBOMACE_HIP": null,
+      "TURBOMACE_NATIVE": null,
+      "TURBOMACE_OPENMP": null,
+      "VECLIB_MAXIMUM_THREADS": null
+    },
+    "dirty": false,
+    "gate_label": "base",
+    "runner_sha256": "da46869fa4b5029c4bf572523e0ad6c02ec9d53949e6c52daf493dc043c03162",
+    "status": ""
+  },
+  "name": "cpu-real-exact",
+  "results": [
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-320-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 3
+      },
+      "case_id": "real-exact-320-t1-fp64-2c73ce0e7228",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.04,
+          "during the timed calls": 0.059
+        },
+        "load_average": [
+          4.37,
+          2.33,
+          2.74
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 661663744,
+        "process_peak_rss_bytes": 661663744,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9998806070857642,
+        "engine_calls": 3,
+        "engine_ms": 605.2121643333332,
+        "op_backward_ms": 337.36864733333334,
+        "op_forward_ms": 265.2520083333333,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.017723999999999997,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0002923333333333333,
+            "forward_ms": 103.71895833333333,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.05207766666666667,
+            "forward_ms": 0.3789936666666667,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.16015533333333332,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 60.129514,
+            "forward_ms": 33.425506666666664,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 2.341965666666667,
+            "forward_ms": 2.4755466666666663,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.024322333333333335,
+            "forward_ms": 2.389875333333333,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.7949103333333334,
+            "forward_ms": 0.7115386666666665,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 2.467364,
+            "forward_ms": 2.990122333333333,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 11.027857,
+            "forward_ms": 5.653394,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.6055499999999999,
+            "forward_ms": 0.6969433333333332,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.18744733333333333,
+            "forward_ms": 0.19428566666666663,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.6415076666666666,
+            "forward_ms": 0.6536873333333333,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 247.992456,
+            "forward_ms": 100.47092666666666,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 5.9227099999999995,
+            "forward_ms": 6.284623333333333,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.021082999999999998,
+            "forward_ms": 2.3802036666666666,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.6306306666666666,
+            "forward_ms": 0.4986123333333333,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 4.217462333333334,
+            "forward_ms": 1.7725786666666665,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.15533133333333332,
+            "forward_ms": 0.22372399999999998,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.06340266666666666,
+            "forward_ms": 0.027099,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.019609666666666664,
+            "forward_ms": 0.047766,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.03251366666666666,
+            "forward_ms": 0.039651,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.033541666666666664,
+            "forward_ms": 0.031583333333333324,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.006528333333333332,
+            "forward_ms": 0.0062766666666666665,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0005696666666666667,
+            "forward_ms": 0.002232333333333333,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.0722206666666807,
+        "parts": [],
+        "recorded_ms": 605.2121183333334,
+        "stages_ms": {
+          "dE_dvec": 1.5501273333333334,
+          "energy": 0.0013456666666666669,
+          "forces": 0.065054,
+          "geometry": 0.2968816666666666,
+          "graph": 0.0010603333333333333,
+          "halo": 0.003951333333333334,
+          "harmonics": 0.33265633333333333,
+          "plan": 0.00022400000000000002,
+          "prepare": 7.433333333333333e-05,
+          "profile_output": 0.0,
+          "virial": 0.135962,
+          "zero_grad": 0.2041256666666667
+        },
+        "wall_ms": 605.2843849999999
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 529.4333293331612,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.62102246,
+        "iterations_per_sample": 2,
+        "mad_seconds": 0.00037251549999994804,
+        "median_seconds": 0.6044198245000001,
+        "min_seconds": 0.6022055135000001,
+        "p95_seconds": 0.60505205615,
+        "round_medians_seconds": [
+          0.60479234,
+          0.6022055135000001,
+          0.6044198245000001
+        ],
+        "round_spread_fraction": 0.004279850519694481,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.6049242260000001,
+          0.604533561,
+          0.6051068405000001,
+          0.6044198245000001,
+          0.6043128670000001,
+          0.604187908,
+          0.6042879280000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.28522184770554304,
+        "systems_per_second": 1.6544791541661286,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-320-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 3
+      },
+      "case_id": "real-exact-320-t1-fp32-3283b15991c8",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.071
+        },
+        "load_average": [
+          3.04,
+          2.2,
+          2.68
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 577744896,
+        "process_peak_rss_bytes": 577744896,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9998369516808713,
+        "engine_calls": 3,
+        "engine_ms": 315.3602406666667,
+        "op_backward_ms": 184.13727,
+        "op_forward_ms": 129.091163,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.008503,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.00016066666666666665,
+            "forward_ms": 50.012086999999994,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.05228233333333333,
+            "forward_ms": 0.37343899999999997,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.07685866666666666,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 33.97779466666666,
+            "forward_ms": 16.976951666666665,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 1.1527136666666666,
+            "forward_ms": 1.1585943333333333,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.009795333333333333,
+            "forward_ms": 2.479303333333333,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.30746466666666666,
+            "forward_ms": 0.22516766666666665,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 1.2535313333333333,
+            "forward_ms": 1.201508,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 5.427760333333333,
+            "forward_ms": 2.6181799999999997,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.29239299999999996,
+            "forward_ms": 0.3724776666666667,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.08405199999999999,
+            "forward_ms": 0.08420499999999999,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.29444466666666663,
+            "forward_ms": 0.29202266666666665,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 135.97000166666666,
+            "forward_ms": 46.58116933333333,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 2.951506333333333,
+            "forward_ms": 2.8633469999999996,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.008893333333333331,
+            "forward_ms": 2.4505206666666663,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.27994399999999997,
+            "forward_ms": 0.202594,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 1.9465709999999998,
+            "forward_ms": 0.8619870000000001,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.07409966666666665,
+            "forward_ms": 0.14680633333333332,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.013743,
+            "forward_ms": 0.008754333333333333,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.006776333333333333,
+            "forward_ms": 0.038821999999999995,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.013861,
+            "forward_ms": 0.039234,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.012483999999999999,
+            "forward_ms": 0.011329666666666668,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.006685999999999999,
+            "forward_ms": 0.005776000000000001,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.00031099999999999997,
+            "forward_ms": 0.0015246666666666666,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.0513723333332905,
+        "parts": [],
+        "recorded_ms": 315.36018566666667,
+        "stages_ms": {
+          "dE_dvec": 1.3379066666666666,
+          "energy": 0.0012443333333333334,
+          "forces": 0.06740966666666667,
+          "geometry": 0.261827,
+          "graph": 0.0009883333333333333,
+          "halo": 0.004036,
+          "harmonics": 0.23515466666666665,
+          "plan": 0.00019666666666666666,
+          "prepare": 3.9666666666666664e-05,
+          "profile_output": 0.0,
+          "virial": 0.12976866666666664,
+          "zero_grad": 0.09318099999999999
+        },
+        "wall_ms": 315.411613
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 1019.4304933390355,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.32681076200000003,
+        "iterations_per_sample": 2,
+        "mad_seconds": 0.0011147440000000008,
+        "median_seconds": 0.3139007535,
+        "min_seconds": 0.3127860095,
+        "p95_seconds": 0.31407833605,
+        "round_medians_seconds": [
+          0.31545365200000003,
+          0.3127860095,
+          0.3139007535
+        ],
+        "round_spread_fraction": 0.008498362843209968,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.31400105500000003,
+          0.3139372205,
+          0.313838818,
+          0.3139007535,
+          0.3138845515,
+          0.3141114565,
+          0.31382967900000003
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.2786780516617,
+        "systems_per_second": 3.1857202916844862,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-320-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 3
+      },
+      "case_id": "real-exact-320-t16-fp64-202ce468fa12",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.088
+        },
+        "load_average": [
+          2.88,
+          2.18,
+          2.67
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 680079360,
+        "process_peak_rss_bytes": 680079360,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9982331543346346,
+        "engine_calls": 3,
+        "engine_ms": 40.711208,
+        "op_backward_ms": 22.297244,
+        "op_forward_ms": 17.941542333333334,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.005457333333333333,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.00016366666666666667,
+            "forward_ms": 6.819623,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.006238333333333334,
+            "forward_ms": 0.03347833333333333,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.041979666666666665,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 3.8804499999999997,
+            "forward_ms": 2.222980333333333,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.17868733333333334,
+            "forward_ms": 0.19203433333333333,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.004804666666666666,
+            "forward_ms": 0.18596633333333334,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.072878,
+            "forward_ms": 0.077972,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.3374786666666667,
+            "forward_ms": 0.23497966666666664,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 1.0094729999999998,
+            "forward_ms": 0.4800496666666666,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.09551,
+            "forward_ms": 0.06636500000000001,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.037829666666666664,
+            "forward_ms": 0.04163066666666666,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.08274933333333333,
+            "forward_ms": 0.06578599999999998,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 15.650072999999999,
+            "forward_ms": 6.488496,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.472346,
+            "forward_ms": 0.5398443333333334,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.004577333333333333,
+            "forward_ms": 0.181066,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.06775699999999998,
+            "forward_ms": 0.03773766666666667,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.3146053333333333,
+            "forward_ms": 0.148188,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.028285666666666667,
+            "forward_ms": 0.028415666666666665,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.011032666666666666,
+            "forward_ms": 0.0074583333333333324,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.015304333333333333,
+            "forward_ms": 0.01244,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.011091333333333332,
+            "forward_ms": 0.012614,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.006886999999999999,
+            "forward_ms": 0.006302333333333333,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.008239666666666666,
+            "forward_ms": 0.008118666666666666,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0007819999999999999,
+            "forward_ms": 0.0025589999999999996,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.07201833333333241,
+        "parts": [],
+        "recorded_ms": 40.711168666666666,
+        "stages_ms": {
+          "dE_dvec": 0.10834666666666666,
+          "energy": 0.0014476666666666668,
+          "forces": 0.014012333333333332,
+          "geometry": 0.038746666666666665,
+          "graph": 0.001117,
+          "halo": 0.005125666666666667,
+          "harmonics": 0.059254666666666664,
+          "plan": 0.00023733333333333335,
+          "prepare": 7.5e-05,
+          "profile_output": 0.0,
+          "virial": 0.14386433333333332,
+          "zero_grad": 0.100155
+        },
+        "wall_ms": 40.78322633333333
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 7859.350922487016,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.05407320400000001,
+        "iterations_per_sample": 2,
+        "mad_seconds": 7.940849999999583e-05,
+        "median_seconds": 0.0407158305,
+        "min_seconds": 0.040636422000000005,
+        "p95_seconds": 0.04080496885,
+        "round_medians_seconds": [
+          0.0408209875,
+          0.0407158305,
+          0.040636422000000005
+        ],
+        "round_spread_fraction": 0.004533015727138302,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.0407626325,
+          0.040746195000000006,
+          0.0407158305,
+          0.040823113,
+          0.0406971535,
+          0.040711759,
+          0.040638836000000005
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.32178673474118114,
+        "systems_per_second": 24.560471632771925,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 320,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 2,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-320-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 3
+      },
+      "case_id": "real-exact-320-t16-fp32-9f627e1f66f2",
+      "edges_at_cutoff": 23680,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.026,
+          "during the timed calls": 0.035
+        },
+        "load_average": [
+          2.59,
+          2.14,
+          2.65
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 584200192,
+        "process_peak_rss_bytes": 584200192,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.996824646389039,
+        "engine_calls": 3,
+        "engine_ms": 21.33619566666667,
+        "op_backward_ms": 12.164350333333333,
+        "op_forward_ms": 8.761592666666667,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.006099333333333333,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.00012566666666666667,
+            "forward_ms": 3.269613333333333,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.0060076666666666655,
+            "forward_ms": 0.033581,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.017863333333333332,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 2.1839250000000003,
+            "forward_ms": 1.1137136666666665,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.09214433333333334,
+            "forward_ms": 0.09446266666666667,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.004633666666666666,
+            "forward_ms": 0.18350199999999997,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.03851366666666666,
+            "forward_ms": 0.03795066666666667,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.12237333333333333,
+            "forward_ms": 0.112832,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.43357433333333334,
+            "forward_ms": 0.22164366666666663,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.037928666666666666,
+            "forward_ms": 0.033519,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.020554666666666666,
+            "forward_ms": 0.021719666666666665,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.030174666666666662,
+            "forward_ms": 0.037468666666666664,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 8.717703333333333,
+            "forward_ms": 2.9937643333333335,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.24480666666666664,
+            "forward_ms": 0.251299,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0056359999999999995,
+            "forward_ms": 0.18224200000000002,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.029995333333333332,
+            "forward_ms": 0.024151999999999996,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.13749099999999997,
+            "forward_ms": 0.06932733333333332,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.016146333333333332,
+            "forward_ms": 0.01568733333333333,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.009600666666666667,
+            "forward_ms": 0.005474666666666667,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.01157633333333333,
+            "forward_ms": 0.010842666666666667,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.008548,
+            "forward_ms": 0.010790333333333332,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.004510333333333333,
+            "forward_ms": 0.004351666666666667,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.007872333333333332,
+            "forward_ms": 0.00757,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0005083333333333333,
+            "forward_ms": 0.0021223333333333333,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.06792966666666089,
+        "parts": [],
+        "recorded_ms": 21.336159666666667,
+        "stages_ms": {
+          "dE_dvec": 0.09618166666666667,
+          "energy": 0.0014813333333333332,
+          "forces": 0.013579999999999998,
+          "geometry": 0.03457433333333333,
+          "graph": 0.0011556666666666666,
+          "halo": 0.004330333333333332,
+          "harmonics": 0.03451666666666667,
+          "plan": 0.0002303333333333333,
+          "prepare": 8.933333333333333e-05,
+          "profile_output": 0.0,
+          "virial": 0.17115566666666665,
+          "zero_grad": 0.05292133333333335
+        },
+        "wall_ms": 21.40412533333333
+      },
+      "provenance": {
+        "fixture_sha256": "faa0a532cf5617905c31c91a21ca815237d287bcfe88bc0a7f0f64834b79f7d2",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 14986.13793948518,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.03201197,
+        "iterations_per_sample": 2,
+        "mad_seconds": 1.1286500000002447e-05,
+        "median_seconds": 0.0213530665,
+        "min_seconds": 0.021289766,
+        "p95_seconds": 0.021422361700000003,
+        "round_medians_seconds": [
+          0.0213530665,
+          0.021364353000000003,
+          0.021289766
+        ],
+        "round_spread_fraction": 0.0034930345952887357,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.021447736000000002,
+          0.021348791500000002,
+          0.021363155,
+          0.021348196500000003,
+          0.0213530665,
+          0.0213426455,
+          0.021362114
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3099799077026546,
+        "systems_per_second": 46.831681060891185,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-1080-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-1080-t1-fp64-47914f0f86ef",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": false,
+        "foreign_cores": {
+          "before the timed calls": 0.02,
+          "during the timed calls": 0.062
+        },
+        "load_average": [
+          2.14,
+          2.07,
+          2.62
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": [
+          "node busy before the timed calls: other processes used 0.6 cores"
+        ]
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 888553472,
+        "process_peak_rss_bytes": 888553472,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9999607759526495,
+        "engine_calls": 3,
+        "engine_ms": 2071.879022,
+        "op_backward_ms": 1163.691795,
+        "op_forward_ms": 899.458712,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.07904833333333333,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0003906666666666666,
+            "forward_ms": 350.53789800000004,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.16666399999999998,
+            "forward_ms": 1.216662,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.6365886666666667,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 204.57397066666664,
+            "forward_ms": 114.47706933333332,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 7.9838640000000005,
+            "forward_ms": 8.589934666666666,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.09676266666666666,
+            "forward_ms": 8.078663666666667,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 2.9127493333333327,
+            "forward_ms": 2.2853846666666664,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 8.318925333333333,
+            "forward_ms": 8.908408333333334,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 37.771544999999996,
+            "forward_ms": 19.201673666666665,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 2.1279613333333334,
+            "forward_ms": 2.1457343333333334,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.6004633333333332,
+            "forward_ms": 0.5426333333333333,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 2.3757026666666663,
+            "forward_ms": 2.1123456666666667,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 857.8533306666666,
+            "forward_ms": 341.6806163333333,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 20.428567333333334,
+            "forward_ms": 22.146811666666668,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.09363133333333332,
+            "forward_ms": 7.9928056666666665,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 2.8216013333333327,
+            "forward_ms": 2.156511,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 14.497954666666667,
+            "forward_ms": 5.501279,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.515298,
+            "forward_ms": 0.5857513333333333,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.24380799999999997,
+            "forward_ms": 0.16214866666666664,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.077019,
+            "forward_ms": 0.155848,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.09979933333333332,
+            "forward_ms": 0.1318603333333333,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.11037733333333333,
+            "forward_ms": 0.10892666666666667,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.019450666666666665,
+            "forward_ms": 0.018942333333333332,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.001958333333333333,
+            "forward_ms": 0.0051663333333333335,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.08122066666646788,
+        "parts": [],
+        "recorded_ms": 2071.878972,
+        "stages_ms": {
+          "dE_dvec": 4.758509,
+          "energy": 0.004089333333333334,
+          "forces": 0.3273756666666666,
+          "geometry": 1.1582169999999998,
+          "graph": 0.0015123333333333334,
+          "halo": 0.005682333333333333,
+          "harmonics": 1.2318906666666667,
+          "plan": 0.000406,
+          "prepare": 5.2333333333333336e-05,
+          "profile_output": 0.0,
+          "virial": 0.4703793333333333,
+          "zero_grad": 0.7703509999999999
+        },
+        "wall_ms": 2071.9602426666665
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 522.2941007178741,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 2.11846334,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.00013677600000017165,
+        "median_seconds": 2.067800495,
+        "min_seconds": 2.067663719,
+        "p95_seconds": 2.0684551328,
+        "round_medians_seconds": [
+          2.072313967,
+          2.067800495,
+          2.067663719
+        ],
+        "round_spread_fraction": 0.002248886201180599,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          2.067873916,
+          2.068600437,
+          2.067311493,
+          2.067800495,
+          2.067461502
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3009164589457214,
+        "systems_per_second": 0.4836056488128464,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-1080-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-1080-t1-fp32-a319d5b8e9e4",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.04,
+          "during the timed calls": 0.077
+        },
+        "load_average": [
+          1.53,
+          1.91,
+          2.54
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 696373248,
+        "process_peak_rss_bytes": 696373248,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9999230331536737,
+        "engine_calls": 3,
+        "engine_ms": 1079.892769,
+        "op_backward_ms": 631.4545033333334,
+        "op_forward_ms": 440.9982793333333,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.02921,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0004516666666666667,
+            "forward_ms": 168.931379,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.14105566666666666,
+            "forward_ms": 1.214307,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.34254033333333334,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 116.34828,
+            "forward_ms": 58.81033866666667,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 3.930708,
+            "forward_ms": 4.1458829999999995,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.040980666666666665,
+            "forward_ms": 8.599700666666665,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 1.3104526666666667,
+            "forward_ms": 1.1043323333333332,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 4.009647333333334,
+            "forward_ms": 4.365282333333333,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 19.13596533333333,
+            "forward_ms": 8.989609666666666,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.9992356666666666,
+            "forward_ms": 1.1042333333333332,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.2890233333333333,
+            "forward_ms": 0.2824093333333333,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 1.0666396666666667,
+            "forward_ms": 1.0509056666666665,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 465.80122166666666,
+            "forward_ms": 159.07381399999997,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 10.127750666666666,
+            "forward_ms": 10.464459666666666,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.03818666666666666,
+            "forward_ms": 8.421700333333332,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 1.2263799999999998,
+            "forward_ms": 0.9310386666666668,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 6.480629666666666,
+            "forward_ms": 2.417443,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.2539366666666667,
+            "forward_ms": 0.3246073333333333,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.103713,
+            "forward_ms": 0.06809366666666666,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.03862766666666667,
+            "forward_ms": 0.136289,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.05067033333333333,
+            "forward_ms": 0.13179933333333332,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.039067,
+            "forward_ms": 0.03574433333333333,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.020713,
+            "forward_ms": 0.019256999999999996,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0011669999999999999,
+            "forward_ms": 0.0039016666666666666,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.08305566666649611,
+        "parts": [],
+        "recorded_ms": 1079.8927023333333,
+        "stages_ms": {
+          "dE_dvec": 4.184686666666666,
+          "energy": 0.003990666666666666,
+          "forces": 0.31609899999999996,
+          "geometry": 1.1720166666666665,
+          "graph": 0.0012106666666666665,
+          "halo": 0.005269666666666666,
+          "harmonics": 0.9326626666666666,
+          "plan": 0.00025699999999999996,
+          "prepare": 6.633333333333334e-05,
+          "profile_output": 0.0,
+          "virial": 0.4736796666666666,
+          "zero_grad": 0.3499806666666665
+        },
+        "wall_ms": 1079.9758246666665
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 999.8115892090193,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 1.1092912620000002,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0004822089999998447,
+        "median_seconds": 1.0802035220000001,
+        "min_seconds": 1.0753706950000002,
+        "p95_seconds": 1.0811299730000001,
+        "round_medians_seconds": [
+          1.0802035220000001,
+          1.0753706950000002,
+          1.080685731
+        ],
+        "round_spread_fraction": 0.004920402398021276,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          1.0813074580000002,
+          1.0802035220000001,
+          1.0798859570000001,
+          1.079879346,
+          1.080420033
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.28168468875810504,
+        "systems_per_second": 0.9257514714898327,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-1080-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-1080-t16-fp64-180f8ecd3b8c",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.073
+        },
+        "load_average": [
+          1.37,
+          1.87,
+          2.52
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 909094912,
+        "process_peak_rss_bytes": 909094912,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.999483511234952,
+        "engine_calls": 3,
+        "engine_ms": 137.740821,
+        "op_backward_ms": 76.817346,
+        "op_forward_ms": 59.525236666666665,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.010677666666666665,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.00020599999999999997,
+            "forward_ms": 22.658904999999997,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.017106666666666666,
+            "forward_ms": 0.09193033333333334,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.08523766666666666,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 12.908853333333333,
+            "forward_ms": 7.299760333333333,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.5585316666666666,
+            "forward_ms": 0.6221026666666667,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.014094666666666667,
+            "forward_ms": 0.6101006666666666,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.3257023333333333,
+            "forward_ms": 0.28617666666666663,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.7762746666666667,
+            "forward_ms": 0.7189860000000001,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 2.8608346666666664,
+            "forward_ms": 1.5130210000000002,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.17260766666666663,
+            "forward_ms": 0.277563,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.07033133333333333,
+            "forward_ms": 0.06589066666666667,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.314115,
+            "forward_ms": 0.16592833333333332,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 55.539414666666666,
+            "forward_ms": 21.668071333333334,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 1.6200333333333332,
+            "forward_ms": 1.8872986666666667,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.010792666666666667,
+            "forward_ms": 0.6021966666666666,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.2610673333333333,
+            "forward_ms": 0.215162,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 1.2189423333333331,
+            "forward_ms": 0.480465,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.05240533333333333,
+            "forward_ms": 0.140843,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.022689999999999995,
+            "forward_ms": 0.01971733333333333,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.03571433333333333,
+            "forward_ms": 0.038465,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.015965999999999998,
+            "forward_ms": 0.03682733333333333,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.011124333333333333,
+            "forward_ms": 0.014351999999999998,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.008294333333333332,
+            "forward_ms": 0.010671666666666666,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0022433333333333333,
+            "forward_ms": 0.004886666666666666,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.07114733333330037,
+        "parts": [],
+        "recorded_ms": 137.74079,
+        "stages_ms": {
+          "dE_dvec": 0.5474933333333333,
+          "energy": 0.0034800000000000005,
+          "forces": 0.043081999999999995,
+          "geometry": 0.116541,
+          "graph": 0.0010233333333333331,
+          "halo": 0.005674999999999994,
+          "harmonics": 0.2235893333333333,
+          "plan": 0.00034399999999999996,
+          "prepare": 4.9e-05,
+          "profile_output": 0.0,
+          "virial": 0.24632633333333334,
+          "zero_grad": 0.21060399999999993
+        },
+        "wall_ms": 137.8119683333333
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 7880.165965926556,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.16168231600000002,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0007108249999999983,
+        "median_seconds": 0.137052951,
+        "min_seconds": 0.136342126,
+        "p95_seconds": 0.1372031786,
+        "round_medians_seconds": [
+          0.13777139100000002,
+          0.137052951,
+          0.136342126
+        ],
+        "round_spread_fraction": 0.01042856056415752,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.13721470900000002,
+          0.137052951,
+          0.136821105,
+          0.137045297,
+          0.137157057
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.33138089580461383,
+        "systems_per_second": 7.296449968450514,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 1080,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-1080-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 5,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-1080-t16-fp32-40b5ab8d9910",
+      "edges_at_cutoff": 79920,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.382
+        },
+        "load_average": [
+          2.42,
+          2.08,
+          2.58
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 701870080,
+        "process_peak_rss_bytes": 702099456,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.998960108934556,
+        "engine_calls": 3,
+        "engine_ms": 71.111998,
+        "op_backward_ms": 40.733473000000004,
+        "op_forward_ms": 29.406176666666664,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.006322666666666666,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0001543333333333333,
+            "forward_ms": 10.957070666666667,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.015026,
+            "forward_ms": 0.09742766666666666,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.042722666666666666,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 7.378255666666666,
+            "forward_ms": 3.7642216666666664,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.270651,
+            "forward_ms": 0.29078699999999996,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.007031333333333334,
+            "forward_ms": 0.641523,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.11293466666666666,
+            "forward_ms": 0.12931499999999999,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.435525,
+            "forward_ms": 0.3609786666666666,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 1.420063,
+            "forward_ms": 0.7733359999999998,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.161655,
+            "forward_ms": 0.251336,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.05031366666666667,
+            "forward_ms": 0.06385933333333334,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 0.17449699999999996,
+            "forward_ms": 0.10242799999999999,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 29.226258,
+            "forward_ms": 10.091565999999998,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 0.7612289999999999,
+            "forward_ms": 0.8449393333333333,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.006313333333333332,
+            "forward_ms": 0.6125789999999999,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 0.11258833333333335,
+            "forward_ms": 0.06455666666666666,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 0.508605,
+            "forward_ms": 0.21512266666666663,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.028145000000000003,
+            "forward_ms": 0.027291999999999997,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.014046666666666666,
+            "forward_ms": 0.010817666666666665,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.021411666666666666,
+            "forward_ms": 0.01913833333333333,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.012567666666666666,
+            "forward_ms": 0.018721666666666664,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0061653333333333326,
+            "forward_ms": 0.006121666666666666,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.008647333333333333,
+            "forward_ms": 0.009161333333333334,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.0013889999999999998,
+            "forward_ms": 0.0048319999999999995,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.07398399999999583,
+        "parts": [],
+        "recorded_ms": 71.11195633333334,
+        "stages_ms": {
+          "dE_dvec": 0.30987766666666666,
+          "energy": 0.004092333333333333,
+          "forces": 0.03989433333333332,
+          "geometry": 0.12698566666666666,
+          "graph": 0.0011319999999999998,
+          "halo": 0.0049936666666666645,
+          "harmonics": 0.12851766666666664,
+          "plan": 0.00042866666666666666,
+          "prepare": 5.7333333333333336e-05,
+          "profile_output": 0.0,
+          "virial": 0.2298663333333333,
+          "zero_grad": 0.126461
+        },
+        "wall_ms": 71.185982
+      },
+      "provenance": {
+        "fixture_sha256": "6d83e7f327b85fc8b326d2b57e4f3b709f39663bc5485ef68fc25f6fbdbb5937",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 15145.753688113731,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.08439552800000001,
+        "iterations_per_sample": 1,
+        "mad_seconds": 6.721000000001198e-06,
+        "median_seconds": 0.071307115,
+        "min_seconds": 0.071272509,
+        "p95_seconds": 0.0713924028,
+        "round_medians_seconds": [
+          0.071272509,
+          0.071313836,
+          0.071307115
+        ],
+        "round_spread_fraction": 0.0005795634839525854,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.071307115,
+          0.07132111000000001,
+          0.07141022600000001,
+          0.071138852,
+          0.071242078
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.31236384715884924,
+        "systems_per_second": 14.023846007512713,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-10985-t1-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-10985-t1-fp64-ed4547a9a459",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.05
+        },
+        "load_average": [
+          1.23,
+          1.75,
+          2.4
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 3845885952,
+        "process_peak_rss_bytes": 3846144000,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9999959768172149,
+        "engine_calls": 3,
+        "engine_ms": 21669.572098333334,
+        "op_backward_ms": 12405.941066333333,
+        "op_forward_ms": 9171.741159666666,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 1.0949663333333333,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0004573333333333333,
+            "forward_ms": 3561.7838899999997,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 1.398712,
+            "forward_ms": 10.702860666666666,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 5.911709666666667,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 2089.773237,
+            "forward_ms": 1164.8803793333332,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 92.12439566666667,
+            "forward_ms": 92.29080633333332,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.9982696666666666,
+            "forward_ms": 81.07306766666667,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 38.28699733333333,
+            "forward_ms": 25.054081666666665,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 91.64773133333333,
+            "forward_ms": 92.63097699999999,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 408.4985366666666,
+            "forward_ms": 198.38641199999998,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 23.292111,
+            "forward_ms": 23.014466666666667,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 6.034123999999999,
+            "forward_ms": 5.763662666666666,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 24.039983,
+            "forward_ms": 23.264784,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 9207.704680333332,
+            "forward_ms": 3474.936442666666,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 228.4402773333333,
+            "forward_ms": 231.3919203333333,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.988571,
+            "forward_ms": 80.39787733333333,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 38.33761133333333,
+            "forward_ms": 24.943433,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 142.74042,
+            "forward_ms": 62.203185,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 5.447232999999999,
+            "forward_ms": 5.705615,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 2.5464356666666665,
+            "forward_ms": 1.9914443333333331,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 1.0278956666666668,
+            "forward_ms": 1.6467126666666663,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 1.4239103333333332,
+            "forward_ms": 1.3458496666666666,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.9820903333333333,
+            "forward_ms": 1.0178369999999999,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.18623566666666663,
+            "forward_ms": 0.27365533333333336,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.021150666666666665,
+            "forward_ms": 0.035123333333333326,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.08713899999929708,
+        "parts": [],
+        "recorded_ms": 21669.57205633333,
+        "stages_ms": {
+          "dE_dvec": 45.592863333333334,
+          "energy": 0.03858399999999999,
+          "forces": 4.379240666666666,
+          "geometry": 12.810044333333334,
+          "graph": 0.0014303333333333334,
+          "halo": 0.008763333333333335,
+          "harmonics": 12.679784666666665,
+          "plan": 0.00032566666666666665,
+          "prepare": 3.433333333333333e-05,
+          "profile_output": 0.0,
+          "virial": 4.693527333333333,
+          "zero_grad": 11.685232333333333
+        },
+        "wall_ms": 21669.659237333333
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 506.9695484528974,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 22.114274480000002,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.02450054700000237,
+        "median_seconds": 21.667968093000002,
+        "min_seconds": 21.643467546,
+        "p95_seconds": 21.668789754300004,
+        "round_medians_seconds": [
+          21.667968093000002,
+          21.643467546,
+          21.888575987000003
+        ],
+        "round_spread_fraction": 0.011312017811175702,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          21.667968093000002,
+          21.668881050000003,
+          21.667966110000002
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3573688161559403,
+        "systems_per_second": 0.04615107405124237,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-10985-t1-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 1,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-10985-t1-fp32-9b5043582a8b",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 1,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.02,
+          "during the timed calls": 0.033
+        },
+        "load_average": [
+          1.0,
+          1.23,
+          1.95
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 1,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 2230169600,
+        "process_peak_rss_bytes": 2230423552,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9999922690480209,
+        "engine_calls": 3,
+        "engine_ms": 11307.834383000001,
+        "op_backward_ms": 6712.730897666665,
+        "op_forward_ms": 4516.504823666666,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.5371586666666667,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.00043533333333333325,
+            "forward_ms": 1705.8922566666665,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 1.1442973333333333,
+            "forward_ms": 10.726771333333334,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 2.918373666666666,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 1172.250226333333,
+            "forward_ms": 594.7645893333332,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 44.575687333333335,
+            "forward_ms": 45.134806999999995,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.48942833333333335,
+            "forward_ms": 84.46873033333333,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 18.301828333333333,
+            "forward_ms": 12.241617333333332,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 44.698311,
+            "forward_ms": 45.594561666666664,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 196.72250266666666,
+            "forward_ms": 92.97837366666666,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 11.278267,
+            "forward_ms": 11.102329,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 2.9543239999999997,
+            "forward_ms": 2.755051333333333,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 11.811271333333332,
+            "forward_ms": 11.291889,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 5004.579126333332,
+            "forward_ms": 1654.5515469999996,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 111.83653699999999,
+            "forward_ms": 110.957516,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.49207,
+            "forward_ms": 84.04798366666667,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 18.476879,
+            "forward_ms": 12.232476666666665,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 67.53450833333333,
+            "forward_ms": 27.10520466666667,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 2.756736,
+            "forward_ms": 2.850591,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 1.1238629999999998,
+            "forward_ms": 0.9203220000000001,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.46109599999999995,
+            "forward_ms": 1.5532543333333333,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.6490746666666666,
+            "forward_ms": 1.321926,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.382752,
+            "forward_ms": 0.34332666666666667,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.2010703333333333,
+            "forward_ms": 0.18287333333333333,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.010605999999999999,
+            "forward_ms": 0.031293333333333326,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.08736299999873154,
+        "parts": [],
+        "recorded_ms": 11307.834324999998,
+        "stages_ms": {
+          "dE_dvec": 41.32045,
+          "energy": 0.03942733333333333,
+          "forces": 4.367347333333333,
+          "geometry": 12.658297666666666,
+          "graph": 0.0013193333333333332,
+          "halo": 0.0077713333333333315,
+          "harmonics": 10.058314666666664,
+          "plan": 0.0003396666666666666,
+          "prepare": 4.766666666666667e-05,
+          "profile_output": 0.0,
+          "virial": 4.701469333333334,
+          "zero_grad": 5.44381933333333
+        },
+        "wall_ms": 11307.921746
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 1
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 978.7298521627309,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 11.492366465,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.034932410999999775,
+        "median_seconds": 11.223730405000001,
+        "min_seconds": 11.188797994000002,
+        "p95_seconds": 11.223873892000002,
+        "round_medians_seconds": [
+          11.309794219,
+          11.223730405000001,
+          11.188797994000002
+        ],
+        "round_spread_fraction": 0.010780393027446291,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          11.223889835000001,
+          11.223730405000001,
+          11.222816201
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.35157966800034046,
+        "systems_per_second": 0.08909693692878752,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-10985-t16-fp64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp64",
+        "radial": "exact",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-10985-t16-fp64-20ea3e0d028e",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.026,
+          "during the timed calls": 0.073
+        },
+        "load_average": [
+          2.2,
+          1.46,
+          2.0
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 3968319488,
+        "process_peak_rss_bytes": 3968671744,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9999410671920138,
+        "engine_calls": 3,
+        "engine_ms": 1375.3384876666664,
+        "op_backward_ms": 778.7780439999998,
+        "op_forward_ms": 586.9213236666667,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.1704653333333333,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0002583333333333333,
+            "forward_ms": 224.08218733333334,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.14691766666666667,
+            "forward_ms": 0.7705733333333333,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.6063863333333332,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 129.5068803333333,
+            "forward_ms": 72.60609133333332,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 6.460630666666667,
+            "forward_ms": 6.503005666666667,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.133304,
+            "forward_ms": 6.031763333333332,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 4.5974716666666655,
+            "forward_ms": 3.2992626666666665,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 7.623255,
+            "forward_ms": 7.641876999999999,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 25.016674,
+            "forward_ms": 13.020993999999998,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 1.6383816666666666,
+            "forward_ms": 1.7333599999999998,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.5665593333333333,
+            "forward_ms": 0.530289,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 1.9191906666666665,
+            "forward_ms": 1.6582173333333334,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 567.3615356666666,
+            "forward_ms": 214.40593633333333,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 18.420932,
+            "forward_ms": 19.235163666666665,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.12871366666666664,
+            "forward_ms": 6.074987999999999,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 4.610087666666666,
+            "forward_ms": 3.271773333333333,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 9.700565,
+            "forward_ms": 4.191377,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.37463466666666667,
+            "forward_ms": 0.5241549999999999,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.2389946666666667,
+            "forward_ms": 0.15848766666666664,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.11841333333333333,
+            "forward_ms": 0.16834466666666664,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.09240666666666666,
+            "forward_ms": 0.10731333333333333,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.07860599999999998,
+            "forward_ms": 0.06803699999999999,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.022772999999999995,
+            "forward_ms": 0.024148000000000003,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.020858333333333333,
+            "forward_ms": 0.037127,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.08101299999998446,
+        "parts": [],
+        "recorded_ms": 1375.338443333333,
+        "stages_ms": {
+          "dE_dvec": 3.2155166666666664,
+          "energy": 0.038456,
+          "forces": 0.4472926666666666,
+          "geometry": 1.29164,
+          "graph": 0.001238,
+          "halo": 0.008308333333333327,
+          "harmonics": 2.5346393333333332,
+          "plan": 0.00043599999999999997,
+          "prepare": 3.266666666666666e-05,
+          "profile_output": 0.0,
+          "virial": 0.34214500000000003,
+          "zero_grad": 1.7593710000000002
+        },
+        "wall_ms": 1375.4195006666664
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 7973.045170182362,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 1.474280041,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0019104479999998425,
+        "median_seconds": 1.3777671850000002,
+        "min_seconds": 1.375781704,
+        "p95_seconds": 1.3780241368000001,
+        "round_medians_seconds": [
+          1.375781704,
+          1.379677633,
+          1.3777671850000002
+        ],
+        "round_spread_fraction": 0.0028277121435433374,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          1.378052687,
+          1.3777671850000002,
+          1.3777577970000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3537052236497402,
+        "systems_per_second": 0.7258120318782305,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "oracle": "none (validate=repeat): finite outputs and a bitwise repeat only",
+        "passed": true,
+        "repeat_bitwise_equal": true
+      },
+      "atoms": 10985,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "cpu",
+        "iterations": 1,
+        "model": {
+          "kind": "program",
+          "path": "<project>/omat.tmace"
+        },
+        "name": "real-exact-10985-t16-fp32",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "exact",
+        "samples": 3,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "perovskite",
+          "repeat": 13,
+          "seed": 1
+        },
+        "threads": 16,
+        "validate": "repeat",
+        "warmup": 1
+      },
+      "case_id": "real-exact-10985-t16-fp32-d238f0b3879b",
+      "edges_at_cutoff": 812890,
+      "environment_check": {
+        "OMP_PLACES": "cores",
+        "OMP_PROC_BIND": "close",
+        "affinity_cpus": 16,
+        "checked": true,
+        "controlled": true,
+        "foreign_cores": {
+          "before the timed calls": 0.0,
+          "during the timed calls": 0.252
+        },
+        "load_average": [
+          6.62,
+          2.61,
+          2.37
+        ],
+        "node_cpus": 72,
+        "rounds_checked": 3,
+        "slurm_job_id": "61846956",
+        "threads": 16,
+        "warnings": []
+      },
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 2350804992,
+        "process_peak_rss_bytes": 2351271936,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": {
+        "calls": 3,
+        "coverage": 0.9998926253663557,
+        "engine_calls": 3,
+        "engine_ms": 719.4130266666667,
+        "op_backward_ms": 419.57632733333327,
+        "op_forward_ms": 292.43299566666667,
+        "ops": [
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.08866566666666667,
+            "index": 0,
+            "name": "embed"
+          },
+          {
+            "backward_ms": 0.0004636666666666667,
+            "forward_ms": 108.22648833333332,
+            "index": 1,
+            "name": "radial"
+          },
+          {
+            "backward_ms": 0.12567299999999998,
+            "forward_ms": 0.799353,
+            "index": 2,
+            "name": "zbl"
+          },
+          {
+            "backward_ms": 0.0,
+            "forward_ms": 0.4019579999999999,
+            "index": 3,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 73.68161566666666,
+            "forward_ms": 37.45572833333333,
+            "index": 4,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 3.2571533333333336,
+            "forward_ms": 3.217183666666666,
+            "index": 5,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.07215666666666666,
+            "forward_ms": 6.251404333333333,
+            "index": 6,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 2.2574153333333333,
+            "forward_ms": 1.661084,
+            "index": 7,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 3.7328806666666665,
+            "forward_ms": 3.8339506666666665,
+            "index": 8,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 12.136173666666664,
+            "forward_ms": 6.4129629999999995,
+            "index": 9,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.779096,
+            "forward_ms": 0.9099223333333333,
+            "index": 10,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.2731323333333333,
+            "forward_ms": 0.2551126666666666,
+            "index": 11,
+            "name": "elem_linear"
+          },
+          {
+            "backward_ms": 1.0314896666666666,
+            "forward_ms": 0.7694526666666667,
+            "index": 12,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 305.72452566666664,
+            "forward_ms": 102.63822066666667,
+            "index": 13,
+            "name": "conv"
+          },
+          {
+            "backward_ms": 9.004499666666668,
+            "forward_ms": 9.25283,
+            "index": 14,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.07219700000000001,
+            "forward_ms": 6.102991666666666,
+            "index": 15,
+            "name": "edge_sum"
+          },
+          {
+            "backward_ms": 2.3472519999999997,
+            "forward_ms": 1.5911836666666668,
+            "index": 16,
+            "name": "node_div"
+          },
+          {
+            "backward_ms": 4.5454419999999995,
+            "forward_ms": 1.8404396666666667,
+            "index": 17,
+            "name": "symcon"
+          },
+          {
+            "backward_ms": 0.19740566666666665,
+            "forward_ms": 0.33147400000000005,
+            "index": 18,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.11956333333333333,
+            "forward_ms": 0.08659966666666666,
+            "index": 19,
+            "name": "add"
+          },
+          {
+            "backward_ms": 0.10929966666666666,
+            "forward_ms": 0.123553,
+            "index": 20,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.04699233333333334,
+            "forward_ms": 0.10327399999999999,
+            "index": 21,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.029316666666666664,
+            "forward_ms": 0.026452333333333335,
+            "index": 22,
+            "name": "act"
+          },
+          {
+            "backward_ms": 0.020377666666666665,
+            "forward_ms": 0.019604999999999997,
+            "index": 23,
+            "name": "linear"
+          },
+          {
+            "backward_ms": 0.012205666666666665,
+            "forward_ms": 0.03310533333333333,
+            "index": 24,
+            "name": "energy"
+          }
+        ],
+        "outside_engine_ms": 0.07720466666660286,
+        "parts": [],
+        "recorded_ms": 719.4129763333333,
+        "stages_ms": {
+          "dE_dvec": 2.7287389999999996,
+          "energy": 0.038473,
+          "forces": 0.43380599999999997,
+          "geometry": 1.389685,
+          "graph": 0.0012193333333333333,
+          "halo": 0.006667333333333336,
+          "harmonics": 1.5951083333333334,
+          "plan": 0.0003903333333333333,
+          "prepare": 0.00013166666666666665,
+          "profile_output": 0.0,
+          "virial": 0.3415613333333333,
+          "zero_grad": 0.867872
+        },
+        "wall_ms": 719.4902313333333
+      },
+      "provenance": {
+        "fixture_sha256": "bac255f8fb7dbf547d3f0e0f2d490354d5f7bb7351be6314cbeb499d4dd0de73",
+        "model_source": {
+          "file_sha256": "3a099c99b58620e533abd237e7bac46faba9dcdc68103fde34478ea832582776"
+        },
+        "program_sha256": "5ed07dc3201022f10278ef734048e184c8c948c2827934024dca85c84bf81a0c",
+        "runtime": {
+          "build_provenance": {
+            "settings": {
+              "blas_libraries": {
+                "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so.1.0.0": "b54ecb25ff508812cbe08ab66fad6d523f61a3b8e464079993df6ee7b76a2e47",
+                "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas_skylakexp-r0.3.27.so": "1564a92f4a5877c87d5d20b8cba5ad822665b1177c2929fca45eefafdd8fa323",
+                "/usr/lib64/libpthread-2.28.so": "15901b69bf34a7827e9f5c5dbd80b9914a45748a74187bb684482b74d5123ce8"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLAS_LIBRARIES": "<bear-apps>/2024a/EL8-ice/software/OpenBLAS/0.3.27-GCC-13.3.0/lib/libopenblas.so",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/g++",
+                "CMAKE_CXX_COMPILER_AR": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ar",
+                "CMAKE_CXX_COMPILER_RANLIB": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/bin/gcc-ranlib",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "<bear-apps>/2024a/EL8-ice/software/Ninja/1.12.1-GCCcore-13.3.0/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-fopenmp",
+                "OpenMP_CXX_LIB_NAMES": "gomp;pthread",
+                "OpenMP_gomp_LIBRARY": "<bear-apps>/2024a/EL8-ice/software/GCCcore/13.3.0/lib64/libgomp.so",
+                "OpenMP_pthread_LIBRARY": "/lib64/libpthread.so",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "eb6dfddb5b62c427e3146f96270245dff265ef76ea1b7fdabc0f87d6944c079b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "g++ (GCC) 13.3.0\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+              }
+            },
+            "status": "recorded"
+          },
+          "cpu_affinity": [
+            0
+          ],
+          "cpu_count": 72,
+          "cpu_extension_sha256": "78a340b1a62d7183614fa79ad07bc67c963a867467a247fbebadd11ecacd68ec",
+          "cpu_isa": "v4",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz",
+          "cuda_build": false,
+          "engine_threads": 16,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "16",
+            "NUMEXPR_NUM_THREADS": "16",
+            "OMP_NUM_THREADS": "16",
+            "OMP_PLACES": "cores",
+            "OMP_PROC_BIND": "close",
+            "OPENBLAS_NUM_THREADS": "16",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "16"
+          },
+          "extension_sha256": "c2def7991c27deb9b394390065f96594abb06bee5a8f1b5179f28637f62668a5",
+          "machine": "x86_64",
+          "metal_build": false,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "1.26.4",
+            "safetensors": "0.8.0",
+            "torch": "2.7.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "Linux-4.18.0-553.169.1.el8_10.x86_64-x86_64-with-glibc2.28",
+          "python": "3.12.3",
+          "torch_cuda": "12.6",
+          "torch_threads": 16
+        }
+      },
+      "rounds": 3,
+      "spline_error": 0.0,
+      "status": "success",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 15283.923307451689,
+        "clock": "perf_counter_ns",
+        "first_call_seconds": 0.7861803140000001,
+        "iterations_per_sample": 1,
+        "mad_seconds": 0.0009212530000000108,
+        "median_seconds": 0.718729071,
+        "min_seconds": 0.717288208,
+        "p95_seconds": 0.7187867781,
+        "round_medians_seconds": [
+          0.7196503240000001,
+          0.718729071,
+          0.717288208
+        ],
+        "round_spread_fraction": 0.0032865179597000396,
+        "samples_note": "samples_seconds are those of the round whose median is the reported median",
+        "samples_seconds": [
+          0.7187931900000001,
+          0.718526089,
+          0.718729071
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 0.3628782690502703,
+        "systems_per_second": 1.3913448618526798,
+        "warmup_calls": 1
+      },
+      "worker_returncode": 0
+    }
+  ],
+  "rounds": 3,
+  "schema_version": 1,
+  "started_utc": "2026-11-15T17:12:04Z",
+  "status": "pass"
+}

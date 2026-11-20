@@ -1,0 +1,191 @@
+"""Path-integral MD timing (#59, #67): step time, its stages, throughput and memory.
+
+Memory: ``engine_device_bytes`` is what the CUDA engine holds in its planned buffers (graph, edge values, node
+arena, workspaces; ``memory_report()``), ``peak_torch_bytes`` torch's allocator peak (the ring-polymer state, CUDA
+graphs and the neighbour list; not the engine), and ``device_used_since_start_bytes`` the device-wide change since
+before the model was loaded (everything, including spline tables, but also other processes' changes).
+``process_peak_rss_bytes`` is the whole process high-water mark, including earlier cases, not a per-case delta.
+
+Times ``turbomace.pimd.pimd`` on boxes of liquid-density water (one walker per box, ``P`` beads) and, for the same
+number of bead atoms, classical ``turbomace.md`` on ``P`` replicas, so the ring-polymer overhead (normal modes,
+estimators, the two host syncs per step) is visible. ``--plumed`` adds a PLUMED restraint per walker.
+
+    python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \\
+        --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+
+def water_box(n_molecules: int, seed: int = 0):
+    """``n`` randomly oriented waters on a cubic grid at about 1 g/cm^3 (periodic)."""
+    from ase import Atoms
+    from ase.build import molecule
+    from scipy.spatial.transform import Rotation
+
+    side = int(np.ceil(n_molecules ** (1 / 3)))
+    a = (n_molecules * 18.015 / 0.6022) ** (1 / 3)  # A, 1 g/cm^3
+    spacing = a / side
+    rng = np.random.default_rng(seed)
+    w = molecule("H2O")
+    w.positions -= w.get_center_of_mass()
+    pos, sym = [], []
+    for i in range(n_molecules):
+        idx = np.array(np.unravel_index(i, (side,) * 3))
+        R = Rotation.random(random_state=rng).as_matrix()
+        pos.append(w.positions @ R.T + (idx + 0.5) * spacing)
+        sym += w.get_chemical_symbols()
+    return Atoms(sym, positions=np.concatenate(pos), cell=np.eye(3) * a, pbc=True)
+
+
+def _sync(device):
+    import torch
+
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+
+
+_ENGINE_DEVICE_KEYS = ("cell_list", "edge_geometry", "edge_values", "graph", "graph_replay_staging", "graph_shifts",
+                       "host_offload_cache", "long_range", "node_forces", "node_values", "op_workspaces", "outputs",
+                       "radial_exact_scratch", "tile_arena", "tile_edges", "tile_lists")
+
+
+def engine_device_bytes(model):
+    """Device bytes the CUDA engine holds in its planned buffers (``memory_report()``; spline tables and the CUDA
+    context are not included), or ``None`` on the CPU."""
+    if not getattr(model, "is_cuda", False):
+        return None
+    rep = model.engine.memory_report()
+    return int(sum(rep.get(k, 0) for k in _ENGINE_DEVICE_KEYS))
+
+
+def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None):
+    """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
+    run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
+    import torch
+
+    from turbomace.md import MD, NVT, Langevin
+    from turbomace.pimd import PILE, PlumedBias, pimd
+
+    box = water_box(n_mol)
+    tmp = tempfile.TemporaryDirectory() if plumed else None
+
+    def bias():
+        if not plumed:
+            return None
+        p = Path(tmp.name) / "plumed.dat"
+        p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+                     f"RESTRAINT ARG=d AT=0.97 KAPPA=5.0\nPRINT ARG=d STRIDE=100 FILE={tmp.name}/COLVAR\n")
+        return PlumedBias([p])
+
+    kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0),
+              log_interval=1 << 30, skin=skin)  # logs only the first and the last step
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats()
+    pimd(box, model, steps=warmup, bias=bias(), **kw)  # warm-up: kernel compilation, spline tables, graphs
+    walls = []
+    for _ in range(repeat):
+        _sync(device)
+        t0 = time.perf_counter()
+        pimd(box, model, steps=steps, bias=bias(), **kw)
+        _sync(device)
+        walls.append(time.perf_counter() - t0)
+    wall = min(walls)
+    peak = torch.cuda.max_memory_allocated() if device.startswith("cuda") else None  # torch's allocator only
+    engine_bytes = engine_device_bytes(model)
+    used = None
+    if device.startswith("cuda") and used0 is not None:  # device-wide, so other processes' changes count too
+        free, total = torch.cuda.mem_get_info()
+        used = int(total - free - used0)
+    _, stats = pimd(box, model, steps=steps, return_stats=True, bias=bias(), **kw)  # counters and stage times
+    classical_md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=0.25, log_interval=steps)
+    classical_md.run(box, steps=warmup)
+    reps = [box] * beads
+    classical = []
+    for _ in range(repeat):
+        _sync(device)
+        t0 = time.perf_counter()
+        classical_md.run(reps, steps=steps)
+        _sync(device)
+        classical.append(time.perf_counter() - t0)
+    if tmp is not None:
+        tmp.cleanup()
+    n_bead_atoms = beads * len(box)
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    except ImportError:
+        rss = None
+    return {"molecules": n_mol, "atoms": len(box), "beads": beads, "plumed": plumed, "steps": steps, "skin": skin,
+            "ms_per_step": 1e3 * wall / steps, "bead_atom_steps_per_s": n_bead_atoms * steps / wall,
+            "classical_replicas_ms_per_step": 1e3 * min(classical) / steps,
+            "overhead_vs_classical": wall / min(classical), "peak_torch_bytes": peak,
+            "engine_device_bytes": engine_bytes, "device_used_since_start_bytes": used,
+            "process_peak_rss_bytes": rss,
+            "rebuilds": stats.rebuilds, "force_batches": stats.force_batches,
+            "host_syncs": getattr(stats, "host_syncs", None),
+            "stage_ms_per_step": {k: 1e3 * v / max(1, stats.steps) for k, v in stats.times.items()}}
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["contraction"]:
+        from examples.pimd.dispersion_contraction import main as compare_contraction
+
+        return compare_contraction(argv[1:])
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                epilog="Use 'python -m bench.pimd contraction --help' for the water RDF comparison.")
+    p.add_argument("--model", required=True)
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
+    p.add_argument("--molecules", type=int, nargs="+", default=[32, 64])
+    p.add_argument("--beads", type=int, nargs="+", default=[8, 32])
+    p.add_argument("--steps", type=int, default=200)
+    p.add_argument("--warmup", type=int, default=20)
+    p.add_argument("--plumed", action="store_true")
+    p.add_argument("--skin", type=float, default=0.5)
+    p.add_argument("--repeat", type=int, default=3)
+    p.add_argument("--neighbor-list", choices=["bead", "centroid"], default="bead",
+                   help="Per-bead searches (default), or opt-in shared centroid candidates (#138)")
+    p.add_argument("--output")
+    args = p.parse_args(argv)
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    os.environ["TM_PIMD_CENTROID"] = "1" if args.neighbor_list == "centroid" else "0"
+    import torch
+
+    import turbomace
+
+    used0 = None
+    if args.device.startswith("cuda"):
+        free, total = torch.cuda.mem_get_info()
+        used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
+    model = turbomace.load(args.model, device=args.device, precision=args.precision)
+    meta = {"model": args.model, "device": args.device, "precision": args.precision,
+            "neighbor_list": args.neighbor_list,
+            "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
+            "turbomace": turbomace.__version__, "torch": torch.__version__}
+    rows = []
+    for n in args.molecules:
+        for P in args.beads:
+            r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat,
+                         used0)
+            rows.append(r)
+            print(json.dumps(r))
+    if args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1))
+
+
+if __name__ == "__main__":
+    main()

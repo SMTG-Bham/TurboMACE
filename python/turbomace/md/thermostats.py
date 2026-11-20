@@ -31,6 +31,7 @@ from . import _chain
 from . import integrators as integ
 from .._validation import count
 from .component import Stage, Thermostat, positive
+from .schedule import check_positive
 
 __all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
 
@@ -49,6 +50,7 @@ class Langevin(Thermostat):
     """
 
     stages = (Stage.MID,)
+    mps_state = True
     params = ("friction",)
     graph_safe = True
 
@@ -59,7 +61,7 @@ class Langevin(Thermostat):
         """``(c1, sigma)`` of the Ornstein-Uhlenbeck step: ``c1 = exp(-friction dt)`` and the per-atom ``(N, 1)``
         ``sigma = sqrt((1 - c1^2) kT / m)`` (cached per batch)."""
         c1 = math.exp(-self.friction * st.timestep)
-        sigma = st.cached(("langevin_sigma", c1),
+        sigma = st.kt_cached(("langevin_sigma", c1),
                           lambda: torch.sqrt((1 - c1 ** 2) * st.kt[st.system] * st.inv_mass)[:, None])
         return c1, sigma
 
@@ -87,6 +89,7 @@ class Bussi(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -120,6 +123,7 @@ class Berendsen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -205,14 +209,14 @@ class NoseHooverChain(Thermostat):
         self.n_yoshida = count("n_yoshida", n_yoshida, (1, 3, 5, 7))
 
     def init_state(self, st):
-        if not bool((st.kt > 0).all()):
-            raise ValueError("NoseHooverChain needs a positive temperature for every structure")
+        # its chain masses Q = N_f kT tau^2 follow the target: 0 K would divide by zero (#127)
+        check_positive(st, "NoseHooverChain", "")
         z = torch.zeros((st.S, self.chain_length), dtype=torch.float64, device=st.kt.device)
         return {"xi": z, "p_xi": z.clone()}
 
     def _masses(self, st):
         """Chain masses ``Q`` ``(S, M)`` in eV (ASE time)^2 (``N_f`` at least 1, so ``Q_1 > 0``)."""
-        return st.cached(("nhc_q", self.tau, self.chain_length),
+        return st.kt_cached(("nhc_q", self.tau, self.chain_length),
                          lambda: _chain.masses(st.dof.clamp_min(1), st.kt, self.tau * units.fs, self.chain_length))
 
     def apply(self, st, stage):
@@ -255,6 +259,7 @@ class Andersen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("collision_frequency",)
 
     def __init__(self, collision_frequency: float = 0.01):
@@ -262,7 +267,7 @@ class Andersen(Thermostat):
 
     def apply(self, st, stage):
         p = -math.expm1(-self.collision_frequency * st.timestep)  # P(at least one collision in dt)
-        sigma = st.cached("andersen_sigma", lambda: torch.sqrt(st.kt[st.system] * st.inv_mass)[:, None])
+        sigma = st.kt_cached("andersen_sigma", lambda: torch.sqrt(st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             s_hit, s_vel = integ.andersen_streams(st.seed)
             u = torch.special.ndtr(integ.hashed_normals(st.keys, st.nstep, s_hit)[:, 0])
@@ -310,6 +315,7 @@ class GJF(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
@@ -329,7 +335,7 @@ class GJF(Thermostat):
                              "makes the velocities oscillate)")
         b = 1.0 / (1.0 + 0.5 * gdt)
         # beta/m: per atom standard deviation sqrt(2 gamma dt kT/m), velocity units
-        sigma = st.cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
+        sigma = st.kt_cached(("gjf_sigma", gdt), lambda: torch.sqrt(2 * gdt * st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
         else:
@@ -361,7 +367,8 @@ class VECLangevin(Thermostat):
 
     :class:`Langevin` (BAOAB) samples configurations more accurately at large time steps; this scheme is here for
     parity with ASE's ``Langevin``, which is also a second-order non-splitting scheme: compared as a black box at
-    0 K, its positions differ from these by ``(gamma h)^2 h v/8`` per step, a term beyond the order of either.
+    0 K, its first position differs by ``-gamma h^3 (f/m - gamma v)/8``. At finite temperature the
+    two coefficient pairs also agree to leading order in the step (see the MD guide).
 
     Parameters
     ----------
@@ -370,6 +377,7 @@ class VECLangevin(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}
 
@@ -390,7 +398,7 @@ class VECLangevin(Thermostat):
             raise ValueError(f"VECLangevin: friction * timestep = {g:g} must be below 1")
         gam = g / h
         # sigma sqrt(h) per atom: sqrt(2 gamma h kT/m), velocity units
-        sig = st.cached(("vec_sigma", g), lambda: torch.sqrt(2 * g * st.kt[st.system] * st.inv_mass)[:, None])
+        sig = st.kt_cached(("vec_sigma", g), lambda: torch.sqrt(2 * g * st.kt[st.system] * st.inv_mass)[:, None])
         if st.hash_noise:
             xi = integ.hashed_normals(st.keys, st.nstep, integ.langevin_stream(st.seed))
             eta = integ.hashed_normals(st.keys, st.nstep, integ.vec_stream(st.seed))

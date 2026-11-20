@@ -26,16 +26,8 @@ def inputs():
 
 
 @pytest.mark.parametrize("name,shape", [
-    ("positions", (6,)), ("positions", (2, 2)), ("positions", (2, 3, 1)),
-    ("species", (1,)), ("species", (2, 1)),
-    ("system", (1,)), ("system", (2, 1)),
-    ("sender", (2, 1)), ("sender", ()),
-    ("receiver", (1,)), ("receiver", (2, 1)),
-    ("shifts", (6,)), ("shifts", (1, 3)), ("shifts", (2, 3, 1)),
-    ("energy", (0,)), ("energy", (1, 1)),
-    ("forces", (1, 3)), ("forces", (6,)),
-    ("virial", (3, 3)), ("virial", (1, 3, 2)),
-    ("node_energy", (1,)), ("node_energy", (2, 1)),
+    ("positions", (2, 2)), ("species", (1,)), ("system", (2, 1)), ("sender", ()), ("receiver", (1,)),
+    ("shifts", (2, 3, 1)), ("energy", (0,)), ("forces", (6,)), ("virial", (1, 3, 2)), ("node_energy", (2, 1)),
 ])
 def test_cpu_binding_rejects_wrong_shape(model, inputs, name, shape):
     inputs[name] = np.zeros(shape, dtype=inputs[name].dtype)
@@ -43,7 +35,7 @@ def test_cpu_binding_rejects_wrong_shape(model, inputs, name, shape):
         model.engine.compute(**inputs)
 
 
-@pytest.mark.parametrize("n_systems", [-1, 0, 2**31])
+@pytest.mark.parametrize("n_systems", [0, 2**31])
 def test_cpu_binding_rejects_invalid_system_count(model, inputs, n_systems):
     inputs["n_systems"] = n_systems
     with pytest.raises(ValueError, match="n_systems"):

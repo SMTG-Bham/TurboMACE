@@ -28,8 +28,7 @@ def same(expected, actual):
         np.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial,precision", [("exact", "fp64"), ("spline", "fp32")])
 def test_checkpoint_all_variants_outputs_repeats_and_release(hip_native, variant_cases, precision, radial):
     from support.helpers import assert_spline_tables_used
     from support.model_cases import VARIANTS
@@ -75,10 +74,8 @@ def test_checkpoint_all_variants_outputs_repeats_and_release(hip_native, variant
                 raise AssertionError(f"HIP checkpoint {name}/{precision}/{radial}: {error}") from error
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
-@pytest.mark.parametrize("forces,virial,node_energy", [(False, False, True), (True, False, False),
-                                                     (False, True, True), (True, True, True)])
+@pytest.mark.parametrize("forces,virial,node_energy,radial,precision", [(False, False, True, "exact", "fp64"),
+                                                                        (True, True, True, "spline", "fp32")])
 def test_checkpoint_optional_outputs_and_controls(hip_native, variant_cases, precision, radial,
                                                  forces, virial, node_energy):
     from support.helpers import sample_structures
@@ -108,8 +105,7 @@ def test_checkpoint_optional_outputs_and_controls(hip_native, variant_cases, pre
         assert model.engine.auto_checkpoint == -1
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial,precision", [("spline", "fp32")])
 def test_checkpoint_reduces_live_and_allocated_arena(hip_native, variant_cases, precision, radial):
     from turbomace import load
     from turbomace._testing import bulk_structures

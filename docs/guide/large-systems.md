@@ -18,8 +18,16 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
   a small cell raises `ValueError` naming the domain thickness.
-- Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
-  field on every rank, see {doc}`constraints`.
+- Constraints are allowed, also with a `DistributedAtoms` input (the structure is gathered once to bind them);
+  each constraint call gathers the whole structure's field on every rank, see {doc}`constraints`.
+- A model with a joint embedding reads the total charge and spin multiplicity from the `ase.Atoms` input's `info`,
+  as `compute` does, and every rank evaluates its atoms with them. A `DistributedAtoms` input has no `info`, so it
+  gets the defaults (charge 0, spin multiplicity 1); when resuming from a checkpoint, pass the `ase.Atoms` again to
+  keep its charge and spin.
+- Polar models (MACE-POLAR) run too (#427): each rank sums the long-range terms over its own atoms and the sums are
+  all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
+  `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
+  each rank wraps its atoms.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 
@@ -47,9 +55,10 @@ Launch it with one task per GPU, for example on two nodes with four GPUs each:
 ```bash
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=29500
-srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
+srun --export=ALL --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
 ```
 
+(`--export=ALL` keeps the job's environment in the tasks where the site submits with `--export=NONE`; see {doc}`hpc`.)
 On one node, `torchrun --nproc-per-node=4 run_md.py` works too. {doc}`hpc` has complete job scripts.
 
 `md` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),
@@ -91,8 +100,8 @@ r = Relaxation(model, optimizer=FIRE(), cell=ExpCell(), domains="auto").run(atom
 
 Every rank calls `relax` with the same arguments. The optimisers `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
 `CellAwareBFGS`, `MDMin`, `LBFGSLineSearch` and `BFGSLineSearch` run over domains, with the cell filters
-`NoCell`, `ExpCell` and `FrechetCell`; the others raise. The result is the one-GPU result to rounding. BFGS and
-its line-search variant gather a dense matrix, so they are limited to about 5,000 atoms; use FIRE or L-BFGS
+`NoCell`, `ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell` (every filter); other optimisers raise. The result is the one-GPU result to rounding. BFGS and its line-search
+variant gather a dense matrix, so they are limited to about 5,000 atoms; use FIRE or L-BFGS
 for large systems. `balance=True` balances the domains by neighbour counts before relaxing. The batch limits
 `max_atoms`, `max_systems` and `serial_atoms` do not apply and raise `ValueError`.
 
@@ -150,7 +159,7 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, domains=grid,
 - `read_pdb` takes elements from columns 77-78 and the cell from the `CRYST1` record (required).
 - Atom ids are the input order. Positions are wrapped into the cell with image counters, so molecules stay
   whole in the unwrapped trajectory.
-- Conversion reads the file once (about 0.8 million atoms per second) and needs about 180 bytes per atom of
+- Conversion reads the file once and needs about 180 bytes per atom of
   temporary disk space. Masses are the standard ones unless you pass `masses={Z: mass}`.
 - Check that the model covers every element in the file before converting.
 

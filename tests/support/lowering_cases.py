@@ -17,6 +17,9 @@ class Recorder:
     def set_options(self, *options):
         self.options = options
 
+    def set_sh_frame(self, yzx):
+        self.sh_yzx = yzx
+
     def add_op(self, kind, inputs, output, ints, reals):
         self.ops.append((kind, list(inputs), output, ints, reals))
 

@@ -1,0 +1,11 @@
+{
+  "title": "CPU rows of the batched-relaxation tables (#372): bench/sweep_relax.py with the arguments of job 59765899 on main 30d33575",
+  "model": "MACE-OMAT-0 medium (mace-omat-0-medium.model, exported in process)",
+  "hardware": {"cpu": "Intel Xeon Platinum 8480CL, 16 threads on socket 0 of an exclusive node (bear-pg0202u08b)"},
+  "files": {
+    "relax-sweep-cpu-size-fp64-61849857.json": {"kind": "relax_serial_cpu", "job": 61849857, "commit": "30d33575", "hardware": "cpu"},
+    "relax-sweep-cpu-size-fp32-61849857.json": {"kind": "relax_serial_cpu", "job": 61849857, "commit": "30d33575", "hardware": "cpu"},
+    "relax-sweep-cpu-mixed-fp64-61849857.json": {"kind": "relax_mixed", "job": 61849857, "commit": "30d33575", "hardware": "cpu"},
+    "relax-sweep-cpu-mixed-fp32-61849857.json": {"kind": "relax_mixed", "job": 61849857, "commit": "30d33575", "hardware": "cpu"}
+  }
+}

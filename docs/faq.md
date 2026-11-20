@@ -28,6 +28,13 @@ graph. TurboMACE runs these schedules directly and warns once, including when `T
 The selected memory plan and numerical work are retained. Ordinary stored-list tiles and energy-only
 calls can still replay; `TM_GRAPH=0` explicitly selects direct execution without this warning.
 
+### Can a CUDA counts-only graph switch geometry modes without rebuilding?
+
+Yes. With its cell list retained and topology unchanged, a graph from `prepare_graph_counts` can use the
+same version while `engine.tile_geometry` switches between `1` and `0`. Edges discarded after host-offload
+planning are materialised again when graph-sized geometry needs them. Changes to topology, species or system
+assignments still need a new version. See {doc}`guide/compute`.
+
 ### Can I run on AMD GPUs or native Windows?
 
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
@@ -69,13 +76,14 @@ HIP spline tables are built on host OpenMP threads, including with a GNU C++
 compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
 `TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
 
-The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records cold setup improvements
-and a passing fresh 124-case warm 3% gate. The largest measured host-RSS increase is 11.687%, paired
-with an 11.09x shorter first call; reserve host memory as well as CPU cores for parallel setup.
+The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
+3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
+the MI210 are left out until they are measured again (#366).
 
 ### fp64 or fp32?
 
-fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is 1.3-2 times faster and agrees to
+fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is faster (1.3-2 times on GPUs; 1.5-1.8 times on
+the CPU for MACE-OMAT-0 medium on one Ice Lake socket, see {doc}`performance`) and agrees to
 about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
 relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
 
@@ -97,6 +105,29 @@ optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}
 
 For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
 or one large MD run, {doc}`guide/large-systems` (one process per GPU).
+
+### How many beads, and what timestep, for path-integral MD?
+
+The number of beads needed grows with `beta hbar omega_max`, the highest vibrational frequency over `kB T`. For
+O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-8 beads are enough for heavy
+atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
+ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
+({doc}`guide/pimd`).
+
+For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
+It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
+`bench.pimd --neighbor-list bead` and `--neighbor-list centroid`.
+
+### Is path-integral MD time physical time?
+
+No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
+grows, but the bead dynamics (and its thermostat) is a sampling device. Use it for static properties such as
+energies, radii of gyration, structure and free energies, not for time correlation functions. For approximate
+quantum dynamics use `turbomace.pimd.rpmd` (RPMD or TRPMD, {doc}`guide/pimd`): it starts from canonical samples,
+runs the ring polymer with the physical masses and no thermostat on the centroid, and returns Kubo-transformed
+centroid correlation functions in fs. A free-energy profile along a CV of the centroid
+(an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
+evaluated on the beads.
 
 ## Errors and warnings
 
@@ -168,13 +199,16 @@ Only first derivatives are supported: remove `create_graph=True` and Hessian cal
 ### A structure comes back with `failed=True`
 
 In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, or if it alone does not fit in GPU memory. The
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model.
+leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
+step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
+rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
+MD that the time step is too large.
 
 ### Exporting fails
 
-Only `MACE` and `ScaleShiftMACE` models with the supported blocks can be exported; the error names the part
-that is not supported. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
+Only `MACE`, `ScaleShiftMACE` and `PolarMACE` models with the supported blocks can be exported; the error names
+the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
+a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
 or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
 you. See {doc}`guide/export`.
 
@@ -199,7 +233,8 @@ one core.
 
 ### How often is the neighbour list rebuilt?
 
-The front ends build the list out to the cutoff plus `skin` (default 0.5 Å) and reuse it while no pair can
+The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
+`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
 have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
 the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
 

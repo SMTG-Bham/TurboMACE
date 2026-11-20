@@ -1,0 +1,5 @@
+{"batch": "16 x 40-atom cluster", "atoms": 640, "systems": 16, "torch_ms": 0.8623743080534041, "kernel_ms": 0.48508497420698404, "change_pct": -43.75006656889594, "edges_equal": true}
+{"batch": "64 x C60", "atoms": 3840, "systems": 64, "torch_ms": 1.1277953744865954, "kernel_ms": 0.8314389269798994, "change_pct": -26.277501593904475, "edges_equal": true}
+{"batch": "256 x C60", "atoms": 15360, "systems": 256, "torch_ms": 1.1174502433277667, "kernel_ms": 1.134265831205994, "change_pct": 1.5048175951128284, "edges_equal": true}
+{"batch": "1080-atom cluster", "atoms": 1080, "systems": 1, "torch_ms": 0.6972899194806814, "kernel_ms": 0.417182978708297, "change_pct": -40.17080025780364, "edges_equal": true}
+{"batch": "8 x 320-atom slab", "atoms": 2560, "systems": 8, "torch_ms": 0.9543677209876478, "kernel_ms": 0.6594808539375663, "change_pct": -30.898663121685587, "edges_equal": true}

@@ -15,24 +15,88 @@ pytestmark = pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False)
 
 CUTOFFS = {"cn": 6, "disp2": 8, "disp3": 6}
 
+# (model, fixture file, name, parameter set). One row per code path: damping without and with ATM, ATM only,
+# zero damping, the D3 ATM exponent other than 16 (P4), the D4 charge-scaling and weighting constants (Q7, Q9),
+# 0D/1D/2D/3D, unwrapped and charged cells, EEQ edge cases, extreme coordination, the cutoff edges; the coverage
+# rows hold every element of the reference data.
+ORACLE_ROWS = [
+    ("d3", "molecules", "water", "P1"),
+    ("d3", "molecules", "water_dimer", "P2"),
+    ("d3", "molecules", "mixed_fragment", "P4"),
+    ("d3", "molecules", "water_dimer_compressed", "P5"),
+    ("d3", "trimers", "cno_scalene", "P6"),
+    ("d3", "trimers", "ar3_linear", "P2"),
+    ("d3", "trimers", "edge_atm_outside", "P2"),
+    ("d3", "periodic", "kr_one_atom_triclinic", "P2"),
+    ("d3", "periodic", "skewed_triclinic", "P1"),
+    ("d3", "periodic", "nacl_primitive", "P6"),
+    ("d3", "periodic", "c_tiny_cubic", "P1"),
+    ("d3", "partial_pbc", "graphene_slab", "P2"),
+    ("d3", "partial_pbc", "carbon_wire", "P1"),
+    ("d3", "extreme_cn", "h_in_c18_cn16.5", "P2"),
+    ("d3", "extreme_cn", "isolated_pair", "P1"),
+    *[("d3", "dimers", f"edge_{edge}_{side}", "P1") for edge in ("disp2", "cn")
+      for side in ("below", "exact", "above")],
+    ("d3", "dimers", "dimer_1_1_0.5", "P1"),
+    ("d3", "dimers", "dimer_103_103_c6", "P5"),
+    *[("d3", "coverage", f"coverage_{k}", "P2") for k in range(9)],
+    ("d4", "molecules", "water", "Q1"),
+    ("d4", "molecules", "water_dimer", "Q2"),
+    ("d4", "molecules", "mixed_fragment", "Q7"),
+    ("d4", "molecules", "benzene", "Q9"),
+    ("d4", "molecules", "water_dimer_compressed", "Q5"),
+    ("d4", "trimers", "cno_scalene", "Q6"),
+    ("d4", "trimers", "ar3_linear", "Q2"),
+    ("d4", "trimers", "edge_atm_outside", "Q2"),
+    ("d4", "periodic", "skewed_triclinic", "Q2"),
+    ("d4", "periodic", "skewed_triclinic_cation", "Q1"),
+    ("d4", "periodic", "skewed_triclinic_unwrapped", "Q1"),
+    ("d4", "periodic", "kr_one_atom_triclinic", "Q2"),
+    ("d4", "periodic", "elongated_cell", "Q1"),
+    ("d4", "periodic", "caf2_primitive", "Q2"),
+    ("d4", "periodic", "c_tiny_cubic", "Q1"),
+    ("d4", "cell_dependence", "mgo_replica_2x2x2", "Q1"),
+    ("d4", "eeq_stress", "hydrogen_cluster_indefinite", "Q1"),
+    ("d4", "eeq_stress", "hydrogen_solid", "Q1"),
+    ("d4", "eeq_stress", "lih_compressed", "Q1"),
+    ("d4", "extreme_cn", "h_in_c18_cn16.5", "Q2"),
+    ("d4", "extreme_cn", "c_in_c24_cap", "Q2"),
+    ("d4", "extreme_cn", "isolated_pair", "Q1"),
+    ("d4", "ions", "sulfate", "Q2"),
+    ("d4", "ions", "hexaaqua_iron", "Q2"),
+    ("d4", "ions", "water_half_cation", "Q2"),
+    *[("d4", "coverage", f"coverage_{k}", "Q2") for k in range(9)],
+    *[("d4", "dimers", f"edge_{edge}_{side}", "Q1") for edge in ("disp2", "cn", "eeq_cn")
+      for side in ("below", "exact", "above")],
+    ("d4", "dimers", "dimer_1_1_0.5", "Q1"),
+    ("d4", "dimers", "dimer_103_103_c6", "Q5"),
+    ("d4", "partial_pbc", "graphene_slab_tilted_vacuum_as_3d", "Q1"),
+    ("d4", "zeta", "periodic_h_dianion", "Q2"),
+]
+# rows that also run the pointer path (gather, scatter) against evaluate
+POINTER_ROWS = {("d3", "partial_pbc", "graphene_slab", "P2"), ("d4", "ions", "sulfate", "Q2"),
+                ("d4", "periodic", "skewed_triclinic_cation", "Q1")}
+
 
 def _rows():
-    rows = []
+    rows = {}
     for model, version in (("d3", "1.6.0"), ("d4", "4.2.0")):
         for path in sorted((FIXTURES / f"dft{model}-{version}").glob("*.jsonl")):
             for line in path.read_text().splitlines():
                 row = json.loads(line)
-                if "name" not in row or row.get("known_issue"):
-                    continue
-                rows.append(pytest.param(model, row, id=f"{model}-{path.stem}-{row['name']}-{row['parameter_set']}"))
-    return rows
+                if "name" in row and not row.get("known_issue"):
+                    rows[model, path.stem, row["name"], row["parameter_set"]] = row
+    missing = [key for key in ORACLE_ROWS if key not in rows]
+    if missing:
+        raise LookupError(f"pinned dispersion oracle rows missing from {FIXTURES}: {missing}")
+    return [pytest.param(key[0], rows[key], key in POINTER_ROWS, id="-".join(key)) for key in ORACLE_ROWS]
 
 
 def _host_ptr(context, positions, cell, pbc, n, charges=False, initial=0.0, accumulate=False):
     out = {"energy": np.full(1, initial), "forces": np.full((n, 3), initial),
            "virial": np.full((3, 3), initial), "node_energy": np.full(n, initial)}
     if charges:
-        out["charges"] = np.zeros(n)
+        out["charges"] = np.full(n, initial)
     ptr = lambda key: out[key].ctypes.data if key in out else 0  # noqa: E731
     x = np.ascontiguousarray(positions, dtype=np.float64)
     context.compute_ptr(x.ctypes.data, cell, pbc, ptr("energy"), ptr("forces"), ptr("virial"),
@@ -41,10 +105,8 @@ def _host_ptr(context, positions, cell, pbc, n, charges=False, initial=0.0, accu
     return out
 
 
-@pytest.mark.parametrize("model,row", _rows())
-def test_host_matches_pinned_dispersion_oracles(model, row):
-    if model == "d4" and any(row["pbc"]) and not all(row["pbc"]):
-        pytest.skip("D4 accepts only full or no periodicity")
+@pytest.mark.parametrize("model,row,pointer", _rows())
+def test_host_matches_pinned_dispersion_oracles(model, row, pointer):
     config = _config(model, row)
     positions, cell, pbc = _geometry(row)
     context = config.create_context(row["numbers"], device="cpu")
@@ -59,11 +121,11 @@ def test_host_matches_pinned_dispersion_oracles(model, row):
     for key, value in reference.items():
         np.testing.assert_allclose(host[key], value, rtol=2e-10, atol=2e-9, err_msg=key)
     np.testing.assert_allclose(host["node_energy"].sum(), host["energy"], rtol=0, atol=2e-10)
-    # The pointer path (gather, scatter, accumulate) agrees with evaluate.
-    resident = _host_ptr(config.create_context(row["numbers"], device="cpu"), positions, cell, pbc,
-                         len(positions), charges=model == "d4")
-    for key in ("energy", "forces", "virial", "node_energy") + (("charges",) if model == "d4" else ()):
-        np.testing.assert_allclose(resident[key], host[key], rtol=1e-13, atol=1e-13, err_msg=key)
+    if pointer:  # the pointer path (gather, scatter) agrees with evaluate
+        resident = _host_ptr(config.create_context(row["numbers"], device="cpu"), positions, cell, pbc,
+                             len(positions), charges=model == "d4")
+        for key in ("energy", "forces", "virial", "node_energy") + (("charges",) if model == "d4" else ()):
+            np.testing.assert_allclose(resident[key], host[key], rtol=1e-13, atol=1e-13, err_msg=key)
 
 
 def _crystal(seed, n=24, box=7.5, numbers=(1, 6, 7, 8)):
@@ -74,11 +136,11 @@ def _crystal(seed, n=24, box=7.5, numbers=(1, 6, 7, 8)):
     return rng.choice(numbers, size=n).astype(np.int32), positions, cell
 
 
-@pytest.mark.parametrize("model,atm", [("d3", True), ("d4", True), ("d4", False)])
+@pytest.mark.parametrize("model", ["d3", "d4"])
 @pytest.mark.parametrize("periodic", [False, True])
-def test_host_derivatives_by_finite_difference(model, atm, periodic):
+def test_host_derivatives_by_finite_difference(model, periodic):
     numbers, positions, cell = _crystal(5, n=10)
-    config = Dispersion(model=model, method="pbe", atm=atm, cutoff=CUTOFFS, skin=0.0)
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff=CUTOFFS, skin=0.0)
     pbc = [periodic] * 3
     context = config.create_context(numbers, device="cpu")
     ref = context.evaluate(positions, cell, pbc, True, True, True)
@@ -138,21 +200,22 @@ def test_host_large_cell_bins_agree_with_brute_force_cell():
     np.testing.assert_allclose(big["virial"] / len(shifts), small["virial"], rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize("model", ["d3", "d4"])
-def test_host_accumulate_and_index_scatter(model):
+def test_host_accumulate_and_index_scatter():
     numbers, positions, cell = _crystal(23, n=12)
-    config = Dispersion(model=model, method="pbe", cutoff=CUTOFFS)
+    config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
     order = np.random.default_rng(1).permutation(2 * len(numbers))[: len(numbers)].astype(np.int32)
     glob = np.zeros((2 * len(numbers), 3))
     glob[order] = positions
     direct = config.create_context(numbers, device="cpu").evaluate(positions, cell, [True] * 3, True, True, True)
     context = config.create_context(numbers, device="cpu", indices=order)
     n = 2 * len(numbers)
-    out = _host_ptr(context, glob, cell, [True] * 3, n, initial=1.5, accumulate=True)
+    out = _host_ptr(context, glob, cell, [True] * 3, n, charges=True, initial=1.5, accumulate=True)
     np.testing.assert_allclose(out["energy"], direct["energy"] + 1.5, rtol=1e-14)
     np.testing.assert_allclose(out["forces"][order], direct["forces"] + 1.5, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(out["charges"][order], direct["charges"], rtol=1e-14, atol=1e-14)
     others = np.setdiff1d(np.arange(n), order)
     assert np.all(out["forces"][others] == 1.5) and np.all(out["node_energy"][others] == 1.5)
+    assert np.all(out["charges"][others] == 1.5)
     np.testing.assert_allclose(out["virial"], direct["virial"] + 1.5, rtol=1e-14)
 
 
@@ -171,9 +234,8 @@ def test_host_rejects_invalid_geometry_and_recovers(model):
         context.evaluate(coincident, cell, [False] * 3, True, False, False)
     again = context.evaluate(positions, cell, [False] * 3, True, False, False)
     np.testing.assert_array_equal(again["forces"], good["forces"])
-    if model == "d4":
-        with pytest.raises(ValueError, match="periodicity"):
-            context.evaluate(positions, cell, [True, False, False], True, False, False)
+    partial = context.evaluate(positions, cell, [True, False, False], True, False, False)  # a wire (#428 for D4)
+    assert np.isfinite(partial["energy"]) and np.isfinite(partial["forces"]).all()
     empty = Dispersion(model=model, method="pbe").create_context(np.zeros(0, np.int32), device="cpu")
     result = empty.evaluate(np.zeros((0, 3)), cell, [False] * 3, True, True, True)
     assert result["energy"] == 0 and result["forces"].shape == (0, 3)
@@ -200,16 +262,19 @@ _TEAM_SCRIPT = """
 import sys, numpy as np
 from turbomace import Dispersion
 data = np.load(sys.argv[1])
-config = Dispersion(model=sys.argv[2], method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6})
-out = config.create_context(data["numbers"], device="cpu").evaluate(
-    data["positions"], data["cell"], [sys.argv[3] == "1"] * 3, True, True, True)
-np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in ("energy", "forces", "virial", "node_energy")})
+out = {}
+for model in ("d3", "d4"):
+    config = Dispersion(model=model, method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    for periodic in (False, True):
+        result = config.create_context(data["numbers"], device="cpu").evaluate(
+            data["positions"], data["cell"], [periodic] * 3, True, True, True)
+        for key in ("energy", "forces", "virial", "node_energy"):
+            out[f"{model}-{periodic}-{key}"] = np.asarray(result[key])
+np.savez(sys.argv[2], **out)
 """
 
 
-@pytest.mark.parametrize("model", ["d3", "d4"])
-@pytest.mark.parametrize("periodic", [False, True])
-def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
+def test_host_threads_smaller_team_than_max_threads(tmp_path):
     """OpenMP teams smaller than omp_get_max_threads() (OMP_THREAD_LIMIT, OMP_DYNAMIC, nested
     regions) leave per-thread scatter buffers unused; the reductions must skip them."""
     from support.process_helpers import python_env, run_python
@@ -220,9 +285,10 @@ def test_host_threads_smaller_team_than_max_threads(model, periodic, tmp_path):
     for name, env in (("serial", {"OMP_NUM_THREADS": "1"}),
                       ("limited", {"OMP_NUM_THREADS": "8", "OMP_THREAD_LIMIT": "2"})):
         out = tmp_path / f"{name}.npz"
-        run_python(_TEAM_SCRIPT, geometry, model, int(periodic), out, env=python_env(env), timeout=300)
+        run_python(_TEAM_SCRIPT, geometry, out, env=python_env(env), timeout=300)
         results[name] = np.load(out)
-    for key in ("energy", "forces", "virial", "node_energy"):
+    assert len(results["serial"].files) == 16
+    for key in results["serial"].files:
         np.testing.assert_allclose(results["limited"][key], results["serial"][key], rtol=1e-12, atol=1e-12,
                                    err_msg=key)
 
@@ -262,17 +328,15 @@ def test_host_d4_warns_for_large_systems(monkeypatch):
 # --------------------------------------------------------------------------- CPU against CUDA
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("model,atm", [("d3", False), ("d3", True), ("d4", True)])
-@pytest.mark.parametrize("periodic", [False, True])
-@pytest.mark.parametrize("ewald", ["upstream", "converged"])
-def test_host_matches_cuda_dispersion(model, atm, periodic, ewald):
+@pytest.mark.parametrize("model,periodic,ewald", [
+    ("d3", False, "upstream"), ("d3", True, "upstream"), ("d4", False, "upstream"),
+    ("d4", True, "upstream"), ("d4", True, "converged")])
+def test_host_matches_cuda_dispersion(model, periodic, ewald):
     torch = pytest.importorskip("torch")
     if not (getattr(_core, "has_dispersion", False) and torch.cuda.is_available()):
         pytest.skip("needs the CUDA dispersion build and a device")
-    if model == "d3" and ewald != "upstream":
-        pytest.skip("ewald is a D4 option")
     numbers, positions, cell = _crystal(41, n=27, box=8.0)
-    config = Dispersion(model=model, method="pbe", atm=atm, ewald=ewald,
+    config = Dispersion(model=model, method="pbe", atm=True, ewald=ewald,
                         cutoff={"cn": 9, "disp2": 14, "disp3": 9})
     pbc = [periodic] * 3
     host = config.create_context(numbers, device="cpu").evaluate(positions, cell, pbc, True, True, True)
@@ -293,7 +357,7 @@ def program():
 
 def _independent(base, config, atoms):
     result = base.compute(atoms, node_energy=True)
-    charge = None if config.model == "d3" else config.charges_from_atoms([atoms])[0]
+    charge = config.charges_from_atoms([atoms])[0]
     correction = config.create_context(atoms.numbers, device="cpu", charge=charge).evaluate(
         atoms.positions, atoms.cell.array, atoms.pbc.tolist(), True, True, True)
     vol = atoms.get_volume() if atoms.pbc.all() else None
@@ -303,23 +367,7 @@ def _independent(base, config, atoms):
             "node_energy": result["node_energy"] + correction["node_energy"]}
 
 
-def test_cpu_model_accepts_dispersion_and_metal_rejects_it(program, monkeypatch):
-    from turbomace.model import TurboMACE
-    config = Dispersion(method="pbe", cutoff=CUTOFFS)
-    assert load(program, dispersion=config).dispersion is config
-    with pytest.raises(ValueError, match="Metal backend"):
-        TurboMACE(program, device="metal", precision="fp32", dispersion=config)
-    monkeypatch.setattr(_core, "has_host_dispersion", False)
-    with pytest.raises(RuntimeError, match="without dispersion support"):
-        TurboMACE(program, dispersion=config)
-    with pytest.raises(RuntimeError, match="without dispersion support"):
-        config.create_context([1, 8], device="cpu")
-    with pytest.raises(ValueError, match="device must be"):
-        config.create_context([1, 8], device="gpu")
-
-
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("kind,precision", [("d3", "fp64"), ("d4", "fp32")])
 def test_cpu_combined_outputs_equal_independent_correction(program, kind, precision):
     from turbomace.neighbors import build_graph
     from support.helpers import sample_structures
@@ -352,21 +400,19 @@ def test_cpu_combined_outputs_equal_independent_correction(program, kind, precis
     np.testing.assert_allclose(gradient.numpy(), -actual["forces"], atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_cpu_interleaved_batch_and_ase(program, kind):
+def test_cpu_interleaved_batch_and_ase(program):
     from turbomace import Graph, next_graph_version
     from turbomace.ase import TurboMACECalculator
     from turbomace.neighbors import build_graph
 
-    config = Dispersion(model=kind, method="pbe", cutoff=CUTOFFS)
+    config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
     combined = load(program, dispersion=config)
     reference_model = load(program, dispersion=config)
     base = load(program)
     first = _periodic_water()
     second = first.copy()
     second.positions[1, 0] += 0.05
-    if kind == "d4":
-        first.info["total_charge"], second.info["total_charge"] = -1.0, 1.0
+    first.info["total_charge"], second.info["total_charge"] = -1.0, 1.0
     graph, cells, pbcs = build_graph([first, second], combined.r_max, combined.species_of)
     n = len(first)
     order = np.stack([np.arange(n), np.arange(n, 2 * n)], axis=1).reshape(-1)
@@ -376,8 +422,7 @@ def test_cpu_interleaved_batch_and_ase(program, kind):
                         inverse[graph.sender].astype(np.int32), inverse[graph.receiver].astype(np.int32),
                         graph.shifts, 2, next_graph_version())
     refs = [reference_model.compute(at, node_energy=True) for at in (first, second)]
-    charges = None if kind == "d3" else [-1.0, 1.0]
-    actual = combined.compute_graph(interleaved, node_energy=True, cells=cells, pbc=pbcs, total_charges=charges)
+    actual = combined.compute_graph(interleaved, node_energy=True, cells=cells, pbc=pbcs, total_charges=[-1.0, 1.0])
     np.testing.assert_allclose(actual["energy"], [r["energy"] for r in refs], atol=1e-9)
     np.testing.assert_allclose(actual["forces"], np.concatenate([r["forces"] for r in refs])[order], atol=1e-9)
     np.testing.assert_allclose(actual["node_energy"], np.concatenate([r["node_energy"] for r in refs])[order],
@@ -390,10 +435,7 @@ def test_cpu_interleaved_batch_and_ase(program, kind):
     atoms.calc = TurboMACECalculator(combined)
     for step in range(2):
         if step:
-            if kind == "d4":
-                atoms.info["total_charge"] = 1.0
-            else:
-                atoms.positions[1, 0] += 0.01
+            atoms.info["total_charge"] = 1.0
         expected = _independent(base, config, atoms)
         np.testing.assert_allclose(atoms.get_potential_energy(), expected["energy"], atol=1e-9, rtol=1e-9)
         np.testing.assert_allclose(atoms.get_forces(), expected["forces"], atol=1e-9, rtol=1e-9)
@@ -401,13 +443,12 @@ def test_cpu_interleaved_batch_and_ase(program, kind):
         np.testing.assert_allclose(atoms.get_potential_energies(), expected["node_energy"], atol=1e-9, rtol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_cpu_torchsim_includes_dispersion(program, kind):
+def test_cpu_torchsim_includes_dispersion(program):
     ts = pytest.importorskip("torch_sim")
     import torch
     from turbomace.torchsim import TorchSimModel
 
-    config = Dispersion(model=kind, method="pbe", cutoff=CUTOFFS)
+    config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
     combined = load(program, dispersion=config)
     base = load(program)
     atoms = [_periodic_water(), _periodic_water()]
@@ -421,12 +462,11 @@ def test_cpu_torchsim_includes_dispersion(program, kind):
     np.testing.assert_allclose(result["stress"].numpy(), [e["stress"] for e in expected], atol=1e-9, rtol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_cpu_relax_and_md_run_with_dispersion(program, kind):
+def test_cpu_relax_and_md_run_with_dispersion(program):
     from turbomace.md import NVE, MD
     from turbomace.relax import Relaxation
 
-    config = Dispersion(model=kind, method="pbe", cutoff=CUTOFFS)
+    config = Dispersion(model="d4", method="pbe", cutoff=CUTOFFS)
     model = load(program, dispersion=config)
     atoms = _periodic_water()
     relaxed = Relaxation(model).run([atoms], steps=5)

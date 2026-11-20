@@ -172,13 +172,29 @@ def prepare_symmetrix_env():
 
 
 def symmetrix_calculator(model, spec, atomic_numbers):
-    if spec["kind"] == "mps":
-        raise RuntimeError("symmetrix has no Metal backend")
+    """symmetrix or Symmetrix-XL (both import as ``symmetrix``). ``TM_SYMMETRIX_KW`` (JSON) adds keyword arguments,
+    e.g. ``{"execution_profile": "speed"}`` for Symmetrix-XL."""
     prepare_symmetrix_env()
     from symmetrix import Symmetrix
 
-    return Symmetrix(str(symmetrix_json(model, atomic_numbers)),
-                     dtype="float32" if spec["precision"] == "fp32" else "float64", use_kokkos=True)
+    path = str(symmetrix_json(model, atomic_numbers))
+    dtype = "float32" if spec["precision"] == "fp32" else "float64"
+    kw = json.loads(os.environ.get("TM_SYMMETRIX_KW") or "{}")
+    if spec["kind"] == "mps":
+        # Symmetrix-XL built from source on Apple silicon has an fp32 Metal backend; symmetrix has none
+        try:
+            return Symmetrix(path, dtype=dtype, metal=True, **kw)
+        except TypeError as err:
+            raise RuntimeError("this symmetrix has no Metal backend (Symmetrix-XL built on macOS has one)") from err
+    try:
+        return Symmetrix(path, dtype=dtype, use_kokkos=True, **kw)
+    except RuntimeError as err:
+        # symmetrix >= 0.3 sends foundation models (e.g. MACE-MP-0) to its experimental calculator
+        if "symmetrix.experimental" not in str(err):
+            raise
+    from symmetrix.experimental import MACEFoundation
+
+    return MACEFoundation(path, device="cuda" if spec["kind"] == "cuda" else "cpu", dtype=dtype)
 
 
 # ------------------------------------------------------------------ timing
@@ -196,24 +212,29 @@ def evaluate(atoms, calc):
 
 def time_calculator(atoms, calc, steps: int, warmup: int, jitter: float = 0.002, seed: int = 0):
     """Wall time of energy + forces + stress after small random displacements (so every step is a new
-    configuration, as in molecular dynamics). Returns per-step seconds."""
+    configuration, as in molecular dynamics; the displacements are drawn before the clock starts). Returns per-step
+    seconds."""
     import numpy as np
 
     at = atoms.copy()
     at.calc = calc
     rng = np.random.default_rng(seed)
 
-    def step():
+    def perturb():
         at.positions += jitter * rng.normal(size=at.positions.shape)
+
+    def step():
         at.get_potential_energy()
         at.get_forces()
         if at.pbc.all():
             at.get_stress()
 
     for _ in range(warmup):
+        perturb()
         step()
     times = []
     for _ in range(steps):
+        perturb()  # drawn outside the timed step (#108: 4 ms of the 210 ms call at 102k atoms)
         t0 = time.perf_counter()
         step()
         times.append(time.perf_counter() - t0)

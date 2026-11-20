@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "cpu-16t",
+  "defaults": {"device": "cpu", "threads": 16, "warmup": 3, "samples": 7, "iterations": 3},
+  "cases": [
+    {"name": "graph-64-t16-fp64", "precision": "fp64", "structure": {"repeat": 2}, "iterations": 20},
+    {"name": "graph-64-t16-fp32", "precision": "fp32", "structure": {"repeat": 2}, "iterations": 20},
+    {"name": "graph-216-t16-fp64", "precision": "fp64", "structure": {"repeat": 3}, "iterations": 10},
+    {"name": "graph-216-t16-fp32", "precision": "fp32", "structure": {"repeat": 3}, "iterations": 10},
+    {"name": "graph-512-t16-fp64", "precision": "fp64", "structure": {"repeat": 4}, "iterations": 5},
+    {"name": "graph-512-t16-fp32", "precision": "fp32", "structure": {"repeat": 4}, "iterations": 5},
+    {"name": "graph-1000-t16-fp64", "precision": "fp64", "structure": {"repeat": 5}, "iterations": 5},
+    {"name": "graph-1000-t16-fp32", "precision": "fp32", "structure": {"repeat": 5}, "iterations": 5},
+    {"name": "graph-10648-t16-fp64", "precision": "fp64", "structure": {"repeat": 11}, "iterations": 2},
+    {"name": "graph-10648-t16-fp32", "precision": "fp32", "structure": {"repeat": 11}, "iterations": 2}
+  ]
+}

@@ -72,14 +72,31 @@ def _halved_budget(n_atoms: int) -> int:
     return max(1, n_atoms // 2)
 
 
-def _dispersion_inputs(tm, charges, cell, pbc, items):
-    """Extra ``compute_torch`` arguments for a dispersion-corrected model: cells, periodicity and the
+def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
+    """Extra ``compute_torch`` arguments for a dispersion-corrected or polar model: cells, periodicity and the
     systems' total charges (``charges``: ``Dispersion.charges_from_atoms`` over all structures, indexed
-    by ``_Item.index``). Empty for a model without dispersion, which may not accept them."""
-    if getattr(tm, "dispersion", None) is None:
-        return {}
-    q = None if charges is None else charges[[it.index for it in items]]
-    return dict(cells=cell, pbc=pbc, total_charges=q)
+    by ``_Item.index``), plus a polar model's charges, spin multiplicities and external fields (``polar``:
+    :func:`_polar_inputs`). Empty for a model with neither, which may not accept them."""
+    kw = {}
+    idx = [it.index for it in items]
+    if getattr(tm, "dispersion", None) is not None:
+        kw = dict(cells=cell, pbc=pbc, total_charges=None if charges is None else charges[idx])
+    if polar is not None:
+        q = polar["total_charge"][idx]
+        if kw.get("total_charges") is not None and not np.array_equal(np.asarray(kw["total_charges"]), q):
+            raise ValueError("the D4 total charge and the polar model's total charge differ")
+        kw.update(cells=cell, pbc=pbc, total_charges=q, total_spins=polar["total_spin"][idx],
+                  external_fields=polar["external_field"][idx])
+    return kw
+
+
+def _polar_inputs(tm, structures):
+    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise)."""
+    if not getattr(tm, "is_polar", False):
+        return None
+    from .polar import inputs_from_atoms
+
+    return inputs_from_atoms(structures)
 
 
 def _dispersion_charges(tm, structures):
@@ -93,10 +110,10 @@ def _element_groups(tm, dev, items):
 
     Normally one part holds every structure, with the tables built once for all the run's elements.
     Tables grow with the number of element pairs for models with pair-dependent radials (e.g.
-    MACE-OMAT-0), and the CUDA and Metal engines raise when they exceed the budget. Then the
-    structures are grouped by element set, greedily merging sets while the union still fits, and
-    the parts run one after another with their own tables (warned once). The CPU engine falls back
-    to the exact radial MLP with its own warning instead, so it is not split.
+    MACE-OMAT-0). An engine that raises when they exceed the budget has the structures grouped by
+    element set, greedily merging sets while the union still fits, and the parts run one after
+    another with their own tables (warned once). The CPU, CUDA and Metal engines fall back to the
+    exact radial MLP with their own warning instead, so their runs are not split.
     """
     if not items:
         return []
@@ -126,14 +143,24 @@ def _element_groups(tm, dev, items):
     return parts
 
 
+def _set_present_elements(tm, elements):
+    if hasattr(tm, "models"):
+        for model in tm.models:
+            _set_present_elements(model, model.species_of(elements).tolist())
+    elif hasattr(tm, "engine"):
+        tm.engine.set_present_elements(elements)
+
+
 def _tables_fit(tm, dev, elements):
-    """Whether the engine can build spline tables for ``elements`` (CUDA and Metal raise if not)."""
-    if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
+    """Whether the engine can build spline tables for ``elements`` (an engine that raises over the budget)."""
+    if hasattr(tm, "models"):
+        return all(_tables_fit(model, dev, model.species_of(elements).tolist()) for model in tm.models)
+    if not hasattr(tm, "engine") or (not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False)):
         return True
     import torch
 
     tm.engine.set_present_elements(list(elements))
-    f64 = dict(dtype=torch.float64, device=dev)
+    f64 = dict(dtype=torch.float32 if dev.type == "mps" else torch.float64, device=dev)  # (MPS: no float64)
     i32 = dict(dtype=torch.int32, device=dev)
     # a dispersion-corrected model needs a cell for the probe too: one isolated atom
     extra = {} if getattr(tm, "dispersion", None) is None else dict(

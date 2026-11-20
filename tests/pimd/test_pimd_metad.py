@@ -1,0 +1,162 @@
+"""Stage 3 (#62): restricted well-tempered metadynamics on the centroid, and its coordinated restart.
+
+PLUMED 2.10.2's METAD deposits no hill on its first update. A fresh run therefore has hills at steps PACE, 2 PACE,
+..., and a restart (HILLS restored from the checkpoint's snapshot, a non-propagating update at the checkpoint
+step) neither repeats nor loses one, whether the checkpoint falls before, on or after a deposition step. Hill
+times and counts match exactly; PLUMED reads the restored hills back from text, so centres, heights, biases and
+trajectories agree to the recorded tolerances (rounding level here), not bit for bit.
+"""
+
+HILL_RTOL = 1e-12  # centres and heights after a restart
+TRAJ_ATOL = 1e-12  # A, bead positions after 15 steps
+BIAS_RTOL = 1e-10
+
+
+def same_hills(a, b):
+    assert a.shape == b.shape
+    np.testing.assert_array_equal(a[:, 0], b[:, 0])  # deposition times: exact
+    np.testing.assert_allclose(a[:, 1:], b[:, 1:], rtol=HILL_RTOL, atol=1e-15)
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace.pimd import PlumedBias, pimd, read_colvar
+from turbomace.pimd.plumed import plumed_kernel, validate_input
+
+torch.set_default_dtype(torch.float64)
+
+
+def _has_plumed():
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        return False
+    k = plumed_kernel()
+    return bool(k) and Path(k).exists()
+
+
+needs_plumed = pytest.mark.skipif(not _has_plumed(), reason="needs PLUMED's binding and kernel (PLUMED_KERNEL)")
+DT = 0.5
+
+
+def metad_input(d, pace, extra=""):
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d1: DISTANCE ATOMS=1,2 NOPBC
+m: METAD ARG=d1 SIGMA=0.05 HEIGHT=0.02 PACE={pace} BIASFACTOR=8 FILE={d}/HILLS {extra}
+PRINT ARG=d1,m.bias STRIDE=1 FILE={d}/COLVAR
+""")
+    return p
+
+
+def hills(d):
+    rows = [line.split() for line in (d / "HILLS").read_text().splitlines() if line and not line.startswith("#")]
+    return np.array([[float(x) for x in r] for r in rows])
+
+
+def test_metad_subset(tmp_path):
+    ok = metad_input(tmp_path / "ok", 3).read_text()
+    assert validate_input(ok, allow_metad=True)["metad"] == [f"{tmp_path}/ok/HILLS"]
+    base = f"m: METAD ARG=d SIGMA=0.1 HEIGHT=0.1 PACE=5 BIASFACTOR=10 FILE={tmp_path}/H"
+    for extra, msg in (("ADAPTIVE=DIFF", "ADAPTIVE"), ("GRID_MIN=0", "GRID_MIN"), ("WALKERS_N=2", "WALKERS_N"),
+                       ("ACCELERATION", "ACCELERATION"), ("CALC_RCT", "CALC_RCT"), ("TAU=1", "TAU"),
+                       ("INTERVAL=0,1", "INTERVAL")):
+        with pytest.raises(ValueError, match=msg):
+            validate_input(f"{base} {extra}", allow_metad=True)
+    with pytest.raises(ValueError, match="BIASFACTOR"):
+        validate_input(base.replace("BIASFACTOR=10", "BIASFACTOR=1"), allow_metad=True)
+    with pytest.raises(ValueError, match="TEMP"):
+        validate_input(base + " TEMP=310", allow_metad=True, temperature=300.0)
+    with pytest.raises(ValueError, match="absolute"):
+        validate_input(base.replace(f"FILE={tmp_path}/H", "FILE=HILLS"), allow_metad=True)
+    with pytest.raises(ValueError, match="missing"):
+        validate_input(base.replace(" PACE=5", ""), allow_metad=True)
+
+
+KW = dict(beads=4, temperature=300.0, timestep=DT, seed=3, log_interval=1, init="free")
+
+
+def walkers():
+    return [Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]]), Atoms("H2", positions=[[0, 0, 0], [1.2, 0, 0]])]
+
+
+@needs_plumed
+def test_hill_schedule_of_a_fresh_run(tmp_path):
+    steps, pace = 12, 3
+    inputs = [metad_input(tmp_path / f"w{w}", pace) for w in range(2)]
+    res = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(inputs), **KW)
+    for w in range(2):
+        h = hills(tmp_path / f"w{w}")
+        np.testing.assert_allclose(h[:, 0], DT * pace * np.arange(1, steps // pace + 1))  # none at step 0
+        assert h[0, 3] == pytest.approx(0.02 * 8 / 7, rel=1e-6)  # first height HEIGHT * gamma/(gamma - 1)
+        assert np.all(h[1:, 3] < h[0, 3])  # well tempering lowers later hills where the bias has grown
+        col = read_colvar(tmp_path / f"w{w}" / "COLVAR")
+        np.testing.assert_allclose(col["m.bias"], res[w].log["bias"], rtol=0, atol=6e-7)  # COLVAR: 6 decimals
+    assert res[0].config["bias"]["metad"] is True
+
+
+@needs_plumed
+@pytest.mark.parametrize("pace,stop", [(1, 6), (3, 5), (3, 6), (3, 7)])
+def test_restart_before_on_and_after_deposition(tmp_path, pace, stop):
+    """Checkpoints just before (5), on (6) and after (7) a PACE=3 deposition and at PACE=1 give the hills, biases
+    and trajectory of the uninterrupted run."""
+    steps = 15
+    ref_in = [metad_input(tmp_path / "ref" / f"w{w}", pace) for w in range(2)]
+    ref = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(ref_in), **KW)
+    run_in = [metad_input(tmp_path / "run" / f"w{w}", pace) for w in range(2)]
+    ck = tmp_path / "run" / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=stop, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+    snap = list((ck / f"step{stop:010d}" / "files").iterdir())
+    assert len(snap) == 2  # one HILLS snapshot per walker
+    again = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+    for w in range(2):
+        same_hills(hills(tmp_path / "run" / f"w{w}"), hills(tmp_path / "ref" / f"w{w}"))
+        a = read_colvar(tmp_path / "run" / f"w{w}" / "COLVAR")
+        b = read_colvar(tmp_path / "ref" / f"w{w}" / "COLVAR")
+        np.testing.assert_array_equal(a["time"], b["time"])
+        np.testing.assert_allclose(a["m.bias"], b["m.bias"], rtol=1e-6, atol=1e-6)  # printed with 6 decimals
+        np.testing.assert_allclose(again[w].beads, ref[w].beads, rtol=0, atol=TRAJ_ATOL)
+        np.testing.assert_allclose(again[w].log["bias"], ref[w].log["bias"], rtol=BIAS_RTOL, atol=1e-15)
+    assert os.path.exists(str(tmp_path / "run" / "w0" / "COLVAR") + ".continuation.json")
+
+
+@needs_plumed
+def test_older_checkpoint_with_newer_live_history(tmp_path):
+    """Resuming from an older checkpoint after the run went on (and deposited more hills) restores the history of
+    the checkpoint, never the newer live HILLS."""
+    pace, steps = 2, 16
+    ref_in = [metad_input(tmp_path / "ref" / f"w{w}", pace) for w in range(2)]
+    ref = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(ref_in), **KW)
+    run_in = [metad_input(tmp_path / "run" / f"w{w}", pace) for w in range(2)]
+    ck = tmp_path / "run" / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=12, bias=PlumedBias(run_in), checkpoint_dir=ck, checkpoint_interval=6,
+         keep=2, **KW)
+    assert len(hills(tmp_path / "run" / "w0")) == 6
+    (ck / "latest").write_text("step0000000006\n")  # as if the step-12 checkpoint had never been published
+    again = pimd(walkers(), HarmonicTrap(0.5), steps=steps, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+    for w in range(2):
+        same_hills(hills(tmp_path / "run" / f"w{w}"), hills(tmp_path / "ref" / f"w{w}"))
+        np.testing.assert_allclose(again[w].beads, ref[w].beads, rtol=0, atol=TRAJ_ATOL)
+
+
+@needs_plumed
+def test_metad_fills_a_well(tmp_path):
+    """Well-tempered metadynamics flattens the centroid distance's free energy: the bias grows over the run and the
+    distance explores far more than in the unbiased trap."""
+    inputs = [metad_input(tmp_path / f"w{w}", 10) for w in range(4)]
+    structures = [Atoms("H2", positions=[[0, 0, 0], [1.0 + 0.1 * w, 0, 0]]) for w in range(4)]
+    kw = dict(KW, log_interval=10, trajectory_interval=10)
+    biased = pimd(structures, HarmonicTrap(2.0), steps=4000, bias=PlumedBias(inputs), **kw)
+    plain = pimd(structures, HarmonicTrap(2.0), steps=4000, **kw)
+    assert np.mean([r.log["bias"][-50:].mean() for r in biased]) > 3 * np.mean([r.log["bias"][:50].mean()
+                                                                             for r in biased])
+    spread = lambda res: np.std(np.concatenate([np.linalg.norm(r.trajectory[:, 1] - r.trajectory[:, 0], axis=-1)
+                                                for r in res]))  # noqa: E731
+    assert spread(biased) > 1.3 * spread(plain)

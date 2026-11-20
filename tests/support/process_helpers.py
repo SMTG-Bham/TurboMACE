@@ -30,11 +30,49 @@ def run_python(source, *args, env=None, timeout=600, cwd=None, options=()):
     return result
 
 
-def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10):
-    """Compile and run one standalone native test without requiring a CUDA toolkit."""
+_OPENMP_PROBE = "#include <omp.h>\nint main() { return omp_get_max_threads() > 0 ? 0 : 1; }\n"
+
+
+def _openmp_candidates():
+    """Flag sets to try, in order. Apple clang rejects a bare -fopenmp: it needs -Xclang -fopenmp plus libomp's
+    header and library (conda env, OpenMP_ROOT, Homebrew), the way CMake's FindOpenMP finds them for the build."""
+    if sys.platform != "darwin":
+        return [["-fopenmp"]]
+    roots = [os.environ.get(v) for v in ("OpenMP_ROOT", "CONDA_PREFIX")] + [
+        sys.prefix, "/opt/homebrew/opt/libomp", "/usr/local/opt/libomp"]
+    out = [["-Xclang", "-fopenmp", f"-I{r}/include", f"-L{r}/lib", f"-Wl,-rpath,{r}/lib", "-lomp"]
+           for r in dict.fromkeys(filter(None, roots)) if (Path(r) / "include/omp.h").is_file()]
+    return out + [["-fopenmp"]]  # a non-Apple c++ (Homebrew gcc) first on PATH
+
+
+def openmp_flags(compiler, tmp_path):
+    """Compiler and link flags that make ``compiler`` build and run an OpenMP program, or None."""
+    probe = tmp_path / "omp_probe.cpp"
+    probe.write_text(_OPENMP_PROBE)
+    for flags in _openmp_candidates():
+        exe = tmp_path / "omp_probe"
+        try:
+            ok = subprocess.run([compiler, *flags, str(probe), "-o", str(exe)], capture_output=True,
+                                timeout=60).returncode == 0 and subprocess.run([str(exe)], timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            return flags
+    return None
+
+
+def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10, openmp=False):
+    """Compile and run one standalone native test without requiring a CUDA toolkit. ``openmp=True`` adds the
+    platform's OpenMP flags and skips (never silently passes) when the compiler has none."""
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("a C++ compiler is required for the native test")
+    if openmp:
+        omp = openmp_flags(compiler, tmp_path)
+        if omp is None:
+            pytest.skip(f"{compiler} cannot build an OpenMP program here (on macOS: install libomp, e.g. "
+                        "`conda install llvm-openmp` or `brew install libomp`); the parallel part is not checked")
+        flags = (*flags, *omp)
     source = TESTS / "native" / source
     executable = tmp_path / source.stem
     command = [compiler, "-std=c++20", *flags, *(f"-I{ROOT / path}" for path in includes),

@@ -12,6 +12,7 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
   sx-cap, sx-thr  Symmetrix-XL 0.1.1, execution_profile capacity / speed; scope ``ase`` only (no graph entry point)
   mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
+  ts-mt-cueq13  torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``; #123)
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
   ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
@@ -65,7 +66,7 @@ MODELS = {
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
        "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
-       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
+       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
 SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
 MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
@@ -438,9 +439,13 @@ def build_sx(case, profile):
             a.calc = calc
     base = [a.positions.copy() for a in ats]
     rng = np.random.default_rng(0)
+    # a new configuration every call without timing the random draw (#108: about 40 ns per atom, which the
+    # TurboMACE runners do not pay): one displacement per member, drawn here, its sign flipped each call
+    noise = [1e-3 * rng.normal(size=b.shape) for b in base]
+    sign = [1.0]
 
-    def once(a, b, jit):
-        a.positions = b + jit * rng.normal(size=b.shape)
+    def once(a, b, d):
+        a.positions = b + sign[0] * d
         a.get_potential_energy()
         if want_f:
             a.get_forces()
@@ -448,9 +453,10 @@ def build_sx(case, profile):
             a.get_stress()
 
     def call():
-        for a, b in zip(ats, base):
+        sign[0] = -sign[0]
+        for a, b, d in zip(ats, base, noise):
             a.calc = calc
-            once(a, b, 1e-3)
+            once(a, b, d)
 
     def result():
         a = ats[0]

@@ -5,7 +5,7 @@ step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermo
 :class:`Bussi`, :class:`Berendsen`, :class:`Andersen`, :class:`GJF`, :class:`NoseHooverChain`,
 :class:`MelchionnaThermostat`) and barostats (:class:`CRescale`, :class:`BerendsenBarostat`, :class:`LangevinPiston`,
 :class:`Melchionna`, :class:`MonteCarloBarostat`; the Martyna-Tobias-Klein :class:`IsotropicMTK`, :class:`MTK` and :class:`MaskedMTK`); see
-:class:`turbomace.md.MD`,
+:class:`turbomace.md.MD`, :class:`ReplicaExchange` (temperature replica exchange between the structures of a run),
 :mod:`turbomace.md.component` (how to add a method) and the MD guide (``docs/guide/md.md``).
 """
 
@@ -16,9 +16,14 @@ from .component import Stage
 from .contour import Contour, ContourExploration
 from .driver import LOG_DTYPE, MD, MDFrame, MDResult, MDStats
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
+from .hma import HMA
+from .hmr import repartition_masses
 from .melchionna import Melchionna, MelchionnaThermostat
 from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
+from .exchange import ReplicaExchange
+from .schedule import Ramp
+from .swap import SwapMonteCarlo, SwapResult
 from .thermostats import GJF, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
 
@@ -33,6 +38,6 @@ def checkpoint_ensemble(checkpoint_dir):
 __all__ = ["Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
            "ContourExploration", "Ensemble",
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF",
-           "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
-           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Stage", "Thermostat", "VECLangevin",
-           "checkpoint_ensemble", "ensemble_from_dict", "MD"]
+           "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
+           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "Ramp", "ReplicaExchange", "Stage", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
+           "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]

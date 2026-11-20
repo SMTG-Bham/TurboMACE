@@ -1,0 +1,216 @@
+=== kp10 KPROF=1 TAGX=-kp | 10000000 fp32 2 01:25:58
+KP 10000000-fp32-kp: span 23847 ms, busy 23796 ms, idle 51 ms; main stream 7 busy 23772 ms over 44676 items
+KP gaps (all streams): {"<10us": [33073, 40.4281171875], "10-50us": [387, 5.293458984375], "50-200us": [9, 0.83866015625], "0.2-1ms": [8, 2.706283203125], "1-10ms": [1, 1.9406796875], ">10ms": [0, 0.0]}
+KP gaps (main stream): {"<10us": [44029, 59.69498681640625], "10-50us": [627, 10.1270537109375], "50-200us": [10, 1.0042607421875], "0.2-1ms": [8, 2.706283203125], "1-10ms": [1, 1.9406796875], ">10ms": [0, 0.0]}
+KP streams: {"7": [44676, 23771.86425878906], "13": [948, 4940.875864746094]}
+KP kern     6593.3 ms      306 x  conv_recv_gh_jit
+KP kern     6192.7 ms      987 x  conv_fwd_jit
+KP kern     2957.9 ms     5579 x  k_lin_tc2<true>
+KP kern     2524.1 ms      474 x  [gpu_memcpy] Memcpy HtoD (Pinned -> Device)
+KP kern     2416.8 ms      476 x  [gpu_memcpy] Memcpy DtoH (Device -> Pinned)
+KP kern     2341.3 ms      306 x  conv_recv_jit
+KP kern     1135.9 ms     1224 x  turbomace::k_regen_warp
+KP kern     1089.6 ms      306 x  k_conv_gh_sum<4>
+KP kern      476.4 ms      612 x  symcon_bwd_jit
+KP kern      374.6 ms     1224 x  k_node_div_v<4>
+KP kern      286.9 ms      612 x  k_node_div_bwd_v<4, false>
+KP kern      250.9 ms      612 x  symcon_fwd_jit
+KP kern      237.6 ms     1224 x  k_sph_edges
+KP kern      227.8 ms      612 x  k_tile_dvec
+KP kern      182.9 ms        1 x  turbomace::k_nl_pairs<false>
+KP kern      162.3 ms      612 x  k_zbl
+KP kern      158.8 ms     1224 x  k_geom_tile
+KP kern      133.9 ms      612 x  k_tile_sys_virial
+KP kern      110.9 ms     5513 x  [gpu_memcpy] Memcpy DtoD (Device -> Device)
+KP kern       99.2 ms     1224 x  turbomace::k_tile_rcv
+KP kern       95.2 ms     1836 x  k_edge_sum
+KP kern       88.5 ms      612 x  k_tile_send_forces
+KP kern       82.8 ms      612 x  k_tile_recv_forces
+KP kern       82.3 ms     1838 x  cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De
+KP kern       82.0 ms     1599 x  k_conv_loc
+KP kern       64.7 ms      621 x  [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP kern       59.3 ms     4304 x  [gpu_memset] Memset (Device)
+KP kern       36.1 ms     1837 x  k_zero_multi
+KP kern       27.8 ms        6 x  [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP kern       17.0 ms      612 x  k_axpy
+KP kern       16.5 ms      612 x  k_runs
+KP kern       13.7 ms        2 x  k_embed
+KP kern       11.6 ms      614 x  cub::CUB_200500_800_NS::DeviceRadixSortHistogramKernel<cub::CUB_200500_800_NS::D
+KP kern       11.2 ms      613 x  cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP kern       10.6 ms        1 x  k_sys_energy
+KP kern        9.9 ms      306 x  k_add
+KP kern        8.5 ms      612 x  k_run_flags
+KP kern        7.8 ms      305 x  ampere_sgemm_128x32_tn
+KP kern        5.7 ms      612 x  turbomace::k_iota32_from
+KP kern        5.2 ms      306 x  gemv2T_kernel_val<int, int, float, float, float, float, 128, 16, 2, 2, false, fa
+KP kern        2.1 ms      306 x  k_act_bwd
+KP kern        2.1 ms      307 x  ampere_sgemm_32x128_tn
+KP kern        2.1 ms        1 x  compute_cuda_kernel<long>
+KP kern        2.0 ms        8 x  at_cuda_detail::cub::DeviceRadixSortOnesweepKernel<at_cuda_detail::cub::DeviceRa
+KP kern        1.7 ms      306 x  std::enable_if<!
+KP rt      17795.0 ms     7090 x  cudaMemcpyAsync
+KP rt       5654.9 ms    31407 x  cudaLaunchKernel
+KP rt        291.2 ms     2823 x  cuLaunchKernel
+KP rt         14.2 ms     4304 x  cudaMemsetAsync
+KP rt          3.1 ms     5579 x  cudaFuncSetAttribute
+KP rt          2.8 ms       19 x  cudaMalloc
+KP rt          2.7 ms       19 x  cudaFree
+KP rt          2.3 ms      629 x  cudaStreamSynchronize
+KP rt          1.2 ms     1325 x  cudaEventRecord
+KP rt          1.0 ms     1324 x  cudaStreamWaitEvent
+KP rt          0.7 ms     1230 x  cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags
+KP rt          0.4 ms     5536 x  cudaPeekAtLastError
+KP rt          0.3 ms     1230 x  cudaDeviceGetAttribute
+KP rt          0.2 ms      307 x  cudaOccupancyMaxActiveBlocksPerMultiprocessor
+KP rt          0.1 ms        8 x  cudaMemGetInfo
+KP rt          0.0 ms        2 x  cudaDeviceSynchronize
+KP rt          0.0 ms       12 x  cudaStreamIsCapturing
+KP gap     1.941 ms at 230.2 ms: after turbomace::k_inv_perm before [gpu_memset] Memset (Device)
+KP gap     0.512 ms at 24.4 ms: after [gpu_memcpy] Memcpy HtoD (Pageable -> Device) before [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP gap     0.429 ms at 28.1 ms: after [gpu_memcpy] Memcpy HtoD (Pageable -> Device) before at::native::vectorized_elementwise_kernel<4, at::native::FillFunctor<int>, std::
+KP gap     0.413 ms at 228.9 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before turbomace::k_narrow32
+KP gap     0.352 ms at 27.7 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP gap     0.322 ms at 23847.0 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP gap     0.267 ms at 25.2 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pinned) before compute_cuda_kernel<long>
+KP gap     0.206 ms at 219.0 ms: after k_iota32 before [gpu_memset] Memset (Device)
+KP gap     0.205 ms at 218.8 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before k_iota32
+KP gap     0.179 ms at 214.9 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP gap     0.116 ms at 220.5 ms: after cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic before [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP gap     0.113 ms at 219.4 ms: after cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De before k_widen
+KP gap     0.083 ms at 219.9 ms: after cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De before k_sorted_offsets
+KP gap     0.079 ms at 24.9 ms: after [gpu_memcpy] Memcpy HtoD (Pageable -> Device) before elementwise_kernel_with_index<int, at::native::arange_cuda_out
+KP gap     0.075 ms at 220.0 ms: after k_sorted_offsets before turbomace::k_counts_gather
+KP idle-before      10.2 ms    4304 x  [gpu_memset] Memset (Device)
+KP idle-before      10.0 ms     612 x  k_runs
+KP idle-before       6.7 ms    5579 x  k_lin_tc2<true>
+KP idle-before       6.6 ms    5513 x  [gpu_memcpy] Memcpy DtoD (Device -> Device)
+KP idle-before       3.9 ms     621 x  [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP idle-before       2.5 ms    1837 x  k_zero_multi
+KP idle-before       2.2 ms    1836 x  k_edge_sum
+KP idle-before       2.1 ms    1838 x  cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De
+KP idle-before       1.9 ms    1599 x  k_conv_loc
+KP idle-before       1.7 ms     614 x  cub::CUB_200500_800_NS::DeviceRadixSortHistogramKernel<cub::CUB_200500_800_NS::D
+KP idle-before       1.5 ms    1224 x  k_sph_edges
+KP idle-before       1.4 ms    1224 x  k_geom_tile
+KP idle-before       1.4 ms    1224 x  k_node_div_v<4>
+KP idle-before       1.4 ms    1224 x  turbomace::k_regen_warp
+KP idle-before       1.4 ms    1224 x  turbomace::k_tile_rcv
+KP idle-before       1.1 ms     987 x  conv_fwd_jit
+KP idle-before       1.1 ms       5 x  [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP idle-before       0.9 ms     613 x  cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta
+KP idle-before       0.8 ms     612 x  symcon_bwd_jit
+KP idle-before       0.8 ms     612 x  k_run_flags
+=== tp10 TM_PROFILE=1 WARM=1 TAGX=-tp | 10000000 fp32 1 01:28:56
+=== tp400k TM_PROFILE=1 WARM=1 TILE_ROWS=32768 TAGX=-tp | 400000 fp32 1 01:30:29
+=== kp25 KPROF=1 WARM=0 TAGX=-kp | 25300000 fp32 1 01:30:37
+KP 25300000-fp32-kp: span 91591 ms, busy 88025 ms, idle 3565 ms; main stream 7 busy 86643 ms over 1105139 items
+KP gaps (all streams): {"<10us": [964160, 1208.4457514648439], "10-50us": [12436, 165.15508349609374], "50-200us": [26, 3.20599560546875], "0.2-1ms": [16, 9.36074462890625], "1-10ms": [15, 29.99278125], ">10ms": [6, 2149.3115361328123]}
+KP gaps (main stream): {"<10us": [1092625, 1363.4086567382813], "10-50us": [12440, 165.21767236328125], "50-200us": [28, 3.373546875], "0.2-1ms": [18, 11.09242431640625], "1-10ms": [19, 34.98777587890625], ">10ms": [8, 3369.267306640625]}
+KP streams: {"7": [1105139, 86643.24000439454], "13": [12426, 10321.938124511718]}
+KP kern    22731.9 ms    24848 x  conv_fwd_jit
+KP kern    18933.9 ms    12424 x  conv_recv_jit
+KP kern    16181.5 ms     6212 x  conv_send_jit
+KP kern     9705.2 ms   118029 x  k_lin_tc2<true>
+KP kern     7841.8 ms    12424 x  turbomace::k_hc_copy
+KP kern     3543.9 ms    24848 x  turbomace::k_regen_warp
+KP kern     2480.2 ms        4 x  [gpu_memcpy] Memcpy DtoH (Device -> Pinned)
+KP kern     1543.3 ms    12424 x  symcon_bwd_jit
+KP kern      998.0 ms    24848 x  k_node_div_v<4>
+KP kern      988.6 ms    12424 x  symcon_fwd_jit
+KP kern      868.5 ms        1 x  turbomace::k_nl_pairs<true>
+KP kern      815.1 ms    24848 x  k_geom_tile
+KP kern      810.7 ms    12424 x  k_node_div_bwd_v<4, false>
+KP kern      805.6 ms    49730 x  cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De
+KP kern      778.0 ms    24848 x  k_sph_edges
+KP kern      674.4 ms    12424 x  k_tile_recv_forces
+KP kern      633.1 ms   111821 x  [gpu_memcpy] Memcpy DtoD (Device -> Device)
+KP kern      620.9 ms    12424 x  k_tile_dvec
+KP kern      562.1 ms    37272 x  k_conv_loc
+KP kern      494.6 ms    48917 x  turbomace::k_hc_count
+KP kern      490.8 ms    12424 x  k_zbl_blk
+KP kern      489.2 ms    24848 x  turbomace::k_tile_rcv
+KP kern      479.4 ms        1 x  turbomace::k_nl_pairs<false>
+KP kern      467.3 ms    99458 x  [gpu_memset] Memset (Device)
+KP kern      461.9 ms    37272 x  k_edge_sum
+KP kern      388.6 ms    12424 x  k_tile_sys_virial
+KP kern      246.8 ms    37272 x  cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP kern      210.0 ms    12424 x  k_tile_send_forces
+KP kern      185.1 ms    12434 x  [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP kern      183.9 ms    12424 x  turbomace::k_hc_remap
+KP kern      180.8 ms    37273 x  k_zero_multi
+KP kern      102.1 ms    12424 x  turbomace::k_hc_free
+KP kern       90.6 ms    12424 x  turbomace::k_hc_flist
+KP kern       73.1 ms        6 x  [gpu_memcpy] Memcpy HtoD (Pageable -> Device)
+KP kern       70.1 ms    12422 x  ampere_sgemm_32x128_tn
+KP kern       69.0 ms        1 x  k_own_shifts_packed
+KP kern       67.8 ms    12427 x  cub::CUB_200500_800_NS::DeviceRadixSortHistogramKernel<cub::CUB_200500_800_NS::D
+KP kern       62.3 ms    37272 x  cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta
+KP kern       56.3 ms    12424 x  k_axpy
+KP kern       54.2 ms        2 x  k_remap32
+KP kern       49.1 ms    12424 x  turbomace::k_hc_assign
+KP kern       47.7 ms    12424 x  k_runs
+KP kern       39.4 ms    12424 x  k_run_flags
+KP kern       36.8 ms    12424 x  turbomace::k_hc_mark
+KP kern       32.5 ms     6212 x  k_add
+KP rt      66000.5 ms   124265 x  cudaMemcpyAsync
+KP rt      19377.1 ms   825510 x  cudaLaunchKernel
+KP rt       2100.2 ms       53 x  cudaMalloc
+KP rt       1335.7 ms   118029 x  cudaFuncSetAttribute
+KP rt       1056.7 ms    68332 x  cuLaunchKernel
+KP rt        313.1 ms    99458 x  cudaMemsetAsync
+KP rt        255.0 ms       53 x  cudaFree
+KP rt         27.2 ms    12442 x  cudaStreamSynchronize
+KP rt         25.0 ms    49702 x  cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags
+KP rt         22.9 ms    37274 x  cudaStreamWaitEvent
+KP rt         18.3 ms    24852 x  cudaEventRecord
+KP rt         15.8 ms   223690 x  cudaPeekAtLastError
+KP rt         11.4 ms    49702 x  cudaDeviceGetAttribute
+KP rt          7.8 ms    12422 x  cudaOccupancyMaxActiveBlocksPerMultiprocessor
+KP rt          0.1 ms        7 x  cudaMemGetInfo
+KP rt          0.0 ms       14 x  cudaStreamIsCapturing
+KP rt          0.0 ms        2 x  cudaDeviceSynchronize
+KP gap  1296.574 ms at 3135.9 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before [gpu_memset] Memset (Device)
+KP gap   638.159 ms at 624.7 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before at::native::vectorized_elementwise_kernel<2, at::native::CUDAFunctor_add<long>, 
+KP gap   134.102 ms at 2360.8 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before k_own_shifts_packed
+KP gap    35.427 ms at 71.2 ms: after at::native::indexSelectLargeIndex<long, long, unsigned int, 1, 1, -2, true> before [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP gap    28.511 ms at 109.4 ms: after at::native::fill_reverse_indices_kernel before [gpu_memset] Memset (Device)
+KP gap    16.540 ms at 2569.3 ms: after turbomace::k_inv_perm before [gpu_memset] Memset (Device)
+KP gap     7.280 ms at 2164.4 ms: after [gpu_memcpy] Memcpy DtoH (Device -> Pageable) before k_iota32
+KP gap     6.571 ms at 2283.7 ms: after cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De before k_remap32
+KP gap     3.121 ms at 2563.9 ms: after k_own_shifts_packed before turbomace::k_narrow32
+KP gap     1.120 ms at 84869.9 ms: after turbomace::k_hc_flist before turbomace::k_hc_assign
+KP gap     1.118 ms at 63191.1 ms: after cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta before cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP gap     1.094 ms at 80745.0 ms: after cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta before cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP gap     1.084 ms at 90302.7 ms: after turbomace::k_set64 before turbomace::k_hc_mark
+KP gap     1.083 ms at 78733.3 ms: after turbomace::k_set64 before turbomace::k_hc_mark
+KP gap     1.081 ms at 61413.3 ms: after cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic before cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta
+KP idle-before    1484.9 ms   99458 x  [gpu_memset] Memset (Device)
+KP idle-before    1308.0 ms  118029 x  k_lin_tc2<true>
+KP idle-before     638.2 ms       1 x  at::native::vectorized_elementwise_kernel<2, at::native::CUDAFunctor_add<long>, 
+KP idle-before     165.0 ms   12424 x  k_runs
+KP idle-before     134.1 ms       1 x  k_own_shifts_packed
+KP idle-before     131.6 ms  111821 x  [gpu_memcpy] Memcpy DtoD (Device -> Device)
+KP idle-before      95.6 ms   12434 x  [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP idle-before      76.6 ms   37272 x  cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP idle-before      74.7 ms   24848 x  k_node_div_v<4>
+KP idle-before      55.4 ms   48917 x  turbomace::k_hc_count
+KP idle-before      53.4 ms   49730 x  cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De
+KP idle-before      47.4 ms   37272 x  cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta
+KP idle-before      42.8 ms   37272 x  k_conv_loc
+KP idle-before      42.7 ms   37273 x  k_zero_multi
+KP idle-before      41.8 ms   37272 x  k_edge_sum
+KP idle-before      32.0 ms   24848 x  turbomace::k_tile_rcv
+KP idle-before      31.4 ms   24848 x  conv_fwd_jit
+KP idle-before      29.4 ms   24848 x  k_sph_edges
+KP idle-before      29.0 ms   24848 x  k_geom_tile
+KP idle-before      28.0 ms   24848 x  turbomace::k_regen_warp
+=== tp25 TM_PROFILE=1 WARM=0 TAGX=-tp | 25300000 fp32 1 01:36:46
+=== tile sender stats 01:40:44
+cell 32768 {"tiles": 306, "edges": 740139100, "rows": 32768, "snd_mean": 227279.43464052287, "snd_max": 324120.0, "snd_per_row": 6.953443452630905, "miss_per_row": 3.958784948429695, "miss_mean": 129396.37908496732}
+morton 32768 {"tiles": 306, "edges": 740139100, "rows": 32768, "snd_mean": 131560.35620915034, "snd_max": 217099.0, "snd_per_row": 4.024990201842053, "miss_per_row": 3.5905268809463817, "miss_mean": 117359.53921568628}
+TS_JSON {"atoms": 10001880, "cell-32768": {"tiles": 306, "edges": 740139100, "rows": 32768, "snd_mean": 227279.43464052287, "snd_max": 324120.0, "snd_per_row": 6.953443452630905, "miss_per_row": 3.958784948429695, "miss_mean": 129396.37908496732}, "morton-32768": {"tiles": 306, "edges": 740139100, "rows": 32768, "snd_mean": 131560.35620915034, "snd_max": 217099.0, "snd_per_row": 4.024990201842053, "miss_per_row": 3.5905268809463817, "miss_mean": 117359.53921568628}}
+cell 4096 {"tiles": 6212, "edges": 1882725686, "rows": 4096, "snd_mean": 39826.561010946556, "snd_max": 66458.0, "snd_per_row": 9.724088641566151, "miss_per_row": 8.625655524041909, "miss_mean": 35327.752414681265}
+cell 2048 {"tiles": 12423, "edges": 1882725686, "rows": 2048, "snd_mean": 22163.499798760364, "snd_max": 35738.0, "snd_per_row": 10.822048608927515, "miss_per_row": 8.625655524041909, "miss_mean": 17665.298076149076}
+morton 4096 {"tiles": 6212, "edges": 1882725686, "rows": 4096, "snd_mean": 21077.1400515132, "snd_max": 34892.0, "snd_per_row": 5.146213305117788, "miss_per_row": 4.199541078144063, "miss_mean": 17199.892466194462}
+morton 2048 {"tiles": 12423, "edges": 1882725686, "rows": 2048, "snd_mean": 11954.617403203734, "snd_max": 19857.0, "snd_per_row": 5.837230212434125, "miss_per_row": 4.519546627969864, "miss_mean": 9256.008210577154}
+TS_JSON {"atoms": 25442240, "cell-4096": {"tiles": 6212, "edges": 1882725686, "rows": 4096, "snd_mean": 39826.561010946556, "snd_max": 66458.0, "snd_per_row": 9.724088641566151, "miss_per_row": 8.625655524041909, "miss_mean": 35327.752414681265}, "cell-2048": {"tiles": 12423, "edges": 1882725686, "rows": 2048, "snd_mean": 22163.499798760364, "snd_max": 35738.0, "snd_per_row": 10.822048608927515, "miss_per_row": 8.625655524041909, "miss_mean": 17665.298076149076}, "morton-4096": {"tiles": 6212, "edges": 1882725686, "rows": 4096, "snd_mean": 21077.1400515132, "snd_max": 34892.0, "snd_per_row": 5.146213305117788, "miss_per_row": 4.199541078144063, "miss_mean": 17199.892466194462}, "morton-2048": {"tiles": 12423, "edges": 1882725686, "rows": 2048, "snd_mean": 11954.617403203734, "snd_max": 19857.0, "snd_per_row": 5.837230212434125, "miss_per_row": 4.519546627969864, "miss_mean": 9256.008210577154}}

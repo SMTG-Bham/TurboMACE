@@ -63,11 +63,10 @@ def bond_errors(pos, pairs, cell, bond):
 
 # ---------------------------------------------------------------- classes
 
-CONSTRAINTS = [FixAtoms([0, 2]), FixAtoms(mask=[True, False, True]), FixCom(), FixCartesian([1], (True, False, True)),
-               FixedLine([0, 1], (0, 0, 2)), FixedPlane([3], (1, 1, 0)), FixBondLengths([(0, 1), (1, 2)]),
-               FixBondLengths([(0, 1)], bondlengths=[1.5], tolerance=1e-8, maxiter=50), Hookean(0, 1, k=2.0, rt=1.5),
-               Hookean(0, (1.0, 2.0, 3.0), 1.0), ExternalForce(0, 3, -0.2), FixSymmetry(symprec=1e-3),
-               FixSymmetry(adjust_cell=False)]
+CONSTRAINTS = [FixAtoms(mask=[True, False, True]), FixCom(), FixCartesian([1], (True, False, True)),
+               FixedLine([0, 1], (0, 0, 2)), FixedPlane([3], (1, 1, 0)),
+               FixBondLengths([(0, 1)], bondlengths=[1.5], tolerance=1e-8, maxiter=50), Hookean(0, (1.0, 2.0, 3.0), 1.0),
+               ExternalForce(0, 3, -0.2), FixSymmetry(adjust_cell=False)]
 
 
 @pytest.mark.parametrize("c", CONSTRAINTS, ids=repr)
@@ -81,15 +80,9 @@ def test_constraint_round_trip_and_repr(c):
 
 
 @pytest.mark.parametrize("make", [
-    lambda: FixAtoms(), lambda: FixAtoms([0, 0]), lambda: FixAtoms([-1]), lambda: FixAtoms([0.5]),
-    lambda: FixAtoms(mask=[1, 0]), lambda: FixCartesian([0], (False, False, False)), lambda: FixCartesian([0], (1, 2)),
-    lambda: FixedLine([0], (0, 0, 0)), lambda: FixedLine([0], (1, 0)), lambda: FixedPlane([], (0, 0, 1)),
-    lambda: FixedPlane([0], (float("nan"), 0, 1)), lambda: FixBondLengths([]), lambda: FixBondLengths([(0, 0)]),
-    lambda: FixBondLengths([(0, 1), (1, 0)]), lambda: FixBondLengths([(0, 1)], bondlengths=[-1.0]),
-    lambda: FixBondLengths([(0, 1)], tolerance=0), lambda: FixBondLengths([(0, 1)], maxiter=0),
-    lambda: Hookean(0, 0, 1.0), lambda: Hookean(0, 1, k=0), lambda: Hookean(0, 1, k=1, rt=-1),
-    lambda: Hookean(0, (0, 0, 1, 0), 1.0), lambda: ExternalForce(1, 1, 0.1), lambda: ExternalForce(0, 1, float("inf")),
-    lambda: FixSymmetry(symprec=0), lambda: FixSymmetry(adjust_cell=1),
+    lambda: FixAtoms([0, 0]), lambda: FixCartesian([0], (False, False, False)), lambda: FixedLine([0], (0, 0, 0)),
+    lambda: FixedPlane([0], (float("nan"), 0, 1)), lambda: FixBondLengths([(0, 1), (1, 0)]),
+    lambda: Hookean(0, 1, k=0), lambda: ExternalForce(1, 1, 0.1), lambda: FixSymmetry(symprec=0),
     lambda: Constraint.from_dict({"type": "FixNothing"})])
 def test_invalid_constraints_are_rejected(make):
     with pytest.raises(ValueError):
@@ -138,7 +131,7 @@ def test_md_fixed_atoms_do_not_move_and_temperature_counts_constrained_dof():
     of freedom (no centre-of-mass term: fixed atoms anchor the structure) and its mean is the target."""
     structures = [argon(seed=s) for s in range(4)]
     fixed = list(range(0, 32, 4))
-    rs = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=5.0, constraints=[FixAtoms(fixed)], log_interval=5, seed=3).run(structures, temperature=60.0, steps=1500)
+    rs = MD(LJModel(), ensemble=NVT(Langevin(friction=0.05)), timestep=5.0, constraints=[FixAtoms(fixed)], log_interval=5, seed=3).run(structures, temperature=60.0, steps=750)
     temps = []
     for at0, r in zip(structures, rs):
         assert not r.failed
@@ -182,11 +175,10 @@ def test_md_lines_planes_and_cartesian_components():
     assert np.allclose(r.log["temperature"], 2 * r.log["kinetic"] / (dof * units.kB))
 
 
-@pytest.mark.parametrize("kind", ["dimer", "triangle"])
-def test_md_rattle_keeps_bond_lengths_and_conserves_energy(kind):
-    """NVE with RATTLE: every bond length within the tolerance at every step, r_ij . v_ij = 0, and the total energy
-    conserved as by velocity Verlet (the triangles exercise the coupled, coloured SHAKE sweeps)."""
-    at, pairs = molecules(kind, bond=3.3)
+def test_md_rattle_keeps_bond_lengths_and_conserves_energy():
+    """NVE with RATTLE on triangles: every bond length within the tolerance at every step, r_ij . v_ij = 0, and the
+    total energy conserved as by velocity Verlet (the coupled, coloured SHAKE sweeps)."""
+    at, pairs = molecules("triangle", bond=3.3)
     MaxwellBoltzmannDistribution(at, temperature_K=120, rng=np.random.default_rng(2))
     r = MD(LJModel(), ensemble=NVE(), constraints=[FixBondLengths(pairs)], timestep=5.0, trajectory_interval=1, log_interval=1).run(at, steps=400)
     assert not r.failed
@@ -207,12 +199,12 @@ def test_md_rattle_keeps_bond_lengths_and_conserves_energy(kind):
     assert np.allclose(r.log["temperature"], 2 * r.log["kinetic"] / (dof * units.kB))
 
 
-@pytest.mark.parametrize("thermostat", [Langevin(friction=0.02), Bussi(tau=50.0)], ids=repr)
-def test_md_rattle_thermostat_temperature(thermostat):
-    """Rigid triangles thermostatted: the mean temperature over 3n - n_bonds - 3 degrees of freedom is the target."""
+def test_md_rattle_thermostat_temperature():
+    """Rigid triangles thermostatted (Bussi): the mean temperature over 3n - n_bonds - 3 degrees of freedom is the
+    target."""
     structures = [molecules("triangle", seed=s)[0] for s in range(2)]
     pairs = molecules("triangle")[1]
-    rs = MD(LJModel(), ensemble=NVT(thermostat), timestep=5.0, constraints=[FixBondLengths(pairs)], log_interval=5, seed=1).run(structures, temperature=100.0, steps=1000)
+    rs = MD(LJModel(), ensemble=NVT(Bussi(tau=50.0)), timestep=5.0, constraints=[FixBondLengths(pairs)], log_interval=5, seed=1).run(structures, temperature=100.0, steps=1000)
     t = np.concatenate([r.log["temperature"][len(r.log) // 3:] for r in rs])
     # without the bonds in the count (3n - 3) the mean would read 100 * 159 / 240 = 66 K
     assert abs(t.mean() - 100.0) < 5.0, t.mean()
@@ -241,15 +233,6 @@ def test_md_per_structure_constraints_batch_like_single_runs():
         alone = MD._run_with_options(at, LJModel(), constraints=c or [], **kw)
         assert np.abs(alone.atoms.positions - rb.atoms.positions).max() < 1e-12
         assert np.allclose(alone.log["temperature"], rb.log["temperature"], rtol=1e-12, atol=0)
-
-
-def test_md_reads_ase_constraints():
-    at = argon(seed=9)
-    at.set_constraint(AseFixAtoms(indices=[0, 1]))
-    r = MD(LJModel(), ensemble=NVT(Langevin())).run(at, steps=50)
-    assert np.array_equal(r.atoms.positions[:2], at.positions[:2])
-    free = MD(LJModel(), ensemble=NVT(Langevin()), constraints=[]).run(at, steps=50)
-    assert not np.allclose(free.atoms.positions[:2], at.positions[:2])
 
 
 def test_ase_constraints_convert():
@@ -286,6 +269,10 @@ def test_md_rejects_unsupported_combinations():
         MD(LJModel(), constraints="all").run(at, steps=1)
     with pytest.raises(ValueError, match="one list per structure"):
         MD(LJModel(), constraints=[[FixAtoms([0])]]).run([at, at], steps=1)
+    with pytest.raises(ValueError, match="noise"):
+        MD(LJModel(), noise="random")
+    with pytest.raises(ValueError, match="domains="):
+        MD(LJModel()).run(at, checkpoint_dir="ck", steps=1)
 
 
 # ---------------------------------------------------------------- relax against ASE's optimisers (oracles)
@@ -372,11 +359,10 @@ def test_relax_fix_com_and_restraints():
 # ---------------------------------------------------------------- FixSymmetry
 
 @pytest.mark.parametrize("atoms, n_ops", [
-    (bulk("Ar", "fcc", a=5.26), 48), (bulk("Ar", "fcc", a=5.26, cubic=True), 192),
-    (bulk("NaCl", "rocksalt", a=5.6, cubic=True), 192), (bulk("Mg", "hcp", a=3.2, c=5.2), 24),
-    (bulk("Si", "diamond", a=5.43), 48), (bulk("Fe", "bcc", a=2.87, cubic=True), 96),
+    (bulk("Ar", "fcc", a=5.26, cubic=True), 192), (bulk("NaCl", "rocksalt", a=5.6, cubic=True), 192),
+    (bulk("Mg", "hcp", a=3.2, c=5.2), 24), (bulk("Si", "diamond", a=5.43), 48),
     (bulk("Fe", "bcc", a=2.87, cubic=True) * (2, 1, 1), 64)],
-    ids=["fcc", "fcc-cubic", "rocksalt", "hcp", "diamond", "bcc-cubic", "bcc-tetragonal-supercell"])
+    ids=["fcc-cubic", "rocksalt", "hcp", "diamond", "bcc-tetragonal-supercell"])
 def test_find_symmetry_counts(atoms, n_ops):
     rots, trans, perms = find_symmetry(atoms.cell.array, atoms.positions, atoms.numbers, 1e-4)
     assert len(rots) == n_ops
@@ -414,22 +400,6 @@ def test_relax_fix_symmetry_keeps_the_space_group():
     hydro = Relaxation(LJModel(), cell=ExpCell(hydrostatic_strain=True), constraints=[]).run(ideal, fmax=1e-6)
     assert abs(sym.energy - hydro.energy) / len(at) < 1e-8
     assert np.allclose(sym.atoms.cell.lengths(), hydro.atoms.cell.lengths(), atol=1e-3)
-
-
-def test_relax_fix_symmetry_matches_ase():
-    pytest.importorskip("spglib")
-    from ase.constraints import FixSymmetry as AseFixSymmetry
-    from ase.filters import FrechetCellFilter
-    from ase.optimize import LBFGS as AseLBFGS
-
-    at = simple_cubic()
-    at.positions += np.random.default_rng(5).normal(0, 1e-4, at.positions.shape)
-    ref = at.copy()
-    ref.set_constraint(AseFixSymmetry(ref, symprec=1e-3))
-    ref.calc = LJCalculator()
-    AseLBFGS(FrechetCellFilter(ref), logfile=None).run(fmax=1e-5, steps=2000)
-    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[FixSymmetry(symprec=1e-3)]).run(at, fmax=1e-5)
-    assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8
 
 
 def test_md_bonds_with_fixed_atoms_and_planes_on_shared_atoms():

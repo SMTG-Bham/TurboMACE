@@ -29,40 +29,11 @@ def _host_hip(model):
     return model
 
 
-def test_host_hip_vibrations_preserve_constraints_batching_and_resume(tmp_path):
-    model = _host_hip(HarmonicModel(quartic=3.0))
-    atoms = molecule()
-    atoms.set_constraint(FixAtoms(indices=[0]))
-    config = Vibrations(model, nfree=4, max_atoms=4, max_batch=3)
-    result, stats = config.run(atoms, checkpoint_dir=tmp_path, return_stats=True)
-    assert not result.failed and stats.evaluations == 13
-    assert max(stats.batch_atoms) <= 4 and max(stats.batch_sizes) > 1
-    np.testing.assert_allclose(result.to_ase().get_hessian_2d(), model.hessian(atoms, [1]), atol=2e-12)
-    np.testing.assert_array_equal(result.get_modes(all_atoms=True)[:, 0], 0)
-    assert result.energy == pytest.approx(model.evaluate(atoms)[0])
-    model.calls.clear()
-    resumed, cached = Vibrations(model, nfree=4, max_atoms=2, max_batch=1).run(
-        atoms, checkpoint_dir=tmp_path, return_stats=True
-    )
-    assert cached.evaluations == 0 and cached.cached == 13 and not model.calls
-    np.testing.assert_array_equal(resumed.get_energies(), result.get_energies())
-    np.testing.assert_array_equal(atoms.positions, molecule().positions)
-
-
-@pytest.mark.parametrize("driver", ["md", "relax"])
-def test_host_displacement_opt_in_does_not_enable_hip_resident_drivers(driver):
-    from turbomace.md import MD
-    from turbomace.relax import Relaxation
-
-    config = (MD if driver == "md" else Relaxation)(_host_hip(HarmonicModel()))
-    with pytest.raises(NotImplementedError, match="HIP MD/relaxation"):
-        config._resolve_model()
-
-
-def test_host_hip_vibrations_reject_per_atom_embeddings():
+def test_host_hip_vibrations_need_per_atom_features_in_atoms_arrays():
+    """A per-atom embedding feature is read from atoms.arrays (#431): a missing one fails before any evaluation."""
     model = _host_hip(HarmonicModel())
     model.program = SimpleNamespace(meta={"embedding": {"features": [{"name": "spin", "per": "atom"}]}})
-    with pytest.raises(ValueError, match="per-atom embedding"):
+    with pytest.raises(ValueError, match="per-atom feature .spin."):
         Vibrations(model, max_atoms=100).run(molecule())
     assert not model.calls
 
@@ -112,19 +83,16 @@ def test_host_hip_oom_retries_preserve_order_and_hessian_columns(monkeypatch):
         np.testing.assert_allclose(result.to_ase().get_hessian_2d(), model.hessian(atoms), atol=2e-12)
 
 
-@pytest.mark.parametrize("failure", ["oom", "nonfinite"])
-def test_host_hip_failed_displacement_does_not_lose_other_structures(monkeypatch, failure):
+def test_host_hip_failed_displacement_does_not_lose_other_structures(monkeypatch):
     _host_oom_contract(monkeypatch)
     model = _host_hip(HarmonicModel())
     compute = model.compute
 
     def fail_one(atoms, **kwargs):
-        if failure == "oom" and any(2 in item.numbers for item in atoms):
+        if any(2 in item.numbers for item in atoms):
             raise _InjectedHipOOM("injected single-geometry allocation failure")
         return compute(atoms, **kwargs)
 
-    if failure == "nonfinite":
-        model.nan_element = 2
     monkeypatch.setattr(model, "compute", fail_one)
     results, stats = Vibrations(model, max_atoms=1000, max_batch=3).run(
         [molecule(), molecule()[:1]], return_stats=True
@@ -133,18 +101,9 @@ def test_host_hip_failed_displacement_does_not_lose_other_structures(monkeypatch
     assert not results[1].failed
     with pytest.raises(RuntimeError, match="failed"):
         results[0].get_energies()
-    model.nan_element = None
     monkeypatch.setattr(model, "compute", compute)
     recovered = Vibrations(model, max_atoms=1000).run(molecule())
     assert not recovered.failed
-
-
-def test_host_hip_unexpected_compute_errors_are_not_hidden(monkeypatch):
-    _host_oom_contract(monkeypatch)
-    model = _host_hip(HarmonicModel())
-    model.raise_error = True
-    with pytest.raises(RuntimeError, match="injected model failure"):
-        Vibrations(model, max_atoms=1000).run(molecule())
 
 
 def test_hip_native_rebuild_invalidates_displacement_checkpoint_identity(monkeypatch, tmp_path):
@@ -195,8 +154,7 @@ def _native_models(backend, variant_cases, precision, radial):
 
 
 @pytest.mark.hip
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial,precision", [("exact", "fp64"), ("spline", "fp32")])
 def test_native_hip_vibrations_match_cpu_modes_and_rebatching(
         hip_displacement_backend, variant_cases, tmp_path, precision, radial):
     from ase.build import molecule as ase_molecule

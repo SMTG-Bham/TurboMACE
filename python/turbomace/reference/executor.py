@@ -38,9 +38,12 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 
 class ReferenceExecutor:
-    def __init__(self, program: Program, dtype=torch.float64, inputs=None):
+    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None):
         self.p = program
         self.inputs = inputs or {}
+        # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
+        # external_field [S,3]
+        self.systems = systems or {}
         self.dtype = dtype
         self.T = {k: torch.as_tensor(v) for k, v in program.tensors.items()}
         self.Tf = {k: (v.to(dtype) if v.is_floating_point() else v.long())
@@ -56,12 +59,13 @@ class ReferenceExecutor:
         vec = positions[rcv] - positions[snd] + shifts
         r = torch.linalg.norm(vec, dim=-1)
         N = positions.shape[0]
-        V: Dict[str, object] = {"vec": vec, "r": r}
+        V: Dict[str, object] = {"vec": vec, "r": r, "pos": positions}
         meta = self.p.meta
         import e3nn.o3 as o3
 
+        sh_vec = vec[:, [1, 2, 0]] if meta.get("sh_frame") == "yzx" else vec
         V["Y"] = o3.spherical_harmonics(
-            list(range(meta["sh_lmax"] + 1)), vec, normalize=True, normalization="component")
+            list(range(meta["sh_lmax"] + 1)), sh_vec, normalize=True, normalization="component")
         for op in self.p.ops:
             fn = getattr(self, "op_" + op.op)
             V[op.output] = fn(op, V, species=species, snd=snd, rcv=rcv, N=N,
@@ -283,10 +287,258 @@ class ReferenceExecutor:
                   + uns)
         return torch.zeros(n_systems, dtype=tot.dtype).index_add(0, batch, node_e)
 
+    # ------------------------------------------------------------------ polar (long-range) ops
+    def op_fukui(self, op, V, batch, n_systems, **kw):
+        xs = [x.clone() for x in V[op.inputs[0]]]
+        f = V[op.inputs[1]][0][:, 0, :]  # [N, 2]
+        nb = len(xs) // 2
+        Q = torch.as_tensor(self.systems["charge"], dtype=f.dtype)
+        Sp = torch.as_tensor(self.systems["spin"], dtype=f.dtype)
+        target = torch.stack([(Q + Sp - 1) / 2, (Q - Sp + 1) / 2], 1)  # [S, 2]
+        norm = torch.zeros(n_systems, 2, dtype=f.dtype).index_add(0, batch, f)
+        norm = torch.where(norm == 0, torch.ones_like(norm), norm)
+        fh = f / norm[batch]
+        for c in range(2):
+            q = xs[c * nb][:, 0, 0]
+            tot = torch.zeros(n_systems, dtype=f.dtype).index_add(0, batch, q)
+            xs[c * nb] = (q + fh[:, c] * (target[:, c] - tot)[batch]).reshape(-1, 1, 1)
+        return xs
+
+    def op_dot_uvu(self, op, V, **kw):
+        x1, x2 = V[op.inputs[0]], V[op.inputs[1]]
+        (mo, _, _), = op.attrs["irreps_out"]
+        out = torch.zeros(x1[0].shape[0], 1, mo, dtype=x1[0].dtype)
+        for k, (i, j, o) in enumerate(op.attrs["paths"]):
+            z = x2[j] @ self.t(op.params[f"w{k}"])  # [N, d, mul1]
+            out = out + (x1[i] * z).sum(1, keepdim=True)
+        return [out]
+
+    def op_scale_uvu(self, op, V, **kw):
+        x1, x2 = V[op.inputs[0]], V[op.inputs[1]]
+        outs = [torch.zeros(x1[0].shape[0], 2 * l + 1, mul, dtype=x1[0].dtype)
+                for mul, l, _ in op.attrs["irreps_out"]]
+        for k, (i, j, o) in enumerate(op.attrs["paths"]):
+            t = x2[j][:, 0, :] @ self.t(op.params[f"w{k}"])  # [N, mul1]
+            outs[o] = outs[o] + x1[i] * t[:, None, :]
+        return outs
+
+    def op_node_mlp(self, op, V, **kw):
+        a = op.attrs
+        h = torch.cat([V[n][0][:, 0, :] if isinstance(V[n], list) else V[n].reshape(V[n].shape[0], -1)
+                       for n in op.inputs], dim=1)
+        for j, act in enumerate(a["acts"]):
+            h = h @ self.t(op.params[f"w{j}"])
+            if a["bias"][j]:
+                h = h + self.t(op.params[f"b{j}"])
+            if a["ln_eps"][j] is not None:
+                h = torch.nn.functional.layer_norm(h, (h.shape[1],), self.t(op.params[f"lng{j}"]),
+                                                   self.t(op.params[f"lnb{j}"]), a["ln_eps"][j])
+            if act is not None:
+                h = _act(h, act)
+        return [h.reshape(h.shape[0], 1, -1)]
+
+    def _lr_modes(self, a, S):
+        """Per system: "rs" (real space), "k" (k-space) or "kslab" (k-space + slab dipole correction)."""
+        pbc = self.systems["pbc"]
+        out = []
+        for s in range(S):
+            p = pbc[s]
+            if a["mode"] == "realspace" or (a["mode"] == "auto" and not p.any()):
+                out.append("rs")
+            elif a["mode"] == "slab" or (a["mode"] in ("auto", "mixed_periodic") and list(p) == [True, True, False]):
+                out.append("kslab")
+            elif a["mode"] in ("auto", "mixed_periodic", "pbc") and (p.any() or a["mode"] == "pbc"):
+                out.append("k")
+            else:
+                raise ValueError("molecule-in-box electrostatics are not supported")
+        return out
+
+    @staticmethod
+    def _basis(spec, l_max, k, k2):
+        """GTO Fourier basis [K, n_sigma, (l_max+1)^2] (complex) for k-vectors k [K, 3]."""
+        cols = []
+        for w, s2 in enumerate(spec["sigma2"]):
+            g = torch.exp(-0.5 * s2 * k2)
+            row = [spec["pref"][w][0] * g * (4 * np.pi) ** -0.5 + 0j]
+            if l_max >= 1:
+                for c in (1, 2, 0):  # e3nn order (y, z, x); phase -i
+                    row.append(-1j * spec["pref"][w][1] * g * (3 / (4 * np.pi)) ** 0.5 * k[:, c])
+            cols.append(torch.stack(row, -1))
+        return torch.stack(cols, 1)
+
+    def _kvectors(self, s, kc):
+        cell0 = self.systems["cell"][s].detach().numpy()
+        c = self.systems["cell"][s]
+        rcell0 = 2 * np.pi * np.linalg.inv(cell0.T)
+        nmax = np.ceil(kc / np.einsum("ij,ij->i", rcell0, cell0 / np.linalg.norm(cell0, axis=1, keepdims=True)))
+        n1, n2, n3 = (int(x) for x in nmax)
+        grid = [(a, b, d) for a in range(0, n1) for b in range(-n2, n2) for d in range(-n3, n3)
+                if a > 0 or (a == 0 and b > 0) or (a == 0 and b == 0 and d > 0)]
+        n = np.array(grid, dtype=np.float64).reshape(-1, 3)
+        n = n[np.einsum("ni,ni->n", n @ rcell0, n @ rcell0) <= kc * kc]
+        rcell = 2 * np.pi * torch.linalg.inv(c.transpose(0, 1))
+        k = torch.as_tensor(n) @ rcell
+        return k, (k * k).sum(1), torch.abs(torch.linalg.det(c))
+
+    def _rs_charges(self, q, pos, ld, delta):
+        """Displaced point charges [4n] and positions [4n, 3] of multipoles q [n, (ld+1)^2]."""
+        if ld == 0:
+            return q[:, 0], pos, torch.arange(pos.shape[0])
+        e = torch.eye(3, dtype=pos.dtype) * delta
+        P = torch.stack([pos, pos + e[0], pos + e[1], pos + e[2]], 1).reshape(-1, 3)
+        Qd = torch.stack([q[:, 3], q[:, 1], q[:, 2]], 1) / delta  # x, y, z displaced
+        Q = torch.cat([(q[:, 0] - Qd.sum(1))[:, None], Qd], 1).reshape(-1)
+        return Q, P, torch.arange(pos.shape[0]).repeat_interleave(4)
+
+    def _rs_kernel(self, Pa, Pb, owner_a, owner_b, tau, C):
+        d = torch.linalg.norm(Pa[:, None, :] - Pb[None, :, :], dim=-1)
+        K = torch.erf(0.5 * d / tau) / (d + 1e-6) * C / (4 * np.pi)
+        return K * (owner_a[:, None] != owner_b[None, :])
+
+    def op_lr_feat(self, op, V, batch, n_systems, **kw):
+        a = op.attrs
+        ld, lf, K = a["multipoles_l"], a["field_l"], len(a["widths"])
+        nd, nf = (ld + 1) ** 2, (lf + 1) ** 2
+        xs = V[op.inputs[0]]
+        nb = len(xs) // 2
+        pos = V["pos"]
+        N = pos.shape[0]
+        C = a["field_constant"]
+        chans = [torch.cat([x.reshape(N, -1) for x in xs[c * nb:(c + 1) * nb]], 1) for c in range(2)]
+        feats = [torch.zeros(N, K * nf, dtype=pos.dtype) for _ in range(2)]  # layout (l, width, m)
+        modes = self._lr_modes(a, n_systems)
+        b_np = np.asarray(batch)
+        for s in range(n_systems):
+            idx = torch.as_tensor(np.nonzero(b_np == s)[0])
+            if len(idx) == 0:
+                continue
+            ps = pos[idx]
+            for c in range(2):
+                q = chans[c][idx]
+                if modes[s] == "rs":
+                    Q, P, own = self._rs_charges(q, ps, ld, a["rs_feat_offset"])
+                    # receivers: the atoms, displaced too for l = 1 features
+                    _, PR, ownR = self._rs_charges(torch.zeros(len(idx), 4, dtype=pos.dtype), ps, 1 if lf else 0,
+                                                   a["rs_feat_offset"])
+                    sc = []
+                    for w in range(K):
+                        Kmat = self._rs_kernel(PR, P, ownR, own, a["rs_tau"][w], C)
+                        sc.append(Kmat @ Q)  # [n * (4 or 1)]
+                    sc = torch.stack(sc, 1)
+                    f = torch.zeros(len(idx), K * nf, dtype=pos.dtype)
+                    if lf == 0:
+                        f[:, :K] = torch.as_tensor(a["rs_l0"]) * sc
+                    else:
+                        sc = sc.reshape(len(idx), 4, K)
+                        f[:, :K] = torch.as_tensor(a["rs_l0"]) * sc[:, 0]
+                        l1 = torch.as_tensor(a["rs_l1"])
+                        for m, sub in enumerate((2, 3, 1)):  # y, z, x displaced receivers
+                            f[:, K + m::3] = l1 * (sc[:, sub] - sc[:, 0])
+                    if a["field_si"]:
+                        f = f + self._si_feat(a, q, K, lf, ld)
+                else:
+                    k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                    Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
+                    Bf = self._basis(a["feature_basis"], lf, k, k2)  # [K, K_w, nf]
+                    ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
+                    rho = ((q + 0j).T @ ph).T  # [K, nd]: sum_j q_jd e^{-ik r_j}
+                    rho = (rho * Bd).sum(1)  # [K]
+                    w = rho / k2  # [K]
+                    proj = (2 * C / vol) * ((torch.conj(Bf) * w[:, None, None]).reshape(len(k), K * nf).T
+                                            @ torch.conj(ph).T).real.T  # [n, K_w * nf] (width, lm)
+                    proj = proj.reshape(len(idx), K, nf)
+                    f = torch.cat([proj[:, :, l * l:(l + 1) ** 2].reshape(len(idx), -1) for l in range(lf + 1)], 1)
+                    if not a["field_si"]:
+                        f = f - self._si_feat(a, q, K, lf, ld)
+                    if modes[s] == "kslab":
+                        mz = (ps[:, 2] * q[:, 0]).sum() + (q[:, 2].sum() if ld else 0.0)
+                        Ez = C * mz / vol
+                        nfld = torch.stack([Ez * ps[:, 2], Ez.expand(len(idx)), torch.zeros_like(ps[:, 0]),
+                                            torch.zeros_like(ps[:, 0])], 1)  # [V, Ez, Ex, Ey]
+                        f = f + nfld @ torch.as_tensor(a["ext_matrix"]).T
+                feats[c] = feats[c].index_put((idx,), f)
+            # external field, about the barycentre of each system
+            E = torch.as_tensor(self.systems["field"][s], dtype=pos.dtype)
+            rel = ps - ps.mean(0)
+            nfld = torch.cat([(rel @ E)[:, None], E[[2, 0, 1]].expand(len(idx), 3)], 1)
+            half = 0.5 * nfld @ torch.as_tensor(a["ext_matrix"]).T
+            for c in range(2):
+                feats[c] = feats[c].index_put((idx,), feats[c][idx] + half)
+        norms = torch.as_tensor(a["norms"], dtype=pos.dtype)
+        outs = []
+        for c in range(2):
+            f = feats[c] / norms
+            outs.append(f[:, :K].reshape(N, 1, K))
+            if lf:
+                outs.append(f[:, K:].reshape(N, K, 3).transpose(1, 2))
+        return outs
+
+    @staticmethod
+    def _si_feat(a, q, K, lf, ld):
+        n = q.shape[0]
+        f = torch.zeros(n, K * (lf + 1) ** 2, dtype=q.dtype)
+        for l in range(min(lf, ld) + 1):
+            for w in range(K):
+                o = K * l * l + w * (2 * l + 1)
+                f[:, o: o + 2 * l + 1] = a["si_feat"][l][w] * q[:, l * l:(l + 1) ** 2]
+        return f
+
+    def op_lr_energy(self, op, V, batch, n_systems, **kw):
+        a = op.attrs
+        ld = a["multipoles_l"]
+        xs = V[op.inputs[0]]
+        pos = V["pos"]
+        N = pos.shape[0]
+        C = a["field_constant"]
+        q_all = torch.cat([x.reshape(N, -1) for x in xs], 1)  # [N, nd]
+        out = torch.zeros(N, dtype=pos.dtype)
+        modes = self._lr_modes(a, n_systems)
+        b_np = np.asarray(batch)
+        si = torch.as_tensor([a["si_energy"][l] for l in range(ld + 1) for _ in range(2 * l + 1)], dtype=pos.dtype)
+        for s in range(n_systems):
+            idx = torch.as_tensor(np.nonzero(b_np == s)[0])
+            if len(idx) == 0:
+                continue
+            ps, q = pos[idx], q_all[idx]
+            if modes[s] == "rs":
+                Q, P, own = self._rs_charges(q, ps, ld, a["rs_energy_offset"])
+                Kmat = self._rs_kernel(P, P, own, own, a["density_width"], C)
+                phi = Kmat @ Q
+                e = 0.5 * Q * phi
+                e = torch.zeros(len(idx), dtype=pos.dtype).index_add(0, own, e)
+                if a["energy_si"]:
+                    e = e + 0.5 * (si * q * q).sum(1)
+            else:
+                k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
+                ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
+                rho = (((q + 0j).T @ ph).T * Bd).sum(1)  # [K]
+                # P_nd = (2C/V) sum_k Re[conj(rho_k) B_d(k) e^{-ik r_n}] / k^2
+                Pn = (2 * C / vol) * (ph @ (torch.conj(rho)[:, None] * Bd / k2[:, None])).real  # [n, nd]
+                e = 0.5 * (q * Pn).sum(1)
+                if not a["energy_si"]:
+                    e = e - 0.5 * (si * q * q).sum(1)
+                if modes[s] == "kslab":
+                    mz = (ps[:, 2] * q[:, 0]).sum() + (q[:, 2].sum() if ld else 0.0)
+                    e = e + 0.5 * (q[:, 0] * ps[:, 2] + (q[:, 2] if ld else 0.0)) * C * mz / vol
+            E = torch.as_tensor(self.systems["field"][s], dtype=pos.dtype)
+            dip = q[:, :1] * ps
+            if ld:
+                dip = dip + q[:, [3, 1, 2]]
+            e = e + dip @ E
+            out = out.index_put((idx,), e)
+        return out
+
 
 def compute(program: Program, positions, species, edge_index, shifts_unit, cell, batch,
-            n_systems, compute_stress=True, features=None):
-    """Energy, forces and stress with autograd (reference)."""
+            n_systems, compute_stress=True, features=None, pbc=None, total_charge=None, total_spin=None,
+            external_field=None):
+    """Energy, forces and stress with autograd (reference).
+
+    ``pbc``, ``total_charge``, ``total_spin`` (multiplicity) and ``external_field`` are per system and used by
+    the long-range ops of polar models (defaults: ``pbc`` from a non-zero cell, charge 0, multiplicity 1, no
+    field).
+    """
     from ..embedding import joint_embedding
 
     hx = joint_embedding(program, np.asarray(batch), n_systems, features)
@@ -301,6 +553,16 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     p = pos + torch.einsum("ni,nij->nj", pos, sym[batch])
     c = cell + torch.einsum("sij,sjk->sik", cell, sym)
     shifts = torch.einsum("ei,eij->ej", us, c[batch[ei[0]]])
+    S = n_systems
+    ex.systems = {
+        "cell": c,
+        "pbc": (np.asarray(pbc, dtype=bool).reshape(S, 3) if pbc is not None
+                else np.abs(np.asarray(cell).reshape(S, 9)).sum(1, keepdims=True).repeat(3, 1) > 0),
+        "charge": np.zeros(S) if total_charge is None else np.asarray(total_charge, dtype=np.float64).reshape(S),
+        "spin": np.ones(S) if total_spin is None else np.asarray(total_spin, dtype=np.float64).reshape(S),
+        "field": (np.zeros((S, 3)) if external_field is None
+                  else np.asarray(external_field, dtype=np.float64).reshape(S, 3)),
+    }
     E = ex.energy(p, torch.as_tensor(species, dtype=torch.long), ei, shifts, batch, n_systems)
     gpos, geps = torch.autograd.grad(E.sum(), [pos, eps])
     vol = torch.abs(torch.linalg.det(cell))

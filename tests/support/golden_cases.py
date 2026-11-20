@@ -91,7 +91,7 @@ def md_record(name, results):
         out[p + "energy"] = np.array([r.energy])
         out[p + "steps"] = np.array([r.steps])
         for f in r.log.dtype.names:
-            if f != "conserved":  # added after the fixtures were recorded (#45); checked in the test
+            if f not in ("conserved", "target_temperature"):  # added after the fixtures were recorded (#45, #127)
                 out[p + "log_" + f] = r.log[f]
         out[p + "trajectory"] = r.trajectory
         out[p + "trajectory_steps"] = r.trajectory_steps

@@ -5,7 +5,8 @@ D4 (batching policy) and U2 (dispersion). Same record schema, fresh process per 
     python -m bench.plan.drv check                    (re-evaluate cached relaxed structures with tm fp64)
 
 Packages: ``tm`` (turbomace.md / turbomace.relax), ``ts-tm`` (torch-sim driving TorchSimModel), ``ts-mt`` (torch-sim driving
-MaceModel, mace-torch), ``ase-tm`` and ``ase-mt`` (ASE dynamics / optimisers on TurboMACECalculator / MACECalculator).
+MaceModel, mace-torch; ``ts-mt-cueq13`` with the model converted to cuEquivariance), ``ase-tm`` and ``ase-mt`` (ASE
+dynamics / optimisers on TurboMACECalculator / MACECalculator).
 
 Timing of MD: one run of 2 warm-up + 16 chunks of K steps; the wall time of every chunk is taken between host
 timestamps at the chunk ends (a synchronised log step of ``turbomace.md``, a trajectory-reporter property call of
@@ -170,13 +171,17 @@ def md_tm(case, p):
 
 def ts_model(case, want_stress):
     import torch
-    from turbomace.torchsim import TorchSimModel
     if case["package"] == "ts-tm":
+        from turbomace.torchsim import TorchSimModel  # here: the cueq13 env (ts-mt-cueq13) has no turbomace
         return TorchSimModel(load_tm(case), compute_stress=want_stress), torch.float64
     from torch_sim.models.mace import MaceModel
     m = resolve(case["model"])
     dt = torch.float32 if case["precision"] == "fp32" else torch.float64
-    return MaceModel(model=str(m["mt"]), device=torch.device(DEV), dtype=dt, compute_forces=True,
+    model = str(m["mt"])
+    if case["package"] == "ts-mt-cueq13":  # #123: the module mace-torch's calculator converts to cuEquivariance
+        from bench.plan.common import _mace_calc
+        model = _mace_calc(case, cueq=True).models[0]
+    return MaceModel(model=model, device=torch.device(DEV), dtype=dt, compute_forces=True,
                      compute_stress=want_stress), dt
 
 

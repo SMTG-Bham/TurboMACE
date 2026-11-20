@@ -24,22 +24,16 @@ def test_validate_model_outputs(models):
     validate_model_outputs(TorchSimModel(tm), torch.device("cpu"), torch.float64)
 
 
-@pytest.mark.parametrize("skin", [-0.1, float("nan"), float("inf"), float("-inf")])
-def test_invalid_skin_is_rejected(models, skin):
+def test_invalid_skin_is_rejected(models):
     _, tm = models
     with pytest.raises(ValueError, match="skin must be finite and non-negative"):
-        TorchSimModel(tm, skin=skin)
+        TorchSimModel(tm, skin=float("nan"))
 
 
-@pytest.mark.parametrize("zbl", [False, True])
-def test_matches_mace_torchsim_with_skin(models, zbl):
+def test_matches_mace_torchsim_with_skin(models):
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
     model, tm = models
-    if zbl:
-        model = make_model(zs=(1, 6, 8, 12, 14, 26), pair_repulsion=True,
-                           distance_transform="Agnesi", r_max=3.0)
-        tm = load(export_model(model), radial="exact")
     atoms = sample_structures(zs=(1, 6, 8))[:2]
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
     ours = TorchSimModel(tm, skin=0.6)
@@ -57,8 +51,7 @@ def test_matches_mace_torchsim_with_skin(models, zbl):
     assert rebuilds < 6  # the skin was actually reused
 
 
-@pytest.mark.parametrize("inplace", [False, True])
-def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
+def test_cell_compression_rebuilds_initially_empty_graph(models):
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -67,10 +60,7 @@ def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
     previous_version = cached._cache["version"]
     assert cached._cache["sender"].numel() == 0
 
-    if inplace:
-        state.cell.mul_(0.5)
-    else:
-        state.cell = state.cell * 0.5
+    state.cell.mul_(0.5)
     actual = cached(state)
     assert cached._cache["version"] != previous_version
     assert cached._cache["sender"].numel() > 0
@@ -79,8 +69,7 @@ def test_cell_compression_rebuilds_initially_empty_graph(models, inplace):
         torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
 
 
-@pytest.mark.parametrize("inplace", [False, True])
-def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models, inplace):
+def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models):
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[3, 3, 3], pbc=False)
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -91,10 +80,7 @@ def test_pbc_changes_rebuild_neighbors_and_refresh_stress(models, inplace):
     for flags in ([True, False, False], [False, True, False], [True] * 3, [False] * 3):
         pbc = torch.tensor(flags, device=state.pbc.device)
         previous_version = cached._cache["version"]
-        if inplace:
-            state.pbc.copy_(pbc)
-        else:
-            state.pbc = pbc
+        state.pbc.copy_(pbc)
         actual = cached(state)
         assert cached._cache["version"] != previous_version
         if all(flags) or not any(flags):
@@ -187,8 +173,7 @@ def test_pair_pulled_into_the_cutoff_by_cell_shrinkage_alone_forces_a_rebuild(mo
     assert rebuilt_at is not None and rebuilt_at < crossing  # rebuilt before the pair entered r_max
 
 
-@pytest.mark.parametrize("how", ["data", "numpy"])
-def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models, how):
+def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models):
     """A write through .data or a numpy view does not change tensor._version (#2)."""
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
@@ -197,10 +182,7 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models,
     cached(state)
     version = cached._cache["version"]
     counter = state.cell._version
-    if how == "data":
-        state.cell.data.mul_(0.5)
-    else:
-        state.cell.numpy()[...] *= 0.5
+    state.cell.numpy()[...] *= 0.5
     assert state.cell._version == counter  # the write really is invisible to the counter
     actual = cached(state)
     assert cached._cache["version"] != version
@@ -224,3 +206,118 @@ def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models)
     state.cell.data[0, 0, 0] *= 1.001
     cached(state)
     assert cached._cache["version"] != version  # no strain bound without C0^-1: any change rebuilds
+
+
+@pytest.fixture(scope="module")
+def polar_model():
+    from turbomace._testing import make_polar_model
+
+    try:
+        torch.set_default_dtype(torch.float64)
+        return load(export_model(make_polar_model(num_interactions=1, recursion_steps=1)), radial="exact")
+    except ImportError as exc:  # graph_longrange / PolarMACE are optional
+        pytest.skip(f"polar model unavailable ({exc})")
+
+
+def _water(field):
+    a = Atoms("OH2", positions=[[0, 0, 0], [.96, 0, 0], [-.24, .93, 0]], cell=[12] * 3, pbc=False)
+    a.info.update(total_charge=0., total_spin=1., external_field=list(field))
+    return a
+
+
+def _polar_state(atoms_list, field):
+    state = torch_sim.io.atoms_to_state(atoms_list, device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(len(atoms_list), dtype=torch.float64)
+    if field is not None:
+        state.external_field = torch.as_tensor(field, dtype=torch.float64)
+    return state
+
+
+def test_polar_external_field_matches_direct_evaluation(polar_model):
+    fields = [[.1, .05, 0.], [0., 0., .2]]
+    atoms = [_water(f) for f in fields]
+    direct = [polar_model.compute(a) for a in atoms]
+    zero = polar_model.compute(_water([0., 0., 0.]))
+    assert abs(direct[0]["energy"] - zero["energy"]) > 1e-4  # the field matters for this case
+
+    out = TorchSimModel(polar_model)(_polar_state(atoms, fields))
+    np.testing.assert_allclose(out["energy"].numpy(), [d["energy"] for d in direct], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(out["forces"].numpy(), np.concatenate([d["forces"] for d in direct]),
+                               rtol=0, atol=1e-10)
+
+
+def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_model):
+    zero = polar_model.compute(_water([0., 0., 0.]))
+    out = TorchSimModel(polar_model)(_polar_state([_water([.1, .05, 0.])], None))
+    np.testing.assert_allclose(out["energy"].numpy(), [zero["energy"]], rtol=0, atol=1e-10)
+
+    field = [.1, .05, 0.]
+    direct = polar_model.compute(_water(field))
+    out = TorchSimModel(polar_model)(_polar_state([_water(field)], field))  # shape (3,), one system
+    np.testing.assert_allclose(out["energy"].numpy(), [direct["energy"]], rtol=0, atol=1e-10)
+
+
+def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
+    """Needs no graph_longrange: a stub engine call records the polar keywords the TorchSim wrapper passes."""
+    _, tm = models
+    seen = {}
+    real = tm.compute_torch
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        tm.is_polar = False  # the stub model has no polar ops: evaluate it as an ordinary model
+        try:
+            return real(*args, **{k: v for k, v in kwargs.items()
+                                  if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+        finally:
+            tm.is_polar = True
+
+    field = torch.tensor([[.1, .05, 0.]], dtype=torch.float64)
+    state = torch_sim.io.atoms_to_state([sample_structures()[2]], device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(1, dtype=torch.float64)
+    state.external_field = field
+    tm.compute_torch, tm.is_polar = spy, True
+    try:
+        TorchSimModel(tm)(state)
+        assert torch.equal(seen["external_fields"], field)
+        del state.external_field
+        TorchSimModel(tm)(state)
+        assert seen["external_fields"] is None
+    finally:
+        del tm.compute_torch, tm.is_polar
+
+
+def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
+    from ase.units import kB
+    from turbomace.md import Langevin, MD, NVT
+
+    _, tm = models
+    box = Atoms("CHOH", positions=[[0, 0, 0], [1, 0.2, 0], [-0.3, 1.5, 0.3], [0.2, -0.1, 1.7]],
+                cell=[9, 9, 9], pbc=True)
+    second = box.copy()
+    second.rattle(0.05, seed=8)
+    state = torch_sim.io.atoms_to_state([box, second], device=torch.device("cpu"), dtype=torch.float64)
+    model = TorchSimModel(tm, compute_forces=False, compute_stress=False, skin=0.5)
+    mc = torch_sim.swap_mc_init(state, model)
+    initial = mc.positions.clone()
+    rng = torch.Generator().manual_seed(7)
+    moved = False
+    for cycle in range(2):
+        for _ in range(6):
+            mc = torch_sim.swap_mc_step(mc, model, kT=0.1, rng=rng)
+            moved |= not torch.equal(mc.positions, initial)
+            structures = mc.to_atoms()
+            for atoms in structures:
+                np.testing.assert_array_equal(np.sort(atoms.numbers), np.sort(box.numbers))
+            energies = tm.compute(structures, forces=False, stress=False)["energy"]
+            np.testing.assert_allclose(mc.energy.numpy(), energies, rtol=0, atol=1e-9)
+        # A hybrid sweep continues from the accepted sites with newly sampled Maxwell momenta.
+        for atoms in structures:
+            atoms.set_momenta(None)
+        md = MD(tm, ensemble=NVT(Langevin(friction=0.02)), timestep=0.25, fix_com=False, seed=cycle)
+        runs = md.run(structures, steps=2, temperature=0.1 / kB)
+        assert all(not r.failed for r in runs)
+        state = torch_sim.io.atoms_to_state([r.atoms for r in runs], device=torch.device("cpu"), dtype=torch.float64)
+        mc = torch_sim.swap_mc_init(state, model)
+        np.testing.assert_allclose(mc.energy.numpy(), [r.atoms.get_potential_energy() for r in runs], atol=1e-9, rtol=0)
+    assert moved

@@ -1,0 +1,9 @@
+gate 61846956 2026-11-15T16:32:52Z host bear-pg0203u17b rounds 3
+base <worktree> 30d33575f758190d8166d8a9f2c703e52ad14c8f
+cand <worktree> 30d33575f758190d8166d8a9f2c703e52ad14c8f
+Thread(s) per core:  1
+Core(s) per socket:  36
+Socket(s):           2
+Model name:          Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz
+NUMA node0 CPU(s):   0-35
+NUMA node1 CPU(s):   36-71

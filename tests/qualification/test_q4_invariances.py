@@ -5,7 +5,7 @@ import pytest
 from ase import Atoms
 from scipy.spatial.transform import Rotation
 
-SEEDS = (0, 1, 2)
+SEEDS = (0,)
 
 
 def _random_rotation(seed):

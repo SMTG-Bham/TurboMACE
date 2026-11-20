@@ -49,9 +49,14 @@ class VibrationResult:
         return self._require_data().get_energies_and_modes(all_atoms=all_atoms)[1].copy()
 
     def to_ase(self):
-        """Return an independent public ASE VibrationsData object."""
+        """Return an independent public ASE VibrationsData object.
+
+        For a structure with partly constrained atoms (FixCartesian, FixedPlane, FixedLine) its Hessian is the
+        free-direction Hessian in Cartesian coordinates: the same modes, plus one zero-energy mode per constrained
+        direction of a vibrated atom (ASE's VibrationsData has no notion of partial constraints)."""
         from copy import deepcopy
-        return deepcopy(self._require_data())
+        data = self._require_data()
+        return data.to_ase() if hasattr(data, "to_ase") else deepcopy(data)
 
 
 class Vibrations(_SimulationConfig):
@@ -93,8 +98,11 @@ class Vibrations(_SimulationConfig):
         """Calculate modes for fresh inputs, returning one result or an ordered list.
 
         ``indices`` selects the same atom indices in each input; by default all
-        atoms except FixAtoms are active. Other constraints and overlap with fixed
-        atoms are rejected. ``return_stats`` returns ``(results, stats)``.
+        atoms not fixed by constraints are active. FixAtoms removes atoms;
+        FixCartesian, FixedPlane and FixedLine keep an atom's free directions
+        only: it is displaced along them and has one mode per free direction
+        (#431). Other constraints and overlap with fixed atoms are rejected.
+        ``return_stats`` returns ``(results, stats)``.
         ``checkpoint_dir`` retains validated native force records for resume;
         changing the model, input or physical settings requires a new directory.
         Temporary ASE caches are isolated and removed before this method returns.

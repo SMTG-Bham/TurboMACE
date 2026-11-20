@@ -13,13 +13,13 @@ pip install .
 ```
 
 This builds the CPU backend, the CUDA backend if `nvcc` is found, and the Metal backend on macOS.
-The base package needs only NumPy and safetensors. Optional extras add the parts that need other
+The base package needs only NumPy (2.0 or newer) and safetensors. Optional extras add the parts that need other
 packages:
 
 | Extra | Installs | Needed for |
 | --- | --- | --- |
 | `export` | torch, mace-torch | `turbomace-export` (converting models) |
-| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md`, `search` |
+| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md` |
 | `torchsim` | torch, torch-sim-atomistic | the torch-sim model |
 
 ```bash
@@ -27,7 +27,7 @@ pip install '.[export,ase]'            # convert models and use the Python API
 pip install '.[ase,torchsim]'          # run with torch-sim as well
 ```
 
-The batched drivers (`turbomace.relax`, `turbomace.md`, `turbomace.search`) also need PyTorch, which
+The batched drivers (`turbomace.relax`, `turbomace.md`) also need PyTorch, which
 the `export` and `torchsim` extras install. Use `pip install -e .` instead of `pip install .` if you
 want to edit the Python code.
 
@@ -94,13 +94,13 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 | `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic numerics and scoped host-workflow timing qualified; wave32 unqualified |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU and for HIP host spline preparation |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
-| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (not portable to other machines) |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, `-mcpu=native` on arm64 (not portable to other machines; no effect with Apple Clang on an M1, which Apple Clang targets by default) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |
 | `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the library the LAMMPS plugin links ({doc}`../guide/lammps`) |
 
 On x86-64 Linux the CPU code is built for several instruction sets (baseline, AVX2 and AVX-512),
-and the fastest one your CPU supports is chosen at import time, so a portable build is not much
-slower than a native one.
+and the best one your CPU supports is chosen at import time; {doc}`../performance` gives the time of each module
+on the Xeons measured.
 
 ## Conda development environment
 

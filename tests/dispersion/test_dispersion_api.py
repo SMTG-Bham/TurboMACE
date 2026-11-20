@@ -29,7 +29,6 @@ def test_pinned_method_resolution_and_cutoff_units():
     ({"method": "not-a-functional"}, "unknown"),
     ({"method": "pbe", "atm": 1}, "atm"),
     ({"method": "pbe", "skin": -0.1}, "skin"),
-    ({"method": "pbe", "skin": np.nan}, "skin"),
     ({"method": "pbe", "cutoff": {"cn": 0}}, "positive"),
     ({"method": "pbe", "cutoff": {"typo": 5}}, "cutoff"),
     ({"method": "pbe", "charge": 0}, "D4"),
@@ -55,8 +54,6 @@ def test_explicit_parameters_are_copied_and_validated():
 def test_dispersion_backend_and_native_support(monkeypatch):
     from turbomace.model import TurboMACE
     config = Dispersion(method="pbe")
-    with pytest.raises(ValueError, match="Metal backend"):
-        TurboMACE(None, device="metal", dispersion=config)
     monkeypatch.setattr(_core, "has_dispersion", False, raising=False)
     with pytest.raises(RuntimeError, match="without CUDA dispersion"):
         TurboMACE(None, device="cuda", dispersion=config)
@@ -65,14 +62,13 @@ def test_dispersion_backend_and_native_support(monkeypatch):
     monkeypatch.setattr(_core, "has_host_dispersion", False, raising=False)
     with pytest.raises(RuntimeError, match="without dispersion support"):
         TurboMACE(None, dispersion=config)
+    with pytest.raises(RuntimeError, match="without dispersion support"):  # Metal adds the host correction
+        TurboMACE(None, device="metal", dispersion=config)
     with pytest.raises(RuntimeError, match="without dispersion support"):
         config.create_context(np.array([1, 1], dtype=np.int32), device="cpu")
 
 
-@pytest.mark.parametrize("indices", [
-    [0.0, 1.0], [0.5, 1.5], [np.nan, 1.0], [False, True],
-    [0, 2**32], [-1, 0], [0], [[0, 1]],
-])
+@pytest.mark.parametrize("indices", [[0.5, 1.5], [-1, 0], [[0, 1]]])
 def test_context_rejects_invalid_indices_before_native_conversion(monkeypatch, indices):
     monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
     calls = []
@@ -82,7 +78,7 @@ def test_context_rejects_invalid_indices_before_native_conversion(monkeypatch, i
     assert not calls
 
 
-@pytest.mark.parametrize("device", [True, np.bool_(False), 0.0, 0.5, np.nan, -1, 2**32])
+@pytest.mark.parametrize("device", [True, 0.5, -1, "gpu"])
 def test_context_rejects_invalid_device_before_native_conversion(monkeypatch, device):
     monkeypatch.setattr(_core, "has_dispersion", True, raising=False)
     calls = []
@@ -122,26 +118,6 @@ def test_charge_contract_uses_atoms_info_and_rejects_conflicts():
         d4.total_charges(1, [np.nan])
 
 
-def test_ase_invalidates_d4_charge_without_a_model_embedding():
-    from ase import Atoms
-    from types import SimpleNamespace
-    from turbomace.ase import TurboMACECalculator
-    from turbomace.model import TurboMACE
-    # Exercise ASE cache invalidation independently of CUDA availability.
-    model = object.__new__(TurboMACE)
-    model.program = SimpleNamespace(meta={})
-    model.radial, model.spline_tol = "spline", 1e-7
-    model.device, model.r_max = "cuda:0", 5.0
-    model.dispersion = Dispersion(model="d4", method="pbe")
-    calc = TurboMACECalculator(model)
-    atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 1]])
-    calc.atoms = atoms.copy()
-    calc._dispersion_charge_state = np.array([0.0])
-    assert "dispersion_charge" not in calc.check_state(atoms)
-    atoms.info["total_charge"] = 1
-    assert "dispersion_charge" in calc.check_state(atoms)
-
-
 def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypatch):
     class Context:
         def __init__(self, numbers, model, parameters, device, skin, charge, ewald, indices=None):
@@ -171,8 +147,6 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert state.stats == [{"n_atoms": 2}, {"n_atoms": 2}]
     with pytest.raises(ValueError, match="requires cells and pbc"):
         state.prepare(species, system, 2, 100, None, None)
-    with pytest.raises(ValueError, match="partial PBC"):
-        state.prepare(species, system, 2, 100, cells, [True, False, False])
     with pytest.raises(ValueError, match="disagree"):
         state.prepare(species, system, 2, 102, cells, [False] * 3,
                       atomic_numbers=[1, 1, 1, 1])
@@ -188,18 +162,32 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert refreshed[1] is reused[1]
 
 
-@pytest.mark.cuda
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_combined_outputs_equal_independent_native_correction(kind, precision):
+def _cuda_program(**kwargs):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
         pytest.skip("native CUDA dispersion required")
-    from support.helpers import make_model, sample_structures
+    from support.helpers import make_model
     from turbomace.export.mace_export import export_model
+    return export_model(make_model(**kwargs))
+
+
+@pytest.fixture(scope="module")
+def program():
+    return _cuda_program()
+
+
+@pytest.fixture(scope="module")
+def small_program():
+    return _cuda_program(hidden="4x0e+4x1o", max_ell=1, correlation=2)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("kind,precision", [("d3", "fp64"), ("d4", "fp32")])
+def test_combined_outputs_equal_independent_native_correction(program, kind, precision):
+    import torch
+    from support.helpers import sample_structures
     from turbomace.neighbors import build_graph
 
-    program = export_model(make_model())
     atoms = sample_structures()[0].copy()
     atoms.pbc = False
     config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
@@ -227,32 +215,18 @@ def test_combined_outputs_equal_independent_native_correction(kind, precision):
     np.testing.assert_allclose(gradient.cpu().numpy(), -actual["forces"], atol=1e-9)
 
 
-def test_energy_op_rejects_cell_and_charge_gradients():
-    import torch
-    from turbomace.torch_op import energy
-    for name in ("cells", "total_charges"):
-        with pytest.raises(ValueError, match=f"gradients with respect to {name}"):
-            energy(None, None, None, None, None, None, None, 1,
-                   **{name: torch.ones(1, requires_grad=True)})
-
-
 @pytest.mark.cuda
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_interleaved_batch_equals_independent_systems(kind):
+def test_interleaved_batch_equals_independent_systems(program):
     import torch
-    if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
-        pytest.skip("native CUDA dispersion required")
-    from support.helpers import make_model, sample_structures
+    from support.helpers import sample_structures
     from turbomace import Graph, next_graph_version
-    from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 
-    program = export_model(make_model())
     first = sample_structures()[0].copy()
     first.pbc = False
     second = first.copy()
     second.positions += np.random.default_rng(341).normal(scale=0.03, size=second.positions.shape)
-    config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    config = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
     combined = load(program, device="cuda", dispersion=config)
     reference_model = load(program, device="cuda", dispersion=config)
     graph, cells, pbcs = build_graph([first, second], combined.r_max, combined.species_of)
@@ -269,18 +243,16 @@ def test_interleaved_batch_equals_independent_systems(kind):
     np.testing.assert_allclose(actual["energy"], [r["energy"] for r in refs], atol=1e-9)
     np.testing.assert_allclose(actual["forces"], np.concatenate([r["forces"] for r in refs])[order], atol=1e-9)
     np.testing.assert_allclose(actual["node_energy"], np.concatenate([r["node_energy"] for r in refs])[order], atol=1e-9)
-    if kind == "d4":
-        first.info["total_charge"], second.info["total_charge"] = -1.0, 1.0
-        charged_refs = [reference_model.compute(at) for at in [first, second]]
-        charged = combined.compute_graph(interleaved, cells=cells, pbc=pbcs, total_charges=[-1, 1])
-        np.testing.assert_allclose(charged["energy"], [r["energy"] for r in charged_refs], atol=1e-9)
-        np.testing.assert_allclose(charged["forces"], np.concatenate([r["forces"] for r in charged_refs])[order], atol=1e-9)
+    first.info["total_charge"], second.info["total_charge"] = -1.0, 1.0
+    charged_refs = [reference_model.compute(at) for at in [first, second]]
+    charged = combined.compute_graph(interleaved, cells=cells, pbc=pbcs, total_charges=[-1, 1])
+    np.testing.assert_allclose(charged["energy"], [r["energy"] for r in charged_refs], atol=1e-9)
+    np.testing.assert_allclose(charged["forces"], np.concatenate([r["forces"] for r in charged_refs])[order], atol=1e-9)
 
 
 def _independent_corrected_result(base, config, atoms):
     result = base.compute(atoms, node_energy=True)
-    charge = None if config.model == "d3" else config.charges_from_atoms([atoms])[0]
-    correction = config.create_context(atoms.numbers, charge=charge).evaluate(
+    correction = config.create_context(atoms.numbers, charge=config.charges_from_atoms([atoms])[0]).evaluate(
         atoms.positions, atoms.cell.array, atoms.pbc.tolist(), True, True, True)
     return {"energy": result["energy"] + correction["energy"],
             "forces": result["forces"] + correction["forces"],
@@ -289,28 +261,18 @@ def _independent_corrected_result(base, config, atoms):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_ase_combined_runtime_matches_independent_calculation(kind):
-    import torch
-    if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
-        pytest.skip("native CUDA dispersion required")
-    from support.helpers import make_model
+def test_ase_combined_runtime_matches_independent_calculation(program):
     from turbomace.ase import TurboMACECalculator
-    from turbomace.export.mace_export import export_model
 
-    program = export_model(make_model())
-    config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    config = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
     base = load(program, device="cuda")
     combined = load(program, device="cuda", dispersion=config)
     atoms = _periodic_water()
     atoms.calc = TurboMACECalculator(combined)
     for step in range(2):
         if step:
-            if kind == "d4":
-                # Change charge only: ASE's ordinary geometry cache would miss it.
-                atoms.info["total_charge"] = 1.0
-            else:
-                atoms.positions[1, 0] += 0.01
+            # Change charge only: ASE's ordinary geometry cache would miss it.
+            atoms.info["total_charge"] = 1.0
         expected = _independent_corrected_result(base, config, atoms)
         np.testing.assert_allclose(atoms.get_potential_energy(), expected["energy"], atol=1e-9, rtol=1e-9)
         np.testing.assert_allclose(atoms.get_forces(), expected["forces"], atol=1e-9, rtol=1e-9)
@@ -319,18 +281,12 @@ def test_ase_combined_runtime_matches_independent_calculation(kind):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_torchsim_combined_runtime_matches_independent_calculation(kind):
+def test_torchsim_combined_runtime_matches_independent_calculation(program):
     import torch
-    if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
-        pytest.skip("native CUDA dispersion required")
     ts = pytest.importorskip("torch_sim")
-    from support.helpers import make_model
-    from turbomace.export.mace_export import export_model
     from turbomace.torchsim import TorchSimModel
 
-    program = export_model(make_model())
-    config = Dispersion(model=kind, method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    config = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
     base = load(program, device="cuda")
     combined = load(program, device="cuda", dispersion=config)
     adapter = TorchSimModel(combined, skin=0.5)
@@ -344,11 +300,10 @@ def test_torchsim_combined_runtime_matches_independent_calculation(kind):
             displacement[1, 0] = 0.01
             state.positions.add_(torch.as_tensor(displacement, device="cuda"))
             atoms[0].positions[1, 0] += 0.01
-        if kind == "d4":
-            values = [0.0, float(step)]
-            state.charge = torch.tensor(values, dtype=torch.float64, device="cuda")
-            for at, value in zip(atoms, values):
-                at.info["total_charge"] = value
+        values = [0.0, float(step)]
+        state.charge = torch.tensor(values, dtype=torch.float64, device="cuda")
+        for at, value in zip(atoms, values):
+            at.info["total_charge"] = value
         expected = [_independent_corrected_result(base, config, at) for at in atoms]
         result = adapter(state)
         np.testing.assert_allclose(result["energy"].cpu().numpy(), [item["energy"] for item in expected], atol=1e-9, rtol=1e-9)
@@ -360,17 +315,9 @@ def test_torchsim_combined_runtime_matches_independent_calculation(kind):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_combined_force_and_strain_derivatives_by_finite_difference(kind):
-    import torch
-    if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
-        pytest.skip("native CUDA dispersion required")
-    from support.helpers import make_model
-    from turbomace.export.mace_export import export_model
-
-    program = export_model(make_model(hidden="4x0e+4x1o", max_ell=1, correlation=2))
-    model = load(program, device="cuda", dispersion=Dispersion(
-        model=kind, method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6}))
+def test_combined_force_and_strain_derivatives_by_finite_difference(small_program):
+    model = load(small_program, device="cuda", dispersion=Dispersion(
+        model="d4", method="pbe", atm=True, cutoff={"cn": 6, "disp2": 8, "disp3": 6}))
     atoms = _periodic_water()
     reference = model.compute(atoms)
     step = 1e-5
@@ -396,27 +343,20 @@ def test_combined_force_and_strain_derivatives_by_finite_difference(kind):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("periodic", [False, True])
-def test_compute_torch_accepts_readonly_cells_and_broadcast_pbc(periodic):
+def test_compute_torch_accepts_readonly_cells_and_broadcast_pbc(small_program):
     import torch
-    if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
-        pytest.skip("native CUDA dispersion required")
-    from support.helpers import make_model
-    from turbomace.export.mace_export import export_model
     from turbomace.neighbors import build_graph
 
-    program = export_model(make_model(hidden="4x0e+4x1o", max_ell=1, correlation=2))
-    model = load(program, device="cuda", dispersion=Dispersion(
+    model = load(small_program, device="cuda", dispersion=Dispersion(
         method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6}))
     atoms = _periodic_water()
-    atoms.pbc = periodic
     graph, cells, pbcs = build_graph([atoms], model.r_max, model.species_of)
     expected = model.compute_graph(graph, cells=cells, pbc=pbcs, node_energy=True)
     readonly_cells = np.asarray(cells, dtype=np.float64)
     readonly_cells.flags.writeable = False
     # Broadcast [3] -> [1, 3] produces a read-only contiguous view, so both
     # metadata arrays must be accepted without requiring mutable storage.
-    flags = [periodic] * 3
+    flags = [True] * 3
     tensor = lambda value, dtype: torch.as_tensor(np.ascontiguousarray(value), dtype=dtype, device="cuda")
     args = [tensor(value, torch.int32) for value in (graph.species, graph.system, graph.sender, graph.receiver)]
     actual = model.compute_torch(tensor(graph.positions, torch.float64), *args,

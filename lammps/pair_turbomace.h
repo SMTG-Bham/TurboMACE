@@ -1,13 +1,15 @@
 /* LAMMPS pair style for TurboMACE (#40).
 
-   pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|cpu|auto] [gpu_aware yes|no|auto]
+   pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
+              [gpu_aware yes|no|auto] [ghbuf yes|no|auto]
    pair_coeff * * El1 El2 ...      (one element symbol per atom type)
 
    The .tmace file is read natively (libturbomace_lammps.so, no Python) onto the rank's GPU; each step runs the
    CUDA engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every
    interaction layer after the first the ghosts' features arrive from their owners (periodic images of the
    rank's own atoms are copied on the GPU, other ranks' rows go by MPI) and their gradients go back after that
-   layer's backward. pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
+   layer's backward. On macOS, device metal runs the Metal engine on one rank (ghosts folded onto their owners, no
+   exchange). pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
 #ifdef PAIR_CLASS
 // clang-format off
 PairStyle(turbomace,PairTurboMACE);
@@ -41,6 +43,8 @@ class PairTurboMACE : public Pair {
 
   // called by the engine through the C table: move one column chunk of layer features or gradients
   void exchange(int reverse, int64_t width, int elem_size, const void *send, void *recv);
+  // a polar model's long-range sums over the ranks (#429): MPI_Allreduce in place (host, or device with gpu_aware)
+  void allreduce(double *buf, int64_t n);
 
  protected:
   void allocate();
@@ -48,8 +52,11 @@ class PairTurboMACE : public Pair {
   int64_t chunk_width() const;
 
   std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
-  bool on_cpu = false, gpu_aware = false;
+  bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
+  bool long_range = false;      // a polar model (#429): set_polar every step, CUDA, periodic box
+  double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
+  bool charge_given = false;
   int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)
   double r_max = 0.0;
   int64_t halo_cols = 1;   // widest exchanged layer input
@@ -61,7 +68,7 @@ class PairTurboMACE : public Pair {
   std::vector<int> model_z;          // atomic numbers of the model, in species order
 
   // per step
-  std::vector<double> pos, node_e, frc;
+  std::vector<double> pos, node_e, frc, avir;  // avir: per-atom virials, [rows][6] (#429)
   std::vector<int32_t> species, sender, receiver;
   int64_t version = 0, last_rows = -1;
   // owner discovery at rebuild: (rank, row) per atom, LAMMPS order

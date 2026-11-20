@@ -1,9 +1,11 @@
-"""Exporter + torch reference executor vs mace-torch, across architecture variants."""
+"""Exporter + torch reference executor vs mace-torch. The reference executor is the FD-checked oracle of the
+Chebyshev variant's forces and stress (mace-torch's Chebyshev basis has no autograd); exporter and engine together are
+checked on every variant in tests/qualification/test_q1_parity.py."""
 
 import numpy as np
 import pytest
 
-from support.model_cases import ENERGY_ONLY, VARIANTS
+from support.model_cases import ENERGY_ONLY
 from turbomace.program import Program
 from turbomace.reference.executor import compute
 
@@ -23,7 +25,7 @@ def check_fd_forces(prog, o, r, h=1e-5, n_check=4):
             assert abs(fd - r["forces"][a, k]) < 1e-6 * max(1.0, abs(fd)), (a, k, fd)
 
 
-@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("name", ["residual", "chebyshev_basis"])
 def test_reference_matches_mace(name, tmp_path, variant_cases):
     for prog, o in variant_cases(name):
         path = tmp_path / f"{name}.tmace"

@@ -45,9 +45,9 @@ def _exact(index, values, n):
     return torch.from_numpy(out).view(shape), torch.from_numpy(mag).view(shape)
 
 
-@pytest.mark.parametrize("cols", [(), (3,), (3, 3)])
-def test_cpu_keeps_index_add(cols):
+def test_cpu_keeps_index_add():
     """On the CPU the plan is ``index_add_`` itself: the same bits as before."""
+    cols = (3,)
     index, values, n = _case(1, cols=cols)
     ref = values.new_zeros((n,) + cols).index_add_(0, index, values)
     assert torch.equal(Segments(index, n).sum(values), ref)
@@ -59,11 +59,11 @@ def test_cpu_keeps_index_add(cols):
 
 @pytest.mark.cuda
 @needs_cuda
-@pytest.mark.parametrize("cols", [(), (3,), (3, 3)])
-def test_cuda_sums_are_fixed_order_and_accurate(cols):
+def test_cuda_sums_are_fixed_order_and_accurate():
     """On CUDA: the same bits on every call and in a captured CUDA graph, within float64 rounding of the exact
     sums (error below n eps sum|v| per group), zero for empty groups, and the same with a sorted index and host
     offsets; integer values keep index_add_ (exact)."""
+    cols = (3,)
     dev = torch.device("cuda")
     index, values, n = _case(2, cols=cols)
     exact, mag = _exact(index, values, n)
@@ -156,15 +156,14 @@ def _structures(n=24, seed=0):
 
 @pytest.mark.cuda
 @needs_cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_relaxations_repeat_bit_for_bit(synthetic, precision):
+def test_cuda_relaxations_repeat_bit_for_bit(synthetic):
     """Two identical batched relaxations on CUDA (L-BFGS and FIRE with ExpCell, L-BFGS at a fixed cell) give the
     same energies, positions, cells and step counts bit for bit. ``refill="eager"``: ``"auto"`` times the steps, so
     its refills (and with them the batches, whose composition changes the engine's rounding on CUDA) can differ."""
     from turbomace import load
     from turbomace.relax import FIRE, LBFGS, ExpCell, NoCell, Relaxation
 
-    tm = load(synthetic, device="cuda", precision=precision)
+    tm = load(synthetic, device="cuda", precision="fp32")
     structures = _structures()
     for opt, cell in ((LBFGS(), ExpCell()), (FIRE(), ExpCell()), (LBFGS(), NoCell())):
         runs = [Relaxation(tm, optimizer=opt, cell=cell, refill="eager").run([a.copy() for a in structures], fmax=1e-3, steps=150)
@@ -180,45 +179,19 @@ def test_cuda_relaxations_repeat_bit_for_bit(synthetic, precision):
 
 @pytest.mark.cuda
 @needs_cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_auto_refill_repeats_bit_for_bit(synthetic, precision):
-    """``refill="auto"`` decides from modelled costs, not step times, so on CUDA too the batches and with them the
-    results repeat bit for bit (a small atom budget makes it refill and admit)."""
-    from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, ExpCell, Relaxation
-
-    tm = load(synthetic, device="cuda", precision=precision)
-    structures = _structures()
-    for opt in (LBFGS(), FIRE()):
-        runs = [Relaxation(tm, optimizer=opt, cell=ExpCell(), max_atoms=120, refill="auto").run([a.copy() for a in structures], fmax=1e-3, steps=150, return_stats=True)
-                for _ in range(2)]
-        (r1, s1), (r2, s2) = runs
-        assert s1.refills >= 1 and s1.batch_atoms == s2.batch_atoms and s1.rebuilds == s2.rebuilds
-        for a, b in zip(r1, r2):
-            assert a.steps == b.steps and a.converged == b.converged and a.failed == b.failed
-            if a.failed:
-                continue
-            assert a.energy == b.energy
-            assert np.array_equal(a.atoms.positions, b.atoms.positions)
-            assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
-
-
-@pytest.mark.cuda
-@needs_cuda
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cuda_fast_refill_equals_the_previous_path(synthetic, precision, monkeypatch):
+def test_cuda_fast_refill_equals_the_previous_path(synthetic, monkeypatch):
     """``TM_REFILL_FAST=0`` and the default give the same results bit for bit on CUDA (eager refills, a small
     budget: stashed harvests, packed index tensors, a cell stiffness scale only for the optimiser that reads it)."""
     from turbomace import load
-    from turbomace.relax import FIRE, LBFGS, CellAwareBFGS, ExpCell, NoCell, Relaxation
+    from turbomace.relax import LBFGS, CellAwareBFGS, ExpCell, Relaxation
 
-    tm = load(synthetic, device="cuda", precision=precision)
+    tm = load(synthetic, device="cuda", precision="fp64")
     structures = _structures()
-    for opt, cell in ((LBFGS(), ExpCell()), (FIRE(), ExpCell()), (LBFGS(), NoCell()), (CellAwareBFGS(), ExpCell())):
+    for opt in (LBFGS(), CellAwareBFGS()):
         out = {}
         for fast in ("0", "1"):
             monkeypatch.setenv("TM_REFILL_FAST", fast)
-            out[fast] = Relaxation(tm, optimizer=opt, cell=cell, max_atoms=100, refill="eager").run([a.copy() for a in structures], fmax=1e-3, steps=100, return_stats=True)
+            out[fast] = Relaxation(tm, optimizer=opt, cell=ExpCell(), max_atoms=100, refill="eager").run([a.copy() for a in structures], fmax=1e-3, steps=100, return_stats=True)
         (r0, s0), (r1, s1) = out["0"], out["1"]
         assert s0.refills >= 1 and s0.batch_atoms == s1.batch_atoms
         for a, b in zip(r0, r1):

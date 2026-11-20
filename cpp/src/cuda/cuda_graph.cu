@@ -91,8 +91,10 @@ __global__ void k_count(int64_t n, const int32_t* __restrict__ key, int32_t* cnt
 __global__ void k_sorted_offsets(int64_t n, int64_t K, const int32_t* __restrict__ key, int64_t* __restrict__ ptr) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i > n) return;
-  const int64_t prev = i == 0 ? -1 : key[i - 1];
-  const int64_t cur = i == n ? K : key[i];
+  // (clamped to [-1, K]: the same offsets for keys in [0, K), and no write out of range when a graph with invalid
+  // indices is built before its check is read, #118 round 2)
+  const int64_t prev = i == 0 ? -1 : max(int64_t(-1), min(int64_t(key[i - 1]), K));
+  const int64_t cur = i == n ? K : max(int64_t(-1), min(int64_t(key[i]), K));
   for (int64_t k = prev + 1; k <= cur; ++k) ptr[k] = i;
 }
 __global__ void k_widen(int64_t n, const int32_t* __restrict__ a, int64_t* o) {
@@ -107,11 +109,15 @@ __global__ void k_gather32(int64_t n, const int32_t* __restrict__ idx, const int
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) o[i] = src[idx[i]];
 }
-// o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]])
+// o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]]); an index x outside [0, nx) reads inv[0] (a graph with
+// invalid indices is built before its check is read and then discarded, #118 round 2)
 __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int32_t* __restrict__ x,
-                          const int32_t* __restrict__ inv, int32_t* o) {
+                          const int32_t* __restrict__ inv, int32_t* o, int64_t nx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) o[i] = inv[x[perm ? perm[i] : i]];
+  if (i < n) {
+    const int32_t v = x[perm ? perm[i] : i];
+    o[i] = inv[v >= 0 && v < nx ? v : 0];
+  }
 }
 // tile sender lists: a run starts at every change of sender and at every tile start
 // receiver block of each edge of a sender-grouped edge list (seg: the blocks' first edges, T + 1 entries)
@@ -154,15 +160,21 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
   if (i < n) o[i] = src[idx[i]];
 }
 
-// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26)
+// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26); yzx: of (y, z, x), as k_geom
+// (PolarMACE, #445)
 __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
-                            fp* Y, int L, int nY) {
+                            fp* Y, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = e0 + i;
   double u[3];
   edge_unit(vec, r, e, u);
-  sph_store(L, nY, u, Y + i * nY);
+  if (yzx) {
+    const double uyzx[3] = {u[1], u[2], u[0]};
+    sph_store(L, nY, uyzx, Y + i * nY);
+  } else {
+    sph_store(L, nY, u, Y + i * nY);
+  }
 }
 
 }  // namespace
@@ -216,6 +228,10 @@ int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchang
 void TM_ENGINE::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
+}
+void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+  impl->halo.allreduce = std::move(callback);
+  impl->halo.lr_first = first;
 }
 void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
@@ -353,6 +369,115 @@ static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
   if (i < n) p[i] %= m;
 }
 
+// ---- spatial node order (TM_MORTON, #109). Nodes are sorted by species, and within a species they kept the input
+// order, so atoms given in a random order (after diffusion, from a packing tool) read their neighbours' rows from all
+// over memory: +5% per call at 102k atoms and +12.6% at 1M (fp64). Before the species sort, the nodes are ordered by
+// (system, Morton key of the position in the batch's bounding box, 10 bits per axis); the stable species sort keeps
+// that order within each species. Input that is already local (a supercell built cell by cell) costs the same.
+// bounding box: per block min/max of the three axes (non-finite positions ignored), then one block over the blocks
+static __global__ void k_bbox(int64_t n, const double* __restrict__ pos, double* part) {
+  __shared__ double s[6][256];
+  double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x)
+    for (int a = 0; a < 3; ++a) {
+      const double x = pos[3 * i + a];
+      if (isfinite(x)) {
+        lo[a] = fmin(lo[a], x);
+        hi[a] = fmax(hi[a], x);
+      }
+    }
+  for (int a = 0; a < 3; ++a) {
+    s[a][threadIdx.x] = lo[a];
+    s[3 + a][threadIdx.x] = hi[a];
+  }
+  __syncthreads();
+  for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+    if (int(threadIdx.x) < h)
+      for (int a = 0; a < 3; ++a) {
+        s[a][threadIdx.x] = fmin(s[a][threadIdx.x], s[a][threadIdx.x + h]);
+        s[3 + a][threadIdx.x] = fmax(s[3 + a][threadIdx.x], s[3 + a][threadIdx.x + h]);
+      }
+    __syncthreads();
+  }
+  if (threadIdx.x < 6) part[blockIdx.x * 6 + threadIdx.x] = s[threadIdx.x][0];
+}
+static __global__ void k_bbox_final(int nb, double* part) {  // one block of 256: part[0..6) = the box
+  __shared__ double s[6][256];
+  for (int a = 0; a < 6; ++a) {
+    double v = a < 3 ? INFINITY : -INFINITY;
+    for (int b = int(threadIdx.x); b < nb; b += blockDim.x) v = a < 3 ? fmin(v, part[6 * b + a]) : fmax(v, part[6 * b + a]);
+    s[a][threadIdx.x] = v;
+  }
+  __syncthreads();
+  for (int h = blockDim.x / 2; h > 0; h >>= 1) {
+    if (int(threadIdx.x) < h)
+      for (int a = 0; a < 6; ++a)
+        s[a][threadIdx.x] = a < 3 ? fmin(s[a][threadIdx.x], s[a][threadIdx.x + h]) : fmax(s[a][threadIdx.x], s[a][threadIdx.x + h]);
+    __syncthreads();
+  }
+  if (threadIdx.x < 6) part[threadIdx.x] = s[threadIdx.x][0];
+}
+__device__ __forceinline__ uint64_t morton_spread10(uint64_t x) {  // 10 bits to every third bit
+  x &= 0x3ff;
+  x = (x | (x << 16)) & 0x030000FF;
+  x = (x | (x << 8)) & 0x0300F00F;
+  x = (x | (x << 4)) & 0x030C30C3;
+  return (x | (x << 2)) & 0x09249249;
+}
+static __global__ void k_morton_key(int64_t n, const double* __restrict__ pos, const double* __restrict__ box,
+                                    const int32_t* __restrict__ system, uint64_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  uint64_t m = 0;
+  for (int a = 0; a < 3; ++a) {
+    const double ext = box[3 + a] - box[a], x = pos[3 * i + a];
+    double q = ext > 0 && isfinite(x) ? (x - box[a]) / ext * 1024.0 : 0.0;
+    q = fmin(fmax(q, 0.0), 1023.0);
+    m |= morton_spread10(uint64_t(q)) << a;
+  }
+  key[i] = (uint64_t(uint32_t(system[i])) << 30) | m;
+}
+// TM_MORTON=0 off, 1 from any size; default from TM_MORTON_MIN atoms (default 16384)
+static bool morton_wanted(const CudaEngineImpl& E, int64_t N) {
+  static const int mode = [] {
+    const char* v = std::getenv("TM_MORTON");
+    return v ? std::atoi(v) : -1;
+  }();
+  static const int64_t min_n = [] {
+    const char* v = std::getenv("TM_MORTON_MIN");
+    return v ? std::atoll(v) : int64_t(16384);
+  }();
+  if (!E.order_pos || mode == 0 || E.split_rows(N) || E.halo.on) return false;
+  return mode == 1 || N >= min_n;
+}
+// The nodes in spatial order (perm0, from iota) and their species (sp0), the input of the stable species sort; both
+// in `local` (or the kept g.mscr with the kept build scratch), which must outlive their use.
+static void morton_order(CudaEngineImpl& E, GS gs, DBuf<char>& local, int64_t N, int64_t S, const int32_t* species,
+                         const int32_t* system, const int32_t* iota, int32_t*& perm0, int32_t*& sp0) {
+  cudaStream_t st = E.stream;
+  const int nb = int(std::min<int64_t>(nblocks(N, 256), 1024));
+  const int bits = 30 + key_bits(std::max<int64_t>(S - 1, 1));
+  size_t tb = 0;
+  CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, (const uint64_t*)nullptr, (uint64_t*)nullptr, iota, (int32_t*)nullptr,
+                                     int(N), 0, bits, st));
+  auto al = [](size_t b) { return (b + 255) / 256 * 256; };
+  const size_t o_k0 = al(6 * nb * sizeof(double)), o_k1 = o_k0 + al(N * 8), o_p = o_k1 + al(N * 8),
+               o_s = o_p + al(N * 4), o_t = o_s + al(N * 4), total = o_t + al(tb);
+  DBuf<char>& buf = gs.g ? E.g.mscr : local;
+  buf.ensure(total);
+  char* base = buf.p;
+  double* part = reinterpret_cast<double*>(base);
+  uint64_t* k0 = reinterpret_cast<uint64_t*>(base + o_k0);
+  uint64_t* k1 = reinterpret_cast<uint64_t*>(base + o_k1);
+  perm0 = reinterpret_cast<int32_t*>(base + o_p);
+  sp0 = reinterpret_cast<int32_t*>(base + o_s);
+  k_bbox<<<nb, 256, 0, st>>>(N, E.order_pos, part);
+  k_bbox_final<<<1, 256, 0, st>>>(nb, part);
+  k_morton_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.order_pos, part, system, k0);
+  CK(cub::DeviceRadixSort::SortPairs(base + o_t, tb, k0, k1, iota, perm0, int(N), 0, bits, st));
+  k_gather32<<<nblocks(N, 256), 256, 0, st>>>(N, perm0, species, sp0);
+}
+
 bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                         const int32_t* system, const int32_t* sender, const int32_t* receiver,
                         const int32_t* shifts) {
@@ -361,17 +486,29 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
+  // #118 round 2: the check's flags are read with the host copies at the end of the build (one synchronisation
+  // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
+  // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
+  // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
+  static const bool fold_check = [] {
+    const char* v = std::getenv("TM_GRAPH_CHECK");
+    return !(v && v[0] == '0');
+  }();
+  const bool fold = fold_check && gs.g;
+  int* err = nullptr;
+  DBuf<int> err_l;
   {
-    DBuf<int> err_l;
-    int* err = gs.get(0, err_l, 1);
+    err = gs.get(0, err_l, 1);
     CK(cudaMemsetAsync(err, 0, sizeof(int), st));
     k_graph_check<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(N, Ne, S, E.n_elements, species, system, sender,
                                                                  receiver, err, shifts);
-    int h = 0;
-    CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
-    CK(cudaStreamSynchronize(st));
-    if (h & 7) return false;
-    g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+    if (!fold) {
+      int h = 0;
+      CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
+      CK(cudaStreamSynchronize(st));
+      if (h & 7) return false;
+      g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+    }
   }
   DBuf<int32_t> iota_l, perm_l, inv_l, k1_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max(N, Ne)));
@@ -388,7 +525,10 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  sort_pairs(st, N, n_keys - 1, split ? skey : species, g.species.p, iota, perm, gs);
+  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  int32_t *perm0 = nullptr, *sp0 = nullptr;
+  if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   k_scatter_inv<<<nblocks(N, 256), 256, 0, st>>>(N, perm, inv);
@@ -410,7 +550,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   if (!g.edge_perm.p && g.edge_perm_keep.p) g.edge_perm = std::move(g.edge_perm_keep);  // (#118: no cudaMalloc)
   g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
-    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1);
+    k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1, N);
     cub::DoubleBuffer<int32_t> keys(k1, g.receiver.p), vals(iota, g.edge_perm.p);
     size_t tb = 0;
     CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys, vals, int(Ne), 0, key_bits(N - 1), st));
@@ -432,7 +572,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   k1_l = DBuf<int32_t>();  // (cudaFree waits for the sort)
   iota_l = DBuf<int32_t>();
   g.sender.ensure(size_t(Ne));
-  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p);
+  if (Ne) k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, g.edge_perm.p, sender, inv, g.sender.p, N);
   key_offsets_sorted(st, Ne, g.receiver.p, N, g.row_ptr, gs);
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;
@@ -441,7 +581,20 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   E.row_ptr_h.resize(size_t(N + 1));
   CK(cudaMemcpyAsync(g.elem_ptr_h.data(), elem.p, g.elem_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
   CK(cudaMemcpyAsync(E.row_ptr_h.data(), g.row_ptr.p, E.row_ptr_h.size() * 8, cudaMemcpyDeviceToHost, st));
+  int h = 0;
+  if (fold) CK(cudaMemcpyAsync(&h, err, sizeof(int), cudaMemcpyDeviceToHost, st));
   CK(cudaStreamSynchronize(st));  // the scratch buffers above are freed on return
+  if (fold) {
+    if (h & 7) {  // invalid indices: nothing built here is used (the host path rebuilds every array and reports)
+      g.elem_ptr_h.clear();
+      E.row_ptr_h.clear();
+      // the previous graph's arrays were overwritten: no call may take them for that graph's version any more
+      E.version = std::numeric_limits<int64_t>::min();
+      g.N = -1;
+      return false;
+    }
+    g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
+  }
   g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
   g.owned_built = split ? E.owned_rows : -1;
   return true;
@@ -481,7 +634,10 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   g.species.ensure(size_t(N));
   const int n_keys = E.n_elements;
-  sort_pairs(st, N, n_keys - 1, species, g.species.p, iota, perm, gs);
+  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  int32_t *perm0 = nullptr, *sp0 = nullptr;
+  if (morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, sp0 ? sp0 : species, g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   g.system.ensure(size_t(N));
@@ -505,6 +661,8 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
     CK(cub::DeviceScan::ExclusiveSum(tmp, tb, cnt, g.row_ptr.p, int(N + 1), st));
   }
   g.receiver = DBuf<int32_t>();
+  if (E.regen_once_mode && g.sender.p && !g.sender_keep.p) g.sender_keep = std::move(g.sender);  // (TM_REGEN_ONCE: reused)
+  if (E.regen_once_mode && g.ishp.p && !g.ishp_keep.p) g.ishp_keep = std::move(g.ishp);
   g.sender = DBuf<int32_t>();
   g.edge_perm = DBuf<int32_t>();
   g.send_edges32 = DBuf<int32_t>();
@@ -525,7 +683,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
                                 " edges, not " + std::to_string(Ne));
   g.n_active = N;
   g.owned_built = -1;
-  g.counts_only = true;
+  g.counts_only = g.counts_built = true;
   return true;
 }
 
@@ -1180,6 +1338,8 @@ void CudaEngineImpl::materialise_edges() {
       E.regen_active = c;
     }
   } restore{*this, save_max, save_rows, save_active};
+  if (!g.sender.p && g.sender_keep.p) g.sender = std::move(g.sender_keep);  // (TM_REGEN_ONCE: the last call's buffers)
+  if (!g.ishp.p && g.ishp_keep.p) g.ishp = std::move(g.ishp_keep);
   g.sender.ensure(size_t(std::max<int64_t>(Ne, 1)));
   geometry_error.ensure(1);
   DBuf<int> wide;
@@ -1187,7 +1347,7 @@ void CudaEngineImpl::materialise_edges() {
   int err = 0;
   CK(cudaMemsetAsync(geometry_error.p, 0, sizeof(int), stream));
   for (int enc = 0; enc < 3; ++enc) {
-    g.ishp = DBuf<uint8_t>();
+    if (enc > 0) g.ishp = DBuf<uint8_t>();
     g.ish8 = DBuf<int8_t>();
     g.ish32 = DBuf<int32_t>();
     if (enc == 0) g.ishp.ensure(size_t(std::max<int64_t>(Ne, 1)));
@@ -1367,7 +1527,7 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
   const int nY = int(values[size_t(Y_id)].cols);
   const double* vec = geo_tiled ? tile_vec.p - 3 * e0 : g.vec.p;
   const double* rr = geo_tiled ? tile_r.p - e0 : g.r.p;
-  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY);
+  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY, int(sh_yzx));
   // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
   values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
   if (bwd) {

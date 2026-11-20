@@ -53,15 +53,21 @@ Use `indices` to vibrate selected atoms while holding their environment fixed:
 adsorbate = Vibrations(model).run(slab, indices=[24, 25])
 ```
 
-With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. Other constraint
-types are rejected: this version calculates complete Cartesian coordinates of selected atoms, not a
-Hessian in arbitrary constrained coordinates. A periodic input is also accepted for vibrations; that
-calculates the finite cell's modes, rather than a wavevector-dependent phonon spectrum.
+With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. `FixCartesian`,
+`FixedPlane` and `FixedLine` keep part of an atom free (#431): it is displaced only along its free directions (the
+unfixed axes, two directions in the plane, or the line; several constraints on one atom intersect), and it
+contributes one mode per free direction. The modes are those of the Hessian in the free directions, mass
+weighted per atom; `get_modes()` gives them in Cartesian coordinates, moving each atom only along its free
+directions. ASE's `VibrationsData` has no notion of partial constraints, so `to_ase()` returns the Hessian in
+Cartesian coordinates with one extra zero-energy mode per constrained direction. Other constraints (bond lengths,
+internal coordinates, springs) are rejected. A periodic input is also accepted for vibrations; that calculates the
+finite cell's modes, rather than a wavevector-dependent phonon spectrum.
 
 ## Periodic phonons
 
 Supply a relaxed input cell with periodicity in all three directions and an explicit positive
-supercell repeat. The initial implementation supports diagonal repeats and unconstrained structures.
+supercell repeat. Diagonal repeats only, and no constraints: phonons are the periodic crystal's modes, with every
+atom free (as in ASE's `Phonons`).
 
 `Phonons` also accepts a native HIP model through host batches, with both feature precisions and
 radial modes. ASE performs the force-constant assembly, acoustic correction, bands and DOS analysis
@@ -110,13 +116,15 @@ comparisons. Requesting it on an older ASE version raises `NotImplementedError` 
 
 This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells, Born-charge
 corrections, domain decomposition and automatic structure relaxation are not included.
-Both calculation classes currently require one native model; passing `MultiGPU` raises
-`NotImplementedError`.
+Both calculation classes take a `MultiGPU` model: each batch of displaced structures is split over its devices,
+with `max_atoms` per device (#431). Under several ASE MPI ranks (`ase.parallel.world`), rank `r` evaluates
+displacements `r, r + size, ...` and every rank gathers all the forces, so each returns the full result;
+`checkpoint_dir` is not supported then, as every rank would write the same store.
 
-Molecular vibrations preserve supported graph-level charge/spin inputs. Phonon repeats larger than
-one cell currently reject models with graph embeddings, because copying a cell's total charge or spin
-does not define the corresponding supercell feature. Nonzero D4 charge is also rejected for repeated
-phonon cells. Per-atom model embeddings are not supported by this ASE-input workflow.
+Molecular vibrations preserve supported graph-level charge/spin inputs. A phonon supercell of N cells carries an
+extensive total charge, N q, and the spin multiplicity of every cell's unpaired spins aligned, N (M - 1) + 1, for
+the joint embedding and for D4 (#431); a neutral, closed-shell cell (q = 0, M = 1) is unchanged. Per-atom model
+embeddings are not supported by this ASE-input workflow.
 
 ## ASE thermochemistry
 
@@ -262,4 +270,4 @@ do not remove that noise. Check the phonon supercell and DOS mesh independently.
 The loaded model retains its precision and radial settings. Force-accuracy tolerances do not establish
 Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
 calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
-differences or soft modes. Metal uses fp32 and has no exact radial mode. See {doc}`../accuracy`.
+differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.

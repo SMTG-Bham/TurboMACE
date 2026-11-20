@@ -32,6 +32,15 @@ jobs:
       - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
+      # Keep the ordinary suite on its pinned MACE API; the polar oracle needs a newer one.
+      - name: Install polar oracle
+        run: pip install mace-torch==0.3.17 graph_longrange==0.4.4
+      - name: Require a working polar oracle
+        run: >-
+          PYTHONPATH=tests python -c "from support.polar_cases import oracle_skip;
+          reason = oracle_skip(); assert reason is None, reason"
+      - name: Polar CPU accuracy and batch consistency
+        run: python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -39,9 +48,10 @@ jobs:
           path: bench/results/
           if-no-files-found: ignore
   metal-tests:
-    # The Metal backend through host arrays is checked here. The resident path on torch MPS tensors
-    # (zero-copy) segfaults on GitHub's virtual macOS GPUs, so it runs in a separate step that reports
-    # without failing the run; it is qualified on Apple hardware (CLAUDE.md).
+    # Report host arrays, resident torch MPS tensors (zero-copy) and TorchSim separately,
+    # so a failure names the path that broke (#355). The resident path used to segfault on GitHub's virtual macOS GPUs
+    # (that step was report-only for it); if that comes back, this job fails, and the fix is the backend
+    # or a skip marker on the offending tests, not continue-on-error.
     runs-on: macos-latest
     env:
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
@@ -57,9 +67,13 @@ jobs:
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp)
       - name: Metal, host arrays
         run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)"
-      - name: Metal, resident torch MPS tensors (reports only)
-        continue-on-error: true
-        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "mps or resident or zero_copy or torchsim or torch_op"
+      - name: Metal, resident torch MPS tensors
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "(mps or resident or zero_copy or torch_op) and not torchsim"
+      - name: Metal, TorchSim on MPS
+        run: |
+          python -m pip install torch-sim-atomistic==0.5.0 mace-torch==0.3.17 graph_longrange==0.4.4
+          PYTHONPATH=tests python -c "import torch_sim; from support.polar_cases import oracle_skip; reason = oracle_skip(); assert reason is None, reason"
+          python -X faulthandler -m pytest -q -rs -W ignore tests/ -m metal -p no:cacheprovider -k torchsim
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04

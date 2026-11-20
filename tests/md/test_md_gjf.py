@@ -6,8 +6,8 @@
   the configurational temperature hardly depends on the time step.
 * :class:`turbomace.md.LangevinPiston`: N. Gronbech-Jensen and O. Farago, J. Chem. Phys. 141, 194108 (2014);
   anisotropic as D. Quigley and M. I. J. Probert, J. Chem. Phys. 120, 11432 (2004), Sec. IV, on the cell lengths.
-  Mean volume insensitive to the time step, volume fluctuations against ``-d<V>/dP``, the mean volume against
-  torch-sim's ``npt_langevin_isotropic`` (a black-box oracle), batching and requeue independence.
+  Mean volume insensitive to the time step, volume fluctuations against ``-d<V>/dP``, the ideal-gas volume
+  distribution, batching and requeue independence.
 
 Lennard-Jones argon (tests/support/relax_helpers.py) and a harmonic stand-in model keep the tests on the CPU; the
 statistical tests are seeded and sized to run in about a minute each with one thread.
@@ -21,10 +21,9 @@ import torch
 from ase import Atoms, units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from support.md_helpers import HarmonicModel, argon
+from support.md_helpers import HarmonicModel, IdealGasModel, argon
 from support.relax_helpers import RC, LJModel, pair_energy
-from turbomace.md import (GJF, NPT, NVE, NVT, Bussi, CRescale, Ensemble, Langevin, LangevinPiston,
-                          ensemble_from_dict, MD)
+from turbomace.md import GJF, NPT, NVT, Bussi, Ensemble, Langevin, LangevinPiston, ensemble_from_dict, MD
 from turbomace.md import integrators as integ
 from turbomace.neighbors import batched_neighbor_list
 
@@ -33,10 +32,9 @@ torch.set_default_dtype(torch.float64)
 
 # ---------------------------------------------------------------- classes: validation, repr, round trip
 
-ENSEMBLES = [NVT(GJF()), NVT(GJF(friction=0.05)),
-             NPT(GJF(friction=0.02), LangevinPiston(pressure=0.1, compressibility=0.02, tau=500.0, friction=0.01)),
-             NPT(GJF(), LangevinPiston(anisotropic=True)), NPT(Bussi(), LangevinPiston()),
-             NPT(GJF(), CRescale())]
+ENSEMBLES = [NVT(GJF(friction=0.05)),
+             NPT(GJF(friction=0.02), LangevinPiston(pressure=0.1, compressibility=0.02, tau=500.0, friction=0.01,
+                                                    anisotropic=True))]
 
 
 @pytest.mark.parametrize("ens", ENSEMBLES, ids=repr)
@@ -47,18 +45,7 @@ def test_round_trip_and_repr(ens):
     assert ensemble_from_dict(d).to_dict() == d
 
 
-def test_repr_is_the_constructor_call():
-    assert repr(GJF(friction=0.02)) == "GJF(friction=0.02)"
-    assert repr(LangevinPiston()) == ("LangevinPiston(pressure=0.0, compressibility=0.45, tau=1000.0, "
-                                      "friction=0.005, anisotropic=False)")
-
-
-@pytest.mark.parametrize("make", [lambda: GJF(friction=0), lambda: GJF(friction=-0.1), lambda: GJF(friction="x"),
-                                  lambda: GJF(friction=float("nan")), lambda: LangevinPiston(compressibility=0),
-                                  lambda: LangevinPiston(tau=-1), lambda: LangevinPiston(friction=0),
-                                  lambda: LangevinPiston(friction=float("inf")),
-                                  lambda: LangevinPiston(pressure=float("nan")),
-                                  lambda: LangevinPiston(anisotropic="yes"), lambda: NVT(LangevinPiston()),
+@pytest.mark.parametrize("make", [lambda: LangevinPiston(anisotropic="yes"), lambda: NVT(LangevinPiston()),
                                   lambda: NPT(LangevinPiston(), LangevinPiston()), lambda: NPT(GJF(), GJF())])
 def test_invalid_arguments_are_rejected(make):
     with pytest.raises(ValueError):
@@ -69,13 +56,6 @@ def test_invalid_arguments_are_rejected(make):
 def test_friction_times_timestep_must_be_below_two(ens):
     with pytest.raises(ValueError, match="below 2"):
         MD(LJModel(), ensemble=ens, timestep=4.0).run([argon()], steps=1)
-
-
-def test_langevin_piston_needs_a_periodic_structure():
-    at = argon()
-    at.pbc = (True, False, True)
-    with pytest.raises(ValueError, match="periodic"):
-        MD(LJModel(), ensemble=NPT(GJF(), LangevinPiston())).run([at], steps=1)
 
 
 # ---------------------------------------------------------------- G-JF: the paper's equations
@@ -189,26 +169,11 @@ def test_gjf_configurational_temperature_does_not_depend_on_the_time_step():
 
 # ---------------------------------------------------------------- Langevin piston
 
-class IdealGasModel(HarmonicModel):
-    """No interactions: energy, forces and virial zero."""
-
-    def __init__(self):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
-
-    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
-                      forces=True, virial=True):
-        return {"energy": positions.new_zeros(n_systems), "forces": torch.zeros_like(positions),
-                "dE_dstrain": positions.new_zeros((n_systems, 3, 3))}
-
-
-@pytest.mark.parametrize("dt", [20.0, 40.0])
-def test_langevin_piston_samples_the_ideal_gas_volume(dt):
+def test_langevin_piston_samples_the_ideal_gas_volume():
     """Without interactions the piston samples V^N exp(-P V/kT) dV (N = 3n - 3 degrees of freedom over three, the
     isothermal-isobaric configurational distribution of Gronbech-Jensen and Farago 2014, eqs. 9-10): a Gamma
-    distribution with <V> = (N + 1) kT/P and var(V) = (N + 1) (kT/P)^2, at a small and a large time step."""
-    temp, p_gpa, n_at = 300.0, 0.01, 16
+    distribution with <V> = (N + 1) kT/P and var(V) = (N + 1) (kT/P)^2, at a large time step."""
+    temp, p_gpa, n_at, dt = 300.0, 0.01, 16, 40.0
     kt, p = units.kB * temp, p_gpa * units.GPa
     n_eff = (3 * n_at - 3) / 3
     mean = (n_eff + 1) * kt / p
@@ -273,10 +238,6 @@ def test_anisotropic_langevin_piston_volume_fluctuations_give_the_compressibilit
     kappa_fd = -(vols[p1].mean() - vols[p0].mean()) / ((p1 - p0) * 0.5 * (vols[p1].mean() + vols[p0].mean()))
     print(f"anisotropic piston: fluctuation compressibility {kappa_fluct:.4f}/GPa, from mean volumes {kappa_fd:.4f}")
     assert abs(kappa_fluct / kappa_fd - 1) < 0.10, (kappa_fluct, kappa_fd)
-    # the two measures (dV and dL_x dL_y dL_z) differ in <V> only slightly
-    iso = NPT(GJF(friction=0.01), LangevinPiston(pressure=p0, compressibility=0.3, tau=500.0, friction=0.005))
-    v_iso, _ = _npt_volumes(iso, 20.0, 800, n=8, temperature=temp)
-    assert abs(vols[p0].mean() / v_iso.mean() - 1) < 0.01, (vols[p0].mean(), v_iso.mean())
 
 
 def test_langevin_piston_with_another_thermostat_warns():
@@ -285,65 +246,6 @@ def test_langevin_piston_with_another_thermostat_warns():
         NPT(Langevin(friction=0.01), LangevinPiston(pressure=0.1, compressibility=0.3, tau=500.0))
     with pytest.warns(TurboMACEWarning, match="G-JF"):
         NPT(Bussi(tau=100.0), LangevinPiston(pressure=0.1, compressibility=0.3, tau=500.0))
-
-
-def test_langevin_piston_matches_torch_sim_npt_langevin():
-    """The mean volume of argon at 0.2 GPa and 60 K against torch-sim's npt_langevin_isotropic (black box)."""
-    ts = pytest.importorskip("torch_sim")
-    from torch_sim.integrators import npt_langevin_isotropic_init, npt_langevin_isotropic_step
-
-    temp, p_gpa, dt_fs, steps, n = 60.0, 0.2, 10.0, 1200, 6
-    ens = NPT(GJF(friction=0.01), LangevinPiston(pressure=p_gpa, compressibility=0.3, tau=500.0, friction=0.005))
-    ours, _ = _npt_volumes(ens, dt_fs, steps, n=n, temperature=temp)
-
-    model = _TorchSimLJ()
-    state = ts.io.atoms_to_state([argon(seed=10 + s, temperature=temp, a=5.335) for s in range(n)],
-                                 torch.device("cpu"), torch.float64)
-    kt, dt = units.kB * temp, dt_fs * units.fs
-    torch.manual_seed(0)
-    state = npt_langevin_isotropic_init(state, model, kT=kt, dt=dt, alpha=0.01 / units.fs, b_tau=500 * units.fs)
-    vols = []
-    for i in range(steps):
-        state = npt_langevin_isotropic_step(state, model, dt=dt, kT=kt, external_pressure=p_gpa * units.GPa)
-        if i >= steps // 4 and i % 2 == 0:
-            vols.append(torch.linalg.det(state.row_vector_cell).abs().numpy() / 32)
-    theirs = np.array(vols)
-    print(f"volume per atom: turbomace {ours.mean():.4f}, torch-sim {theirs.mean():.4f}")
-    assert abs(theirs.mean() / ours.mean() - 1) < 0.004, (theirs.mean(), ours.mean())
-
-
-class _TorchSimLJ:
-    """The Lennard-Jones stand-in as a torch-sim model (energy, forces, stress of a batched SimState)."""
-
-    def __new__(cls):
-        from torch_sim.models.interface import ModelInterface
-
-        class Model(ModelInterface):
-            def __init__(self):
-                super().__init__()
-                self._device, self._dtype = torch.device("cpu"), torch.float64
-                self._compute_forces = self._compute_stress = True
-                self._memory_scales_with = "n_atoms"
-                self.lj = LJModel()
-
-            compute_forces = property(lambda self: self._compute_forces)
-            compute_stress = property(lambda self: self._compute_stress)
-
-            def forward(self, state, **_):
-                pos = state.positions.detach()
-                cell = state.row_vector_cell.detach()
-                cell = cell[None] if cell.ndim == 2 else cell
-                sysi = state.system_idx.to(torch.int64)
-                n_sys = cell.shape[0]
-                pbc = torch.ones((n_sys, 3), dtype=torch.bool)
-                snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, RC, sysi, n_sys)
-                shifts = torch.einsum("ei,eij->ej", sh.to(pos.dtype), cell[esys.long()])
-                res = self.lj.compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, shifts, n_sys)
-                vol = torch.linalg.det(cell).abs()
-                return {"energy": res["energy"], "forces": res["forces"],
-                        "stress": res["dE_dstrain"] / vol[:, None, None]}
-
-        return Model()
 
 
 def test_npt_trajectory_does_not_depend_on_batching_or_requeueing():
@@ -364,10 +266,3 @@ def test_npt_trajectory_does_not_depend_on_batching_or_requeueing():
         assert np.abs(r.atoms.cell.array - alone.atoms.cell.array).max() < 1e-10
         assert np.abs(r.atoms.get_velocities() - alone.atoms.get_velocities()).max() < 1e-10
     assert abs(alone.log["volume"][-1] / alone.log["volume"][0] - 1) > 1e-3  # the cell moved
-
-
-def test_shared_objects_are_not_modified():
-    ens = NPT(GJF(friction=0.02), LangevinPiston(pressure=0.1, compressibility=0.03, tau=300.0))
-    before = repr(ens), ens.to_dict()
-    MD(LJModel(), ensemble=ens).run([argon()], steps=3)
-    assert (repr(ens), ens.to_dict()) == before

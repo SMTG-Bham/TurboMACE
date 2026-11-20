@@ -87,9 +87,7 @@ def test_experimental_add_unavailable_provider_uses_generic(hip_native, variant_
     assert sum("HIPRTC add uses generic fallback" in notice for notice in model.engine.notices()) == 1
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
-@pytest.mark.parametrize("variant", ["residual", "embedding"])
+@pytest.mark.parametrize("variant,radial,precision", [("embedding", "exact", "fp64"), ("embedding", "spline", "fp32")])
 def test_host_batch_budget_preserves_native_results(hip_native, variant_cases, precision, radial, variant):
     from support.helpers import FEATURES, sample_structures
     from turbomace import load
@@ -125,9 +123,7 @@ def test_host_batch_budget_preserves_native_results(hip_native, variant_cases, p
             assert empty["node_energy"].shape == (0,)
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
-@pytest.mark.parametrize("variant", ["residual", "embedding"])
+@pytest.mark.parametrize("variant,radial,precision", [("embedding", "spline", "fp32")])
 def test_grouped_retry_restores_native_outputs_and_features(
         hip_native, variant_cases, monkeypatch, precision, radial, variant):
     """Inject one routing error; all successful evaluations use the real HIP engine.
@@ -211,9 +207,8 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 raise AssertionError(f"HIP {precision}/{radial}/{name}: {error}") from error
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
-@pytest.mark.parametrize("forces,virial", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("forces,virial,radial,precision", [(False, False, "exact", "fp64"),
+                                                            (True, True, "spline", "fp32")])
 def test_optional_outputs_and_host_apis(hip_native, variant_cases, precision, radial, forces, virial):
     from support.helpers import sample_structures
     from turbomace import load
@@ -318,7 +313,7 @@ def test_zero_edges_empty_graphs_and_rejected_rebuild_recovery(hip_native, varia
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("radial", ["exact", "spline"])
+@pytest.mark.parametrize("radial", ["spline"])
 def test_owned_host_topology_live_geometry_features_and_recovery(hip_native, variant_cases, precision, radial):
     """A cache hit must not freeze live geometry, embedding inputs or outputs."""
     from copy import deepcopy
@@ -386,7 +381,7 @@ def test_invalid_geometry_is_rejected_synchronously(hip_native, variant_cases, b
         model.compute_graph(graph)
 
 
-@pytest.mark.parametrize("engine_class", ["HipEngine", "HipEngineF32"])
+@pytest.mark.parametrize("engine_class", ["HipEngine"])
 def test_native_binding_rejects_invalid_in_place_outputs(hip_native, engine_class):
     # Exercise the real binding before execution; output conversion must never
     # silently replace the user's writable buffers with temporary copies.

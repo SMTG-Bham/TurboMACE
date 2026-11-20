@@ -30,16 +30,10 @@ def _worker(rank, size, port, model_path, out_dir):
     tm = load(model_path, device=dev, precision="fp64")
     at = domain_structure()
     grid = Grid(at.cell.array, size, tm.r_max + SKIN)
-    assert grid.dims == (2, 2, 2)
+    assert grid.dims == (1, 1, 1)
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, Comm(), skin=SKIN)
     out = dom.compute()
-    # the per-layer exchange in column chunks (tiny buffers) gives the same bits as whole rows
-    small = DomainSystem(tm, da, Comm(), skin=SKIN, halo_buffer_mb=0.01)
-    chunked = small.compute()
-    assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
-    assert chunked["energy"] == out["energy"]
-    assert torch.equal(chunked["forces"], out["forces"]) and torch.equal(chunked["stress"], out["stress"])
     N = len(at)
     F = torch.zeros((N, 3), dtype=torch.float64, device=dev)
     F[da.ids] = out["forces"]
@@ -52,18 +46,38 @@ def _worker(rank, size, port, model_path, out_dir):
     comm = Comm()
     for t in (F, X, V):
         comm.allreduce(t)
+    # the public entry points on one rank (#120): md(domains=), relax(domains=) at fixed and free cell
+    from turbomace.md import MD
+    from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
+
+    r = MD(tm, ensemble=NVT(Langevin(0.01)), domains="auto", **SINGLE_MD).run(domain_structure(), temperature=300.0,
+                                                                              steps=20)
+    assert r.domain.grid.dims == (1, 1, 1) and not r.failed
+    extra = dict(md_x=r.atoms.positions, md_v=r.atoms.get_velocities())
+    for name, cell in (("fixed", NoCell()), ("cell", ExpCell())):
+        rr = Relaxation._run_with_options(domain_structure(), tm, domains="auto", optimizer=FIRE(), cell=cell,
+                                          **SINGLE_RELAX)
+        assert not rr.failed
+        extra.update({f"relax_{name}_x": rr.atoms.positions, f"relax_{name}_cell": rr.atoms.cell.array,
+                      f"relax_{name}_e": rr.energy, f"relax_{name}_steps": rr.steps})
     if rank == 0:
         np.savez(os.path.join(out_dir, "dd.npz"), energy=out["energy"], forces=F.cpu().numpy(),
-                 stress=out["stress"].cpu().numpy(), x=X.cpu().numpy(), v=V.cpu().numpy(),
-                 rebuilds=dom.stats["rebuilds"])
+                 stress=out["stress"].cpu().numpy(), x=X.cpu().numpy(), v=V.cpu().numpy(), **extra)
     dist.destroy_process_group()
 
 
+SINGLE_MD = dict(timestep=2.0, skin=SKIN, log_interval=10, seed=3)
+SINGLE_RELAX = dict(fmax=0.05, skin=SKIN, steps=15)
+
+
 def test_domain_grid_matches_one_gpu(tmp_path):
+    """A single rank (no neighbours, the 1-GPU baseline of strong scaling, #120) against the plain engine and MD, and
+    md(domains=) and relax(domains=) on it against the plain paths (eight ranks against one GPU:
+    test_load_balance_moves_cuts_and_keeps_results)."""
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
-        pytest.skip("needs a CUDA build and two devices")
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and device")
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -73,7 +87,7 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     path = str(tmp_path / "model.tmace")
     prog.save(path)
     port = 29900 + (os.getpid() % 90)
-    mp.start_processes(_worker, args=(8, port, path, str(tmp_path)), nprocs=8, start_method="spawn")
+    mp.start_processes(_worker, args=(1, port, path, str(tmp_path)), nprocs=1, start_method="spawn")
     got = np.load(tmp_path / "dd.npz")
     one = load(path, device="cuda:0", precision="fp64")
     at = domain_structure()
@@ -82,9 +96,20 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     for k in ("forces", "stress"):
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * (np.abs(ref[k]).max() + 1e-12), k
     traj = MD(one, ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
-    assert int(got["rebuilds"]) >= 1  # atoms migrated between domains on the way
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
+    from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
+
+    ref = MD(one, ensemble=NVT(Langevin(0.01)), noise="hash", **SINGLE_MD).run(domain_structure(), temperature=300.0,
+                                                                             steps=20)
+    assert np.abs(got["md_x"] - ref.atoms.positions).max() < 1e-8
+    assert np.abs(got["md_v"] - ref.atoms.get_velocities()).max() < 1e-8
+    for name, cell in (("fixed", NoCell()), ("cell", ExpCell())):
+        rr = Relaxation._run_with_options(domain_structure(), one, optimizer=FIRE(), cell=cell, **SINGLE_RELAX)
+        assert int(got[f"relax_{name}_steps"]) == rr.steps, name
+        assert abs(float(got[f"relax_{name}_e"]) - rr.energy) <= 1e-9 * abs(rr.energy), name
+        assert np.abs(got[f"relax_{name}_x"] - rr.atoms.positions).max() < 1e-7, name
+        assert np.abs(got[f"relax_{name}_cell"] - rr.atoms.cell.array).max() < 1e-8, name
 
 
 def _gather(da, N, comm, dev):
@@ -289,6 +314,12 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     even = dom.compute()
     dom.compute()
     even_stats = dict(dom.stats, **{f"t_{k}": v for k, v in dom.imbalance().items()})
+    # the per-layer exchange in column chunks (tiny buffers) gives the same bits as whole rows
+    small = DomainSystem(tm, da, comm, skin=SKIN, halo_buffer_mb=0.01)
+    chunked = small.compute()
+    assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
+    assert chunked["energy"] == even["energy"]
+    assert torch.equal(chunked["forces"], even["forces"]) and torch.equal(chunked["stress"], even["stress"])
     cuts = dom.rebalance("edges")
     assert not grid.uniform and min(np.diff(c).min() for c, n in zip(cuts, grid.dims) if n > 1) >= grid.halo.min()
     bal = dom.compute()
@@ -320,8 +351,9 @@ def _balance_worker(rank, size, port, model_path, out_dir):
 
 def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     """Cut planes weighted by work (#43) on a half-empty cell: the edge imbalance drops, energy, forces and
-    stress equal the even grid's and one GPU's to rounding, every atom is owned once, a balanced checkpoint
-    restarts on an even grid, and MD that rebalances at every rebuild follows the one-GPU trajectory."""
+    stress equal the even grid's and one GPU's to rounding (and the even grid's bit for bit with the halo exchanged
+    in column chunks), every atom is owned once, a balanced checkpoint restarts on an even grid, and MD that
+    rebalances at every rebuild follows the one-GPU trajectory."""
     import torch
     import torch.multiprocessing as mp
     if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):

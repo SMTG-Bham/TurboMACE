@@ -29,6 +29,7 @@ class CudaEngine {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
+  void prepare();  // per-element preparation now instead of in the first compute (#115)
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
@@ -74,6 +75,11 @@ class CudaEngine {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Per-atom virial: [N][9] float64 (row-major, symmetrised) in the caller's atom order, written to device memory p
+  // by the calls with forces or the virial while it is set (0: off). Each edge's vec (x) dE/dvec, symmetrised, goes
+  // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
+  // (#429); not for polar models; no CUDA-graph replay while set.
+  void set_atom_virial_output(uintptr_t p);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)
@@ -124,6 +130,10 @@ class CudaEngine {
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
   void clear_halo();
+  // polar models over domains (#427): callback(pointer, count) sums count device doubles over the ranks in place
+  // (the engine has synchronised its stream); first: this rank adds the terms all ranks compute alike. Set after
+  // set_halo, cleared by clear_halo.
+  void set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first);
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
@@ -138,6 +148,10 @@ class CudaEngine {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Device float64 positions [N, 3] (input order) for the next prepare_graph/prepare_graph_counts: from
+  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species (#109); compute()
+  // uses its own positions. Read by that build only.
+  void set_order_positions(uintptr_t positions);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
@@ -166,6 +180,22 @@ class CudaEngine {
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
+  // Node values read back after a call (see Engine::add_output): the planner keeps an output's data to the end
+  // of the call, and node_output writes it to the device array out [N, width] (float64, user atom order; or the
+  // columns cols, [N, cols.size()]) on the stream, until the next call or release_workspace. value_width: columns
+  // of a value.
+  void add_output(int value_id);
+  void node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols = {}) const;
+  int64_t value_width(int value_id) const;
+  // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
+  // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
+  void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
@@ -192,6 +222,7 @@ class CudaEngineF32 {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
+  void prepare();  // per-element preparation now instead of in the first compute (#115)
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
@@ -237,6 +268,11 @@ class CudaEngineF32 {
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
+  // Per-atom virial: [N][9] float64 (row-major, symmetrised) in the caller's atom order, written to device memory p
+  // by the calls with forces or the virial while it is set (0: off). Each edge's vec (x) dE/dvec, symmetrised, goes
+  // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
+  // (#429); not for polar models; no CUDA-graph replay while set.
+  void set_atom_virial_output(uintptr_t p);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)
@@ -287,6 +323,10 @@ class CudaEngineF32 {
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
   void clear_halo();
+  // polar models over domains (#427): callback(pointer, count) sums count device doubles over the ranks in place
+  // (the engine has synchronised its stream); first: this rank adds the terms all ranks compute alike. Set after
+  // set_halo, cleared by clear_halo.
+  void set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first);
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
@@ -301,6 +341,10 @@ class CudaEngineF32 {
   // an edge is indices times this device array of row-vector cells [S,3,3] (receiver's system); 0 means
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
+  // Device float64 positions [N, 3] (input order) for the next prepare_graph/prepare_graph_counts: from
+  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species (#109); compute()
+  // uses its own positions. Read by that build only.
+  void set_order_positions(uintptr_t positions);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).
@@ -329,6 +373,22 @@ class CudaEngineF32 {
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
   // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
+  // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
+  // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
+  void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                         const double* spin, const double* field);
+  void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
+  bool long_range() const;      // the program has long-range ops
+  // Node values read back after a call (see Engine::add_output): the planner keeps an output's data to the end
+  // of the call, and node_output writes it to the device array out [N, width] (float64, user atom order; or the
+  // columns cols, [N, cols.size()]) on the stream, until the next call or release_workspace. value_width: columns
+  // of a value.
+  void add_output(int value_id);
+  void node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols = {}) const;
+  int64_t value_width(int value_id) const;
+  // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
+  // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
+  void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 

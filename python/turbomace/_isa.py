@@ -78,7 +78,8 @@ def select(choice: Optional[str] = None):
             if forced and name == choice:
                 warnings.warn(
                     f"TM_ISA={choice} was requested but this CPU does not support it; using the "
-                    "next best module (the baseline one is 1.4-1.7x slower)", TurboMACEWarning,
+                    "next best module (the baseline one took 1.6-2.2x as long as v4 on an Ice Lake Xeon)",
+                    TurboMACEWarning,
                     stacklevel=2)
             continue
         try:

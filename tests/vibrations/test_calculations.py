@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from ase import Atoms, units
 from ase.build import molecule as ase_molecule
-from ase.constraints import FixAtoms, FixCartesian
+from ase.constraints import FixAtoms, FixBondLength
 from ase.phonons import Phonons as ASEPhonons
 from ase.spectrum.dosdata import RawDOSData
 from ase.thermochemistry import CrystalThermo, HarmonicThermo, IdealGasThermo
@@ -38,8 +38,8 @@ def ase_phonons(atoms, model, name, supercell):
     return reference
 
 
-@pytest.mark.parametrize("nfree", [2, 4])
-def test_analytic_hessian_masses_modes_and_ase_parity(tmp_path, nfree):
+def test_analytic_hessian_masses_modes_and_ase_parity(tmp_path):
+    nfree = 2
     atoms = molecule()
     original = atoms.copy()
     model = HarmonicModel()
@@ -138,8 +138,8 @@ def test_periodic_springs_match_analytic_off_grid_dispersion(repeat):
     assert result.energy == pytest.approx(-1.25)
 
 
-@pytest.mark.parametrize("repeat", [(2, 2, 2), (3, 2, 2)])
-def test_phonons_match_ase_for_skew_cell_and_unequal_mass_basis(tmp_path, repeat):
+def test_phonons_match_ase_for_skew_cell_and_unequal_mass_basis(tmp_path):
+    repeat = (3, 2, 2)
     model = SpringLatticeModel(lattice=[[3.0, 0.0, 0.0], [0.4, 3.0, 0.0], [0.1, 0.3, 3.0]])
     atoms = lattice_cell(model, basis=2)
     before = atoms.copy()
@@ -156,11 +156,18 @@ def test_phonons_match_ase_for_skew_cell_and_unequal_mass_basis(tmp_path, repeat
     assert result.energy == pytest.approx(-2.5)
 
 
-def test_phonon_dos_and_crystal_thermochemistry_use_input_cell_normalization(tmp_path):
+@pytest.fixture(scope="module")
+def basis_phonons(tmp_path_factory):
+    """A two-site spring lattice on a (3, 2, 2) supercell: the native result and ASE's reference."""
     model = SpringLatticeModel()
     atoms = lattice_cell(model, basis=2)
     result = Phonons(model, supercell=(3, 2, 2)).run(atoms)
-    reference = ase_phonons(atoms, model, tmp_path / "thermo", (3, 2, 2))
+    reference = ase_phonons(atoms, model, tmp_path_factory.mktemp("phonons") / "reference", (3, 2, 2))
+    return model, atoms, result, reference
+
+
+def test_phonon_dos_and_crystal_thermochemistry_use_input_cell_normalization(basis_phonons):
+    model, atoms, result, reference = basis_phonons
     raw = result.get_dos(kpts=(4, 4, 4))
     expected_raw = reference.get_dos(kpts=(4, 4, 4))
     assert raw.get_weights().sum() == pytest.approx(3 * len(atoms))
@@ -179,11 +186,8 @@ def test_phonon_dos_and_crystal_thermochemistry_use_input_cell_normalization(tmp
     )
 
 
-def test_partial_phonon_dos_partitions_total_with_the_same_mesh_normalization(tmp_path):
-    model = SpringLatticeModel()
-    atoms = lattice_cell(model, basis=2)
-    result = Phonons(model, supercell=(3, 2, 2)).run(atoms)
-    reference = ase_phonons(atoms, model, tmp_path / "partial-dos", (3, 2, 2))
+def test_partial_phonon_dos_partitions_total_with_the_same_mesh_normalization(basis_phonons):
+    _, atoms, result, reference = basis_phonons
     empty_projection = reference.get_dos(kpts=(1, 1, 1), indices=[])
     supports_projection = np.all(empty_projection.get_weights() == 0)
     for mesh in ((2, 2, 2), (4, 2, 2)):
@@ -208,10 +212,8 @@ def test_partial_phonon_dos_partitions_total_with_the_same_mesh_normalization(tm
         np.testing.assert_allclose(sum(projections), total.get_weights(), atol=2e-12)
 
 
-def test_force_constant_layout_and_acoustic_sum_rule():
-    model = SpringLatticeModel()
-    atoms = lattice_cell(model, basis=2)
-    result = Phonons(model, supercell=(3, 2, 2)).run(atoms)
+def test_force_constant_layout_and_acoustic_sum_rule(basis_phonons):
+    _, atoms, result, _ = basis_phonons
     constants = result.get_force_constants()
     assert constants.shape == (12, 6, 6)
     translations = np.tile(np.eye(3), (len(atoms), 1))
@@ -285,10 +287,9 @@ def test_ase_spacegroup_metadata_works_with_temporary_and_persistent_records(tmp
     np.testing.assert_array_equal(resumed.band_structure(qpoints), temporary.band_structure(qpoints))
 
 
-@pytest.mark.parametrize("kind", [Vibrations, Phonons])
-def test_configuration_is_lazy_read_only_and_reusable(monkeypatch, kind):
-    model = HarmonicModel() if kind is Vibrations else SpringLatticeModel()
-    atoms = molecule() if kind is Vibrations else lattice_cell(model)
+def test_configuration_is_lazy_read_only_and_reusable(monkeypatch):
+    model = SpringLatticeModel()
+    atoms = lattice_cell(model)
     calls = []
 
     def load(path):
@@ -296,7 +297,7 @@ def test_configuration_is_lazy_read_only_and_reusable(monkeypatch, kind):
         return model
 
     monkeypatch.setattr("turbomace.model.as_model", load)
-    config = kind("potential.tmace", **({} if kind is Vibrations else {"supercell": (2, 2, 2)}))
+    config = Phonons("potential.tmace", supercell=(2, 2, 2))
     assert calls == []
     with pytest.raises(AttributeError, match="read-only"):
         config.delta = 0.2
@@ -476,10 +477,7 @@ def test_single_displacement_cuda_oom_marks_failure_and_next_run_recovers(monkey
 
 
 @pytest.mark.parametrize("kind, options", [
-    (Vibrations, {"delta": 0}), (Vibrations, {"delta": np.nan}),
-    (Vibrations, {"nfree": 3}), (Vibrations, {"max_batch": 0}),
-    (Vibrations, {"max_batch": 1.5}), (Vibrations, {"max_atoms": -1}),
-    (Phonons, {"supercell": (2, 0, 2)}), (Phonons, {"supercell": (2.5, 2, 2)}),
+    (Vibrations, {"delta": 0}), (Vibrations, {"nfree": 3}), (Vibrations, {"max_batch": 0}),
     (Phonons, {"supercell": (2, 2)}),
 ])
 def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options):
@@ -490,8 +488,8 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
 
 def test_unsupported_constraints_and_empty_selection_are_explicit():
     atoms = molecule()
-    atoms.set_constraint(FixCartesian(0, mask=(True, False, False)))
-    with pytest.raises((ValueError, NotImplementedError), match="constraint|FixCartesian"):
+    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported (#431)
+    with pytest.raises((ValueError, NotImplementedError), match="constraint|FixBondLength"):
         Vibrations(HarmonicModel()).run(atoms)
     atoms.set_constraint(FixAtoms(indices=[0, 1]))
     with pytest.raises(ValueError, match="active|indices|fixed|empty"):

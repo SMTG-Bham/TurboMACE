@@ -1,0 +1,183 @@
+"""Path-integral runs on CUDA (#58, #59, #60): the same trajectories as the CPU engine, restarts and biases."""
+
+import numpy as np
+import pytest
+import torch
+
+from turbomace.pimd import PILE, DistanceRestraint, pimd
+
+pytestmark = pytest.mark.cuda
+torch.set_default_dtype(torch.float64)
+
+
+@pytest.fixture(scope="module")
+def synthetic():
+    pytest.importorskip("mace")
+    import turbomace._core as core
+
+    if not (core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs a CUDA build and device")
+    from turbomace._testing import make_model
+    from turbomace.export.mace_export import export_model
+
+    return export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+
+
+def _walkers():
+    from ase.build import molecule
+
+    from turbomace._testing import bulk_structures
+
+    mol = molecule("CH3OH")
+    return [bulk_structures(16, 1, (1, 6, 8), seed=2)[0], mol]
+
+
+def test_cuda_follows_the_cpu_engine(synthetic, tmp_path):
+    """fp64 CUDA and CPU runs (periodic crystal and molecule, P = 4, a centroid restraint) agree step by step, and a
+    CUDA restart continues the CUDA run."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        scale = max(1.0, float(np.abs(a.log["potential"]).max()))
+        np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+    model = load(synthetic, device="cuda")
+    pimd(_walkers(), model, checkpoint_dir=tmp_path, **dict(kw, steps=10))
+    again = pimd(_walkers(), model, checkpoint_dir=tmp_path, **kw)
+    for a, b in zip(gpu, again):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-10)
+
+
+def test_cuda_fp32_runs_and_stays_close(synthetic):
+    from turbomace import load
+
+    kw = dict(beads=8, temperature=300.0, timestep=0.25, steps=20, seed=2, log_interval=10)
+    f64 = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    f32 = pimd(_walkers(), load(synthetic, device="cuda", precision="fp32"), **kw)
+    for a, b in zip(f64, f32):
+        assert np.isfinite(b.beads).all()
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-4)
+
+
+def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
+    """CUDA-graph replay of the half steps and speculative chunks (the defaults on CUDA) give the trajectory of
+    single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
+    from turbomace import load
+
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=4, log_interval=5, trajectory_interval=10,
+              init="free", skin=0.2, thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    monkeypatch.setenv("TM_PIMD_GRAPH", "0")
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    plain, s1 = pimd(_walkers(), model, return_stats=True, **kw)
+    monkeypatch.delenv("TM_PIMD_GRAPH")
+    monkeypatch.delenv("TM_PIMD_SYNC")
+    fast, sk = pimd(_walkers(), model, return_stats=True, **kw)
+    for a, b in zip(plain, fast):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+        np.testing.assert_array_equal(a.log, b.log)
+        np.testing.assert_array_equal(a.trajectory, b.trajectory)
+    assert sk.chunks > 0 and sk.host_syncs < s1.host_syncs and sk.rebuilds == s1.rebuilds > 2
+
+
+def test_cuda_plumed_matches_the_device_restraint(synthetic, tmp_path):
+    """On CUDA a PLUMED restraint (one host transfer per step, the skin bound read with the centroids when the
+    growth predicts no rebuild, the model evaluated again when it did need one) follows the same restraint on the
+    device, through many rebuilds."""
+    from pathlib import Path
+
+    from turbomace import load
+    from turbomace.pimd import PlumedBias
+    from turbomace.pimd.plumed import plumed_kernel
+
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        pytest.skip("needs PLUMED's binding")
+    if not plumed_kernel() or not Path(plumed_kernel()).exists():
+        pytest.skip("needs a PLUMED kernel (PLUMED_KERNEL)")
+    inputs = []
+    for w, at in enumerate((1.5, 1.4)):
+        d = tmp_path / f"w{w}"
+        d.mkdir()
+        (d / "plumed.dat").write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+                                      f"RESTRAINT ARG=d AT={at} KAPPA=2.0\nPRINT ARG=d FILE={d}/COLVAR\n")
+        inputs.append(d / "plumed.dat")
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=5, log_interval=5, init="free", skin=0.2)
+    dev, s_dev = pimd(_walkers(), model, bias=DistanceRestraint(0, 1, [1.5, 1.4], 2.0), return_stats=True, **kw)
+    plu, s_plu = pimd(_walkers(), model, bias=PlumedBias(inputs), return_stats=True, **kw)
+    for a, b in zip(dev, plu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(b.log["bias"], a.log["bias"], rtol=1e-9, atol=1e-13)
+    assert s_plu.rebuilds == s_dev.rebuilds > 2 and s_plu.host_syncs <= 2 * kw["steps"]
+    # with rebuilds rarer than the growth estimate's horizon, one transfer per step is the rule
+    for d in tmp_path.glob("w*/COLVAR*"):
+        d.unlink()
+    _, s_wide = pimd(_walkers(), model, bias=PlumedBias(inputs), return_stats=True, **dict(kw, skin=1.0))
+    assert s_wide.host_syncs < 1.3 * kw["steps"]
+
+
+def test_cuda_callback_and_disk_frames_under_chunks(synthetic, tmp_path):
+    """With speculative chunks the callback still gets every log step once, in order, with the logged rows, and
+    the on-disk frames of a checkpointed run match the in-memory frames (#102)."""
+    from turbomace import load
+
+    model = load(synthetic, device="cuda")
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=37, seed=4, log_interval=4, init="free",
+              trajectory_interval=3, thermostat=PILE(tau=50.0))
+    frames = []
+    mem = pimd(_walkers(), model, callback=frames.append, **kw)
+    assert [f.step for f in frames] == list(range(0, 37, 4)) + [37]
+    for w, r in enumerate(mem):
+        np.testing.assert_array_equal(np.array([f.log[w] for f in frames]), r.log)
+    disk = pimd(_walkers(), model, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    for a, b in zip(mem, disk):
+        np.testing.assert_array_equal(b.trajectory_steps, a.trajectory_steps)
+        np.testing.assert_allclose(b.trajectory, a.trajectory, rtol=0, atol=1e-12)
+
+
+def test_cuda_centroid_constraint_in_graphs_and_restarts(synthetic, tmp_path):
+    """``constrain_centroid`` inside the captured half steps and speculative chunks (#66): a bond-distance difference
+    of methanol's centroid stays on its surface, a resumed run (its first use of the variable after a restore)
+    continues the uninterrupted one, and CUDA follows the CPU engine (a Cartesian coordinate is the frozen-coordinate
+    mask, test_pimd_cv.py)."""
+    from ase.build import molecule
+
+    from turbomace import load
+    from turbomace.pimd import DistanceCV
+
+    mol = molecule("CH3OH")  # C, O, H (methyl), H (methyl), H (hydroxyl), H (methyl)
+    cv = DistanceCV([(1, 4), (0, 1)], [1, -1])
+    at = float(cv.value(mol.positions)) + 0.05
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, seed=2, trajectory_interval=1, constrain_centroid=(cv, at))
+    tm = load(synthetic, device="cuda", precision="fp64")
+    full = pimd(mol, tm, steps=60, **kw)
+    assert np.abs(cv.value(full.trajectory) - at).max() < 1e-10
+    pimd(mol, tm, steps=30, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    resumed = pimd(mol, tm, steps=60, checkpoint_dir=tmp_path, checkpoint_interval=10, **kw)
+    np.testing.assert_allclose(resumed.trajectory[-1], full.trajectory[-1], atol=1e-10)
+    cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), steps=60, **kw)
+    np.testing.assert_allclose(full.trajectory, cpu.trajectory, atol=1e-8)
+
+
+def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
+    """``splitting="bcocb"`` with the Cayley step inside the captured half steps and speculative chunks (#139):
+    fp64 CUDA follows the CPU engine."""
+    from ase.build import molecule
+
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=2, trajectory_interval=5, init="classical",
+              free_ring="cayley", splitting="bcocb")
+    mol = molecule("CH3OH")
+    gpu = pimd(mol, load(synthetic, device="cuda", precision="fp64"), **kw)
+    cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), **kw)
+    np.testing.assert_allclose(gpu.trajectory, cpu.trajectory, atol=1e-8)
+    np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)

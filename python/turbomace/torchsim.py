@@ -8,7 +8,8 @@ rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is e
 
 Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
 the model. On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
-read in place by the engine; the neighbour list and the skin test run on the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
+read in place by the engine; the neighbour list, the skin test and a configured D3/D4 dispersion correction run on
+the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
 """
 
 from __future__ import annotations
@@ -248,7 +249,10 @@ class TorchSimModel(ModelInterface):
             State with ``positions`` (shape ``(N, 3)``), ``row_vector_cell`` (``(S, 3, 3)`` or
             ``(3, 3)``), ``pbc``, ``atomic_numbers`` and ``system_idx``. For models with a joint
             embedding, ``charge`` and ``spin`` (or ``total_charge`` and ``total_spin``)
-            attributes are used if present; otherwise the defaults apply.
+            attributes are used if present; otherwise the defaults apply. A polar model also reads an
+            optional ``external_field`` attribute, shape ``(S, 3)`` (or ``(3,)``, applied to every
+            system), in the units of :mod:`turbomace.polar`; a missing field is zero. Models without
+            polar inputs do not use it.
         **_
             Ignored.
 
@@ -287,20 +291,41 @@ class TorchSimModel(ModelInterface):
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
         dispersion_inputs = {}
+        charge = getattr(state, "total_charge", None)
+        if charge is None:
+            charge = getattr(state, "charge", None)
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
             if self.tm.dispersion.model == "d4":
-                charge = getattr(state, "total_charge", None)
-                if charge is None:
-                    charge = getattr(state, "charge", None)
                 dispersion_inputs["total_charges"] = charge
+        if getattr(self.tm, "is_polar", False):  # charge and spin multiplicity per system from the state
+            spin = getattr(state, "total_spin", None)
+            if spin is None:
+                spin = getattr(state, "spin", None)
+            # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim < 0.6's
+            # atoms_to_state defaults it to 0; absent, the engine takes 1), with the same warning when every system
+            # has 0
+            if (spin is not None and not getattr(self, "_warned_spin", False)
+                    and bool((torch.as_tensor(spin) == 0).all())):
+                import warnings
+
+                from ._warn import TurboMACEWarning
+
+                warnings.warn("polar model with total_spin = 0 for every system: the spin multiplicity of a singlet "
+                              "is 1; set state.spin = torch.ones(...) if this is unintentional", TurboMACEWarning,
+                              stacklevel=2)
+                self._warned_spin = True
+            # uniform external field per system, as the polar API takes it; absent means zero
+            field = getattr(state, "external_field", None)
+            dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin,
+                                     external_fields=field)
         if mps:
             res = self.tm.compute_torch(
                 state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],
                 c["dev_system32"], c["dev_sender"], c["dev_receiver"],
                 shifts.to(device=self._device, dtype=torch.float32), int(cell.shape[0]), c["version"],
                 forces=self._compute_forces, virial=self._compute_stress,
-                features=self._features(state))
+                features=self._features(state), **dispersion_inputs)  # host float64 cell and pbc
             cell = cell.to(device=self._device, dtype=torch.float32)
         else:
             res = self.tm.compute_torch(pos, c["species"], c["system32"],

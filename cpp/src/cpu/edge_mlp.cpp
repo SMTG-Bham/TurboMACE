@@ -9,10 +9,67 @@
 #include <string>
 
 #include "radial_host.hpp"
+#include "linear_kernel.hpp"
 
 namespace turbomace {
 TM_PREC_BEGIN
 namespace {
+
+// How the edge MLP multiplies its [E, width] activations by a layer's weights (TM_ATT_GEMM).
+//   kernel: the packed-weight kernel of the linear layers (linear_kernel.hpp): every output element has one fixed
+//           order of operations, so the rows are split per thread count and the results are the same at any count.
+//   blas:   OpenBLAS in calls whose rows depend on the row count only (kAttChunks calls of at least kAttMinRows
+//           rows), each made inside a parallel region (OpenBLAS single-threaded): the same bits at any thread count.
+//   old:    blas::gemm_rows, one row chunk per thread (TM_ATT_GEMM=0; for comparisons). OpenBLAS rounds a row
+//           differently depending on the call it is in, so the forces and virial changed with the thread count.
+// Default as the linear layers (TM_LIN_KERNEL): the kernel in the v3/v4 modules (FMA), OpenBLAS in the others.
+enum class AttGemm { Old, Blas, Kernel };
+#if defined(__x86_64__) && defined(__FMA__) && (defined(__AVX2__) || defined(__AVX512F__))
+constexpr AttGemm kAttGemmDefault = AttGemm::Kernel;
+#else
+constexpr AttGemm kAttGemmDefault = AttGemm::Blas;
+#endif
+AttGemm att_gemm() {
+  static const AttGemm v = [] {
+    const char* s = std::getenv("TM_ATT_GEMM");
+    if (!s || !*s) return kAttGemmDefault;
+    const std::string t(s);
+    return t == "0" ? AttGemm::Old : t == "blas" ? AttGemm::Blas : t == "kernel" ? AttGemm::Kernel : kAttGemmDefault;
+  }();
+  return v;
+}
+constexpr int64_t kAttChunks = 48, kAttMinRows = 128;
+
+// C[m, n] = A[m, k] op(B) through OpenBLAS (AttGemm::Blas / Old)
+void blas_edges(bool tB, int64_t m, int64_t n, int64_t k, const real* A, int64_t lda, const real* B, int64_t ldb,
+                real* C, int64_t ldc) {
+  if (att_gemm() == AttGemm::Old) return blas::gemm_rows(tB, m, n, k, 1.0, A, lda, B, ldb, 0.0, C, ldc);
+  static const bool once = [] {  // OpenBLAS single-threaded, as gemm_rows sets it on first use
+    blas::gemm_rows(false, 0, 0, 0, 1.0, static_cast<const real*>(nullptr), 1, nullptr, 1, 0.0,
+                    static_cast<real*>(nullptr), 1);
+    return true;
+  }();
+  (void)once;
+  const int64_t rows = std::max(kAttMinRows, (m + kAttChunks - 1) / kAttChunks);
+  const int64_t nc = (m + rows - 1) / rows;
+  TM_PARALLEL_FOR  // also for a single chunk: inside a region the BLAS does not start threads of its own
+  for (int64_t c = 0; c < nc; ++c) {
+    const int64_t r0 = c * rows, r1 = std::min(m, r0 + rows);
+    blas::gemm(false, tB, r1 - r0, n, k, 1.0, A + r0 * lda, lda, B, ldb, 0.0, C + r0 * ldc, ldc);
+  }
+}
+
+// g[i] *= c act'(z[i]) for n elements (blocked, parallel; act_eval in ops_common.hpp)
+void act_scale_grad(int fn, real c, const real* z, real* g, int64_t n) {
+  const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
+  TM_PARALLEL_FOR
+  for (int64_t b = 0; b < nb; ++b) {
+    const int64_t i0 = b * ACT_BLOCK, m = std::min(ACT_BLOCK, n - i0);
+    real d[ACT_BLOCK];
+    act_eval(fn, c, z + i0, (real*)nullptr, d, m);
+    for (int64_t k = 0; k < m; ++k) g[i0 + k] *= d[k];
+  }
+}
 
 struct EdgeMlpOp : Op {
   RadialOp basis;  // basis / cutoff / transform only (no groups)
@@ -42,6 +99,35 @@ struct EdgeMlpOp : Op {
       cst.push_back(c[j]);
     }
     if (width.back() != K) throw std::runtime_error("edge_mlp: output width mismatch");
+    if (att_gemm() == AttGemm::Kernel)
+      for (size_t j = 0; j < W.size(); ++j) {
+        const int64_t ki = in_width(j), ko = width[j];
+        pk_f.emplace_back();
+        pk_b.emplace_back();
+        lin::pack_panels(W[j].data(), ki, ko, ko, 1, pk_f.back());  // forward: B = W [ki, ko]
+        lin::pack_panels(W[j].data(), ko, ki, 1, ko, pk_b.back());  // backward: B = W^T [ko, ki]
+      }
+  }
+  std::vector<lin::Packed> pk_f, pk_b;  // packed W[j] and W[j]^T (AttGemm::Kernel)
+  int64_t in_width(size_t j) const { return j == 0 ? nb : width[j - 1]; }
+  // C = A W[j] (A [m, in], C [m, out]) or, tB, C = A W[j]^T (A [m, out], C [m, in]); rows contiguous
+  void mm(size_t j, bool tB, int64_t m, const real* A, real* C) const {
+    const int64_t ki = in_width(j), ko = width[j];
+    const int64_t kk = tB ? ko : ki, n = tB ? ki : ko;
+    if (att_gemm() != AttGemm::Kernel) return blas_edges(tB, m, n, kk, A, kk, W[j].data(), ko, C, n);
+    // any row split gives the same bits: one chunk per thread, cut at whole row tiles
+    const lin::Src s{A, kk, (tB ? pk_b : pk_f)[j].data(), kk};
+    const int64_t nt = tm_max_threads();
+    const int64_t nc = std::max<int64_t>(1, std::min<int64_t>(nt, m / (4 * lin::kMR)));
+    auto cut = [&](int64_t c) { return c == nc ? m : m * c / nc / lin::kMR * lin::kMR; };
+    if (nc == 1) return lin::gemm(&s, 1, m, n, nullptr, C, n, false);
+    TM_PARALLEL_FOR
+    for (int64_t c = 0; c < nc; ++c) {
+      const int64_t r0 = cut(c), r1 = cut(c + 1);
+      lin::Src sc = s;
+      sc.A = A + r0 * kk;
+      lin::gemm(&sc, 1, r1 - r0, n, nullptr, C + r0 * n, n, false);
+    }
   }
   std::string name() const override { return "edge_mlp"; }
   void bwd_reads(std::vector<int>&) const override {}  // its own stored activations only
@@ -125,10 +211,9 @@ struct EdgeMlpOp : Op {
     for (size_t j = 0; j + 1 < L; ++j) {
       const int64_t w = width[j];
       if (int64_t(Z[j].size()) < E * w) Z[j].resize(size_t(E * w));
-      if (j == 0) blas::gemm_rows(false, E, w, nb, 1.0, F.data(), nb, W[0].data(), w, 0.0, Z[0].data(), w);
+      if (j == 0) mm(0, false, E, F.data(), Z[0].data());
       else
-        blas::gemm_rows(false, E, w, width[j - 1], 1.0, Hb.data(), width[j - 1], W[j].data(), w, 0.0, Z[j].data(),
-                        w);
+        mm(j, false, E, Hb.data(), Z[j].data());
       const bool first = j == 0, masked = j + 2 == L;
       const int fn = act[j];
       const real cj = cst[j];
@@ -142,7 +227,7 @@ struct EdgeMlpOp : Op {
           for (int64_t k = 0; k < w; ++k) z[k] += a[k] + b[k];
         }
         if (fn >= 0)
-          for (int64_t k = 0; k < w; ++k) h[k] = cj * act_f(fn, z[k]);
+          act_eval(fn, cj, z, h, (real*)nullptr, w);
         else
           std::copy(z, z + w, h);
         if (masked) {
@@ -152,7 +237,7 @@ struct EdgeMlpOp : Op {
       }
     }
     const int64_t wl = width[L - 2];
-    blas::gemm_rows(false, E, K, wl, 1.0, Hb.data(), wl, W[L - 1].data(), K, 0.0, eng.val(out).data.data(), K);
+    mm(L - 1, false, E, Hb.data(), eng.val(out).data.data());
   }
   void backward_lean(Engine& eng, const Graph& g) {
     const int64_t E = g.E;
@@ -167,7 +252,7 @@ struct EdgeMlpOp : Op {
     real* G1 = Gp.data();
     const int64_t wl = width[L - 2];
     // P = GR W_out^T; G = mask * P * act'; dE/dr += dcut <P, act(Z)> when the cutoff multiplies the output
-    blas::gemm_rows(true, E, wl, K, 1.0, eng.val(out).grad.data(), K, W[L - 1].data(), K, 0.0, Gp.data(), wl);
+    mm(L - 1, true, E, eng.val(out).grad.data(), Gp.data());
     {
       const int fn = act[L - 2];
       const real cj = cst[L - 2];
@@ -179,30 +264,42 @@ struct EdgeMlpOp : Op {
         const real* p = Gp.data() + e * wl;
         const real* z = Z[L - 2].data() + e * wl;
         real* gg = G0 + e * wl;
-        if (on && !ac) {
+        // c act(z) (when the cutoff term needs it) and c act'(z) of the row
+        thread_local std::vector<real> fa, da;
+        const bool need_f = on && !ac;
+        if (fn >= 0) {
+          fa.resize(size_t(wl));
+          da.resize(size_t(wl));
+          act_eval(fn, cj, z, need_f && act_simd_enabled() ? fa.data() : nullptr, da.data(), wl);
+        }
+        if (need_f) {
           real acc = 0;
-          for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+          if (fn >= 0 && act_simd_enabled()) {
+            for (int64_t k = 0; k < wl; ++k) acc += p[k] * fa[size_t(k)];
+          } else {
+            // the previous loop as it was: without the library call in it GCC vectorises the products and adds
+            // them in order, so FMA builds (v3, v4) would no longer contract them and TM_ACT_SIMD=0 would change
+            for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+          }
           gr[e] += dcut[e] * acc;
         }
         for (int64_t k = 0; k < wl; ++k) {
           real v = m * p[k];
-          if (fn >= 0) v *= cj * act_df(fn, z[k]);
+          if (fn >= 0) v *= da[size_t(k)];
           gg[k] = v;
         }
       }
     }
     for (size_t j = L - 2; j > 0; --j) {
       const int64_t wp = width[j - 1];
-      blas::gemm_rows(true, E, wp, width[j], 1.0, G0, width[j], W[j].data(), width[j], 0.0, G1, wp);
+      mm(j, true, E, G0, G1);
       std::swap(G0, G1);
       if (act[j - 1] >= 0) {
         const int fn = act[j - 1];
         const real cj = cst[j - 1];
         const real* z = Z[j - 1].data();
         real* gg = G0;
-        const int64_t n = E * wp;
-        TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) gg[i] *= cj * act_df(fn, z[i]);
+        act_scale_grad(fn, cj, z, gg, E * wp);
       }
     }
     backward_tail(eng, g, G0, gF);
@@ -213,7 +310,7 @@ struct EdgeMlpOp : Op {
     real* gr = eng.val(eng.r_id).grad.data();
     const int64_t H0 = width[0];
     if (int64_t(grad_basis.size()) < E * nb) grad_basis.resize(size_t(E * nb));
-    blas::gemm_rows(true, E, nb, H0, 1.0, Gz, H0, W[0].data(), H0, 0.0, grad_basis.data(), nb);
+    mm(0, true, E, Gz, grad_basis.data());
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb);
     Value& Av = eng.val(in[1]);
@@ -251,7 +348,7 @@ struct EdgeMlpOp : Op {
     Z.resize(L);
     Hs.resize(L);
     Z[0].resize(size_t(E * H0));
-    blas::gemm_rows(false, E, H0, nb, 1.0, F.data(), nb, W[0].data(), H0, 0.0, Z[0].data(), H0);
+    mm(0, false, E, F.data(), Z[0].data());
     TM_PARALLEL_FOR
     for (int64_t e = 0; e < E; ++e) {
       const real* a = A + int64_t(g.sender[e]) * H0;
@@ -264,15 +361,22 @@ struct EdgeMlpOp : Op {
       Hs[j].resize(size_t(E * w));
       const int64_t n = E * w;
       if (act[j] >= 0) {
+        const int fn = act[j];
+        const real cj = cst[j];
+        const real* z = Z[j].data();
+        real* h = Hs[j].data();
+        const int64_t nb = (n + ACT_BLOCK - 1) / ACT_BLOCK;
         TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) Hs[j][i] = cst[j] * act_f(act[j], Z[j][i]);
+        for (int64_t b = 0; b < nb; ++b) {
+          const int64_t i0 = b * ACT_BLOCK;
+          act_eval(fn, cj, z + i0, h + i0, (real*)nullptr, std::min(ACT_BLOCK, n - i0));
+        }
       } else {
         std::copy(Z[j].begin(), Z[j].begin() + n, Hs[j].begin());
       }
       if (j + 1 < L) {
         Z[j + 1].resize(size_t(E * width[j + 1]));
-        blas::gemm_rows(false, E, width[j + 1], w, 1.0, Hs[j].data(), w, W[j + 1].data(),
-                   width[j + 1], 0.0, Z[j + 1].data(), width[j + 1]);
+        mm(j + 1, false, E, Hs[j].data(), Z[j + 1].data());
       }
     }
     real* R = eng.val(out).data.data();
@@ -302,15 +406,10 @@ struct EdgeMlpOp : Op {
     }
     for (size_t j = L; j-- > 0;) {
       const int64_t w = width[j];
-      if (act[j] >= 0) {
-        const int64_t n = E * w;
-        TM_PARALLEL_FOR
-        for (int64_t i = 0; i < n; ++i) G[i] *= cst[j] * act_df(act[j], Z[j][i]);
-      }
+      if (act[j] >= 0) act_scale_grad(act[j], cst[j], Z[j].data(), G.data(), E * w);
       if (j == 0) break;
       std::vector<real> Gp(size_t(E * width[j - 1]));
-      blas::gemm_rows(true, E, width[j - 1], w, 1.0, G.data(), w, W[j].data(), w, 0.0,
-                 Gp.data(), width[j - 1]);
+      mm(j, true, E, G.data(), Gp.data());
       G.swap(Gp);
     }
     std::vector<real> grad_basis;

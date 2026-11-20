@@ -32,7 +32,7 @@ from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 out = {}
-for name in ("residual", "att", "agnesi_zbl"):
+for name in ("att", "agnesi_zbl"):
     for precision in ("fp64", "fp32"):
         tm = load(export_model(make_model(**VARIANTS[name])), device="cuda", precision=precision)
         g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)

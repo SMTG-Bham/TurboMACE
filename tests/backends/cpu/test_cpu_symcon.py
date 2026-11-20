@@ -35,19 +35,21 @@ CASES = {
 }
 VARIANTS = {
     "default": {},
-    "walk_w8": {"TM_SYMCON_CHUNK": "8"},
     "chunked": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "32"},
-    "rows_default": {"TM_SYMCON_DFS": "0"},
     "rows": {"TM_SYMCON_DFS": "0", "TM_SYMCON_CHUNK": "0"},
 }
+_RUNS = {}
 
 
-def _run(kw, env_add, isa=None):
-    env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_PROFILE"))
-    if isa:
-        env["TM_ISA"] = isa
-    r = run_python(SCRIPT, json.dumps(kw), env=env)
-    return json.loads([ln for ln in r.stdout.splitlines() if ln.startswith("@@")][-1][2:])
+def _run(kw, env_add):
+    """One fresh process per (model, settings); a setting several tests use is run once per module."""
+    key = (json.dumps(kw, sort_keys=True), tuple(sorted(env_add.items())))
+    if key not in _RUNS:
+        env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_SYMCON_TABLE",
+                                          "TM_SYMCON_REGACC", "TM_PROFILE"))
+        r = run_python(SCRIPT, json.dumps(kw), env=env)
+        _RUNS[key] = json.loads([ln for ln in r.stdout.splitlines() if ln.startswith("@@")][-1][2:])
+    return _RUNS[key]
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, marks=pytest.mark.slow) if c == "corr4_l3" else c for c in CASES])
@@ -60,16 +62,67 @@ def test_cpu_symcon_kernels_agree(case):
                 assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (v, p, key, np.abs(x - y).max())
 
 
-@pytest.mark.parametrize("variant", ["default", "rows"])
-def test_cpu_symcon_task_split_is_bit_identical(variant):
+def test_cpu_symcon_task_split_is_bit_identical():
     """TM_SYMCON_TASKS=n (default 8) sizes the dynamic grain from the node count and, below n nodes per thread, runs
     the walk over (node, channel chunk) tasks; 0 is the previous 16-node schedule, a huge n forces the task form.
     Each node's and chunk's arithmetic is unchanged, so all three give the same bits, here on several threads."""
     kw = CASES["c96"]
-    base = dict(VARIANTS[variant], OMP_NUM_THREADS="4")
+    base = {"OMP_NUM_THREADS": "4"}
     ref = _run(kw, dict(base, TM_SYMCON_TASKS="0"))
     for tasks in (None, "1000000"):
         out = _run(kw, base if tasks is None else dict(base, TM_SYMCON_TASKS=tasks))
         for p in ("fp64", "fp32"):
             for key in ("energy", "forces", "stress"):
-                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (variant, tasks, p, key)
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (tasks, p, key)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "c96",  # 32-channel chunks, three per row
+        "c24",  # the default width falls back to 8 channels: the table is built for the chosen width
+        "corr4_l2",  # correlation 4: a deeper walk
+    ],
+)
+def test_cpu_symcon_chunk_table_is_bit_identical(case):
+    """The walk's chunk-major coefficient table (#305, default) holds the same values as the shared [slot][P][C]
+    table (TM_SYMCON_TABLE=0) in another order and is read in the same arithmetic order: the same bits."""
+    ref = _run(CASES[case], {"TM_SYMCON_TABLE": "0"})
+    out = _run(CASES[case], {})
+    for p in ("fp64", "fp32"):
+        for key in ("energy", "forces", "stress"):
+            assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, p, key)
+
+
+# 128 channels: every walk width 8-64 divides C (in c96, 64 does not and the walk would fall back to the rows)
+C128 = dict(hidden="128x0e+128x1o", max_ell=3, correlation=[3, 2])
+
+
+def test_cpu_symcon_chunk_width_is_bit_identical():
+    """The walk's chunk width (TM_SYMCON_CHUNK=8/16/32/64, #306) only changes how many channels one task carries:
+    every channel's products and sums are lane-wise and in the same order, so all widths give the same bits."""
+    ref = _run(C128, {"TM_SYMCON_CHUNK": "32"})
+    for w in ("8", "16", "64"):
+        out = _run(C128, {"TM_SYMCON_CHUNK": w})
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (w, p, key)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "c96",  # four output slots (0e + 1o), then one (0e)
+        "corr4_l2",  # correlation 4: a deeper walk
+        "hidden_l2",  # 0e + 1o + 2e: nine outputs, above kRegOut: accumulator rows either way
+    ],
+)
+def test_cpu_symcon_register_accumulators_are_bit_identical(case):
+    """The forward walk's register accumulators (#306, default) add each output's pairs in the same walk order as
+    the accumulator rows in memory (TM_SYMCON_REGACC=0): the same bits, also when forced on (=1)."""
+    ref = _run(CASES[case], {"TM_SYMCON_REGACC": "0"})
+    for ra in (None, "1"):
+        out = _run(CASES[case], {} if ra is None else {"TM_SYMCON_REGACC": ra})
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, ra, p, key)

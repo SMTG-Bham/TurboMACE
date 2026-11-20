@@ -9,6 +9,13 @@
 // triangle once at its canonical anchor and scatters the other two vertices
 // into per-thread buffers that are reduced in thread order. EEQ assembles the
 // dense bordered matrix and solves it with a blocked LU with partial pivoting.
+//
+// Host-only paths (#317, HostOptions): the ATM triangles of one (anchor, site)
+// pair are evaluated four at a time on the CPU engine's vectors (atm_term_simd),
+// that kernel reads each pair's C6 from a per-atom-pair table when it is small
+// enough (C6Table), and large D4 systems solve the charge equations by
+// preconditioned MINRES on a packed symmetric matrix (PackedEeq, minres_solve).
+// The scalar triangle loop and the dense LU are unchanged and remain selectable.
 #include "vanderfast/host_context.hpp"
 
 #include <algorithm>
@@ -19,8 +26,10 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -36,6 +45,7 @@
 #include "../core/d4_model.hpp"
 #include "../core/ewald.hpp"
 #include "../core/lattice.hpp"
+#include "host_simd.hpp"
 #include "vanderfast/error.hpp"
 
 namespace vanderfast {
@@ -92,8 +102,12 @@ class StageTimer {
     first_ = false;
     last_ = t;
   }
+  // A line printed after the stage times (a stage's own breakdown).
+  void note(std::string line) { note_ = std::move(line); }
+  bool on() const { return on_; }
   ~StageTimer() {
     if (on_ && !first_) std::fprintf(stderr, "  [host %s, %zu atoms, ms]\n", name_, n_);
+    if (on_ && !note_.empty()) std::fprintf(stderr, "%s\n", note_.c_str());
   }
 
  private:
@@ -105,6 +119,7 @@ class StageTimer {
   bool on_;
   bool first_ = true;
   double last_ = 0.0;
+  std::string note_;
 };
 
 struct PairConst {
@@ -598,8 +613,137 @@ struct AtmCounts {
   std::uint64_t candidates = 0, accepted = 0, c6_skipped = 0;
 };
 
+// The C6 products of one ordered atom pair (a, b) for the ATM term: out[0] = U_a^(s_b) . w_b and, with
+// derivatives, out[1] = dU_a^(s_b) . w_b and out[2] = U_a^(s_b) . dw_b (``u``/``du``: the rows of a for the
+// species of b). Out of line on purpose: the table below and the vector kernel without a table call this one
+// compiled copy, so they hold the same bits whatever the compiler does with the sums elsewhere (two inlined
+// copies of one expression need not be contracted to the same fused multiply-adds).
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void c6_products(const double* u, const double* du, const double* w, const double* dw, int nref, bool derivatives,
+                 double* out) {
+  out[0] = dot(u, w, nref);
+  if (derivatives) {
+    out[1] = dot(du, w, nref);
+    out[2] = dot(u, dw, nref);
+  }
+}
+
+// The C6 products of every ordered atom pair (#317), [n][n][stride] with stride 1 (energies) or 3
+// (derivatives). A triangle (i; u, v) needs them for the pairs (i, u), (i, v) and (u, v); the pair (u, v)
+// is the same for every anchor and periodic image, so one table per evaluation replaces three dot products
+// per triangle of the vector kernel. The entries are those of c6_products, so reading them changes no
+// result (tests/dispersion/test_dispersion_cpu_paths.py checks the bits). The table is used while it fits
+// HostOptions::c6_cache_bytes: a triangle's entry is a random read in the row of u, which is only cheaper
+// than the three products while the table stays in the caches.
+struct C6Table {
+  std::unique_ptr<double[]> data;
+  std::size_t capacity = 0, n = 0, stride = 0;
+  bool active = false;
+  const double* row(std::size_t i) const { return data.get() + i * n * stride; }
+  std::size_t bytes() const { return active ? n * n * stride * sizeof(double) : 0; }
+};
+
+void build_c6_table(const Model& m, const std::vector<int>& species, const std::vector<double>& w,
+                    const std::vector<double>& dw, const std::vector<double>& u, const std::vector<double>& du,
+                    bool derivatives, std::size_t max_bytes, C6Table& table) {
+  const std::size_t n = species.size();
+  const std::size_t stride = derivatives ? 3 : 1;
+  table.active = false;
+  if (n == 0 || max_bytes / n / n < stride * sizeof(double)) return;
+  const std::size_t size = n * n * stride;
+  if (table.capacity < size) {
+    table.data.reset();
+    // Not zero-filled: every entry is written below. The kernel reads whole vectors at an entry, so the
+    // last entry is followed by a vector of padding.
+    table.data.reset(new double[size + hsimd::W]);
+    std::fill_n(table.data.get() + size, hsimd::W, 0.0);
+    table.capacity = size;
+  }
+  table.n = n;
+  table.stride = stride;
+  const int S = m.S;
+  double* out = table.data.get();
+#pragma omp parallel for schedule(static)
+  for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+    const std::size_t i = static_cast<std::size_t>(ii);
+    const double* ui = u.data() + i * static_cast<std::size_t>(S) * kPad;
+    const double* dui = derivatives ? du.data() + i * static_cast<std::size_t>(S) * kPad : nullptr;
+    double* row = out + i * n * stride;
+    for (std::size_t j = 0; j < n; ++j) {
+      const int sj = species[j];
+      c6_products(ui + sj * kPad, derivatives ? dui + sj * kPad : nullptr, w.data() + j * kPad,
+                  derivatives ? dw.data() + j * kPad : nullptr, m.nref[static_cast<std::size_t>(sj)], derivatives,
+                  row + stride * j);
+    }
+  }
+  table.active = true;
+}
+
+// Per-thread scatter targets of the ATM loops for the two non-anchor vertices, and their reduction.
+struct AtmScatter {
+  explicit AtmScatter(int threads)
+      : t_grad(static_cast<std::size_t>(threads)), t_g(static_cast<std::size_t>(threads)),
+        t_e(static_cast<std::size_t>(threads)), t_vir(static_cast<std::size_t>(threads)),
+        t_counts(static_cast<std::size_t>(threads)) {}
+
+  // Reduce the per-thread buffers in thread order (deterministic for a fixed thread count).
+  AtmCounts reduce(std::size_t n, bool derivatives, bool split, Accum& acc) const {
+    const int threads = static_cast<int>(t_grad.size());
+#pragma omp parallel for schedule(static)
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+      const std::size_t i = static_cast<std::size_t>(ii);
+      for (int t = 0; t < threads; ++t) {
+        if (derivatives) {
+          const std::vector<double>& sgrad = t_grad[static_cast<std::size_t>(t)];
+          if (sgrad.empty()) continue;
+          acc.grad[3 * i] += sgrad[3 * i];
+          acc.grad[3 * i + 1] += sgrad[3 * i + 1];
+          acc.grad[3 * i + 2] += sgrad[3 * i + 2];
+          acc.g[i] += t_g[static_cast<std::size_t>(t)][i];
+        }
+        if (split && !t_e[static_cast<std::size_t>(t)].empty()) acc.atm_split[i] += t_e[static_cast<std::size_t>(t)][i];
+      }
+    }
+    AtmCounts total;
+    for (int t = 0; t < threads; ++t) {
+      // Book the virial on atom 0's column (only the total is used).
+      if (derivatives && n > 0) {
+        for (int c = 0; c < 6; ++c) acc.vir[static_cast<std::size_t>(c) * n] += t_vir[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)];
+      }
+      total.candidates += t_counts[static_cast<std::size_t>(t)].candidates;
+      total.accepted += t_counts[static_cast<std::size_t>(t)].accepted;
+      total.c6_skipped += t_counts[static_cast<std::size_t>(t)].c6_skipped;
+    }
+    return total;
+  }
+
+  std::vector<std::vector<double>> t_grad, t_g, t_e;
+  std::vector<std::array<double, 6>> t_vir;
+  std::vector<AtmCounts> t_counts;
+};
+
+// TM_PROFILE=1: where the vector ATM kernel spends its time, summed over the threads (clock reads per
+// (anchor, u) pair and per block; not taken otherwise).
+struct AtmPassTimes {
+  enum Pass { kSites, kScreen, kGather, kRoot, kDamping, kPrefactor, kMain, kSums, kCount };
+  double seconds[kCount] = {0, 0, 0, 0, 0, 0, 0, 0};
+  double last = 0.0;
+  static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+  void start() { last = now(); }
+  void add(Pass pass) {
+    const double t = now();
+    seconds[pass] += t - last;
+    last = t;
+  }
+};
+
 // ATM triangles, each once at its canonical anchor (cuda atm_canonical_kernel).
 // ``w``/``dw`` are the weights of its C6 and ``u``/``du`` their contractions.
+// The scalar triangle loop: the path before #317, kept unchanged for A/B (HostOptions::atm_simd = false).
 AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                    const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
                    const std::vector<double>& u, const std::vector<double>& du, bool derivatives, bool split,
@@ -607,12 +751,12 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
   const std::size_t n = species.size();
   const int S = m.S;
   const int threads = n_threads();
-  // Per-thread scatter targets for the two non-anchor vertices.
-  std::vector<std::vector<double>> t_grad(static_cast<std::size_t>(threads));
-  std::vector<std::vector<double>> t_g(static_cast<std::size_t>(threads));
-  std::vector<std::vector<double>> t_e(static_cast<std::size_t>(threads));
-  std::vector<std::array<double, 6>> t_vir(static_cast<std::size_t>(threads));
-  std::vector<AtmCounts> t_counts(static_cast<std::size_t>(threads));
+  AtmScatter scatter(threads);
+  std::vector<std::vector<double>>& t_grad = scatter.t_grad;
+  std::vector<std::vector<double>>& t_g = scatter.t_g;
+  std::vector<std::vector<double>>& t_e = scatter.t_e;
+  std::vector<std::array<double, 6>>& t_vir = scatter.t_vir;
+  std::vector<AtmCounts>& t_counts = scatter.t_counts;
 #pragma omp parallel
   {
     const int tid = thread_id();
@@ -770,33 +914,420 @@ AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const do
     for (int c = 0; c < 6; ++c) t_vir[static_cast<std::size_t>(tid)][static_cast<std::size_t>(c)] = vir.v[c];
     t_counts[static_cast<std::size_t>(tid)] = counts;
   }
-  // Reduce the per-thread buffers in thread order (deterministic for a fixed thread count).
-#pragma omp parallel for schedule(static)
-  for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
-    const std::size_t i = static_cast<std::size_t>(ii);
-    for (int t = 0; t < threads; ++t) {
-      if (derivatives) {
-        const std::vector<double>& sgrad = t_grad[static_cast<std::size_t>(t)];
-        if (sgrad.empty()) continue;
-        acc.grad[3 * i] += sgrad[3 * i];
-        acc.grad[3 * i + 1] += sgrad[3 * i + 1];
-        acc.grad[3 * i + 2] += sgrad[3 * i + 2];
-        acc.g[i] += t_g[static_cast<std::size_t>(t)][i];
+  return scatter.reduce(n, derivatives, split, acc);
+}
+
+// Work arrays of the vector ATM kernel for one block of triangles of a pair (anchor, u): small enough to
+// stay in the first-level cache while the kernel's passes go over them.
+constexpr std::size_t kAtmBlock = 128;  // a multiple of the lane count
+struct AtmWork {
+  alignas(64) double x[kAtmBlock], y[kAtmBlock], z[kAtmBlock], r2v[kAtmBlock], c6v[kAtmBlock], r0v[kAtmBlock];
+  alignas(64) double rp[kAtmBlock], cuv[kAtmBlock], cuu[kAtmBlock], cvv[kAtmBlock], dci[kAtmBlock], dcu[kAtmBlock];
+  alignas(64) double ir1[kAtmBlock], qd[kAtmBlock], fd[kAtmBlock], pre[kAtmBlock], ip[kAtmBlock];
+  std::int32_t j[kAtmBlock];
+};
+
+// The ATM term with a vector inner loop (#317, HostOptions::atm_simd): the sums of atm_term, four
+// triangles at a time on the CPU engine's 32-byte vectors.
+//
+// For an anchor i with its sites 0..k-1 (built exactly as in atm_term) and a site p (vertex u):
+//   1. Screening: |r_uv|^2 of every candidate q > p (vertex v) from structure-of-arrays copies of the site
+//      displacements, with the fused norm of math::norm2, so the cutoff decisions are those of the scalar
+//      loop and of the CUDA kernel bit for bit. The accepted q are kept in order (branch-free compaction);
+//      about half of the candidates are accepted.
+//   2. Triangles: the accepted q in blocks of kAtmBlock. The block's site data and C6 products (from the
+//      C6 table when there is one, else c6_products) are copied into one array per quantity, and the scalar
+//      loop's formulas run over those arrays in four short vector passes: 1 / r and (r0 / r)^4; the damping
+//      with hsimd::vcbrt for (r0 / r)^(16/3) (std::pow per lane for any other exponent); the C9 prefactor;
+//      then energies, gradients and the scatter. The passes are separate because one loop body with all of
+//      it was slower (40 atoms on one Ice Lake core: 2.9 s for the scalar loop, 0.97 s with one vector loop
+//      body, 0.76 s with the same arithmetic in passes; our reading: a triangle's chain square root ->
+//      division -> cube root -> division is long and the single body holds more instructions than the
+//      processor's reorder window, so consecutive vectors could not overlap and the chain's latency set
+//      the pace). Lanes beyond the end of the list repeat its last triangle and are masked, as are
+//      triangles below the C6 floor.
+//   3. Sums over q stay in vector accumulators and are added to the anchor and to u once per p; the
+//      gradient of g_iu is formed from the sum of its scalar factors (r_iu is common to the group). The
+//      scatter to v runs lane by lane in q order into the same per-thread buffers as atm_term.
+// Results agree with atm_term to rounding: the terms are the same, the order of the sums over q differs
+// (lane sums instead of one running sum) and the cube root can differ from the C library's in the last
+// bit. The schedule, the per-thread buffers and their reduction are those of atm_term, so a fixed thread
+// count gives the same bits on every run.
+AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
+                        const std::vector<int>& species, const std::vector<double>& w,
+                        const std::vector<double>& dw, const std::vector<double>& u,
+                        const std::vector<double>& du, const C6Table* table, bool derivatives, bool split,
+                        Accum& acc, StageTimer& timer) {
+  using hsimd::vd;
+  constexpr int W = hsimd::W;
+  const std::size_t n = species.size();
+  const int S = m.S;
+  const int threads = n_threads();
+  const std::size_t cstride = table != nullptr ? table->stride : 0;
+  const bool cube = m.alp_eff == 16.0;
+  const double half_alp3 = 0.5 * m.alp3;
+  constexpr double kFar = 1.0e150;  // padding displacement: far outside any cutoff, its square is finite
+  const bool profile = timer.on();
+  AtmPassTimes total_times;
+  AtmScatter scatter(threads);
+#pragma omp parallel
+  {
+    const int tid = thread_id();
+    std::vector<double>& sgrad = scatter.t_grad[static_cast<std::size_t>(tid)];
+    std::vector<double>& sg = scatter.t_g[static_cast<std::size_t>(tid)];
+    std::vector<double>& se = scatter.t_e[static_cast<std::size_t>(tid)];
+    if (derivatives) {
+      sgrad.assign(3 * n, 0.0);
+      sg.assign(n, 0.0);
+    }
+    if (split) se.assign(n, 0.0);
+    Sym6 vir;
+    AtmCounts counts;
+    // One cache line per site, as two records of four doubles that the gather turns into arrays.
+    struct alignas(64) Site {
+      double geometry[4];  // r_i-site (x, y, z) and its square
+      double pair[4];      // C6 with the anchor, its two derivatives, r0 of the pair (anchor, site)
+      double dx() const { return geometry[0]; }
+      double dy() const { return geometry[1]; }
+      double dz() const { return geometry[2]; }
+      double r2() const { return geometry[3]; }
+      double c6() const { return pair[0]; }
+      double dc6_i() const { return pair[1]; }
+      double dc6_u() const { return pair[2]; }
+      double r0() const { return pair[3]; }
+    };
+    struct SiteIndex {
+      std::int32_t j, s;  // atom and species
+    };
+    std::vector<Site> sites;
+    std::vector<SiteIndex> site_js;
+    std::vector<double> sx, sy, sz;   // the displacements again, padded by W entries, for the screening
+    AtmWork wk;
+    AtmPassTimes times;
+    if (profile) times.start();
+    std::vector<std::int32_t> list;   // accepted q of one p
+    std::vector<double> list_r2;      // and their |r_uv|^2
+    const vd zero = hsimd::splat(0.0), one = hsimd::splat(1.0);
+    const vd vcut = hsimd::splat(m.disp3_cutoff2), veps = hsimd::splat(DBL_EPSILON);
+    const vd vfloor = hsimd::splat(m.c6_floor);
+    double lane_index[W];
+    for (int l = 0; l < W; ++l) lane_index[l] = static_cast<double>(l);
+    const vd lanes_v = hsimd::load(lane_index);
+#pragma omp for schedule(static, 1) nowait  // as atm_term: a fixed set of anchors per thread
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+      const std::size_t i = static_cast<std::size_t>(ii);
+      const Vec3 xi = load(x, ii);
+      const int si = species[i];
+      const double* ui = u.data() + i * static_cast<std::size_t>(S) * kPad;
+      const double* dui = derivatives ? du.data() + i * static_cast<std::size_t>(S) * kPad : nullptr;
+      const double* ci = table != nullptr ? table->row(i) : nullptr;
+      sites.clear();
+      site_js.clear();
+      sx.clear();
+      sy.clear();
+      sz.clear();
+      const std::int64_t begin = graph.row_ptr[i];
+      const std::int64_t end = begin + graph.len[2][i];
+      for (std::int64_t e = begin; e < end; ++e) {
+        const Edge& edge = graph.edges[static_cast<std::size_t>(e)];
+        if (!upper_site(static_cast<int>(i), edge)) continue;
+        const Vec3 d = edge_displacement(x, xi, edge, cell);
+        const double r2 = math::norm2(d);
+        if (!screened(r2, m.disp3_cutoff2)) continue;
+        const int j = edge.j;
+        const int sj = species[static_cast<std::size_t>(j)];
+        const int nref_j = m.nref[static_cast<std::size_t>(sj)];
+        double c6[3] = {0.0, 0.0, 0.0};
+        if (ci != nullptr) {
+          std::copy_n(ci + cstride * static_cast<std::size_t>(j), cstride, c6);
+        } else {
+          c6_products(ui + sj * kPad, derivatives ? dui + sj * kPad : nullptr,
+                      w.data() + static_cast<std::size_t>(j) * kPad,
+                      derivatives ? dw.data() + static_cast<std::size_t>(j) * kPad : nullptr, nref_j, derivatives, c6);
+        }
+        sites.push_back(Site{{d.x, d.y, d.z, r2},
+                             {c6[0], c6[1], c6[2], m.pair[static_cast<std::size_t>(si * S + sj)].r0_atm}});
+        site_js.push_back(SiteIndex{j, sj});
+        sx.push_back(d.x);
+        sy.push_back(d.y);
+        sz.push_back(d.z);
       }
-      if (split && !t_e[static_cast<std::size_t>(t)].empty()) acc.atm_split[i] += t_e[static_cast<std::size_t>(t)][i];
+      const std::size_t k = sites.size();
+      sx.resize(k + W, kFar);
+      sy.resize(k + W, kFar);
+      sz.resize(k + W, kFar);
+      if (list.size() < k + W) {
+        list.resize(k + W);
+        list_r2.resize(k + W);
+      }
+      double energy = 0.0, g_i = 0.0;
+      Vec3 grad_i{0, 0, 0};
+      if (profile) times.add(AtmPassTimes::kSites);
+      for (std::size_t p = 0; p < k; ++p) {
+        const Site& su = sites[p];
+        // 1. screening
+        const vd ux = hsimd::splat(su.dx()), uy = hsimd::splat(su.dy()), uz = hsimd::splat(su.dz());
+        std::size_t count = 0;
+        for (std::size_t q = p + 1; q < k; q += W) {
+          const vd ex = hsimd::load(sx.data() + q) - ux;
+          const vd ey = hsimd::load(sy.data() + q) - uy;
+          const vd ez = hsimd::load(sz.data() + q) - uz;
+          const vd r2 = hsimd::vfma(ex, ex, hsimd::vfma(ey, ey, ez * ez));
+          count = hsimd::append_selected((r2 <= vcut) & (r2 >= veps), static_cast<std::int32_t>(q), r2,
+                                         list.data(), list_r2.data(), count);
+        }
+        counts.candidates += k - p - 1;
+        if (profile) times.add(AtmPassTimes::kScreen);
+        if (count == 0) continue;
+        const double c6iu = su.c6();
+        if (std::fabs(c6iu) < m.c6_floor) {
+          counts.c6_skipped += count;
+          continue;
+        }
+        // The lanes beyond the end of the list repeat its last triangle (masked below).
+        for (int l = 0; l + 1 < W; ++l) {
+          list[count + static_cast<std::size_t>(l)] = list[count - 1];
+          list_r2[count + static_cast<std::size_t>(l)] = list_r2[count - 1];
+        }
+        // 2. triangles, a block at a time
+        const int ju = site_js[p].j;
+        const int su_s = site_js[p].s;
+        const double inv_c6iu = 1.0 / c6iu;
+        const double* uu = u.data() + static_cast<std::size_t>(ju) * S * kPad;
+        const double* duu = derivatives ? du.data() + static_cast<std::size_t>(ju) * S * kPad : nullptr;
+        const double* cu = table != nullptr ? table->row(static_cast<std::size_t>(ju)) : nullptr;
+        const PairConst* pair_u = m.pair.data() + static_cast<std::size_t>(su_s * S);
+        const vd r2iu = hsimd::splat(su.r2()), vc6iu = hsimd::splat(c6iu), r0u = hsimd::splat(su.r0());
+        const vd gi_u = hsimd::splat(su.dc6_i() * inv_c6iu), gu_u = hsimd::splat(su.dc6_u() * inv_c6iu);
+        vd a_e = zero, a_eu = zero, a_gi = zero, a_gu = zero, a_siu = zero;
+        vd a_ivx = zero, a_ivy = zero, a_ivz = zero, a_uvx = zero, a_uvy = zero, a_uvz = zero;
+        vd a_v0 = zero, a_v1 = zero, a_v2 = zero, a_v3 = zero, a_v4 = zero, a_v5 = zero;
+        for (std::size_t t0 = 0; t0 < count; t0 += kAtmBlock) {
+          const std::size_t nb = std::min(kAtmBlock, count - t0);  // triangles of this block
+          const std::size_t nv = (nb + W - 1) / W * W;             // and whole vectors
+          const double* ruv = list_r2.data() + t0;
+          // Gather: the block's site data and C6 products, one array per quantity. W sites at a time: their
+          // records (and their entries of the C6 table) are loaded as vectors and transposed, which takes a
+          // third of the loads and stores of copying the fields one by one (5.3 -> 2.9 ns per triangle on Ice
+          // Lake; builds without 256-bit registers copy the fields, see hsimd::fields_of_rows).
+          for (std::size_t b = 0; b < nv; b += W) {
+            const double* geometry[W];
+            const double* pair[W];
+            const double* products[W];
+            for (int l = 0; l < W; ++l) {
+              const std::size_t at = b + static_cast<std::size_t>(l);
+              const std::size_t q = static_cast<std::size_t>(list[t0 + at]);
+              const SiteIndex js = site_js[q];
+              geometry[l] = sites[q].geometry;
+              pair[l] = sites[q].pair;
+              wk.j[at] = js.j;
+              wk.rp[at] = pair_u[js.s].r0_atm;
+              if (cu != nullptr) {
+                products[l] = cu + cstride * static_cast<std::size_t>(js.j);
+              } else {
+                double c[3] = {0.0, 0.0, 0.0};
+                c6_products(uu + js.s * kPad, derivatives ? duu + js.s * kPad : nullptr,
+                            w.data() + static_cast<std::size_t>(js.j) * kPad,
+                            derivatives ? dw.data() + static_cast<std::size_t>(js.j) * kPad : nullptr,
+                            m.nref[static_cast<std::size_t>(js.s)], derivatives, c);
+                wk.cuv[at] = c[0];
+                wk.cuu[at] = c[1];
+                wk.cvv[at] = c[2];
+              }
+            }
+            hsimd::fields_of_rows(geometry, wk.x + b, wk.y + b, wk.z + b, wk.r2v + b);
+            hsimd::fields_of_rows(pair, wk.c6v + b, wk.dci + b, wk.dcu + b, wk.r0v + b);
+            // The table's entries are 1 or 3 doubles: the fourth lane read here belongs to the next entry (the
+            // table is padded for its last one), and without derivatives so do the second and third.
+            if (cu != nullptr) hsimd::fields_of_rows(products, wk.cuv + b, wk.cuu + b, wk.cvv + b, nullptr);
+          }
+          if (profile) times.add(AtmPassTimes::kGather);
+          // Pass A: 1 / (r_iu r_iv r_uv) and (r0 / r)^4.
+          for (std::size_t b = 0; b < nv; b += W) {
+            const vd r0 = r0u * hsimd::load(wk.r0v + b) * hsimd::load(wk.rp + b);
+            const vd r2 = r2iu * hsimd::load(wk.r2v + b) * hsimd::load(ruv + b);
+            const vd ir1 = one / hsimd::vsqrt(r2);
+            const vd y = r0 * r0 * (ir1 * ir1);
+            hsimd::store(wk.ir1 + b, ir1);
+            hsimd::store(wk.qd + b, cube ? y * y : y);
+          }
+          if (profile) times.add(AtmPassTimes::kRoot);
+          // Pass B: the damping, qd = 6 (r0 / r)^(alp / 3) and 1 / (1 + qd).
+          for (std::size_t b = 0; b < nv; b += W) {
+            const vd y = hsimd::load(wk.qd + b);
+            vd power;
+            if (cube) {
+              power = y * hsimd::vcbrt(y);
+            } else {
+              for (int l = 0; l < W; ++l) power[l] = std::pow(y[l], half_alp3);
+            }
+            const vd qd = hsimd::splat(6.0) * power;
+            hsimd::store(wk.qd + b, qd);
+            hsimd::store(wk.fd + b, one / (one + qd));
+          }
+          if (profile) times.add(AtmPassTimes::kDamping);
+          // Pass C: the C9 prefactor and, for the C6 derivatives, 1 / (C6_iv C6_uv).
+          for (std::size_t b = 0; b < nv; b += W) {
+            const vd c6iv = hsimd::load(wk.c6v + b), c6uv = hsimd::load(wk.cuv + b);
+            hsimd::store(wk.pre + b, hsimd::splat(m.s9) * hsimd::vsqrt(hsimd::vabs(vc6iu * c6iv * c6uv)));
+            if (derivatives) hsimd::store(wk.ip + b, one / (c6iv * c6uv));
+          }
+          if (profile) times.add(AtmPassTimes::kPrefactor);
+          // Pass D: energies, gradients and the scatter to v.
+          for (std::size_t b = 0; b < nv; b += W) {
+            const int lanes = static_cast<int>(std::min<std::size_t>(W, nb - b));
+            const vd vx = hsimd::load(wk.x + b), vy = hsimd::load(wk.y + b), vz = hsimd::load(wk.z + b);
+            const vd wx = vx - ux, wy = vy - uy, wz = vz - uz;  // r_uv
+            const vd r2iv = hsimd::load(wk.r2v + b), r2uv = hsimd::load(ruv + b);
+            const vd c6iv = hsimd::load(wk.c6v + b), c6uv = hsimd::load(wk.cuv + b);
+            const vd ir1 = hsimd::load(wk.ir1 + b);
+            const vd ir2 = ir1 * ir1;
+            const vd ir3 = ir2 * ir1;
+            const vd ir5 = ir3 * ir2;
+            const vd qd = hsimd::load(wk.qd + b), fdmp = hsimd::load(wk.fd + b), pre = hsimd::load(wk.pre + b);
+            const vd pa = r2iu + r2uv - r2iv;
+            const vd pb = r2iu - r2uv + r2iv;
+            const vd pc = -r2iu + r2uv + r2iv;
+            const vd abc = pa * pb * pc;
+            const vd ang = hsimd::splat(0.375) * abc * ir5 + ir3;
+            // lanes that hold a triangle above the C6 floor
+            const auto below = (hsimd::vabs(c6iv) < vfloor) | (hsimd::vabs(c6uv) < vfloor);
+            const auto keep = (lanes_v < hsimd::splat(static_cast<double>(lanes))) & ~below;
+            std::uint64_t skipped = 0;
+            for (int l = 0; l < lanes; ++l) skipped += static_cast<std::uint64_t>(below[l] & 1);
+            counts.c6_skipped += skipped;
+            counts.accepted += static_cast<std::uint64_t>(lanes) - skipped;
+            const vd e = hsimd::select(keep, pre * ang * fdmp, zero);
+            a_e += e;
+            if (split) {
+              const vd third = e / hsimd::splat(3.0);
+              a_eu += third;
+              double o_e[W];
+              hsimd::store(o_e, third);
+              for (int l = 0; l < lanes; ++l) se[static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)])] += o_e[l];
+            }
+            if (derivatives) {
+              const vd dfac = fdmp * fdmp * hsimd::splat(half_alp3) * qd;
+              const vd base_ang = hsimd::splat(0.375) * ir5;
+              const vd tail = hsimd::splat(-2.5) * abc * base_ang - hsimd::splat(1.5) * ir3;
+              const vd pre2 = hsimd::splat(2.0) * pre;
+              const auto partial = [&](vd inv_x, vd dp) {
+                return hsimd::select(keep, pre2 * ((base_ang * dp + tail * inv_x) * fdmp + ang * dfac * inv_x), zero);
+              };
+              const vd bc = pb * pc, ac = pa * pc, ab = pa * pb;
+              const vd s_iu = partial(r2iv * r2uv * ir2, bc + ac - ab);
+              const vd s_iv = partial(r2iu * r2uv * ir2, -bc + ac + ab);
+              const vd s_uv = partial(r2iu * r2iv * ir2, bc - ac + ab);
+              const vd gix = s_iv * vx, giy = s_iv * vy, giz = s_iv * vz;  // g_iv
+              const vd gux = s_uv * wx, guy = s_uv * wy, guz = s_uv * wz;  // g_uv
+              a_siu += s_iu;
+              a_ivx += gix;
+              a_ivy += giy;
+              a_ivz += giz;
+              a_uvx += gux;
+              a_uvy += guy;
+              a_uvz += guz;
+              a_v0 += vx * gix + wx * gux;
+              a_v1 += vy * giy + wy * guy;
+              a_v2 += vz * giz + wz * guz;
+              a_v3 += vy * giz + wy * guz;
+              a_v4 += vx * giz + wx * guz;
+              a_v5 += vx * giy + wx * guy;
+              const vd inv_pair = hsimd::select(keep, hsimd::load(wk.ip + b), zero);
+              const vd half = hsimd::splat(0.5) * e;
+              a_gi += half * (gi_u + hsimd::load(wk.dci + b) * c6uv * inv_pair);
+              a_gu += half * (gu_u + hsimd::load(wk.cuu + b) * c6iv * inv_pair);
+              const vd g_v = half * (hsimd::load(wk.dcu + b) * c6uv + hsimd::load(wk.cvv + b) * c6iv) * inv_pair;
+              double o_x[W], o_y[W], o_z[W], o_g[W];
+              hsimd::store(o_x, gix + gux);
+              hsimd::store(o_y, giy + guy);
+              hsimd::store(o_z, giz + guz);
+              hsimd::store(o_g, g_v);
+              for (int l = 0; l < lanes; ++l) {
+                const std::size_t jv = static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)]);
+                double* gv = sgrad.data() + 3 * jv;
+                gv[0] += o_x[l];
+                gv[1] += o_y[l];
+                gv[2] += o_z[l];
+                sg[jv] += o_g[l];
+              }
+            }
+          }
+          if (profile) times.add(AtmPassTimes::kMain);
+        }
+        // 3. the sums over q of this p
+        energy += hsimd::hsum(a_e);
+        if (split) se[static_cast<std::size_t>(ju)] += hsimd::hsum(a_eu);
+        if (derivatives) {
+          const double siu = hsimd::hsum(a_siu);
+          const Vec3 diu{su.dx(), su.dy(), su.dz()};
+          const Vec3 g_iu{siu * diu.x, siu * diu.y, siu * diu.z};
+          const Vec3 g_iv{hsimd::hsum(a_ivx), hsimd::hsum(a_ivy), hsimd::hsum(a_ivz)};
+          const Vec3 g_uv{hsimd::hsum(a_uvx), hsimd::hsum(a_uvy), hsimd::hsum(a_uvz)};
+          grad_i.x -= g_iu.x + g_iv.x;
+          grad_i.y -= g_iu.y + g_iv.y;
+          grad_i.z -= g_iu.z + g_iv.z;
+          vir.add_outer(diu, g_iu);
+          vir.v[0] += hsimd::hsum(a_v0);
+          vir.v[1] += hsimd::hsum(a_v1);
+          vir.v[2] += hsimd::hsum(a_v2);
+          vir.v[3] += hsimd::hsum(a_v3);
+          vir.v[4] += hsimd::hsum(a_v4);
+          vir.v[5] += hsimd::hsum(a_v5);
+          g_i += hsimd::hsum(a_gi);
+          double* gu = sgrad.data() + 3 * static_cast<std::size_t>(ju);
+          gu[0] += g_iu.x - g_uv.x;
+          gu[1] += g_iu.y - g_uv.y;
+          gu[2] += g_iu.z - g_uv.z;
+          sg[static_cast<std::size_t>(ju)] += hsimd::hsum(a_gu);
+        }
+        if (profile) times.add(AtmPassTimes::kSums);
+      }
+      acc.e_atm[i] += energy;
+      if (split) se[i] += energy / 3.0;
+      if (derivatives) {
+        double* gi = sgrad.data() + 3 * i;
+        gi[0] += grad_i.x;
+        gi[1] += grad_i.y;
+        gi[2] += grad_i.z;
+        sg[i] += g_i;
+      }
+    }
+    for (int c = 0; c < 6; ++c) scatter.t_vir[static_cast<std::size_t>(tid)][static_cast<std::size_t>(c)] = vir.v[c];
+    scatter.t_counts[static_cast<std::size_t>(tid)] = counts;
+    if (profile) {
+      times.add(AtmPassTimes::kSums);
+#pragma omp critical(vanderfast_atm_profile)
+      for (int c = 0; c < AtmPassTimes::kCount; ++c) total_times.seconds[c] += times.seconds[c];
     }
   }
-  AtmCounts total;
-  for (int t = 0; t < threads; ++t) {
-    // Book the virial on atom 0's column (only the total is used).
-    if (derivatives && n > 0) {
-      for (int c = 0; c < 6; ++c) acc.vir[static_cast<std::size_t>(c) * n] += t_vir[static_cast<std::size_t>(t)][static_cast<std::size_t>(c)];
-    }
-    total.candidates += t_counts[static_cast<std::size_t>(t)].candidates;
-    total.accepted += t_counts[static_cast<std::size_t>(t)].accepted;
-    total.c6_skipped += t_counts[static_cast<std::size_t>(t)].c6_skipped;
+  const AtmCounts total = scatter.reduce(n, derivatives, split, acc);
+  if (profile) {
+    const double* s = total_times.seconds;
+    char line[512];
+    std::snprintf(line, sizeof line,
+                  "  atm kernel: sites %.1f screen %.1f gather %.1f root %.1f damping %.1f prefactor %.1f main %.1f "
+                  "sums %.1f  [ms summed over threads; %llu triangles of %llu candidates, C6 table %zu bytes]",
+                  s[0] * 1e3, s[1] * 1e3, s[2] * 1e3, s[3] * 1e3, s[4] * 1e3, s[5] * 1e3, s[6] * 1e3, s[7] * 1e3,
+                  static_cast<unsigned long long>(total.accepted), static_cast<unsigned long long>(total.candidates),
+                  table != nullptr ? table->bytes() : std::size_t{0});
+    timer.note(line);
   }
   return total;
+}
+
+// The ATM term on the configured path: the vector kernel, with the C6 table while it fits, or the scalar loop.
+AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
+                  const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
+                  const std::vector<double>& u, const std::vector<double>& du, C6Table& table, HostPathInfo& path,
+                  bool derivatives, bool split, Accum& acc, StageTimer& timer) {
+  path = {};
+  if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives, split, acc);
+  build_c6_table(m, species, w, dw, u, du, derivatives, host.c6_cache_bytes, table);
+  path.atm_simd = true;
+  path.c6_cache_bytes = table.bytes();
+  return atm_term_simd(m, graph, x, cell, species, w, dw, u, du, table.active ? &table : nullptr, derivatives,
+                       split, acc, timer);
 }
 
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
@@ -922,6 +1453,327 @@ void lu_solve(const double* lu, std::int64_t np, const std::vector<std::int64_t>
   }
 }
 
+// ------------------------------------------------------------------ packed matrix and MINRES (#317)
+
+// The symmetric EEQ matrix A (n x n) for the iterative solver: the lower triangle in row blocks of kB rows,
+// each row stored from column 0 to the end of its diagonal block ("padded packed rows"; the entries right
+// of the diagonal inside the diagonal block repeat their mirror images). 4 n^2 + 4 n kB bytes, half of the
+// dense matrix of the LU. The border of K = [[A, 1], [1^T, 0]] is implicit.
+//
+// apply() forms y = K x reading every stored entry once: a row block I gives the rows' own sums
+// sum_{j < L_I} A_ij x_j and, from the same pass over its rows, the column sums of its part left of the
+// diagonal block, c_I[j] = sum_{i in I} A_ij x_i, into a buffer of its own; a second step adds the
+// buffers to y_j in increasing I. Each row sum has a fixed order (two lane accumulators and a scalar tail)
+// and each y_j receives its column parts in a fixed order, so the product does not depend on the number of
+// threads or on the schedule.
+struct PackedEeq {
+  static constexpr std::size_t kB = 64;
+
+  static std::size_t blocks(std::size_t n) { return (n + kB - 1) / kB; }
+  static std::size_t row_len(std::size_t i, std::size_t n) { return std::min((i / kB + 1) * kB, n); }
+  // Entries of the matrix and of the column-part buffers.
+  static bool sizes(std::size_t n, std::size_t& entries, std::size_t& parts) {
+    entries = 0;
+    parts = 0;
+    for (std::size_t b = 0; b < blocks(n); ++b) {
+      const std::size_t rows = std::min(kB, n - b * kB);
+      const std::size_t len = std::min((b + 1) * kB, n);
+      if (len != 0 && rows > (SIZE_MAX / sizeof(double) - entries) / len) return false;
+      entries += rows * len;
+      parts += b * kB;
+    }
+    return parts <= SIZE_MAX / sizeof(double) - entries;
+  }
+  static std::size_t bytes(std::size_t n) {
+    std::size_t entries = 0, parts = 0;
+    if (!sizes(n, entries, parts)) return SIZE_MAX;
+    return (entries + parts) * sizeof(double);
+  }
+
+  void resize(std::size_t atoms) {
+    if (atoms == n && a) return;
+    n = atoms;
+    std::size_t entries = 0, parts = 0;
+    sizes(n, entries, parts);
+    a.reset();
+    part.reset();
+    a.reset(new double[std::max<std::size_t>(entries, 1)]);
+    part.reset(new double[std::max<std::size_t>(parts, 1)]);
+    row_off.resize(n + 1);
+    row_off[0] = 0;
+    for (std::size_t i = 0; i < n; ++i) row_off[i + 1] = row_off[i] + row_len(i, n);
+    part_off.resize(blocks(n) + 1);
+    part_off[0] = 0;
+    for (std::size_t b = 0; b < blocks(n); ++b) part_off[b + 1] = part_off[b] + b * kB;
+  }
+
+  double* row(std::size_t i) { return a.get() + row_off[i]; }
+  const double* row(std::size_t i) const { return a.get() + row_off[i]; }
+  // Store A_ij = A_ji for j <= i (both copies when j lies in i's diagonal block).
+  void set(std::size_t i, std::size_t j, double value) {
+    row(i)[j] = value;
+    if (j / kB == i / kB) row(j)[i] = value;
+  }
+  double diagonal(std::size_t i) const { return row(i)[i]; }
+
+  // y = K x for the bordered matrix ([n + 1] vectors); with ``absolute``, y = |K| x.
+  void apply(const double* x, double* y, bool absolute) const {
+    using hsimd::vd;
+    constexpr std::size_t W = static_cast<std::size_t>(hsimd::W);
+    const std::size_t nb = blocks(n);
+    const double border = x[n];
+#pragma omp parallel for schedule(dynamic, 1)
+    for (std::int64_t bb = 0; bb < static_cast<std::int64_t>(nb); ++bb) {
+      const std::size_t b = static_cast<std::size_t>(bb);
+      const std::size_t left = b * kB;  // columns left of the diagonal block: a multiple of 2 W
+      const std::size_t len = std::min(left + kB, n);
+      double* col = part.get() + part_off[b];
+      std::fill(col, col + left, 0.0);
+      for (std::size_t i = left; i < std::min(left + kB, n); ++i) {
+        const double* r = row(i);
+        const vd xi = hsimd::splat(x[i]);
+        vd s0 = hsimd::splat(0.0), s1 = hsimd::splat(0.0);
+        std::size_t j = 0;
+        for (; j < left; j += 2 * W) {
+          vd a0 = hsimd::load(r + j), a1 = hsimd::load(r + j + W);
+          if (absolute) {
+            a0 = hsimd::vabs(a0);
+            a1 = hsimd::vabs(a1);
+          }
+          s0 += a0 * hsimd::load(x + j);
+          s1 += a1 * hsimd::load(x + j + W);
+          hsimd::store(col + j, hsimd::load(col + j) + a0 * xi);
+          hsimd::store(col + j + W, hsimd::load(col + j + W) + a1 * xi);
+        }
+        for (; j + 2 * W <= len; j += 2 * W) {
+          vd a0 = hsimd::load(r + j), a1 = hsimd::load(r + j + W);
+          if (absolute) {
+            a0 = hsimd::vabs(a0);
+            a1 = hsimd::vabs(a1);
+          }
+          s0 += a0 * hsimd::load(x + j);
+          s1 += a1 * hsimd::load(x + j + W);
+        }
+        double sum = hsimd::hsum(s0 + s1);
+        for (; j < len; ++j) sum += (absolute ? std::fabs(r[j]) : r[j]) * x[j];
+        y[i] = sum + border;
+      }
+    }
+    // Column parts: y_j += sum_{I > block(j)} c_I[j], in increasing I.
+    const std::int64_t column_blocks = nb > 0 ? static_cast<std::int64_t>(nb) - 1 : 0;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (std::int64_t bb = 0; bb < column_blocks; ++bb) {
+      const std::size_t j0 = static_cast<std::size_t>(bb) * kB;
+      for (std::size_t b = static_cast<std::size_t>(bb) + 1; b < nb; ++b) {
+        const double* col = part.get() + part_off[b] + j0;
+        for (std::size_t j = 0; j < kB; ++j) y[j0 + j] += col[j];
+      }
+    }
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; ++i) total += absolute ? std::fabs(x[i]) : x[i];
+    y[n] = total;
+  }
+
+  std::size_t n = 0;
+  std::unique_ptr<double[]> a, part;
+  std::vector<std::size_t> row_off, part_off;
+};
+
+constexpr double kRefineTarget = 3.552713678800501e-15;  // 2^-48
+constexpr double kInnerTolerance = 1e-15;                // phibar / |b|_M^-1 before a residual check
+constexpr int kMaxRestarts = 3;
+constexpr double kSingularCondition = 1e14;
+constexpr double kPreconditionerFloor = 1e-12;  // relative to the largest |A_ii|
+
+struct MinresReport {
+  int iterations = 0, restarts = 0;
+  int status = 0;    // 0 converged, 1 singular or ill-conditioned, 2 not converged
+  double eta = 0.0;  // normwise backward error |b - K x|_inf / (|K|_inf |x|_inf + |b|_inf)
+};
+
+// Norms and the preconditioner of one matrix, shared by the forward and the adjoint solve.
+struct MinresSetup {
+  std::vector<double> m;  // [n + 1] Jacobi diagonal; the border gets the Schur estimate sum_i 1 / m_i
+  double knorm = 0.0;     // |K|_inf
+  std::vector<double> r, r1, r2, y, z, v, w, w2;
+
+  void prepare(const PackedEeq& k) {
+    const std::size_t n = k.n, np = n + 1;
+    for (std::vector<double>* vec : {&m, &r, &r1, &r2, &y, &z, &v, &w, &w2}) vec->assign(np, 0.0);
+    // |K| 1 gives the absolute row sums; r and y are free here.
+    std::fill(r.begin(), r.end(), 1.0);
+    k.apply(r.data(), y.data(), true);
+    knorm = 0.0;
+    double dmax = 0.0;
+    for (std::size_t i = 0; i < np; ++i) knorm = std::fmax(knorm, y[i]);
+    for (std::size_t i = 0; i < n; ++i) dmax = std::fmax(dmax, std::fabs(k.diagonal(i)));
+    const double floor = dmax > 0.0 ? kPreconditionerFloor * dmax : 1.0;
+    double border = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      m[i] = std::fmax(std::fabs(k.diagonal(i)), floor);
+      border += 1.0 / m[i];
+    }
+    m[n] = n > 0 ? border : 1.0;
+  }
+};
+
+// Preconditioned MINRES for K x = b with the symmetric indefinite bordered matrix K, the host form of the
+// CUDA solver (src/cuda/k_eeq_solver.cu): Paige and Saunders' recurrences with a diagonal positive
+// preconditioner. When the recurrence's residual estimate has dropped below kInnerTolerance (relative to
+// |b| in the preconditioner's norm) the true residual r = b - K x is formed; the solve ends once the
+// normwise backward error eta is at most kRefineTarget (2^-48), otherwise the Lanczos process restarts from
+// r (iterative refinement, at most kMaxRestarts times) and the result is accepted if eta <= ``tolerance``.
+// x starts from zero. Only the matrix products run in parallel; the vector recurrences and their sums are
+// serial, so the iterates do not depend on the number of threads.
+MinresReport minres_solve(const PackedEeq& k, MinresSetup& s, const double* b, double* x, double tolerance,
+                          int max_iterations) {
+  const std::size_t n = k.n, np = n + 1;
+  MinresReport report;
+  double bnorm = 0.0, scale = 0.0;
+  for (std::size_t i = 0; i < np; ++i) {
+    bnorm = std::fmax(bnorm, std::fabs(b[i]));
+    scale += b[i] * b[i] / s.m[i];
+    s.r[i] = b[i];
+    x[i] = 0.0;
+  }
+  const double bscale = std::sqrt(scale);
+  if (!std::isfinite(s.knorm) || !std::isfinite(bnorm) || !std::isfinite(bscale)) {
+    report.status = 1;
+    return report;
+  }
+  if (bnorm == 0.0) return report;  // x = 0 is exact
+  double beta = 0.0, oldb = 0.0, dbar = 0.0, epsln = 0.0, phibar = 0.0, cs = -1.0, sn = 0.0;
+  double gmax = 0.0, gmin = DBL_MAX;
+  int inner = 0;
+  // (Re)start the Lanczos process from the residual in s.r; false when the residual is zero or not finite.
+  const auto begin = [&]() {
+    double part = 0.0;
+    for (std::size_t i = 0; i < np; ++i) {
+      const double ri = s.r[i];
+      const double zi = ri / s.m[i];
+      s.r1[i] = ri;
+      s.r2[i] = ri;
+      s.z[i] = zi;
+      s.w[i] = 0.0;
+      s.w2[i] = 0.0;
+      part += ri * zi;
+    }
+    beta = std::sqrt(part);
+    oldb = 0.0;
+    dbar = 0.0;
+    epsln = 0.0;
+    phibar = beta;
+    cs = -1.0;
+    sn = 0.0;
+    gmax = 0.0;
+    gmin = DBL_MAX;
+    inner = 0;
+    if (!std::isfinite(part)) {
+      report.status = 1;
+      return false;
+    }
+    if (part == 0.0) {
+      report.eta = 0.0;  // x solves the system exactly
+      report.status = 0;
+      return false;
+    }
+    return true;
+  };
+  if (!begin()) return report;
+  for (;;) {
+    // y = K v - (beta / oldb) r1 with v = z / beta; alpha = v . y.
+    const double inv_beta = 1.0 / beta;
+    const bool continuing = inner > 0;
+    const double back = continuing ? beta / oldb : 0.0;
+    k.apply(s.z.data(), s.y.data(), false);
+    double alfa = 0.0;
+    for (std::size_t i = 0; i < np; ++i) {
+      double yi = inv_beta * s.y[i];
+      if (continuing) yi -= back * s.r1[i];
+      const double vi = inv_beta * s.z[i];
+      s.v[i] = vi;
+      s.y[i] = yi;
+      alfa += vi * yi;
+    }
+    // y -= (alpha / beta) r2; r1 <- r2 <- y; z = M^-1 y; beta' = sqrt(y . z).
+    const double c = alfa / beta;
+    double beta_sq = 0.0;
+    for (std::size_t i = 0; i < np; ++i) {
+      const double yi = s.y[i] - c * s.r2[i];
+      s.r1[i] = s.r2[i];
+      s.r2[i] = yi;
+      const double zi = yi / s.m[i];
+      s.z[i] = zi;
+      beta_sq += yi * zi;
+    }
+    if (!std::isfinite(beta_sq) || !std::isfinite(alfa)) {
+      report.status = 1;
+      return report;
+    }
+    // Plane rotation of the tridiagonal QR and the solution update.
+    const double beta_new = std::sqrt(beta_sq);
+    const double oldeps = epsln;
+    const double delta = cs * dbar + sn * alfa;
+    const double gbar = sn * dbar - cs * alfa;
+    const double gamma = std::fmax(std::hypot(gbar, beta_new), DBL_EPSILON);
+    const double cs_new = gbar / gamma;
+    const double sn_new = beta_new / gamma;
+    const double phi = cs_new * phibar;
+    const double denom = 1.0 / gamma;
+    for (std::size_t i = 0; i < np; ++i) {
+      const double w1 = s.w2[i];
+      const double w2 = s.w[i];
+      const double wi = (s.v[i] - oldeps * w1 - delta * w2) * denom;
+      s.w2[i] = w2;
+      s.w[i] = wi;
+      x[i] += phi * wi;
+    }
+    epsln = sn * beta_new;
+    dbar = -cs * beta_new;
+    oldb = beta;
+    beta = beta_new;
+    cs = cs_new;
+    sn = sn_new;
+    phibar = sn_new * phibar;
+    gmax = std::fmax(gmax, gamma);
+    gmin = std::fmin(gmin, gamma);
+    report.iterations += 1;
+    inner += 1;
+    if (gmax > kSingularCondition * gmin) {
+      report.status = 1;
+      return report;
+    }
+    const bool exhausted = report.iterations >= max_iterations;
+    if (!(phibar <= kInnerTolerance * bscale) && beta > 0.0 && !exhausted) continue;
+    // True residual r = b - K x and the normwise backward error.
+    k.apply(x, s.y.data(), false);
+    double rmax = 0.0, xmax = 0.0;
+    for (std::size_t i = 0; i < np; ++i) {
+      const double ri = b[i] - s.y[i];
+      s.r[i] = ri;
+      rmax = std::fmax(rmax, std::fabs(ri));
+      xmax = std::fmax(xmax, std::fabs(x[i]));
+    }
+    const double eta = rmax > 0.0 ? rmax / (s.knorm * xmax + bnorm) : 0.0;
+    report.eta = eta;
+    if (!std::isfinite(eta)) {
+      report.status = 1;
+      return report;
+    }
+    if (eta <= kRefineTarget) {
+      report.status = 0;
+      return report;
+    }
+    if (report.restarts < kMaxRestarts && !exhausted) {
+      report.restarts += 1;
+      if (!begin()) return report;
+      continue;
+    }
+    report.status = eta <= tolerance ? 0 : 2;
+    return report;
+  }
+}
+
 // Host evaluation has no device poisoning or stream state: failures from run()
 // invalidate the neighbor cache, and the context remains reusable.
 template <class Impl>
@@ -942,8 +1794,8 @@ auto evaluate_host_context(Impl& impl, const Geometry& geometry, unsigned proper
 
 struct D3HostContext::Impl {
   Impl(const std::int32_t* numbers_in, std::size_t n, const D3Parameters& params, double skin_in,
-       std::shared_ptr<const ReferenceData> ref)
-      : parameters(params), skin(skin_in), reference(std::move(ref)) {
+       std::shared_ptr<const ReferenceData> ref, const HostOptions& host_options)
+      : parameters(params), skin(skin_in), reference(std::move(ref)), host(host_options) {
     if (!reference) fail(ErrorCode::InvalidArgument, "reference data must not be null");
     parameters.validate();
     check_skin(skin);
@@ -1100,9 +1952,10 @@ struct D3HostContext::Impl {
 
     if (parameters.pair_active()) pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
     timer.mark("pair");
+    path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives,
-                                        result.has_atom_energies, acc);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, path, derivatives,
+                                       result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -1152,13 +2005,17 @@ struct D3HostContext::Impl {
   NeighborCache neighbors;
   Accum acc;
   std::vector<double> w, dw, u, du;
+  HostOptions host;
+  C6Table c6;
+  HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
 };
 
 D3HostContext::D3HostContext(const std::int32_t* numbers, std::size_t n_atoms, const D3Parameters& parameters,
-                             double skin, std::shared_ptr<const ReferenceData> reference)
-    : impl_(std::make_unique<Impl>(numbers, n_atoms, parameters, skin, std::move(reference))) {}
+                             double skin, std::shared_ptr<const ReferenceData> reference,
+                             const HostOptions& host)
+    : impl_(std::make_unique<Impl>(numbers, n_atoms, parameters, skin, std::move(reference), host)) {}
 
 D3HostContext::~D3HostContext() = default;
 
@@ -1174,6 +2031,8 @@ ContextStats D3HostContext::stats() const {
   stats.capacity_edges = static_cast<std::int64_t>(impl_->neighbors.capacity());
   return stats;
 }
+
+HostPathInfo D3HostContext::path_info() const { return impl_->path; }
 
 // ================================================================== D4
 
@@ -1409,8 +2268,10 @@ struct FastEwald {
 
 struct D4HostContext::Impl {
   Impl(const std::int32_t* numbers_in, std::size_t n, const D4Parameters& params, double skin_in,
-       double total_charge, const EeqOptions& eeq_options, std::shared_ptr<const D4ReferenceData> ref)
-      : parameters(params), skin(skin_in), charge(total_charge), eeq(eeq_options), reference(std::move(ref)) {
+       double total_charge, const EeqOptions& eeq_options, std::shared_ptr<const D4ReferenceData> ref,
+       const HostOptions& host_options)
+      : parameters(params), skin(skin_in), charge(total_charge), eeq(eeq_options), reference(std::move(ref)),
+        host(host_options) {
     if (!reference) fail(ErrorCode::InvalidArgument, "reference data must not be null");
     parameters.validate();
     eeq.validate();
@@ -1505,10 +2366,13 @@ struct D4HostContext::Impl {
       fail(ErrorCode::InvalidArgument, "expected " + std::to_string(n) + " positions, got " +
                                            std::to_string(input.n_atoms));
     }
+    // The charge model's Ewald sum treats any periodic cell as periodic in all three directions, as dftd4
+    // (multicharge) does. The neighbour lattice of the coordination numbers, the pair and the three-body sums
+    // keeps the input's periodicity, so a slab or wire has no images across its vacuum (TurboMACE #428).
     Geometry geometry = input;
     const bool periodic = input.pbc[0] || input.pbc[1] || input.pbc[2];
     geometry.pbc = {periodic, periodic, periodic};
-    const Lattice lattice = make_lattice(geometry);
+    const Lattice lattice = make_lattice(input);
     const bool derivatives = (properties & (kGradient | kVirial)) != 0;
     const bool atm = parameters.atm_active();
     D4Result result;
@@ -1520,18 +2384,37 @@ struct D4HostContext::Impl {
     stats.evaluations += 1;
     if (n == 0) return result;
     const std::size_t np = n + 1;
-    const std::size_t matrix_bytes = checked_mul(checked_mul(np, np, "EEQ matrix size"), sizeof(double),
-                                                 "EEQ matrix size");
+    // The charge solver (#317): MINRES on the packed matrix from HostOptions::minres_min_atoms, else the
+    // dense LU; EeqOptions::solver forces either.
+    const bool iterative = eeq.solver == ChargeSolver::Iterative ||
+                           (eeq.solver == ChargeSolver::Auto && host.minres_min_atoms > 0 &&
+                            n >= host.minres_min_atoms);
     const std::size_t matrix_limit = eeq.max_matrix_bytes > 0 ? eeq.max_matrix_bytes : host_memory_bytes() / 2;
-    if (matrix_limit > 0 && matrix_bytes > matrix_limit) {
-      fail(ErrorCode::OutOfDeviceMemory,
-           "the host D4 charge model (EEQ) solves a dense " + std::to_string(np) + " x " + std::to_string(np) +
-               " system (O(N^2) memory, O(N^3) time): " + std::to_string(n) + " atoms need " +
-               std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
-               " bytes (" + (eeq.max_matrix_bytes > 0 ? "the configured limit" : "half of the physical memory") +
-               "); use a CUDA model (iterative EEQ solver) or D3 for systems of this size");
+    const char* limit_name = eeq.max_matrix_bytes > 0 ? "the configured limit" : "half of the physical memory";
+    std::size_t matrix_bytes = 0;
+    if (iterative) {
+      matrix_bytes = PackedEeq::bytes(n);
+      if (matrix_bytes == SIZE_MAX) fail(ErrorCode::SizeOverflow, "EEQ matrix size overflows");
+      if (matrix_limit > 0 && matrix_bytes > matrix_limit) {
+        fail(ErrorCode::OutOfDeviceMemory,
+             "the host D4 charge model (EEQ) keeps the packed " + std::to_string(n) + " x " + std::to_string(n) +
+                 " matrix of its iterative solver (O(N^2) memory): " + std::to_string(n) + " atoms need " +
+                 std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
+                 " bytes (" + limit_name + "); use a CUDA model or D3 for systems of this size");
+      }
+    } else {
+      matrix_bytes = checked_mul(checked_mul(np, np, "EEQ matrix size"), sizeof(double), "EEQ matrix size");
+      if (matrix_limit > 0 && matrix_bytes > matrix_limit) {
+        fail(ErrorCode::OutOfDeviceMemory,
+             "the host D4 charge model (EEQ) solves a dense " + std::to_string(np) + " x " + std::to_string(np) +
+                 " system (O(N^2) memory, O(N^3) time): " + std::to_string(n) + " atoms need " +
+                 std::to_string(matrix_bytes) + " bytes, above the limit of " + std::to_string(matrix_limit) +
+                 " bytes (" + limit_name + "); use a CUDA model (iterative EEQ solver) or D3 for systems of this size");
+      }
     }
+    result.eeq.solver = iterative ? "minres" : "direct";
     result.eeq.matrix_bytes = matrix_bytes;
+    path = {};
     const double* x = geometry.positions;
     const double* cell = lattice.cell.data();
     std::vector<double> wrapped;
@@ -1550,7 +2433,7 @@ struct D4HostContext::Impl {
                                             parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
                                             atm ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d4", n);
-    neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
+    neighbors.ensure(input, lattice, radius, skin, result.info, stats);
     timer.mark("neighbors");
     const Graph& graph = neighbors.graph;
     result.info.cn_edges = graph.view_edges(0);
@@ -1592,40 +2475,64 @@ struct D4HostContext::Impl {
     timer.mark("cn");
 
     // EEQ: the bordered Coulomb matrix (pairs with the larger index as centre).
-    kmat.assign(np * np, 0.0);
-    double* k = kmat.data();
-#pragma omp parallel for schedule(dynamic, 4)
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
-      const std::size_t i = static_cast<std::size_t>(ii);
+    const auto diagonal = [&](std::size_t i) {
       const std::size_t si = static_cast<std::size_t>(species[i]);
-      k[i * np + i] = periodic ? self_diag[si] : t.eta[si] + kSqrt2Pi / t.rad[si];
-      k[i * np + n] = 1.0;
-      for (std::size_t j = 0; j < i; ++j) {
-        const std::size_t sj = static_cast<std::size_t>(species[j]);
-        double value;
-        if (!periodic) {
-          const double vx = xe[3 * j] - xe[3 * i], vy = xe[3 * j + 1] - xe[3 * i + 1], vz = xe[3 * j + 2] - xe[3 * i + 2];
-          const double r2 = vx * vx + vy * vy + vz * vz;
-          const double gam = 1.0 / (t.rad[si] * t.rad[si] + t.rad[sj] * t.rad[sj]);
-          value = std::erf(std::sqrt(r2 * gam)) / std::sqrt(r2);
-        } else {
-          const double gam = 1.0 / std::sqrt(t.rad[si] * t.rad[si] + t.rad[sj] * t.rad[sj]);
-          value = fast.value(i, j, xe + 3 * i, xe + 3 * j, gam);
-        }
-        k[i * np + j] = value;
+      return periodic ? self_diag[si] : t.eta[si] + kSqrt2Pi / t.rad[si];
+    };
+    const auto element = [&](std::size_t i, std::size_t j) {
+      const std::size_t si = static_cast<std::size_t>(species[i]);
+      const std::size_t sj = static_cast<std::size_t>(species[j]);
+      double value;
+      if (!periodic) {
+        const double vx = xe[3 * j] - xe[3 * i], vy = xe[3 * j + 1] - xe[3 * i + 1], vz = xe[3 * j + 2] - xe[3 * i + 2];
+        const double r2 = vx * vx + vy * vy + vz * vz;
+        const double gam = 1.0 / (t.rad[si] * t.rad[si] + t.rad[sj] * t.rad[sj]);
+        value = std::erf(std::sqrt(r2 * gam)) / std::sqrt(r2);
+      } else {
+        const double gam = 1.0 / std::sqrt(t.rad[si] * t.rad[si] + t.rad[sj] * t.rad[sj]);
+        value = fast.value(i, j, xe + 3 * i, xe + 3 * j, gam);
       }
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-      for (std::size_t j = 0; j < i; ++j) k[j * np + i] = k[i * np + j];
-      k[n * np + i] = 1.0;
-    }
-    k[n * np + n] = 0.0;
-    timer.mark("eeq_assemble");
-    if (!lu_factor(k, static_cast<std::int64_t>(np), pivots)) {
-      fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
-    }
+      return value;
+    };
     std::vector<double> q(rhs);
-    lu_solve(k, static_cast<std::int64_t>(np), pivots, q.data());
+    double* k = nullptr;
+    if (iterative) {
+      packed.resize(n);
+#pragma omp parallel for schedule(dynamic, 4)
+      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+        const std::size_t i = static_cast<std::size_t>(ii);
+        packed.set(i, i, diagonal(i));
+        for (std::size_t j = 0; j < i; ++j) packed.set(i, j, element(i, j));
+      }
+      timer.mark("eeq_assemble");
+      minres.prepare(packed);
+      const MinresReport forward =
+          minres_solve(packed, minres, rhs.data(), q.data(), eeq.tolerance, eeq.max_iterations);
+      check_minres(forward, "charge");
+      result.eeq.forward_iterations = forward.iterations;
+      result.eeq.restarts = forward.restarts;
+      result.eeq.backward_error = forward.eta;
+    } else {
+      kmat.assign(np * np, 0.0);
+      k = kmat.data();
+#pragma omp parallel for schedule(dynamic, 4)
+      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+        const std::size_t i = static_cast<std::size_t>(ii);
+        k[i * np + i] = diagonal(i);
+        k[i * np + n] = 1.0;
+        for (std::size_t j = 0; j < i; ++j) k[i * np + j] = element(i, j);
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < i; ++j) k[j * np + i] = k[i * np + j];
+        k[n * np + i] = 1.0;
+      }
+      k[n * np + n] = 0.0;
+      timer.mark("eeq_assemble");
+      if (!lu_factor(k, static_cast<std::int64_t>(np), pivots)) {
+        fail(ErrorCode::ChargeSystemSingular, "the EEQ charge equations are singular");
+      }
+      lu_solve(k, static_cast<std::int64_t>(np), pivots, q.data());
+    }
     timer.mark("eeq_solve");
 
     // Charge-scaled weights w (dw/dCN, dw/dq) and neutral weights w0 for ATM.
@@ -1708,8 +2615,18 @@ struct D4HostContext::Impl {
     std::vector<double> nu;
     if (derivatives) {
       nu.assign(np, 0.0);
-      std::copy(acc.gq.begin(), acc.gq.end(), nu.begin());
-      lu_solve(k, static_cast<std::int64_t>(np), pivots, nu.data());
+      if (iterative) {
+        std::vector<double> adjoint_rhs(np, 0.0);
+        std::copy(acc.gq.begin(), acc.gq.end(), adjoint_rhs.begin());
+        const MinresReport adjoint =
+            minres_solve(packed, minres, adjoint_rhs.data(), nu.data(), eeq.tolerance, eeq.max_iterations);
+        check_minres(adjoint, "adjoint charge");
+        result.eeq.adjoint_iterations = adjoint.iterations;
+        result.eeq.restarts += adjoint.restarts;
+      } else {
+        std::copy(acc.gq.begin(), acc.gq.end(), nu.begin());
+        lu_solve(k, static_cast<std::int64_t>(np), pivots, nu.data());
+      }
     }
 
     // ATM with neutral C6 (its charge derivative does not enter dftd4's gradient).
@@ -1717,8 +2634,8 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = atm_term(m, graph, x, cell, species, w0, dw0, u0, du0, derivatives,
-                                        result.has_atom_energies, acc);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, path, derivatives,
+                                       result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -1770,6 +2687,19 @@ struct D4HostContext::Impl {
     result.charges.assign(q.begin(), q.begin() + static_cast<std::ptrdiff_t>(n));
     finish(acc, properties, result);
     return result;
+  }
+
+  // Raise on a singular or unconverged MINRES solve (as the CUDA context).
+  static void check_minres(const MinresReport& report, const char* which) {
+    if (report.status == 1) {
+      fail(ErrorCode::ChargeSystemSingular,
+           std::string("the EEQ ") + which + " equations are singular or ill-conditioned");
+    }
+    if (report.status == 2) {
+      fail(ErrorCode::ChargeSolverNotConverged,
+           std::string("MINRES did not converge for the EEQ ") + which + " equations after " +
+               std::to_string(report.iterations) + " iterations (backward error " + std::to_string(report.eta) + ")");
+    }
   }
 
   // Gradient and virial of -nu^T A q: each pair once (larger index a), the
@@ -1860,14 +2790,20 @@ struct D4HostContext::Impl {
   std::vector<double> kmat;
   std::vector<std::int64_t> pivots;
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
+  HostOptions host;
+  C6Table c6;
+  HostPathInfo path;
+  PackedEeq packed;
+  MinresSetup minres;
   ContextStats stats;
   std::mutex mutex;
 };
 
 D4HostContext::D4HostContext(const std::int32_t* numbers, std::size_t n_atoms, const D4Parameters& parameters,
                              double skin, double total_charge, const EeqOptions& eeq,
-                             std::shared_ptr<const D4ReferenceData> reference)
-    : impl_(std::make_unique<Impl>(numbers, n_atoms, parameters, skin, total_charge, eeq, std::move(reference))) {}
+                             std::shared_ptr<const D4ReferenceData> reference, const HostOptions& host)
+    : impl_(std::make_unique<Impl>(numbers, n_atoms, parameters, skin, total_charge, eeq, std::move(reference),
+                                   host)) {}
 
 D4HostContext::~D4HostContext() = default;
 
@@ -1889,6 +2825,20 @@ ContextStats D4HostContext::stats() const {
   ContextStats stats = impl_->stats;
   stats.capacity_edges = static_cast<std::int64_t>(impl_->neighbors.capacity());
   return stats;
+}
+
+HostPathInfo D4HostContext::path_info() const { return impl_->path; }
+
+void host_testing_cbrt(const double* x, double* out, std::size_t n) {
+  constexpr std::size_t W = static_cast<std::size_t>(hsimd::W);
+  std::size_t i = 0;
+  for (; i + W <= n; i += W) hsimd::store(out + i, hsimd::vcbrt(hsimd::load(x + i)));
+  if (i < n) {
+    double in[W], result[W];
+    for (std::size_t l = 0; l < W; ++l) in[l] = x[i + l < n ? i + l : n - 1];
+    hsimd::store(result, hsimd::vcbrt(hsimd::load(in)));
+    for (std::size_t l = 0; i + l < n; ++l) out[i + l] = result[l];
+  }
 }
 
 }  // namespace vanderfast

@@ -24,6 +24,12 @@ modules are on the module pages.
 .. autoclass:: Dispersion
    :members:
 
+.. autoclass:: SumModel
+   :members: compute
+
+.. autoclass:: Electrostatics
+   :members: compute
+
 .. autoexception:: TurboMACEWarning
 
 .. autofunction:: next_graph_version

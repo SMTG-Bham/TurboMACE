@@ -40,23 +40,45 @@ void MetalEngineImpl::gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k
   ++dispatch_count["MPS gemm"];
   end_encoder();
   if (!cb) cb = [queue commandBuffer];
+  ++cb_dispatches;
   @autoreleasepool {
     auto desc = [](int64_t rows, int64_t cols, int64_t ld) {
       return [MPSMatrixDescriptor matrixDescriptorWithRows:NSUInteger(rows) columns:NSUInteger(cols)
                                                   rowBytes:NSUInteger(ld) * sizeof(float)
                                                   dataType:MPSDataTypeFloat32];
     };
-    MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:A.b offset:A.off descriptor:desc(tA ? k : m, tA ? m : k, lda)];
-    MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:B.b offset:B.off descriptor:desc(tB ? n : k, tB ? k : n, ldb)];
-    MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:C.b offset:C.off descriptor:desc(m, n, ldc)];
-    MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc] initWithDevice:dev
-                                                                    transposeLeft:tA
-                                                                   transposeRight:tB
-                                                                       resultRows:NSUInteger(m)
-                                                                    resultColumns:NSUInteger(n)
-                                                                  interiorColumns:NSUInteger(k)
-                                                                            alpha:double(alpha)
-                                                                             beta:double(beta)];
+    if (replay && (mps_epoch != epoch || mps_matrices.size() > 4096)) {  // a new graph: its buffers may have moved
+      mps_matrices.clear();
+      mps_epoch = epoch;
+    }
+    auto matrix = [&](const Slice& s, int64_t rows, int64_t cols, int64_t ld) -> MPSMatrix* {
+      if (!replay) return [[MPSMatrix alloc] initWithBuffer:s.b offset:s.off descriptor:desc(rows, cols, ld)];
+      __strong MPSMatrix*& c = mps_matrices[std::make_tuple((__bridge const void*)s.b, s.off, rows, cols, ld)];
+      if (!c) c = [[MPSMatrix alloc] initWithBuffer:s.b offset:s.off descriptor:desc(rows, cols, ld)];
+      return c;
+    };
+    MPSMatrix* mA = matrix(A, tA ? k : m, tA ? m : k, lda);
+    MPSMatrix* mB = matrix(B, tB ? n : k, tB ? k : n, ldb);
+    MPSMatrix* mC = matrix(C, m, n, ldc);
+    auto make = [&] {
+      return [[MPSMatrixMultiplication alloc] initWithDevice:dev
+                                               transposeLeft:tA
+                                              transposeRight:tB
+                                                  resultRows:NSUInteger(m)
+                                               resultColumns:NSUInteger(n)
+                                             interiorColumns:NSUInteger(k)
+                                                       alpha:double(alpha)
+                                                        beta:double(beta)];
+    };
+    MPSMatrixMultiplication* mm = nil;
+    if (replay) {
+      if (mps_kernels.size() > 4096) mps_kernels.clear();
+      __strong MPSMatrixMultiplication*& c = mps_kernels[std::make_tuple(tA, tB, m, n, k, alpha, beta)];
+      if (!c) c = make();
+      mm = c;
+    } else {
+      mm = make();
+    }
     [mm encodeToCommandBuffer:cb leftMatrix:mA rightMatrix:mB resultMatrix:mC];
   }
 }

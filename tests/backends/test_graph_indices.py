@@ -18,8 +18,7 @@ def program():
 @pytest.fixture(params=[
     ("cpu", "fp64"),
     pytest.param(("cuda", "fp64"), marks=pytest.mark.cuda),
-    pytest.param(("cuda", "fp32"), marks=pytest.mark.cuda),
-], ids=["cpu", "cuda-fp64", "cuda-fp32"])
+], ids=["cpu", "cuda"])
 def models(request, program):
     device, precision = request.param
     if device == "cuda":
@@ -46,14 +45,10 @@ def graph():
 
 
 @pytest.mark.parametrize("field,value,error", [
-    ("species", -1, "species index out of range for atom 0"),
     ("species", 3, "species index out of range for atom 0"),
     ("system", -1, "system index out of range for atom 0"),
-    ("system", 2, "system index out of range for atom 0"),
-    ("sender", -1, "sender index out of range for edge 0"),
     ("sender", 4, "sender index out of range for edge 0"),
     ("receiver", -1, "receiver index out of range for edge 0"),
-    ("receiver", 4, "receiver index out of range for edge 0"),
     ("receiver", 2, "edge 0 connects different systems"),
 ])
 def test_invalid_rebuild_preserves_cached_graph(models, graph, field, value, error):

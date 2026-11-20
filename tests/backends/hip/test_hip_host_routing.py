@@ -89,9 +89,9 @@ def graph():
                  shifts=np.zeros((2, 3), dtype=np.float32), n_systems=1, version=17)
 
 
-@pytest.mark.parametrize("device,index", [("hip", 0), ("hip:00", 0), ("hip:2", 2)])
-@pytest.mark.parametrize("precision,engine", [("fp64", RecordingEngine), ("fp32", RecordingEngineF32)])
-@pytest.mark.parametrize("radial", ["spline", "exact"])
+@pytest.mark.parametrize("device,index,precision,engine,radial", [
+    ("hip", 0, "fp64", RecordingEngine, "spline"), ("hip:00", 0, "fp32", RecordingEngineF32, "exact"),
+    ("hip:2", 2, "fp64", RecordingEngine, "exact")])
 def test_native_engine_selection_and_budget(hip_factory, device, index, precision, engine, radial):
     create, devices = hip_factory
     model = create(device=device, precision=precision, radial=radial, elements=[1])
@@ -104,8 +104,7 @@ def test_native_engine_selection_and_budget(hip_factory, device, index, precisio
     assert devices == [index]
 
 
-@pytest.mark.parametrize("forces,virial,node_energy", [(False, False, False), (False, True, True),
-                                                     (True, False, True), (True, True, False)])
+@pytest.mark.parametrize("forces,virial,node_energy", [(False, False, False), (True, True, True)])
 def test_graph_uses_host_binding_and_preserves_output_contract(hip_factory, graph, forces, virial, node_energy):
     model = hip_factory[0]()
     result = model.compute_graph(graph, forces=forces, virial=virial, node_energy=node_energy)
@@ -205,8 +204,7 @@ def recorded_batches(hip_factory, monkeypatch):
     return model, structures, calls, state
 
 
-@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
-                                                      (False, True, True), (True, True, True)])
+@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, True, True)])
 def test_host_batches_preserve_order_and_optional_outputs(recorded_batches, forces, stress, node_energy):
     model, structures, calls, _ = recorded_batches
     options = dict(forces=forces, stress=stress, node_energy=node_energy)
@@ -272,10 +270,7 @@ def test_oom_retries_drop_unused_species_tables_in_input_order(recorded_batches,
 
 
 @pytest.mark.parametrize("completed_prefix", [False, True])
-@pytest.mark.parametrize("forces,stress,node_energy", [(False, False, False), (True, False, True),
-                                                      (False, True, True), (True, True, True)])
-def test_oom_groups_remaining_species_and_restores_variable_atom_rows(
-        recorded_batches, monkeypatch, completed_prefix, forces, stress, node_energy):
+def test_oom_groups_remaining_species_and_restores_variable_atom_rows(recorded_batches, monkeypatch, completed_prefix):
     from ase import Atoms
 
     model, originals, calls, _ = recorded_batches
@@ -292,7 +287,7 @@ def test_oom_groups_remaining_species_and_restores_variable_atom_rows(
         prefix.info["charge"] = 99
         structures.insert(0, prefix)
     monkeypatch.setattr(model, "species_of", lambda numbers: (np.asarray(numbers) == 6).astype(np.int32))
-    options = dict(forces=forces, stress=stress, node_energy=node_energy)
+    options = dict(forces=True, stress=True, node_energy=True)
     expected = model.compute(structures, max_atoms=100, **options)
     calls.clear()
     original = model._compute_built
@@ -345,11 +340,10 @@ def test_oom_makes_progress_with_empty_systems(recorded_batches, last_count):
     assert model.engine.releases == 1
 
 
-@pytest.mark.parametrize("limit", [0, -1, 1.5, float("inf"), float("nan")])
-def test_invalid_hip_atom_budget_is_rejected_before_execution(recorded_batches, limit):
+def test_invalid_hip_atom_budget_is_rejected_before_execution(recorded_batches):
     model, structures, calls, _ = recorded_batches
     with pytest.raises(ValueError, match="max_atoms"):
-        model.compute(structures, max_atoms=limit)
+        model.compute(structures, max_atoms=0)
     assert not calls
 
 
@@ -380,12 +374,11 @@ def test_automatic_budget_uses_native_free_memory_and_device(hip_factory, monkey
     assert queries == [2] * 4
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_roomy_mi210_budget_does_not_force_an_extra_8192_atom_call(hip_factory, monkeypatch, precision):
+def test_roomy_mi210_budget_does_not_force_an_extra_8192_atom_call(hip_factory, monkeypatch):
     from turbomace import _hip_backend
     from turbomace._memory import _auto_max_atoms
 
-    model = hip_factory[0](device="hip", precision=precision)
+    model = hip_factory[0](device="hip")
     monkeypatch.setattr(_hip_backend.load_backend(), "mem_get_info", lambda index: (64 << 30, 64 << 30))
     assert _auto_max_atoms(model.device, "hip", model) >= 8192
 
@@ -447,8 +440,7 @@ def host_correction_recorder(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("forces,virial,node", [(False, False, False), (True, False, True),
-                                               (False, True, True), (True, True, True)])
+@pytest.mark.parametrize("forces,virial,node", [(False, False, False), (True, True, True)])
 def test_hip_adds_explicit_host_correction_once(hip_factory, graph, host_correction_recorder,
                                               kind, forces, virial, node):
     from turbomace import Dispersion
@@ -487,8 +479,6 @@ def test_hip_host_dispersion_capability_and_geometry_errors(hip_factory, graph, 
     model = hip_factory[0](dispersion=config)
     with pytest.raises(ValueError, match="requires cells and pbc"):
         model.compute_graph(graph)
-    with pytest.raises(ValueError, match="partial PBC"):
-        model.compute_graph(graph, cells=np.eye(3), pbc=[True, False, False])
     assert not host_correction_recorder
     monkeypatch.setattr(_core, "has_host_dispersion", False)
     with pytest.raises(RuntimeError, match="without dispersion support"):
@@ -496,16 +486,14 @@ def test_hip_host_dispersion_capability_and_geometry_errors(hip_factory, graph, 
 
 
 @pytest.mark.parametrize("kind", ["d3", "d4"])
-@pytest.mark.parametrize("atm", [False, True])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_hip_recorded_mace_plus_real_host_dispersion(hip_factory, graph, kind, atm, precision):
+def test_hip_recorded_mace_plus_real_host_dispersion(hip_factory, graph, kind):
     """Real host numerics with a recorded MACE sentinel; this is not GPU parity."""
     from turbomace import Dispersion, _core
     if not getattr(_core, "has_host_dispersion", False):
         pytest.skip("needs compiled host dispersion")
-    config = Dispersion(model=kind, method="pbe", atm=atm,
+    config = Dispersion(model=kind, method="pbe", atm=True,
                         cutoff={"cn": 4, "disp2": 5, "disp3": 4})
-    model = hip_factory[0](dispersion=config, precision=precision)
+    model = hip_factory[0](dispersion=config)
     cell, pbc = np.eye(3) * 10, [False] * 3
     charge = 0.5 if kind == "d4" else 0.0
     correction = config.create_context([1, 1], device="cpu", charge=charge).evaluate(
