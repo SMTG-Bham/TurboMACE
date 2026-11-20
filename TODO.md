@@ -1512,7 +1512,7 @@ coefficients per edge.
         (#138) are implemented as an opt-in (`TM_PIMD_CENTROID=1`): faster rebuilds can be offset by the extra
         candidate-pair work. CPU/CUDA force, skin, microbatch and restart checks pass; the
         [measurement report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records full-run time and rebuild
-        frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137.
+        frequency at 8/32 beads. Ring-polymer contraction of a fixed-cell correction is available (#137). The longer water comparison including RDFs, molecular-crystal qualification and contracted virials remain open.
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,

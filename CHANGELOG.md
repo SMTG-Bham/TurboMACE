@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#137): fixed-cell PIMD can evaluate a dispersion correction on contracted beads. The run records the full model and correction in its checkpoint.
+
 Unreleased (#23): `MultiGPU` validates the model backends at construction for both single-structure and batched calls.
 
 Unreleased (#386): `tests/parity/test_polar_rotation.py` (slow) measures the rotation error of open-boundary

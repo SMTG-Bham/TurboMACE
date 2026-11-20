@@ -33,8 +33,9 @@ import numpy as np
 
 from .._batching import _is_cuda_oom
 from .._driver_graph import build_graph, graph_inputs
+from .normal_modes import contract, contraction, expand_forces
 
-__all__ = ["BeadForces"]
+__all__ = ["BeadForces", "ContractedForces", "Contraction"]
 
 
 class BeadForces:
@@ -318,3 +319,132 @@ class BeadForces:
             i += 1
         return (energy.view(self.P, self.W), forces.view(self.P, self.A, 3),
                 None if W is None else W.view(self.P, self.W, 3, 3))
+
+
+class Contraction:
+    """Ring-polymer contraction of a slowly varying correction (#137; Markland and Manolopoulos, J. Chem. Phys. 129,
+    024105 (2008)).
+
+    ``pimd(structures, model, ..., contraction=Contraction(full, beads=P2))`` splits the potential as
+    ``V_full = V_model + (V_full - V_model)``: ``model`` (for example MACE alone) is evaluated on all ``P`` beads and
+    the difference (for example the D3/D4 dispersion of ``full``, the same MACE with ``dispersion=``) on ``P2``
+    contracted beads, the path's ``P2`` lowest normal modes (:func:`~turbomace.pimd.normal_modes.contraction`). The
+    contracted potential ``sum_s V_model(q_s) + (P/P2) sum_s' dV(q'_s')`` has exact forces, so ``H_P`` stays
+    conserved; ``P2 = P`` is the uncontracted ``full`` (to rounding), ``P2 = 1`` evaluates the difference at the
+    centroid. Fixed-cell runs (no virial) only.
+
+    Parameters
+    ----------
+    full : TurboMACE or path
+        The model whose difference from ``model`` is contracted, on the same device.
+    beads : int
+        ``P2``, between 1 and the run's ``P``.
+    """
+
+    def __init__(self, full, beads: int):
+        if isinstance(beads, bool) or not isinstance(beads, (int, np.integer)) or int(beads) < 1:
+            raise ValueError(f"beads must be a positive integer, got {beads!r}")
+        self.full = full
+        self.beads = int(beads)
+
+    def describe(self, base, full, structures) -> dict:
+        """Record both sides of the correction for checkpoint validation."""
+        from .._batching import _dispersion_charges
+        from ..embedding import driver_features, select_features
+        from .config import array_digest, model_identity
+
+        record = {"beads": self.beads, "full": model_identity(full)}
+        for role, model in (("base", base), ("full", full)):
+            inputs = select_features(driver_features(model, structures), slice(None)) or {}
+            if inputs:
+                record[role + "_features"] = {k: array_digest(v) for k, v in inputs.items()}
+            disp = getattr(model, "dispersion", None)
+            if disp is not None:
+                charges = _dispersion_charges(model, structures)
+                record[role + "_dispersion"] = dict(model=disp.model, parameters=disp.resolved_parameters,
+                                                     ewald=disp.ewald, skin=disp.skin,
+                                                     charges=None if charges is None else array_digest(charges))
+        return record
+
+
+def _twin(tm):
+    """A second instance of ``tm`` (its own engine and graph), or ``tm`` itself for a stand-in without a program."""
+    program = getattr(tm, "program", None)
+    if program is None:
+        return tm
+    from ..model import load
+
+    return load(program, device=tm.device, precision=tm.precision, radial=tm.radial, spline_tol=tm.spline_tol,
+                dispersion=tm.dispersion)
+
+
+class ContractedForces:
+    """Force adapter of a contracted run (:class:`Contraction`): the interface of :class:`BeadForces`.
+
+    ``model`` on the ``P`` beads (its own adapter); ``full`` and a twin of ``model`` on the ``P2`` contracted beads
+    (a second state of ``P2`` beads that follows the run's positions), their energy and force differences mapped
+    back with :func:`~turbomace.pimd.normal_modes.expand_forces`. Each bead's energy gets the mean contracted
+    difference, so the bead sum is the contracted potential. Neighbour lists of all three are rebuilt together."""
+
+    def __init__(self, model, full, state, beads: int, skin: float = 1.0, max_atoms=None,
+                 base_inputs=None, full_inputs=None):
+        import dataclasses
+
+        import torch
+
+        if not 1 <= int(beads) <= state.P:
+            raise ValueError(f"contraction beads must be between 1 and the run's beads ({state.P}), got {beads}")
+        options = dict(skin=skin, max_atoms=max_atoms)
+        self.main = BeadForces(model, state, **options, **(base_inputs or {}))
+        self.P, self.P2 = state.P, int(beads)
+        self.T = torch.as_tensor(contraction(self.P, self.P2), dtype=torch.float64, device=state.device)
+        self.blocks = list(zip(state.offsets[:-1], state.offsets[1:]))
+        q2 = contract(self.T, state.q, self.blocks)
+        self.st2 = dataclasses.replace(state, q=q2, p=torch.zeros_like(q2), extra={},
+                                       image=None if state.image is None else state.image.clone())
+        self.full = BeadForces(full, self.st2, **options, **(full_inputs or {}))
+        self.fast = BeadForces(_twin(self.main.tm), self.st2, **options, **(base_inputs or {}))
+        self.energy, self.forces = self.main.energy, self.main.forces  # the driver's views (rewritten each call)
+
+    @property
+    def rebuilds(self):
+        return self.main.rebuilds
+
+    @property
+    def retries(self):
+        return self.main.retries + self.full.retries + self.fast.retries
+
+    @property
+    def n_parts(self):
+        return self.main.n_parts + self.full.n_parts + self.fast.n_parts
+
+    def _follow(self, state):
+        self.st2.q.copy_(contract(self.T, state.q, self.blocks))
+
+    def skin_bound(self, state):
+        import torch
+
+        self._follow(state)
+        return torch.stack([self.main.skin_bound(state), self.full.skin_bound(self.st2),
+                            self.fast.skin_bound(self.st2)]).amax()
+
+    def rebuild(self, state, wrap: bool = True):
+        self.main.rebuild(state, wrap=wrap)
+        self._follow(state)
+        # Contraction preserves each centroid, including its saved periodic image on restart.
+        self.st2.image = state.image
+        self.full.rebuild(self.st2, wrap=False)
+        self.fast.rebuild(self.st2, wrap=False)
+
+    def __call__(self, state, virial: bool = False, rebuild: bool = False):
+        if virial:
+            raise NotImplementedError("contracted path-integral runs do not give a virial yet (fixed cell only)")
+        if rebuild or any(p["graph"] is None for a in (self.main, self.full, self.fast) for p in a.parts):
+            self.rebuild(state)
+        energy, forces, _ = self.main(state)
+        self._follow(state)
+        e_full, f_full, _ = self.full(self.st2)
+        e_fast, f_fast, _ = self.fast(self.st2)
+        forces.add_(expand_forces(self.T, f_full - f_fast, self.blocks))
+        energy.add_((e_full - e_fast).sum(0, keepdim=True) / self.P2)  # [P, W] += the mean difference per walker
+        return energy, forces, None
