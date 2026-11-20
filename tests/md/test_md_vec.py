@@ -80,7 +80,7 @@ def _ase_langevin(at, dt_fs, gamma_fs, steps):
 
 def test_zero_temperature_agrees_with_ase_langevin_to_third_order():
     """At 0 K both schemes are deterministic. ASE's ``Langevin`` (black box) and this one differ per step by a term
-    of third order in the time step (measured: ``(gamma h)^2 h v / 8`` in the positions), beyond the order of either
+    of third order in the time step (``-gamma h^3 (f/m - gamma v)/8`` in the positions), beyond the order of either
     scheme, so one-step differences fall 8x per halving of the step and a 40-step trajectory agrees to 1e-4 A."""
     at = argon(seed=3, temperature=120.0)
     gamma_fs = 0.02

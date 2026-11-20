@@ -225,6 +225,27 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
   rounding of the total energy, which is the same size on both paths.
 
+## Native simulation drivers
+
+`tests/md/test_md_npt.py` compares mean pressure with a 2 GPa target using MACE-OMAT-0
+medium in fp64 on SrTiO₃ at 300 K. Four independently initialized 40-atom walkers ran
+6,000 steps of 1 fs on an RTX 4080 SUPER. The table uses steps after 1,500 and gives the
+standard error across the four trajectory means. For masked MTK only the z axis fluctuates.
+
+| Barostat | Mean pressure (GPa) | Standard error (GPa) |
+| --- | ---: | ---: |
+| Isotropic MTK | 1.999 | 0.001 |
+| Full-cell MTK | 1.999 | 0.002 |
+| Masked MTK (z pressure) | 1.992 | 0.004 |
+| Langevin piston with GJF | 1.962 | 0.059 |
+| Melchionna | 2.079 | 0.018 |
+| Berendsen | 2.018 | 0.005 |
+
+The isotropic and anisotropic stochastic cell-rescaling tests also passed on the same GPU
+with four 135-atom runs per method. The charged-potential tests compare Ewald and PME
+with the rocksalt Madelung energy, and check forces and triclinic strain derivatives by
+finite differences. The two-site swap test checks uphill acceptance against exp(−ΔE/kBT).
+
 ## Path-integral MD
 
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
