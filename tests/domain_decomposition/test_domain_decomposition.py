@@ -320,6 +320,42 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
     assert chunked["energy"] == even["energy"]
     assert torch.equal(chunked["forces"], even["forces"]) and torch.equal(chunked["stress"], even["stress"])
+    # ranks with different halo rows exchange the same column chunks (#120): sized from each rank's own rows, a rank
+    # with fewer rows took wider chunks, so fewer message rounds, and the run hung. A buffer of 2.5 columns of the
+    # largest rank's rows gives 2 columns per round on every rank; the old rule would have differed between ranks.
+    rows = torch.tensor([max(dom.send_off[-1], dom.recv_off[-1], 1)], dtype=torch.float64, device=dev)
+    hi = comm.allreduce(rows.clone(), "max")
+    buf = 2.5 * float(hi[0]) * 8
+    old = torch.tensor([buf // (float(rows[0]) * 8)], dtype=torch.float64, device=dev)
+    assert float(comm.allreduce(old.clone(), "min")[0]) < float(comm.allreduce(old.clone(), "max")[0])
+    uneven = DomainSystem(tm, da, comm, skin=SKIN, halo_buffer_mb=buf / 2**20)
+    uchunk = uneven.compute()
+    assert uneven._halo_cap // int(rows[0]) == 2
+    assert uchunk["energy"] == even["energy"]
+    assert torch.equal(uchunk["forces"], even["forces"]) and torch.equal(uchunk["stress"], even["stress"])
+    # TM_HALO_OVERLAP (#120): owned rows sorted (interior, boundary), the conv's exchanges beside its interior rows.
+    # The overlap (1) gives the bits of its node order without it (2), whole and chunked; the order itself changes
+    # sums at rounding level against the default (0)
+    res = {}
+    for mode in ("2", "1"):
+        os.environ["TM_HALO_OVERLAP"] = mode
+        rep0 = tm.engine.memory_report()
+        res[mode] = (DomainSystem(tm, da, comm, skin=SKIN).compute(),
+                     DomainSystem(tm, da, comm, skin=SKIN, halo_buffer_mb=buf / 2**20).compute())
+        rep1 = tm.engine.memory_report()
+        # overlapped exchanges over the ranks (a rank without interior rows has nothing to overlap with)
+        ran = torch.tensor([float(rep1[k] - rep0[k]) for k in ("halo_overlap_fwd", "halo_overlap_bwd")],
+                           dtype=torch.float64, device=dev)
+        comm.allreduce(ran)
+        ran = [int(x) for x in ran.tolist()]
+        assert ran == [0, 0] if mode == "2" else min(ran) >= 2, (mode, ran)
+    os.environ["TM_HALO_OVERLAP"] = "0"
+    for a, b in ((res["1"][0], res["2"][0]), (res["1"][1], res["2"][1]), (res["1"][0], res["1"][1])):
+        assert a["energy"] == b["energy"]
+        assert torch.equal(a["forces"], b["forces"]) and torch.equal(a["stress"], b["stress"])
+    o = res["1"][0]
+    assert abs(o["energy"] - even["energy"]) <= 1e-11 * abs(even["energy"])
+    assert float((o["forces"] - even["forces"]).abs().max()) <= 1e-11 * float(even["forces"].abs().max())
     cuts = dom.rebalance("edges")
     assert not grid.uniform and min(np.diff(c).min() for c, n in zip(cuts, grid.dims) if n > 1) >= grid.halo.min()
     bal = dom.compute()
@@ -385,3 +421,111 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     traj = MD(load(path, device="cuda:0", precision="fp64"), ensemble=NVE(), timestep=2.0, fix_com=False, skin=SKIN, log_interval=30).run(at, steps=30)
     assert np.abs(got["x"] - traj.atoms.positions).max() < 1e-8
     assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
+
+
+def _counts_worker(rank, size, port, model_path, out_dir):
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
+                      MASTER_PORT=str(port))
+    import torch
+    import torch.distributed as dist
+
+    from turbomace import load
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
+
+    _, _, dev = init_from_slurm("gloo")
+    tm = load(model_path, device=dev, precision="fp64")
+    at = domain_structure()
+    N = len(at)
+    comm = Comm()
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN)
+
+    def build(counts, overlap, rows, regen=1, da=None):
+        os.environ["TM_DD_COUNTS"] = counts
+        os.environ["TM_HALO_OVERLAP"] = overlap
+        tm.engine.auto_tile = False
+        tm.engine.tile_rows = rows
+        tm.engine.regen_edges = regen
+        da = da or DistributedAtoms.from_replicated(at, grid, rank, dev)
+        return DomainSystem(tm, da, comm, skin=SKIN)
+
+    def overlap_counts():  # overlapped exchanges summed over the ranks (forward, backward)
+        rep = tm.engine.memory_report()
+        t = torch.tensor([float(rep[k]) for k in ("halo_overlap_fwd", "halo_overlap_bwd")], dtype=torch.float64,
+                         device=dev)
+        return comm.allreduce(t).tolist()
+
+    checks = {}
+    for overlap in ("0", "1"):
+        for rows in (0, 32):  # untiled: one tile of the owned rows; tiled: 32-row tiles; edges regenerated per tile
+            # (one engine: each system's graph is the engine's from its build, so it is computed before the next; in
+            # mode 1 the second call of each system overlaps, the first being the engine's warm-up in this order)
+            # the counts-only graph regenerates its edges per tile, which makes the plan lazy (sender lists per tile)
+            # and its geometry per tile: the same bits as the stored edges in that plan (regen_edges 1); the default
+            # stored plan (kept lists, graph-sized geometry) sums the forces in another order, so agrees to rounding
+            res, ran = {}, {}
+            for name, counts, regen in (("default", "0", -1), ("stored", "0", 1), ("counted", "1", -1)):
+                dom = build(counts, overlap, rows, regen)
+                dom.compute()
+                c0 = overlap_counts()
+                res[name] = (dom, dom.compute())
+                c1 = overlap_counts()
+                ran[name] = [y - x for x, y in zip(c0, c1)]
+            (stored, a), (counted, b), (_, d) = res["stored"], res["counted"], res["default"]
+            key = f"overlap{overlap}-rows{rows}"
+            fmax = float(d["forces"].abs().max())
+            checks.update({
+                f"{key}: default plan to rounding": abs(b["energy"] - d["energy"]) <= 1e-11 * abs(d["energy"])
+                and float((b["forces"] - d["forces"]).abs().max()) <= 1e-11 * fmax
+                and float((b["stress"] - d["stress"]).abs().max()) <= 1e-11 * (float(d["stress"].abs().max()) + 1e-12),
+                f"{key}: counts graph used": bool(counted.counts_graph and not stored.counts_graph),
+                f"{key}: energy": a["energy"] == b["energy"],
+                f"{key}: forces": bool(torch.equal(a["forces"], b["forces"])),
+                f"{key}: stress": bool(torch.equal(a["stress"], b["stress"])),
+                f"{key}: edges per atom": bool(torch.equal(counted.atom_edges, stored.atom_edges)),
+                f"{key}: edge count": counted.stats["edges"] == stored.stats["edges"],
+                # the same interior/boundary split: as many overlapped exchanges as with the stored edges
+                f"{key}: overlap counts {ran['stored']} {ran['counted']}": ran["stored"] == ran["counted"],
+            })
+            if rank == 0 and a["energy"] != b["energy"]:
+                print(key, "energy", repr(a["energy"]), repr(b["energy"]), flush=True)
+    # MD across neighbour-list rebuilds: the same trajectory from either graph
+    traj = []
+    for counts in ("0", "1"):
+        dom = build(counts, "0", 32)
+        run_md(dom, 30, timestep=2.0, ensemble=NVE(), log_interval=30)
+        traj.append(_gather(dom.atoms, N, comm, dev) + (dom.stats["rebuilds"],))
+    if rank == 0:
+        import json
+        np.savez(os.path.join(out_dir, "counts.npz"), checks=json.dumps(checks), x0=traj[0][0], x1=traj[1][0],
+                 v0=traj[0][1], v1=traj[1][1], rebuilds=traj[1][2])
+    os.environ["TM_HALO_OVERLAP"] = "0"
+    dist.destroy_process_group()
+
+
+def test_counts_only_graph_matches_stored_edges(tmp_path):
+    """A domain's counts-only graph (#120, TM_DD_COUNTS): the search keeps only each atom's receiver degree (owned
+    atoms' neighbours, ghosts none) and its ghost neighbours (boundary rows of the halo overlap's node order), and the
+    engine regenerates every edge from the cell list. Energy, forces, stress, per-atom edges, overlapped exchanges and
+    an MD trajectory across rebuilds equal those of the stored edges in the same plan (edges regenerated per tile,
+    regen_edges 1) bit for bit, and the default stored plan to rounding (its forces are summed over the whole graph),
+    for one tile of the owned rows and 32-row tiles, without and with the overlap's (interior, boundary, ghost)
+    order; eight ranks on two GPUs."""
+    import torch
+    import torch.multiprocessing as mp
+    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+        pytest.skip("needs a CUDA build and two devices")
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model()).save(path)
+    mp.start_processes(_counts_worker, args=(8, 29700 + (os.getpid() % 90), path, str(tmp_path)), nprocs=8,
+                       start_method="spawn")
+    import json
+    got = np.load(tmp_path / "counts.npz")
+    checks = json.loads(str(got["checks"]))
+    failed = [k for k, ok in checks.items() if not ok]
+    print("\n".join(f"{'ok  ' if ok else 'FAIL'} {k}" for k, ok in checks.items()))
+    assert not failed, failed
+    assert int(got["rebuilds"]) >= 1
+    assert np.array_equal(got["x0"], got["x1"]) and np.array_equal(got["v0"], got["v1"])

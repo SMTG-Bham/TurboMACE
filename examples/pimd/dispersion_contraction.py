@@ -30,6 +30,8 @@ def main(argv=None):
     p.add_argument("--walkers", type=int, default=4)
     p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
+    p.add_argument("--cases", nargs="+", choices=["base", "full", *map(str, range(1, 33))],
+                   default=["base", "full", "4", "1"], help="short-range base, full D3 or number of D3 beads")
     args = p.parse_args(argv)
     batch = args.walkers if args.walker_batch is None else args.walker_batch
     if min(args.steps, args.walkers, batch) < 1:
@@ -53,8 +55,13 @@ def main(argv=None):
                   beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
                   temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers), discard_fs=discard, trajectory_interval=stride,
                   dispersion="D3(BJ), PBE, skin 2.0 Å", rdf_edges_A=edges.tolist(), runs={})
-    for label, model, corr in (("base", base, None), ("full", full, None),
-                               ("four", base, Contraction(full, 4)), ("centroid", base, Contraction(full, 1))):
+    if not args.synthetic:
+        from hashlib import sha256
+        report["model_sha256"] = sha256(Path(args.model).read_bytes()).hexdigest()
+    for case in dict.fromkeys(args.cases):
+        label = {"1": "centroid", "4": "four"}.get(case, case)
+        model = full if case == "full" else base
+        corr = Contraction(full, int(case)) if case.isdigit() else None
         pimd([box] * min(batch, args.walkers), model, steps=min(40, args.steps), contraction=corr, **kw)
         if base.is_cuda:
             torch.cuda.synchronize(base.device)

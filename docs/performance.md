@@ -61,13 +61,15 @@ the versions, threads and accuracy notes are.
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
 rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they
 weigh most on GPUs with slow float64; their cost grows with the square of the atom count, as in mace-torch
-({doc}`guide/polar`). The only timings so far come from a workstation that the cluster of the other figures cannot
-reach; they are left out until the polar benchmark is measured again on the present engine (#367).
+({doc}`guide/polar`). Milliseconds per call (median of 20 warm calls) and, in brackets, the speed-up over
+mace-torch 0.3.17 (graph_longrange 0.4.4) in the same precision, timed in the same job: A100 80 GB PCIe (ASU Phoenix),
+main 71bf968 with the receiver-bounds fix, 16 November 2026 (#367; `polar-cuda-fp32.json` and `polar-cuda-fp64.json`
+in `bench/baselines/pimd-a100-80gb-2026-11-16/`).
 
 | Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
 | --- | --- | --- | --- | --- | --- |
-| RTX 4080 SUPER | fp32 | | | | |
-| RTX 4080 SUPER | fp64 | | | | |
+| A100 80 GB PCIe | fp32 | 3.56 (22x) | 6.24 (15x) | 11.8 (13x) | 4.70 (12x) |
+| A100 80 GB PCIe | fp64 | 3.61 (20x) | 7.16 (14x) | 14.5 (12x) | 5.09 (12x) |
 
 The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
 
@@ -126,6 +128,102 @@ plots below are generated from the archived results by `python -m bench.report`.
 :relative-images:
 ```
 
+## Many GPUs: one structure over domains
+
+One structure split over GPUs with {doc}`guide/large-systems` (`MD(..., domains=...)`), measured on **Sulis**: three
+A100-PCIE-40GB per node with no NVLink, nodes joined by InfiniBand at 100 Gb/s (NCCL `NET/IB`, GPU Direct RDMA off).
+MACE-OMAT-0 medium in fp32 on SrTiO3, NVT Langevin, 2 fs, 0.5 Å skin; the rate runs from step 10 and includes
+neighbour-list rebuilds. 40 GB GPUs over PCIe are slower than the A100-SXM4-80GB of the other sections (one GPU at
+345k atoms: 753 ms per step here); compare scaling, not absolute rates. Raw records, the job list and the harness:
+`bench/baselines/sulis-dd-2026-11` and `bench/domain/` (read by hand, not by `bench.report`).
+
+Each series below runs one engine memory mode at every GPU count, so the points compare like with like: *untiled*
+(nothing recomputed), *tiled-keep* (32,768-row tiles keeping each tile's layer outputs: what the engine chooses by
+itself at 1M atoms per GPU) and *recompute* (32,768-row tiles recomputing them: what the largest systems need). The
+halo overlap and copy-engine P2P (`NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1`) are on. 1-3 GPUs: means of
+three runs (spread under 2%); 6 and 9 GPUs: one run.
+
+```{image} _static/multi_gpu/scaling_fixed.png
+:alt: Strong scaling speed-up and weak-scaling efficiency on 1 to 9 A100 40 GB GPUs
+:width: 100%
+```
+
+**Strong scaling** (ms per step; efficiency = speed-up / GPUs):
+
+| Atoms | Mode | 1 GPU | 2 GPUs | 3 GPUs | 9 GPUs (3 nodes) |
+| --- | --- | --- | --- | --- | --- |
+| 344,605 | untiled | 753.4 | 409.8 (91.9%) | 264.6 (94.9%) | 108.6 (77.1%) |
+| 6,655,000 | recompute | 23,958 | 12,040 (99.5%) | 8,006 (99.7%) | 2,733 (97.4%) |
+
+**Weak scaling** (ms per step; efficiency = per-GPU throughput against 1 GPU):
+
+| Atoms per GPU | Mode | 1 GPU | 2 GPUs | 3 GPUs | 6 GPUs | 9 GPUs |
+| --- | --- | --- | --- | --- | --- | --- |
+| 170k | untiled | 355.6 | 409.3 (91.4%) | 397.6 (94.5%) | | |
+| 1M | tiled-keep | 2,661 | 2,929 (94.4%) | 2,884 (93.4%) | | 2,941 (91.3%) |
+| 1M | recompute | 3,434 | | 3,532 (98.5%) | 3,653 (95.6%) | 3,616 (95.8%) |
+
+- **Where the time goes.** The engine splits perfectly: on 3 GPUs each rank's engine takes its ideal share (21.3 ms at
+  29k atoms, 242-251 ms against 249 at 345k). What is lost is the halo. With the overlap, 345k atoms on 3 GPUs leaves
+  under 1 ms of halo exposed per step (94.9%); on 9 GPUs over three nodes each rank holds 38k atoms with 52% ghosts,
+  the transfer takes ~43 ms per step at ~4 GB/s, and 14.5 ms of it is left exposed (77.1%). Large systems keep the
+  halo a small part of the step: 6.66M atoms reach 97% on 9 GPUs.
+- **The two 1M series.** Recompute scales better only because its step is ~30% longer; tiled-keep is faster at every
+  GPU count (3.0M against 2.45M atom-steps/s on 9 GPUs).
+- **Weak 170k at 2 GPUs** sits below 3 GPUs: the overlap costs about as much as it hides there. It runs each rank's
+  owned rows as an interior and a boundary tile, and at this size the cut costs ~9 ms per step (the same order without
+  the overlap: 404 -> 413 ms; one GPU cut into the same tiles: 356 -> 367 ms), against an 18 ms exchange: 409 ms with
+  the overlap, 404 ms with the exchange first. On 3 GPUs the exchange is 24-34 ms per rank and the overlap gains
+  ~19 ms (416 -> 398 ms). Job 2295797.
+- **Same answer on any number of GPUs.** The potential energy of the 345k strong series agrees on 1, 2, 3 and 9 GPUs
+  to 5e-4 eV of 2.74e6 eV at step 10 (2e-10) and 9e-5 eV at step 40 (summation order only, no drift); repeats are
+  bit-identical across jobs and nodes.
+
+```{image} _static/multi_gpu/gap.png
+:alt: Strong scaling on 3 GPUs and the share of the step lost to the halo exchange, with and without the overlap
+:width: 100%
+```
+
+**Halo overlap** (`TM_HALO_OVERLAP`, on by default for domain runs): each layer's exchange runs beside the work on the
+atoms that have no ghost neighbour.
+
+| Case | Exchange first | Overlap | Overlap + copy-engine P2P | Halo left exposed |
+| --- | --- | --- | --- | --- |
+| 345k atoms, 3 GPUs (one node) | ~295 ms | 267-273 ms | 261-262 ms | 37-45 → 0.1-0.4 ms |
+| Weak 1M, 6 GPUs (2 nodes) | 2,980 ms | 2,722 ms | 2,656 ms | 426 → 96 ms |
+| Weak 1M, 9 GPUs (3 nodes) | 2,988 ms | 2,712 ms | 2,677 ms | 452 → 128 ms |
+
+**NCCL transport** inside a Sulis node (all GPU pairs `SYS`, no NVLink): the default (`SHM`, through host memory) moves
+12-20 GB/s between a pair but ~2 GB/s when three GPUs exchange with each other; copy-engine P2P
+(`NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1`) ~4.2 GB/s. Between nodes 12 GB/s one way, ~4 GB/s both ways at once
+(the halo's pattern). On PCIe nodes like these, set copy-engine P2P.
+
+**Capacity** (largest system that runs domain-decomposed MD, 40 GB GPUs; per GPU in brackets):
+
+| GPUs | Recompute | + host offload | Recompute, counts-only graph | + host offload, counts-only | Untiled |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 6.84M | 8.64M | 7.02M | **10.49M** | 519k |
+| 3 | 20.1M (6.70M) | 25.0M (8.33M) | 20.9M (6.96M) | **28.7M (9.56M)** | 1.37M (458k) |
+| 6 (2 nodes) | 40.6M (6.77M) | 50.4M (8.40M) | | | |
+| 9 (3 nodes) | 60.8M (6.76M) | 76.3M (8.47M) | | | |
+
+```{image} _static/multi_gpu/capacity_fixed.png
+:alt: Largest system against the number of 40 GB A100 GPUs, by memory mode
+:width: 100%
+```
+
+- Capacity grows with the GPUs: per GPU it stays within 1-4% of one GPU up to 9 GPUs (the search brackets the limit to
+  within 15%, so read these to a few %).
+- Host offload (conv inputs in pinned host memory for the backward pass; automatic when no tile size fits) adds
+  24-26%, and with the counts-only graph (no stored neighbour list; automatic when edges are rebuilt from the cell
+  list) 53% over recompute on one GPU. Offload costs 1-2% per step on one node and 2-2.5% across nodes, plus the
+  halo overlap, which it turns off (+7-8% at 6 and 9 GPUs).
+- Untiled runs stop at about half a million atoms per GPU; with more atoms the engine tiles by itself.
+
+The first pass of 15-16 Nov let the engine choose its memory settings per run; its 2.0M-atom strong series looked
+superlinear (105% on 3 GPUs) because the one-GPU baseline recomputed and the others did not. Its tables, the step-time
+split, the ghost-row counts and the transport probes are in the set's `README.md`.
+
 ## Path-integral MD
 
 `turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
@@ -139,17 +237,19 @@ its force cost is that of classical MD on `P x N` atoms. On CUDA the work around
   neighbour-list check travel in the same copy.
 
 `python -m bench.pimd` measures this against `turbomace.md` on `P` replicas of the same box (MACE-OFF23 small,
-fp32, liquid-density water, 0.25 fs, PILE-L, skin 1.0 Å). The only run so far was on a workstation RTX 4080 SUPER
-that the cluster of the other figures cannot reach; its figures are left out until it is measured again (#367).
+fp32, liquid-density water on a grid, one walker, 0.25 fs, PILE-L, skin 1.0 Å, 200 steps, best of 3). A100 80 GB
+PCIe (ASU Phoenix), main 71bf968, 16 November 2026 (#367); the reports are in
+`bench/baselines/pimd-a100-80gb-2026-11-16/`. Host syncs per step are counted in a separate run with
+`return_stats=True`; most of them are neighbour-list rebuilds of the unequilibrated box (14-20 in 200 steps).
 
 | Water box | Beads | ms per step | Bead-atom steps/s | Host syncs per step | Classical MD, P replicas (ms) | Ratio |
 | --- | --- | --- | --- | --- | --- | --- |
-| 32 molecules (96 atoms) | 8 | | | | | |
-| 32 molecules | 32 | | | | | |
-| 64 molecules (192 atoms) | 8 | | | | | |
-| 64 molecules | 32 | | | | | |
-| 32 molecules, PLUMED restraint | 8 | | | | | |
-| 32 molecules, PLUMED restraint | 32 | | | | | |
+| 32 molecules (96 atoms) | 8 | 1.82 | 4.2e5 | 0.56 | 1.12 | 1.62 |
+| 32 molecules | 32 | 3.61 | 8.5e5 | 0.76 | 2.73 | 1.32 |
+| 64 molecules (192 atoms) | 8 | 2.07 | 7.4e5 | 0.50 | 1.53 | 1.35 |
+| 64 molecules | 32 | 4.75 | 1.3e6 | 0.73 | 4.12 | 1.15 |
+| 32 molecules, PLUMED restraint | 8 | 2.00 | 3.8e5 | 1.17 | 1.09 | 1.83 |
+| 32 molecules, PLUMED restraint | 32 | 3.63 | 8.5e5 | 1.25 | 2.68 | 1.35 |
 
 - **Remaining syncs:** they come from neighbour-list rebuilds. Bead momenta have variance `m P kB T`, so beads move
   about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is 1.0 Å, twice that of `turbomace.md`.

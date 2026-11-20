@@ -112,3 +112,29 @@ def test_cuda_halo_matches_periodic(name, precision, tile_rows, variant_cases):
 def test_cuda_halo_with_exact_radial(name, variant_cases):
     """The exact radial MLP (#23) under the halo: graph-sized geometry, ghost rows skipped by the tiled convs."""
     _check(variant_cases(name)[0][0], "fp64", 32, radial="exact")
+
+
+@pytest.mark.parametrize("precision,keep", [(p, k) for p in ("fp64", "fp32") for k in (0, 1)])
+def test_cuda_halo_with_host_offload(precision, keep, variant_cases):
+    """Host offload under the halo (#120): a tiled layer's conv input goes to pinned host memory once its ghost rows
+    have arrived (the copy waits for the layer's forward exchange), and the backward fetches the tiles' sender rows,
+    ghosts included, from there. Bit-identical to the same halo run without the offload, at the same tile size."""
+    from turbomace import load
+
+    prog = variant_cases("three_layers")[0][0]  # layers 2 and 3 exchange their conv inputs
+    ref_tm = load(prog, device="cuda", precision=precision)
+    _, dom = _graphs(_cell(), ref_tm.r_max, ref_tm.species_of)
+    runs = {}
+    for off in (0, 1):
+        tm = load(prog, device="cuda", precision=precision)
+        tm.engine.tile_rows = 32
+        tm.engine.keep_tiles = keep
+        tm.engine.host_offload = off
+        runs[off], calls = _run(tm, dom, 1, halo=True)
+        assert bool(tm.engine.host_offload_active) == bool(off)
+        if off:
+            assert tm.engine.memory_report()["host_offload_pinned"] > 0
+        assert {k for k, _ in calls} == {0, 1}
+    for k in ("energy", "node_energy", "forces", "dE_dstrain"):
+        np.testing.assert_array_equal(runs[1][k], runs[0][k], err_msg=k)
+    _check(prog, precision, 32)  # (and the halo itself still matches the periodic graph)
