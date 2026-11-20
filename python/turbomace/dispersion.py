@@ -227,9 +227,12 @@ class Dispersion:
     def charges_from_atoms(self, atoms_list):
         if self.model == "d3":
             return None
+        from .embedding import ALIASES, system_inputs_from_atoms
+
         default = 0.0 if self.charge is None else self.charge
-        values = [atoms.info.get("total_charge", atoms.info.get("charge", default))
-                  for atoms in atoms_list]
+        # a key present with None is kept (and rejected by total_charges), unlike the polar inputs
+        values = system_inputs_from_atoms(atoms_list, {"total_charge": ("total_charge",) + ALIASES["total_charge"]},
+                                          {"total_charge": default}, keep_none=True)["total_charge"]
         return self.total_charges(len(atoms_list), values)
 
 

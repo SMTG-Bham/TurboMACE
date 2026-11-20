@@ -93,3 +93,15 @@ def test_d3_and_polar_take_the_polar_charges(path):
     """D3 has no charge (``charges_from_atoms`` is None): nothing to reconcile, the polar charges are used."""
     kw = path(Dispersion(model="d3", method="pbe"), [_h2(charge=1.0)])
     assert kw["total_charges"].tolist() == [1.0]
+
+
+def test_system_value_reads_attributes_of_a_state():
+    """torch-sim states are read by attribute; an attribute that is None counts as absent."""
+    from turbomace.embedding import system_value
+
+    state = SimpleNamespace(total_charge=None, charge=3.0, spin=None)
+    assert system_value(state, ("total_charge", "charge")) == 3.0
+    assert system_value(state, ("total_spin", "spin")) is None
+    assert system_value(state, ("total_spin", "spin"), keep_none=True) is None
+    assert system_value(state, ("total_charge",), keep_none=True, default=0) is None
+    assert system_value(state, ("external_field",), default=7) == 7

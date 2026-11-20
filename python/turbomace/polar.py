@@ -21,6 +21,8 @@ from typing import Dict, Optional
 
 import numpy as np
 
+from .embedding import system_inputs_from_atoms
+
 KEYS = {
     "total_charge": ("total_charge", "charge"),
     "total_spin": ("total_spin", "spin"),
@@ -52,17 +54,7 @@ def inputs_from_atoms(atoms_list) -> Dict[str, np.ndarray]:
     ValueError
         If a value is not real and finite, or an external field is not a 3-vector.
     """
-    out = {}
-    for name, keys in KEYS.items():
-        vals = []
-        for at in atoms_list:
-            v = None
-            for k in keys:
-                if at.info.get(k) is not None:
-                    v = at.info[k]
-                    break
-            vals.append(DEFAULTS[name] if v is None else v)
-        out[name] = vals
+    out = system_inputs_from_atoms(atoms_list, KEYS, DEFAULTS)  # a key present with None counts as absent
     return check_inputs(len(atoms_list), out["total_charge"], out["total_spin"], out["external_field"])
 
 
@@ -140,3 +132,35 @@ def inputs_key(inputs: Optional[Dict[str, np.ndarray]]):
     if inputs is None:
         return None
     return tuple((k, inputs[k].tobytes()) for k in sorted(inputs))
+
+
+def reconcile_charges(d4_charges, total_charge):
+    """The total charges of a model with D4 dispersion and polar electrostatics: one value per system serves both.
+
+    ``d4_charges`` (``Dispersion.charges_from_atoms``; ``None`` without D4 charges, e.g. D3) must equal the polar
+    model's ``total_charge``, which is returned.
+
+    Raises
+    ------
+    ValueError
+        If the two differ (e.g. a fixed ``Dispersion(charge=...)`` with no charge in ``atoms.info``).
+    """
+    if d4_charges is not None and not np.array_equal(np.asarray(d4_charges), total_charge):
+        raise ValueError("the D4 total charge and the polar model's total charge differ")
+    return total_charge
+
+
+def system_inputs(atoms_list, dispersion=None, polar=False) -> Dict[str, np.ndarray]:
+    """The per-system keyword arguments of an engine call on ``atoms_list`` (``compute_graph``, ``compute_torch``):
+    D4 total charges (``dispersion``, a :class:`~turbomace.Dispersion` or ``None``) and, with ``polar``, the polar
+    model's charges, spin multiplicities and external fields, with the charges reconciled
+    (:func:`reconcile_charges`). Empty for a model with neither."""
+    kw = {}
+    charges = None
+    if dispersion is not None:
+        charges = kw["total_charges"] = dispersion.charges_from_atoms(atoms_list)
+    if polar:
+        x = inputs_from_atoms(atoms_list)
+        kw.update(total_charges=reconcile_charges(charges, x["total_charge"]), total_spins=x["total_spin"],
+                  external_fields=x["external_field"])
+    return kw

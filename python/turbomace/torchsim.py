@@ -19,8 +19,10 @@ from typing import Optional
 import torch
 
 from ._graph_version import next_graph_version
+from .embedding import system_value
 from .model import TurboMACE, as_model
 from .neighbors import check_skin, skin_bound, skin_reference
+from .polar import KEYS as POLAR_KEYS
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -229,9 +231,8 @@ class TorchSimModel(ModelInterface):
         out = {}
         for f in spec["features"]:
             name = f["name"]
-            v = getattr(state, name, None)
-            if v is None:  # torch-sim names (charge / spin), possibly in extras
-                v = getattr(state, name.replace("total_", ""), None)
+            # torch-sim names (charge / spin), possibly in extras; an attribute that is None counts as absent
+            v = system_value(state, (name, name.replace("total_", "")))
             if v is not None:
                 out[name] = v
         return out
@@ -289,17 +290,13 @@ class TorchSimModel(ModelInterface):
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
         dispersion_inputs = {}
-        charge = getattr(state, "total_charge", None)
-        if charge is None:
-            charge = getattr(state, "charge", None)
+        charge = system_value(state, POLAR_KEYS["total_charge"])  # total_charge, else charge
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
             if self.tm.dispersion.model == "d4":
                 dispersion_inputs["total_charges"] = charge
         if getattr(self.tm, "is_polar", False):  # charge and spin multiplicity per system from the state
-            spin = getattr(state, "total_spin", None)
-            if spin is None:
-                spin = getattr(state, "spin", None)
+            spin = system_value(state, POLAR_KEYS["total_spin"])  # total_spin, else spin
             # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim < 0.6's
             # atoms_to_state defaults it to 0; absent, the engine takes 1), with the same warning when every system
             # has 0
@@ -314,7 +311,7 @@ class TorchSimModel(ModelInterface):
                               stacklevel=2)
                 self._warned_spin = True
             # uniform external field per system, as the polar API takes it; absent means zero
-            field = getattr(state, "external_field", None)
+            field = system_value(state, POLAR_KEYS["external_field"])
             dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin,
                                      external_fields=field)
         if mps:
