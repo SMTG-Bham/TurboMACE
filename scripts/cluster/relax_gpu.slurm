@@ -25,12 +25,10 @@ export PYTHONUTF8=1 LANG=C.UTF-8  # torch._inductor reads its templates with the
 echo "host $(hostname) commit $(git rev-parse --short HEAD)"
 nvidia-smi -L
 
-echo "=== incremental rebuild of the editable install (as PhaseFinder/install_turbomace.sh)"
+echo "=== incremental rebuild of the editable install (as PhaseFinder/install_turbomace.sh), with its build record"
 CC=gcc CXX=g++ TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TASK:-8} \
-    pip install -q --no-build-isolation --no-deps -e "$ROOT" \
-    -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90" \
-    -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" \
-    -Cbuild-dir="$ROOT/build/cuda-phasefinder" || { echo "rebuild failed"; exit 1; }
+    bash "$ROOT/build_tools/build.sh" --no-conda --no-deps --build-dir "$ROOT/build/cuda-phasefinder" \
+    --cuda-arch "80;90" --blas-libraries "$EBROOTOPENBLAS/lib/libopenblas.so" -- -q || { echo "rebuild failed"; exit 1; }
 
 echo "=== models"
 mkdir -p build/models
