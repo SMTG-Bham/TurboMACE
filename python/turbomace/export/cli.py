@@ -34,11 +34,6 @@ def main(argv=None):
     ValueError
         If ``--head`` is not a head of the model.
     """
-    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    import torch
-
-    from .mace_export import export_model
-
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", help="mace-torch .model file")
     ap.add_argument("-o", "--output", required=True, help="output .tmace file")
@@ -52,6 +47,12 @@ def main(argv=None):
                          "mace-torch does (omit, the default), or include it, as the upstream fix "
                          "ACEsuit/mace#1799 does (include)")
     a = ap.parse_args(argv)
+
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    import torch
+
+    from .mace_export import export_model
+
     model = torch.load(a.model, map_location="cpu", weights_only=False)
     ppr = None if a.polar_pair_repulsion is None else a.polar_pair_repulsion == "include"
     prog = export_model(model, head=a.head, polar_pair_repulsion=ppr)

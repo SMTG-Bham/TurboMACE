@@ -83,6 +83,16 @@ python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda 
     --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
 ```
 
+For the fixed-cell D3 comparison, use the `contraction` subcommand. It times the bare model, D3 on all
+32 beads, D3 on four beads, and D3 at the centroid. Each walker contributes one mean potential and
+centroid-virial kinetic energy per molecule, and intermolecular O–O, O–H and H–H distributions calculated
+from equal-time beads after equilibration. Match walkers by index when comparing the runs.
+
+```bash
+python -m bench.pimd contraction --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda \
+    --steps 4000 --walkers 4 --output bench/results/water-contraction.json
+```
+
 ## Polar models (MACE-POLAR)
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
@@ -430,6 +440,9 @@ statistical-significance test. Do not select only the fastest repetition or comb
 results from different hardware into one apparent speedup.
 
 ## Controlled CPU timing gate
+
+The [issue 45 driver comparison](baselines/issue-45-cpu-2026-11-20/README.md)
+records 1,000- and 100,000-atom MD and relaxation timings, atom-steps/s and process peaks.
 
 The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
 job, on an idle node, with the threads pinned, interleaved so that drift hits both alike. One command does that

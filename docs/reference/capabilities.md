@@ -26,6 +26,8 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
 | Polar models (long-range electrostatics) | **yes** | **yes**: tiled up to the long-range stage | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
+| Sum of independent potentials (compute, MD, relaxation) | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
+| Fixed-charge Ewald, PME and DSF potentials | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
 | Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
 | Joint embeddings (charge, spin) | **yes**: per-atom features from `atoms.arrays` (#431) | **yes**: per-atom features from `atoms.arrays` (#431), not with `domains=` | **yes** | **yes**: per-atom rows |
@@ -66,7 +68,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
-| `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own |
+| `MultiGPU` (batches over devices) | **no**: `MultiGPU` raises `ValueError` at construction | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: `MultiGPU` raises `ValueError` at construction |
 <!-- capability-matrix:end -->
 
 ## Intentional boundaries
@@ -77,9 +79,8 @@ These are limits of the hardware or of the design, not work waiting to be done.
   `ValueError`. Positions, cells and the host-side long-range and dispersion sums stay in float64; the network values
   and the engine's outputs on the GPU are float32.
 - **Domain decomposition and `MultiGPU` are CUDA features** (`MultiGPU` also runs HIP inference). One structure over
-  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` does not reject a CPU
-  or Metal model when you build it: `compute` then fails inside PyTorch (`torch.cuda.device`) with a message about the
-  device type, not about `MultiGPU`.
+  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` raises `ValueError` at construction
+  for CPU and Metal models.
 - **Metal has no tiling, checkpointing, counts-only graphs or graph replay.** Tiling and checkpointing exist for the
   memory of very large systems on CUDA and HIP; counts-only graphs exist so that a fully tiled CUDA plan can
   regenerate every tile's edges. Metal's engine is not tiled, so `prepare_graph_counts` and `set_cell_list` raise

@@ -139,7 +139,13 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["contraction"]:
+        from examples.pimd.dispersion_contraction import main as compare_contraction
+
+        return compare_contraction(argv[1:])
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                epilog="Use 'python -m bench.pimd contraction --help' for the water RDF comparison.")
     p.add_argument("--model", required=True)
     p.add_argument("--device", default="cuda")
     p.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])

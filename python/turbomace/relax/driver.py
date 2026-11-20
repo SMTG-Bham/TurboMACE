@@ -52,9 +52,9 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
-                         _is_cuda_oom, _structure_list, _validate_batch_limits)
+                         _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
-from .._evaluation import BatchedEvaluator
+from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, state_device
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
@@ -700,7 +700,7 @@ class Relaxation(_SimulationConfig):
         results: list = [None] * len(items)
         try:
             for elements, part in _element_groups(tm, dev, items):
-                tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+                _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 if batching == "serial":
                     groups = [(part, 1)]
                 elif batching == "batched" or serial_atoms is None:
@@ -835,7 +835,7 @@ class _BatchedRelaxRun:
         self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
-        evaluator = BatchedEvaluator(self.tm, self.structures, r_list, self.stats)
+        evaluator = make_evaluator(self.tm, self.structures, r_list, self.stats)
         batch: Optional[_Batch] = None
         warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
         model = _StepModel(_STEP_OVERHEAD[self.kind])  # step time a + b n

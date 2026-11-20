@@ -65,9 +65,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       The separate CPU NonLinear planner and historical-trajectory failures have
       fixes passing the Linux CPU suite (2629 passed, 46 skipped); evidence is in `bench/baselines/cpu-nl-gate-2026-11/`
       and `tests/fixtures/ensembles_golden/README.md`. Actions still needs its own run.
-- [ ] Add a top-level MIT `LICENSE` file and complete the package metadata: authors, project URLs,
-  classifiers,
-      keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
+- [ ] Add a top-level MIT `LICENSE` file and complete the package metadata with authors, classifiers
+      and keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
       `MIT AND LGPL-3.0-or-later AND Apache-2.0`.
 - [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against the merged `main`;
       `bench/baselines/a100-cuda.json` is the reference. The later RTX 4080 SUPER runs, including dispersion,
@@ -1513,7 +1512,7 @@ coefficients per edge.
         (#138) are implemented as an opt-in (`TM_PIMD_CENTROID=1`): faster rebuilds can be offset by the extra
         candidate-pair work. CPU/CUDA force, skin, microbatch and restart checks pass; the
         [measurement report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records full-run time and rebuild
-        frequency at 8/32 beads. Ring-polymer contraction for dispersion and long-range terms remains #137.
+        frequency at 8/32 beads. Ring-polymer contraction of a fixed-cell correction is available (#137). The longer water comparison including RDFs, molecular-crystal qualification and contracted virials remain open.
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
@@ -1580,11 +1579,11 @@ coefficients per edge.
       constraint call all-reduces the whole `N x 3` field (per-atom constraints could follow their atoms by
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
-- [ ] #45 leftovers after the remaining items (VECLangevin, ContourExploration, ConjugateGradient,
-      GradientDescent, RFO, TrustRegionQuasiNewton, GPMin, FixInternals): model composition and long-range
-      electrostatics (item 16) and swap Monte Carlo (item 17) are not started; the new optimisers
-      do not run with `domains=` (`ContourExploration` does since #430); the iterative constraint solvers check convergence once per
-      batch, so batches agree with single runs only to their tolerance.
+- [x] #45 native composition, fixed-charge Ewald/PME/DSF and fixed-composition swap/hybrid MC.
+      The eight-rank ensemble and optimiser matrix passed on two A100s in [#50](https://github.com/SMTG-Bham/TurboMACE/pull/50).
+      Constrained runs on two ranks and eight OMAT pressure cases passed on the RTX 4080 SUPER.
+      Both CPU drivers met the [1k/100k performance gate](bench/baselines/issue-45-cpu-2026-11-20/README.md).
+      The newer dense optimisers reject `domains=`. `ContourExploration` supports it since #430.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.

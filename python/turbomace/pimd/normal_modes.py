@@ -26,8 +26,8 @@ import math
 
 import numpy as np
 
-__all__ = ["FREE_RING_SCHEMES", "frequencies", "free_ring_coefficients", "free_ring_step", "from_modes", "to_modes",
-           "transform"]
+__all__ = ["FREE_RING_SCHEMES", "contract", "contraction", "expand_forces", "frequencies", "free_ring_coefficients",
+           "free_ring_step", "from_modes", "to_modes", "transform"]
 
 
 def transform(P: int) -> np.ndarray:
@@ -45,6 +45,57 @@ def transform(P: int) -> np.ndarray:
     return c
 
 
+def _mode_function(P: int, k: int, tau) -> np.ndarray:
+    """Column ``k`` of :func:`transform` as a function of imaginary time ``tau`` (``tau = s/P`` at bead ``s``), with
+    its lowest frequency ``min(k, P - k)``: a sine column ``k > P/2`` is ``-sqrt(2/P) sin(2 pi (P - k) tau)``."""
+    tau = np.asarray(tau, dtype=np.float64)
+    if k == 0:
+        return np.full_like(tau, 1.0 / math.sqrt(P))
+    if 2 * k < P:
+        return math.sqrt(2.0 / P) * np.cos(2 * math.pi * k * tau)
+    if 2 * k == P:
+        return np.cos(math.pi * P * tau) / math.sqrt(P)
+    return -math.sqrt(2.0 / P) * np.sin(2 * math.pi * (P - k) * tau)
+
+
+def contraction(P: int, P2: int) -> np.ndarray:
+    """Ring-polymer contraction matrix ``T`` (``[P2, P]``) from ``P`` to ``P2 <= P`` beads (#137).
+
+    ``q' = T q`` evaluates the ``P2`` lowest-frequency normal modes of the ``P``-bead path at the imaginary times
+    ``s'/P2`` of the contracted beads: trigonometric interpolation of the path with its higher modes dropped
+    (Markland and Manolopoulos, J. Chem. Phys. 129, 024105 (2008)). The modes kept are those of frequency index
+    ``f = min(k, P - k)`` below ``P2/2``, and for even ``P2`` the cosine mode ``f = P2/2`` (its sine partner vanishes
+    at the contracted beads). ``T`` is the identity for ``P2 = P`` and the centroid average for ``P2 = 1``. Forces
+    computed on the contracted beads go back with :func:`expand_forces`."""
+    if not (1 <= P2 <= P):
+        raise ValueError(f"contraction needs 1 <= P2 <= P, got P = {P}, P2 = {P2}")
+    C = transform(P)
+    tau2 = np.arange(P2) / P2
+    T = np.zeros((P2, P))
+    kept = 0
+    for k in range(P):
+        f = min(k, P - k)
+        if 2 * f < P2 or (2 * f == P2 and 2 * k <= P):
+            T += np.outer(_mode_function(P, k, tau2), C[:, k])
+            kept += 1
+    assert kept == P2, (P, P2, kept)
+    return T
+
+
+def contract(T, x, blocks=None):
+    """Contracted bead values ``T x`` (``[P2, A, 3]``) of ``x`` (``[P, A, 3]``); ``T`` from :func:`contraction`
+    as a tensor."""
+    return _bead_product(T, x, blocks)
+
+
+def expand_forces(T, f2, blocks=None):
+    """Forces on the ``P`` beads (``[P, A, 3]``) from forces ``f2`` (``[P2, A, 3]``) on the contracted beads:
+    ``(P/P2) T^T f2``, the exact gradient of the contracted potential ``(P/P2) sum_s' V(q'_s')`` that stands for
+    ``sum_s V(q_s)``. For ``P2 = 1`` every bead gets the force at the centroid."""
+    P2, P = T.shape
+    return (P / P2) * _bead_product(T.T, f2, blocks)
+
+
 def frequencies(P: int) -> np.ndarray:
     """``omega_k / omega_P = 2 sin(pi k/P)`` for ``k = 0 .. P-1``."""
     return 2.0 * np.sin(np.pi * np.arange(P) / P)
@@ -55,9 +106,10 @@ def _bead_product(M, x, blocks):
     import torch
 
     P = x.shape[0]
+    shape = (M.shape[0], *x.shape[1:])
     if blocks is None or len(blocks) <= 1:
-        return (M @ x.reshape(P, -1)).view(x.shape)
-    return torch.cat([M @ x[:, a0:a1].reshape(P, -1) for a0, a1 in blocks], dim=1).view(x.shape)
+        return (M @ x.reshape(P, -1)).view(shape)
+    return torch.cat([M @ x[:, a0:a1].reshape(P, -1) for a0, a1 in blocks], dim=1).view(shape)
 
 
 def to_modes(C, x, blocks=None):

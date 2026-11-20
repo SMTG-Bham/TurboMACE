@@ -61,3 +61,19 @@ def water_box(model, n, temperature=298.15, seed=0):
     box = Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
     return MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
         [box], steps=4000, temperature=temperature)[0].atoms
+
+
+def water_rdf(frames, a, b, length, edges):
+    """Intermolecular g(r) in a cubic water box (O,H,H order), comparing atoms on the same bead."""
+    import numpy as np
+
+    slices = frames.reshape(-1, frames.shape[-2], 3)
+    i, j = np.where(a[:, None] // 3 != b[None, :] // 3)
+    counts = np.zeros(len(edges) - 1, dtype=np.int64)
+    for start in range(0, len(slices), 16):
+        x = slices[start:start + 16]
+        delta = x[:, a[i]] - x[:, b[j]]
+        delta -= length * np.round(delta / length)
+        counts += np.histogram(np.linalg.norm(delta, axis=-1), edges)[0]
+    shell = 4 * np.pi / 3 * np.diff(edges ** 3)
+    return counts * (length ** 3 / (len(slices) * len(i))) / shell

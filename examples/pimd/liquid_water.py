@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 
-from _common import load_model, parser, water_box
+from _common import load_model, parser, water_box, water_rdf
 from turbomace.pimd import PILE, mean_and_error, pimd
 
 RUNS = {  # name: (beads, timestep fs, masses)
@@ -45,21 +45,6 @@ L = box.cell.lengths()[0]
 O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
 edges = np.linspace(0.0, L / 2, 201)
 r_mid = 0.5 * (edges[1:] + edges[:-1])
-shell = 4.0 / 3.0 * np.pi * (edges[1:] ** 3 - edges[:-1] ** 3)
-
-
-def rdf(frames, a, b):
-    """g(r) between the atom sets ``a`` and ``b`` over frames ``[F, (P,) n, 3]`` (minimum image in the cubic box;
-    with beads, slice j of each atom with slice j of the others). Intramolecular O-H pairs are left out."""
-    x = frames.reshape(-1, frames.shape[-2], 3)  # [F * P, n, 3]
-    d = x[:, a, None, :] - x[:, None, b, :]
-    d -= L * np.round(d / L)
-    r = np.linalg.norm(d, axis=-1)
-    same = (a[:, None] // 3) == (b[None, :] // 3)  # the same molecule (atoms are O, H, H per molecule)
-    r = r[:, ~same]
-    counts = np.histogram(r, edges)[0] / len(x)
-    density = len(b) / L ** 3
-    return counts / (len(a) * density * shell) * (len(a) * len(b) / (~same).sum())
 
 
 def first_peak(g, lo, hi):
@@ -90,7 +75,7 @@ for name in args.runs:
     frames = np.concatenate([r.trajectory[keep] for r in res])
     if beads == 1:
         frames = frames[:, None]
-    g = {"OO": rdf(frames, O, O), "OH": rdf(frames, O, H), "HH": rdf(frames, H, H)}
+    g = {"OO": water_rdf(frames, O, O, L, edges), "OH": water_rdf(frames, O, H, L, edges), "HH": water_rdf(frames, H, H, L, edges)}
     peaks = {"OO": first_peak(g["OO"], 2.4, 3.2), "OH": first_peak(g["OH"], 1.5, 2.3),
              "HH": first_peak(g["HH"], 1.9, 2.8)}
     rate = args.walkers * beads * steps / wall

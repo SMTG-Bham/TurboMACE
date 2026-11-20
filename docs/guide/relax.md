@@ -121,6 +121,23 @@ and mostly match ASE's. The same object can be reused for several runs.
 | `GPMin(...)`, `GPMin(update_hyperparams=True)` | Gaussian-process minimiser for small structures (tens of atoms) with expensive models; with `update_hyperparams` the kernel length scale is refitted by maximum likelihood every `update_every` (5) steps (off by default: on our test structures it did not reduce, and sometimes increased, the step count) |
 | `PreconLBFGS(...)`, `PreconFIRE(...)` | Large, elongated or soft cells, slabs and defects (below) |
 
+With fixed hyperparameters, TurboMACE and ASE 3.29 both use GPMin kernel weight 1.0 and length scale
+0.4 Å. TurboMACE uses gradient noise 0.005 eV/Å. Set `GPMin(noise=0.001)` to match ASE's fixed-parameter
+default. In a CPU comparison at `fmax=1e-4` eV/Å, both noise settings took 11 and 16 steps on two
+strained Lennard-Jones argon cells. The 13-atom cluster took 10 steps at 0.005 and 13 at 0.001.
+Both settings reached ASE GPMin's final energy within 2e-7 eV on all three structures.
+With the same hyperparameters, the two surrogate models also agree on energy and gradient. They use
+the largest observed energy as the prior and scale the energy noise by the kernel length scale.
+
+`TrustRegionQuasiNewton` minimises with BFGS updates, an initial Hessian of 70 eV/Å² and a 0.2 Å trust
+radius for the whole structure. ASE 3.29's `GoodOldQuasiNewton` defaults to a diagonal of 20 eV/Å²
+and exposes a transition-state mode. TurboMACE's trust-region solver targets minima.
+
+`ConjugateGradient` uses the batched strong-Wolfe line search, curvature constant
+0.1 and a first step scaled by `1/alpha` (default `alpha=70`). ASE's SciPy CG
+and BFGS wrappers are minimum-energy comparators for `ConjugateGradient` and
+`BFGSLineSearch`. Their line searches can take different paths and step counts.
+
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
 search uses several evaluations per iteration, and `steps` counts evaluations.
@@ -217,3 +234,33 @@ process per GPU; see {doc}`large-systems`. For many structures over several GPUs
 ASE's optimisers work with {doc}`the ASE calculator <interfaces>`, for example when you need an
 optimiser or filter that `relax` does not have. They evaluate one structure at a time with Python
 overhead per step, so `relax` is much faster for many structures and on GPUs.
+
+## Adding potentials
+
+`tm.SumModel(first, second)` accepts loaded models on the same CPU or CUDA device.
+Pass the sum to `MD`, `Relaxation` or call its `compute` method directly. Each model
+uses its own cutoff, element indices, embeddings and dispersion settings. The driver
+adds energies, forces and strain derivatives before taking a step. Atomic energies
+are additive as well. Domain decomposition requires a single native engine.
+
+A fixed-charge potential can be used alone or added to an MLIP. For example,
+
+```python
+atoms.set_initial_charges(charges)  # one value per atom, in elementary charges
+coulomb = tm.Electrostatics("pme", cutoff=10.0, alpha=0.35, grid=(32, 32, 32))
+potential = tm.SumModel(tm.load("short_range.tmace"), coulomb)
+result = potential.compute(atoms, node_energy=True)
+```
+
+Choose a short-range model trained for this energy decomposition. Direct Ewald
+(`"ewald"`) and smooth particle mesh Ewald (`"pme"`) use fully periodic
+three-dimensional cells, conducting boundaries and a uniform background for a
+charged cell. The grid sets the largest Fourier index on each axis for direct
+Ewald and the mesh dimensions for PME. Converge both the real-space cutoff (Å)
+and reciprocal grid for the cell sizes of the simulation. Both methods take
+the splitting parameter `alpha` in Å⁻¹. PME uses cubic B-spline assignment
+and differentiates the mesh energy for forces and stress. [Essmann et al.](https://doi.org/10.1063/1.470117)
+
+Damped shifted-force Coulomb (`"dsf"`) also accepts molecules and slabs. It
+uses zero pair energy and zero force at the cutoff, with no constant self-energy
+offset. [Fennell and Gezelter](https://doi.org/10.1063/1.2206581)

@@ -38,13 +38,12 @@ def test_runaway_structure_fails_alone(monkeypatch, sync):
 
 def test_other_errors_are_still_raised(monkeypatch):
     """Only a failed search on runaway positions is turned into a failed structure."""
-    import turbomace.md.driver as drv
-
     def boom(*a, **k):
         raise RuntimeError("something else")
 
-    md = MD(LJModel(), ensemble=NVE(), timestep=4.0, seed=3)
-    monkeypatch.setattr(drv.BatchedEvaluator, "evaluate", boom)
+    model = LJModel()
+    monkeypatch.setattr(model, "compute_torch", boom)
+    md = MD(model, ensemble=NVE(), timestep=4.0, seed=3)
     with pytest.raises(RuntimeError, match="something else"):
         md.run([_structures()[0]], temperature=40.0, steps=2)
 

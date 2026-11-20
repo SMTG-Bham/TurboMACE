@@ -19,6 +19,22 @@ interaction energy as in `ScaleShiftMACE` and the open upstream fix (ACEsuit/mac
 - Docs: `docs/guide/polar.md` (which convention to choose), the known limits in `docs/accuracy.md`, the table
   in `docs/guide/export.md`.
 
+Unreleased (#45): `SumModel` and fixed-charge Ewald, PME and DSF potentials work with native MD and relaxation.
+`SwapMonteCarlo` runs batched fixed-composition swaps and alternating Langevin MD sweeps.
+
+Unreleased (#200): fixed a missing shared symbol that prevented freshly built HIP wheels from importing.
+
+Unreleased (#137): fixed-cell PIMD can evaluate a dispersion correction on contracted beads. The run records the full model and correction in its checkpoint.
+
+Unreleased (#23): `MultiGPU` validates the model backends at construction for both single-structure and batched calls.
+
+Unreleased (#386): `tests/parity/test_polar_rotation.py` (slow) measures the rotation error of open-boundary
+MACE-POLAR-1-S/M/L models. It rotates SO2, water and an ethanol cation four ways and requires TurboMACE's energy
+change and rotated-force residual to equal mace-torch's, on the CPU and on CUDA. It also checks that a NaCl crystal
+rotated with its cell is invariant. If a mace-torch release changes graph_longrange's finite-offset l = 1 real-space
+evaluation, the test fails. `docs/accuracy.md` gives the measured sizes: up to 4.3 meV and 12 meV/Å with -M, 3.2 meV
+and 9.3 meV/Å with -L, and 3e-8 eV with -S. The checkpoints are read from `$TM_POLAR1{S,M,L}_MODEL`.
+
 Unreleased (#372, follow-up of #318): `bench/baselines/emerald-rapids-cpu-controlled-2026-11-15/` adds the Emerald
 Rapids 8570 controlled set (the #283 procedure on main 30d33575, the commit of the Ice Lake and Sapphire Rapids sets:
 the SrTiO3 matrix on MACE-OMAT-0 medium under `v4`, `v3` and `base`, job 61849856, 19 November).

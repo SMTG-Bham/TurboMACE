@@ -225,6 +225,35 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
   rounding of the total energy, which is the same size on both paths.
 
+## Native simulation drivers
+
+`tests/md/test_md_npt.py` compares mean pressure with a 2 GPa target using MACE-OMAT-0
+medium in fp64 on SrTiO₃ at 300 K. Four independently initialized 40-atom walkers ran
+6,000 steps of 1 fs on an RTX 4080 SUPER. The table uses steps after 1,500 and gives the
+standard error across the four trajectory means. For masked MTK only the z axis fluctuates.
+
+| Barostat | Mean pressure (GPa) | Standard error (GPa) |
+| --- | ---: | ---: |
+| Isotropic MTK | 1.999 | 0.001 |
+| Full-cell MTK | 1.999 | 0.002 |
+| Masked MTK (z pressure) | 1.992 | 0.004 |
+| Langevin piston with GJF | 1.962 | 0.059 |
+| Melchionna | 2.079 | 0.018 |
+| Berendsen | 2.018 | 0.005 |
+
+The isotropic and anisotropic stochastic cell-rescaling tests also passed on the same GPU
+with four 135-atom runs per method. The charged-potential tests compare Ewald and PME
+with the rocksalt Madelung energy, and check forces and triclinic strain derivatives by
+finite differences. The two-site swap test checks uphill acceptance against exp(−ΔE/kBT).
+
+The original distributed ensemble and optimiser matrix passed with eight ranks on two
+A100 GPUs. Later tests cover linear cell filters and contour checkpoints on two ranks.
+[Distributed ensemble results](https://github.com/SMTG-Bham/TurboMACE/pull/50) ·
+[Filter and contour results](https://github.com/SMTG-Bham/TurboMACE/pull/436)
+
+On the RTX 4080 SUPER, two ranks sharing the GPU reproduced single-device constrained NVT,
+NPT and fixed-atom relaxation. The test constructs only the bond-distance rows it uses.
+
 ## Path-integral MD
 
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
@@ -325,8 +354,13 @@ correlation-aware errors.
   that finite offset depends on the molecule's orientation. TurboMACE copies this formulation from
   graph_longrange, so it matches mace-torch and inherits the same error. Upstream (ACEsuit/mace#1719)
   measures 2.2 meV in energy and up to 2.5 meV/Å in forces for SO2 rotated by 157 degrees with MACE-POLAR-1-M,
-  and 1.1 meV with -L. MACE-POLAR-1-S and periodic systems are unaffected: the k-space path treats l = 1
-  analytically. TurboMACE will follow when upstream switches to an analytic l = 1 real-space evaluation.
+  and 1.1 meV with -L. `tests/parity/test_polar_rotation.py` rotates SO2, water and an ethanol cation four
+  ways with all three checkpoints (job 62225220, fp64, CPU and A100). The largest changes are 4.3 meV in energy
+  and 12 meV/Å in forces with -M (ethanol cation), 3.2 meV and 9.3 meV/Å with -L, and 3e-8 eV and 1e-7 eV/Å
+  with -S. All three have l = 1 multipoles, but -S's error is negligible. TurboMACE's errors equal mace-torch's
+  to 3e-11 eV, and the test fails if mace-torch's errors change. A NaCl crystal rotated together with its cell is
+  invariant to 1e-10 eV/Å, because the k-space path treats l = 1 analytically. TurboMACE will follow when
+  upstream switches to an analytic l = 1 real-space evaluation.
 - **Polar models trained with pair repulsion** (#384). Released mace-torch computes a `PolarMACE`'s ZBL term
   and leaves it out of the energy (ACEsuit/mace#1776); the open upstream fix adds it (ACEsuit/mace#1799).
   TurboMACE leaves it out by default, matching released mace-torch, and includes it with

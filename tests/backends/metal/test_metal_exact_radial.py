@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 import pytest
 
-from support.model_cases import ENERGY_ONLY, VARIANTS, engine_on_oracle_graph
+from support.model_cases import VARIANTS, engine_on_oracle_graph
 from turbomace import Graph, TurboMACEWarning, _core, load
 
 torch = pytest.importorskip("torch")
@@ -48,7 +48,7 @@ def metal_exact(prog):
 
 @pytest.mark.parametrize("name", sorted(VARIANTS))
 def test_metal_exact_matches_cpu_fp32_exact_and_mace(name, variant_cases):
-    for prog, o in variant_cases(name):
+    for prog, o in variant_cases(name, reference_forces=True):
         cpu = engine_on_oracle_graph(load(prog, precision="fp32", radial="exact"), o)
         tm = metal_exact(prog)
         with warnings.catch_warnings():
@@ -56,8 +56,7 @@ def test_metal_exact_matches_cpu_fp32_exact_and_mace(name, variant_cases):
             r = engine_on_oracle_graph(tm, o)
         assert tm.notices == [] and tm.spline_error == 0
         assert_close(cpu, r, o["batch"])
-        if name not in ENERGY_ONLY:  # mace-torch's Chebyshev forces miss the radial term
-            assert_close(o, r, o["batch"])
+        assert_close(o, r, o["batch"])
 
 
 @pytest.mark.parametrize("name", ["nonlinear", "density", "att_mixed"])
