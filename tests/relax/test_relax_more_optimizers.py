@@ -360,7 +360,7 @@ def test_gpmin_with_updates_reaches_the_ase_minimum():
 
 # ---------------------------------------------------------------- minima against ASE (black box)
 
-FIXED_REF = {ConjugateGradient: "SciPyFminCG", TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS"}
+FIXED_REF = {ConjugateGradient: "SciPyFminCG", TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS", GPMin: "GPMin"}
 
 
 @pytest.mark.parametrize("cls", list(FIXED_REF))

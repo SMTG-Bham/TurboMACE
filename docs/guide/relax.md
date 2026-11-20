@@ -121,6 +121,12 @@ and mostly match ASE's. The same object can be reused for several runs.
 | `GPMin(...)`, `GPMin(update_hyperparams=True)` | Gaussian-process minimiser for small structures (tens of atoms) with expensive models; with `update_hyperparams` the kernel length scale is refitted by maximum likelihood every `update_every` (5) steps (off by default: on our test structures it did not reduce, and sometimes increased, the step count) |
 | `PreconLBFGS(...)`, `PreconFIRE(...)` | Large, elongated or soft cells, slabs and defects (below) |
 
+With fixed hyperparameters, TurboMACE and ASE 3.29 both use GPMin kernel weight 1.0 and length scale
+0.4 Å. TurboMACE uses gradient noise 0.005 eV/Å. Set `GPMin(noise=0.001)` to match ASE's fixed-parameter
+default. In a CPU comparison at `fmax=1e-4` eV/Å, both noise settings took 11 and 16 steps on two
+strained Lennard-Jones argon cells. The 13-atom cluster took 10 steps at 0.005 and 13 at 0.001.
+Both settings reached ASE GPMin's final energy within 2e-7 eV on all three structures.
+
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
 search uses several evaluations per iteration, and `steps` counts evaluations.
