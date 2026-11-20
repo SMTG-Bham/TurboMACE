@@ -11,6 +11,29 @@ Unreleased (#120): the CUDA host offload (`engine.host_offload`, `TM_H_OFFLOAD`)
 Unreleased (#120): the halo overlap (on by default for `DomainSystem` since 20 Nov; `TM_HALO_OVERLAP=0` or `DomainSystem(..., halo_overlap=False)` turns it off; the engine's new `halo_overlap` property, off for other halo users such as LAMMPS) overlaps the CUDA engine's per-layer halo exchange with the work that does not need the ghost rows. Owned atoms are sorted interior (no ghost neighbour) before boundary, and a domain's tiles are cut there: forward, the interior tile's layer runs while the ghost rows are in flight; backward, the boundary tiles run first and the interior tiles while the ghost rows' gradients go back. The exchange's callback runs on its own thread while the engine queues that work; `DomainSystem` runs NCCL on its own stream and waits for that stream only. Untiled layers split the conv itself (the NVRTC forward kernel takes a start row, `n_beg`). An engine overlaps from its second call in this order (warm-up: with copy-engine P2P, cuBLAS's first use inside the overlap deadlocked against NCCL's proxy thread). `2` gives the same order without the overlap, bit for bit (`test_load_balance_moves_cuts_and_keeps_results`). `TM_HALO_TIME=1` reports the exchanges' exposed time. MACE-OMAT-0 medium fp32, 345k atoms on 3 A100-PCIe (Sulis): step 295 -> 271 ms, and 266 ms with `NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1` (halo exposed 37-45 -> 1-3 ms). Measured on 1-9 A100s over 1-3 Sulis nodes (`bench/baselines/sulis-dd-2026-11`).
 
 Unreleased (#120): domain-decomposed runs no longer hang when the per-layer halo exchange is chunked. `DomainSystem._set_halo` sized each rank's column chunks from its own halo rows, so a rank with more rows ran an extra message round (and segment sizes differed between peers). Weak scaling at 1M atoms per GPU then hung in NCCL on 6 and 9 A100 40 GB GPUs (Sulis jobs 2285756/7), the first runs whose halos exceeded the 256 MB buffer. The chunk width is now taken from the largest rank's rows (one all-reduce per build), and the engine gets exactly that width on every rank. `test_load_balance_moves_cuts_and_keeps_results` checks ranks with different halo rows with a buffer that the old rule chunked differently per rank.
+Unreleased (#136, #367, #368): fixed-cell PIMD logs the Takahashi–Imada action correction. For unbiased full-bead
+runs, `result.mean(field, reweight="ti")` estimates potential, primitive or virial kinetic energy, primitive total
+energy, and the radius of the finite-bead paths, with correlation-aware errors. The A100 water, dispersion, i-PI and
+polar benchmarks are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
+
+Unreleased (#384): a `PolarMACE` trained with pair repulsion now leaves the ZBL term out of its energy by default,
+as mace-torch through 0.3.17 does (ACEsuit/mace#1776: `PolarMACE.forward` computes `pair_node_energy` and never adds
+it), so the model gives the energies it was fitted to. Before, the export always added the term, scaled with the
+interaction energy as in `ScaleShiftMACE` and the merged upstream fix (ACEsuit/mace#1799); the two differed by
+6.2 eV on a compressed water molecule.
+
+- `export_model(..., polar_pair_repulsion=True)` and `turbomace-export --polar-pair-repulsion include` keep the
+  term, for a model trained with the upstream fix; `False` / `omit` is the default. Both warn
+  (`TurboMACEWarning`), and the program records the choice in `meta["polar"]["pair_repulsion"]`. A `PolarMACE`
+  without pair repulsion is unchanged and does not warn; `MACE` and `ScaleShiftMACE` keep their ZBL term and
+  refuse the argument (`ValueError`).
+- `tests/parity/test_polar_pair_repulsion.py`: an open water molecule and a periodic crystal, both compressed into
+  the ZBL range, on the reference executor and the CPU and CUDA engines (fp64, exact radial), against mace-torch
+  without the pair term and against that plus mace-torch's own ZBL module times the interaction scale (forces and
+  stress by autograd). The installed mace-torch must match one convention for all three observables in both
+  systems. `make_polar_model(pair_repulsion=True)` builds the synthetic model.
+- Docs: `docs/guide/polar.md` (which convention to choose), the known limits in `docs/accuracy.md`, the table
+  in `docs/guide/export.md`.
 
 Unreleased (#45): `SumModel` and fixed-charge Ewald, PME and DSF potentials work with native MD and relaxation.
 `SwapMonteCarlo` runs batched fixed-composition swaps and alternating Langevin MD sweeps.

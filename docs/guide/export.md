@@ -76,7 +76,7 @@ so export a copy if you still want to train it. You can pass the returned
 | Interaction blocks | `RealAgnosticInteractionBlock`, `RealAgnosticResidualInteractionBlock`, the density-normalised variants (`RealAgnosticDensity...`, as in MACE-MPA-0), `RealAgnosticResidualNonLinearInteractionBlock`, `RealAgnosticAttResidualInteractionBlock` |
 | Radial bases | Bessel, Gaussian, Chebyshev |
 | Distance transforms | none, Agnesi, Soft |
-| Pair repulsion | ZBL |
+| Pair repulsion | ZBL. For `PolarMACE`, the default omits ZBL as in mace-torch through 0.3.17. Set `polar_pair_repulsion=True` for models trained with ACEsuit/mace#1799. See {doc}`polar`. |
 | Multihead models | one head per file |
 | Charge and spin conditioning | per-system features (`embedding_specs`, e.g. total charge and spin) |
 | Symmetric contraction | e3nn's `SymmetricContraction` |
