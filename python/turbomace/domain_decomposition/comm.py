@@ -15,13 +15,38 @@ from __future__ import annotations
 import os
 from typing import Optional, Sequence
 
-__all__ = ["Comm", "init_from_slurm"]
+__all__ = ["Comm", "connect_timeout", "init_from_slurm"]
 
 
-def init_from_slurm(backend: str = "nccl"):
+_CONNECT_TIMEOUT_S = 1800.0
+
+
+def connect_timeout(value=None) -> float:
+    """Seconds the ranks wait for each other when the job starts (``init_from_slurm``): ``value``, else
+    ``TM_DD_CONNECT_TIMEOUT``, else 30 minutes."""
+    v = value if value is not None else os.environ.get("TM_DD_CONNECT_TIMEOUT", "").strip() or _CONNECT_TIMEOUT_S
+    try:
+        t = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"TM_DD_CONNECT_TIMEOUT / connect_timeout must be a number of seconds, not {v!r}") from None
+    if not t > 0:
+        raise ValueError(f"TM_DD_CONNECT_TIMEOUT / connect_timeout must be positive, not {v!r}")
+    return t
+
+
+def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = None):
     """Initialise ``torch.distributed`` and select this process's GPU. ``RANK``/``WORLD_SIZE``/``LOCAL_RANK``
     (torchrun, or set by hand) take precedence; otherwise Slurm's (``srun -n P``, one task per GPU on a node).
-    Returns ``(rank, world_size, device)``."""
+    Returns ``(rank, world_size, device)``.
+
+    The ranks first meet at ``MASTER_ADDR:MASTER_PORT`` (rank 0 hosts the store). On newly allocated nodes the first
+    ``import torch``/``turbomace`` from a slow shared file system can take minutes, so they wait up to
+    ``connect_timeout_s`` (default ``TM_DD_CONNECT_TIMEOUT``, else 30 minutes) for each other, instead of
+    ``torch.distributed``'s 10 minutes (#120: 6 GPUs on two Sulis nodes gave up with "client socket has timed out after
+    600000ms"). The timeout of later collectives stays torch's default, so a hang in the run is still reported after
+    10 minutes. Under torchrun (``TORCHELASTIC_RUN_ID``) its agent hosts the store and this does not apply."""
+    import datetime
+
     import torch
     import torch.distributed as dist
 
@@ -35,7 +60,13 @@ def init_from_slurm(backend: str = "nccl"):
     device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
     torch.cuda.set_device(device)
     if not dist.is_initialized():
-        dist.init_process_group(backend, rank=rank, world_size=size, device_id=torch.device(device))
+        kw = dict(rank=rank, world_size=size, device_id=torch.device(device))
+        if "TORCHELASTIC_RUN_ID" in env:  # torchrun's agent already serves the store at MASTER_PORT
+            dist.init_process_group(backend, **kw)
+        else:
+            wait = datetime.timedelta(seconds=connect_timeout(connect_timeout_s))
+            store = dist.TCPStore(env["MASTER_ADDR"], int(env["MASTER_PORT"]), size, rank == 0, timeout=wait)
+            dist.init_process_group(backend, store=store, **kw)
     return rank, size, device
 
 

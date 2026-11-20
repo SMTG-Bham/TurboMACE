@@ -91,6 +91,8 @@ def _conv(source: str) -> str:
     # uniform even when two logical 32-lane groups share a physical wave64.
     kernels = source[:_index(source, "// sender pass of the backward: dE/dH (gather over edges grouped by sender).")]
     kernels = _replace(kernels, _span(kernels, "// Fused conv sender pass", "// ---------------------------------------------------------------- convolution"), "")
+    # (the halo overlap's sender ids serve only the NVRTC receiver pass)
+    kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP (#120): sender ids", "// Sender pass from the per-edge"), "")
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
@@ -107,8 +109,15 @@ def _conv(source: str) -> str:
   }
 """
     forward = _function(source, "  void forward(")
-    forward = _remove_scope(forward, "    if (CUfunction kf = k_fwd(E))")
+    # The halo overlap runs the NVRTC kernels over row ranges; the generic kernel exchanges H first, as the engine
+    # does without the overlap.
+    forward = _replace(forward, _span(forward, "    CUfunction kf = k_fwd(E);", "    if (hx && !ov) E.halo_exchange"), "")
+    forward = _replace(forward, "    if (hx && !ov) E.halo_exchange", "    if (hx) E.halo_exchange")
+    forward = _remove_scope(forward, "    if (kf) {")
     backward = _function(source, "  void backward(")
+    # (the reverse exchange of dE/dH stays with the engine: hx_done is never set)
+    backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself (#120)\n"
+                        "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP, #120)\n")
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
     backward = backward[:_index(backward, "    const bool fz = fused_ok(E, Hv);")] + """    const HIn hi = h_in(E);

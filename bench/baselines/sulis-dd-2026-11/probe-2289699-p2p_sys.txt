@@ -1,0 +1,327 @@
+PROBE {"tag": "p2p_sys", "kind": "peer_access", "nodes": "gpu017", "ranks": 3, "peer": {"0->1": true, "0->2": true, "1->0": true, "1->2": true, "2->0": true, "2->1": true}, "env": {"NCCL_P2P_LEVEL": "SYS", "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT,P2P,SHM,NET"}}
+gpu017:2795774:2795774 [0] NCCL INFO cudaDriverVersion 12060
+gpu017:2795774:2795774 [0] NCCL INFO NCCL version 2.27.3+cuda12.9
+gpu017:2795774:2795878 [0] NCCL INFO NET/Plugin: Could not find: libnccl-net.so. 
+gpu017:2795774:2795878 [0] NCCL INFO NET/IB: [0] mlx5_0:uverbs0:1/IB provider=Mlx5 speed=100000 context=0x14ed2b71b980 pciPath=/sys/devices/pci0000:40/0000:40:01.1/0000:41:00.0 ar=1
+gpu017:2795774:2795878 [0] NCCL INFO NET/IB : Made virtual device [0] name=mlx5_0 speed=100000 ndevs=1
+gpu017:2795774:2795878 [0] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [RO]; OOB ib0:10.1.36.237<0>
+gpu017:2795774:2795878 [0] NCCL INFO Initialized NET plugin IB
+gpu017:2795774:2795878 [0] NCCL INFO Assigned NET plugin IB to comm
+gpu017:2795774:2795878 [0] NCCL INFO Using network IB
+gpu017:2795774:2795878 [0] NCCL INFO ncclCommInitRankConfig comm 0x562183a476b0 rank 0 nranks 3 cudaDev 0 nvmlDev 0 busId 21000 commId 0xfa18498d47c3ef37 - Init START
+gpu017:2795774:2795878 [0] NCCL INFO RAS client listening socket at 127.0.0.1<28028>
+gpu017:2795774:2795878 [0] NCCL INFO NCCL_P2P_LEVEL set by environment to SYS
+gpu017:2795774:2795878 [0] NCCL INFO NET/IB : GPU Direct RDMA Disabled for HCA 0 'mlx5_0'
+gpu017:2795774:2795878 [0] NCCL INFO Setting affinity for GPU 0 to 32-41
+gpu017:2795774:2795878 [0] NCCL INFO NVLS multicast support is not available on dev 0 (NVLS_NCHANNELS 0)
+gpu017:2795774:2795878 [0] NCCL INFO comm 0x562183a476b0 rank 0 nRanks 3 nNodes 1 localRanks 3 localRank 0 MNNVL 0
+gpu017:2795774:2795878 [0] NCCL INFO Channel 00/02 : 0 1 2
+gpu017:2795774:2795878 [0] NCCL INFO Channel 01/02 : 0 1 2
+gpu017:2795774:2795878 [0] NCCL INFO Trees [0] 1/-1/-1->0->-1 [1] 1/-1/-1->0->-1
+gpu017:2795774:2795878 [0] NCCL INFO P2P Chunksize set to 131072
+gpu017:2795774:2795878 [0] NCCL INFO PROFILER/Plugin: Could not find: libnccl-profiler.so. 
+gpu017:2795774:2795878 [0] NCCL INFO Check P2P Type isAllDirectP2p 1 directMode 0
+gpu017:2795774:2795887 [0] NCCL INFO [Proxy Service] Device 0 CPU core 36
+gpu017:2795774:2795890 [0] NCCL INFO [Proxy Service UDS] Device 0 CPU core 38
+gpu017:2795774:2795878 [0] NCCL INFO threadThresholds 8/8/64 | 24/8/64 | 512 | 512
+gpu017:2795774:2795878 [0] NCCL INFO 2 coll channels, 2 collnet channels, 0 nvls channels, 2 p2p channels, 2 p2p channels per peer
+gpu017:2795774:2795878 [0] NCCL INFO CC Off, workFifoBytes 1048576
+gpu017:2795774:2795878 [0] NCCL INFO TUNER/Plugin: Could not find: libnccl-tuner.so. Using internal tuner plugin.
+gpu017:2795774:2795878 [0] NCCL INFO ncclCommInitRankConfig comm 0x562183a476b0 rank 0 nranks 3 cudaDev 0 nvmlDev 0 busId 21000 commId 0xfa18498d47c3ef37 - Init COMPLETE
+gpu017:2795774:2795878 [0] NCCL INFO Init timings - ncclCommInitRankConfig: rank 0 nranks 3 total 0.30 (kernels 0.19, alloc 0.02, bootstrap 0.03, allgathers 0.00, topo 0.05, graphs 0.00, connections 0.00, rest 0.00)
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 0 from local rank 0, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8004f30
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ed3e800000 size 10485760 ipcDesc 0x14ecf8008b70
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 1 from local rank 0, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8004fa8
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ed3f200000 size 10485760 ipcDesc 0x14ecf800a510
+gpu017:2795774:2795895 [0] NCCL INFO Channel 00/0 : 0[0] -> 1[1] via P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 2 from local rank 0, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005020
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ed3fc00000 size 2097152 ipcDesc 0x14ecf800bc50
+gpu017:2795774:2795895 [0] NCCL INFO Channel 01/0 : 0[0] -> 1[1] via P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 3 from local rank 0, transport 0
+gpu017:2795775:2795775 [1] NCCL INFO cudaDriverVersion 12060
+gpu017:2795775:2795775 [1] NCCL INFO NCCL version 2.27.3+cuda12.9
+gpu017:2795775:2795879 [1] NCCL INFO NET/Plugin: Could not find: libnccl-net.so. 
+gpu017:2795775:2795879 [1] NCCL INFO NET/IB: [0] mlx5_0:uverbs0:1/IB provider=Mlx5 speed=100000 context=0x15287f71b980 pciPath=/sys/devices/pci0000:40/0000:40:01.1/0000:41:00.0 ar=1
+gpu017:2795775:2795879 [1] NCCL INFO NET/IB : Made virtual device [0] name=mlx5_0 speed=100000 ndevs=1
+gpu017:2795775:2795879 [1] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [RO]; OOB ib0:10.1.36.237<0>
+gpu017:2795775:2795879 [1] NCCL INFO Initialized NET plugin IB
+gpu017:2795775:2795879 [1] NCCL INFO Assigned NET plugin IB to comm
+gpu017:2795775:2795879 [1] NCCL INFO Using network IB
+gpu017:2795775:2795879 [1] NCCL INFO ncclCommInitRankConfig comm 0x5631b5023e80 rank 1 nranks 3 cudaDev 1 nvmlDev 1 busId 81000 commId 0xfa18498d47c3ef37 - Init START
+gpu017:2795775:2795879 [1] NCCL INFO RAS client listening socket at 127.0.0.1<28028>
+gpu017:2795775:2795879 [1] NCCL INFO NCCL_P2P_LEVEL set by environment to SYS
+gpu017:2795775:2795879 [1] NCCL INFO NET/IB : GPU Direct RDMA Disabled for HCA 0 'mlx5_0'
+gpu017:2795775:2795879 [1] NCCL INFO NVLS multicast support is not available on dev 1 (NVLS_NCHANNELS 0)
+gpu017:2795775:2795879 [1] NCCL INFO comm 0x5631b5023e80 rank 1 nRanks 3 nNodes 1 localRanks 3 localRank 1 MNNVL 0
+gpu017:2795775:2795879 [1] NCCL INFO Trees [0] 2/-1/-1->1->0 [1] 2/-1/-1->1->0
+gpu017:2795775:2795879 [1] NCCL INFO P2P Chunksize set to 131072
+gpu017:2795775:2795879 [1] NCCL INFO PROFILER/Plugin: Could not find: libnccl-profiler.so. 
+gpu017:2795775:2795889 [1] NCCL INFO [Proxy Service] Device 1 CPU core 105
+gpu017:2795775:2795891 [1] NCCL INFO [Proxy Service UDS] Device 1 CPU core 104
+gpu017:2795775:2795879 [1] NCCL INFO threadThresholds 8/8/64 | 24/8/64 | 512 | 512
+gpu017:2795775:2795879 [1] NCCL INFO 2 coll channels, 2 collnet channels, 0 nvls channels, 2 p2p channels, 2 p2p channels per peer
+gpu017:2795775:2795879 [1] NCCL INFO TUNER/Plugin: Could not find: libnccl-tuner.so. Using internal tuner plugin.
+gpu017:2795775:2795879 [1] NCCL INFO ncclCommInitRankConfig comm 0x5631b5023e80 rank 1 nranks 3 cudaDev 1 nvmlDev 1 busId 81000 commId 0xfa18498d47c3ef37 - Init COMPLETE
+gpu017:2795775:2795879 [1] NCCL INFO Init timings - ncclCommInitRankConfig: rank 1 nranks 3 total 0.30 (kernels 0.19, alloc 0.02, bootstrap 0.03, allgathers 0.01, topo 0.05, graphs 0.00, connections 0.00, rest 0.00)
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 0 from local rank 1, transport 0
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c004f30
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x15288e800000 size 10485760 ipcDesc 0x15284c008b70
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 1 from local rank 1, transport 0
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c004fa8
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x15288f200000 size 10485760 ipcDesc 0x15284c00a510
+gpu017:2795775:2795893 [1] NCCL INFO Channel 00/0 : 1[1] -> 2[2] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 2 from local rank 1, transport 0
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005020
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x15288fc00000 size 2097152 ipcDesc 0x15284c00bc50
+gpu017:2795775:2795893 [1] NCCL INFO Channel 01/0 : 1[1] -> 2[2] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 3 from local rank 1, transport 0
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005098
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x15288fe00000 size 2097152 ipcDesc 0x15284c00d370
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 4 from local rank 0, transport 0
+gpu017:2795776:2795776 [2] NCCL INFO cudaDriverVersion 12060
+gpu017:2795776:2795776 [2] NCCL INFO NCCL version 2.27.3+cuda12.9
+gpu017:2795776:2795880 [2] NCCL INFO NET/Plugin: Could not find: libnccl-net.so. 
+gpu017:2795776:2795880 [2] NCCL INFO NET/IB: [0] mlx5_0:uverbs0:1/IB provider=Mlx5 speed=100000 context=0x15507371d940 pciPath=/sys/devices/pci0000:40/0000:40:01.1/0000:41:00.0 ar=1
+gpu017:2795776:2795880 [2] NCCL INFO NET/IB : Made virtual device [0] name=mlx5_0 speed=100000 ndevs=1
+gpu017:2795776:2795880 [2] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [RO]; OOB ib0:10.1.36.237<0>
+gpu017:2795776:2795880 [2] NCCL INFO Initialized NET plugin IB
+gpu017:2795776:2795880 [2] NCCL INFO Assigned NET plugin IB to comm
+gpu017:2795776:2795880 [2] NCCL INFO Using network IB
+gpu017:2795776:2795880 [2] NCCL INFO ncclCommInitRankConfig comm 0x56516b237fc0 rank 2 nranks 3 cudaDev 2 nvmlDev 2 busId e2000 commId 0xfa18498d47c3ef37 - Init START
+gpu017:2795776:2795880 [2] NCCL INFO RAS client listening socket at 127.0.0.1<28028>
+gpu017:2795776:2795880 [2] NCCL INFO NCCL_P2P_LEVEL set by environment to SYS
+gpu017:2795776:2795880 [2] NCCL INFO NET/IB : GPU Direct RDMA Disabled for HCA 0 'mlx5_0'
+gpu017:2795776:2795880 [2] NCCL INFO NVLS multicast support is not available on dev 2 (NVLS_NCHANNELS 0)
+gpu017:2795776:2795880 [2] NCCL INFO comm 0x56516b237fc0 rank 2 nRanks 3 nNodes 1 localRanks 3 localRank 2 MNNVL 0
+gpu017:2795776:2795880 [2] NCCL INFO Trees [0] -1/-1/-1->2->1 [1] -1/-1/-1->2->1
+gpu017:2795776:2795880 [2] NCCL INFO P2P Chunksize set to 131072
+gpu017:2795776:2795880 [2] NCCL INFO PROFILER/Plugin: Could not find: libnccl-profiler.so. 
+gpu017:2795776:2795888 [2] NCCL INFO [Proxy Service] Device 2 CPU core 58
+gpu017:2795776:2795892 [2] NCCL INFO [Proxy Service UDS] Device 2 CPU core 61
+gpu017:2795776:2795880 [2] NCCL INFO threadThresholds 8/8/64 | 24/8/64 | 512 | 512
+gpu017:2795776:2795880 [2] NCCL INFO 2 coll channels, 2 collnet channels, 0 nvls channels, 2 p2p channels, 2 p2p channels per peer
+gpu017:2795776:2795880 [2] NCCL INFO TUNER/Plugin: Could not find: libnccl-tuner.so. Using internal tuner plugin.
+gpu017:2795776:2795880 [2] NCCL INFO ncclCommInitRankConfig comm 0x56516b237fc0 rank 2 nranks 3 cudaDev 2 nvmlDev 2 busId e2000 commId 0xfa18498d47c3ef37 - Init COMPLETE
+gpu017:2795776:2795880 [2] NCCL INFO Init timings - ncclCommInitRankConfig: rank 2 nranks 3 total 0.30 (kernels 0.19, alloc 0.02, bootstrap 0.03, allgathers 0.01, topo 0.05, graphs 0.00, connections 0.00, rest 0.00)
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 0 from local rank 2, transport 0
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038004f30
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15507c800000 size 10485760 ipcDesc 0x155038008b70
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 1 from local rank 2, transport 0
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038004fa8
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15507d200000 size 10485760 ipcDesc 0x15503800a510
+gpu017:2795776:2795894 [2] NCCL INFO Channel 00/0 : 2[2] -> 0[0] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 2 from local rank 2, transport 0
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005020
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15507dc00000 size 2097152 ipcDesc 0x15503800bc50
+gpu017:2795776:2795894 [2] NCCL INFO Channel 01/0 : 2[2] -> 0[0] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 3 from local rank 2, transport 0
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005098
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15507de00000 size 2097152 ipcDesc 0x15503800d370
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 4 from local rank 1, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy lPROBE {"tag": "p2p_sys", "kind": "pair 0->1", "mb": 4.0, "best_ms": 0.484, "mean_ms": 0.495, "gbps": 8.66}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->1", "mb": 4.0, "best_ms": 0.509, "mean_ms": 0.534, "gbps": 8.24}
+ocalRank 0 -> connection 0x14ecf8005098
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ed3fe00000 size 2097152 ipcDesc 0x14ecf800d370
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005110
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 4 from local rank 2, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO UDS converted handle 0x15284c008bc0 to fd 88 on remote peer 1
+gpu017:2795774:2795895 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ed40000000
+gpu017:2795774:2795895 [0] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005188
+gpu017:2795774:2795895 [0] NCCL INFO UDS converted handle 0x15503800bca0 to fd 89 on remote peer 2
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 5 from local rank 1, transport 0
+gpu017:2795774:2795895 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ed40a00000
+gpu017:2795774:2795895 [0] NCCL INFO UDS converted handle 0x15284c00a560 to fd 89 on remote peer 1
+gpu017:2795774:2795895 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ed40c00000
+gpu017:2795774:2795895 [0] NCCL INFO UDS converted handle 0x15503800d3c0 to fd 90 on remote peer 2
+gpu017:2795774:2795895 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ed41600000
+gpu017:2795774:2795895 [0] NCCL INFO Connected all rings, use ring PXN 0 GDR 1
+gpu017:2795774:2795897 [0] NCCL INFO Channel 00/1 : 0[0] -> 1[1] via P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 6 from local rank 0, transport 0
+gpu017:2795774:2795897 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005200
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecef400000 size 2097152 ipcDesc 0x14ecf800ea70
+gpu017:2795774:2795897 [0] NCCL INFO Channel 01/1 : 0[0] -> 1[1] via P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 7 from local rank 0, transport 0
+gpu017:2795774:2795897 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005278
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecef600000 size 2097152 ipcDesc 0x14ecf80103f0
+gpu017:2795774:2795897 [0] NCCL INFO UDS converted handle 0x15284c00eac0 to fd 90 on remote peer 1
+gpu017:2795774:2795897 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ed08000000
+gpu017:2795774:2795897 [0] NCCL INFO UDS converted handle 0x15284c010440 to fd 90 on remote peer 1
+gpu017:2795774:2795897 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ed08a00000
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 8 from local rank 0, transport 0
+gpu017:2795774:2795899 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf80052f0
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd0200000 size 10485760 ipcDesc 0x14ecf8011af0
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 9 from local rank 0, transport 0
+gpu017:2795774:2795899 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005368
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd0c00000 size 10485760 ipcDesc 0x14ecf80133d0
+gpu017:2795774:2795899 [0] NCCL INFO UDS converted handle 0x15284c011dc0 to fd 90 on remote peer 1
+gpu017:2795774:2795899 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ecd1600000
+gpu017:2795774:2795899 [0] NCCL INFO UDS converted handle 0x15284c0136a0 to fd 89 on remote peer 1
+gpu017:2795774:2795899 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ecd1800000
+gpu017:2795774:2795900 [0] NCCL INFO Channel 00/1 : 0[0] -> 2[2] via P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 10 from local rank 0, transport 0
+gpu017:2795774:2795900 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf80053e0
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd1a00000 size 2097152 ipcDesc 0x14ecf8014ad0
+gpu017:2795774:2795900 [0] NCCL INFO Channel 01/1 : 0[0] -> 2[2] viaPROBE {"tag": "p2p_sys", "kind": "pair 0->2", "mb": 4.0, "best_ms": 0.472, "mean_ms": 0.484, "gbps": 8.89}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->2", "mb": 4.0, "best_ms": 0.502, "mean_ms": 0.515, "gbps": 8.36}
+PROBE {"tag": "p2p_sys", "kind": "pair 1->0", "mb": 4.0, "best_ms": 0.483, "mean_ms": 0.49, "gbps": 8.68}
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005110
+gpu017:2795775:2795893 [1] NCCL INFO UDS converted handle 0x155038008bc0 to fd 77 on remote peer 2
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 5 from local rank 2, transport 0
+gpu017:2795775:2795893 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152890000000
+gpu017:2795775:2795893 [1] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005188
+gpu017:2795775:2795893 [1] NCCL INFO UDS converted handle 0x14ecf800bca0 to fd 79 on remote peer 0
+gpu017:2795775:2795893 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x152890a00000
+gpu017:2795775:2795893 [1] NCCL INFO UDS converted handle 0x15503800a560 to fd 79 on remote peer 2
+gpu017:2795775:2795893 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152890c00000
+gpu017:2795775:2795893 [1] NCCL INFO UDS converted handle 0x14ecf800d3c0 to fd 78 on remote peer 0
+gpu017:2795775:2795893 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x152891600000
+gpu017:2795775:2795893 [1] NCCL INFO Connected all rings, use ring PXN 0 GDR 1
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 6 from local rank 1, transport 0
+gpu017:2795775:2795896 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005200
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152843400000 size 10485760 ipcDesc 0x15284c00ea70
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 7 from local rank 1, transport 0
+gpu017:2795775:2795896 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005278
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x15285c000000 size 10485760 ipcDesc 0x15284c0103f0
+gpu017:2795775:2795896 [1] NCCL INFO UDS converted handle 0x14ecf800eac0 to fd 80 on remote peer 0
+gpu017:2795775:2795896 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x152843e00000
+gpu017:2795775:2795896 [1] NCCL INFO UDS converted handle 0x14ecf8010440 to fd 79 on remote peer 0
+gpu017:2795775:2795896 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x15285ca00000
+gpu017:2795775:2795898 [1] NCCL INFO Channel 00/1 : 1[1] -> 0[0] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 8 from local rank 1, transport 0
+gpu017:2795775:2795898 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c0052f0
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152824200000 size 2097152 ipcDesc 0x15284c011d70
+gpu017:2795775:2795898 [1] NCCL INFO Channel 01/1 : 1[1] -> 0[0] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 9 from local rank 1, transport 0
+gpu017:2795775:2795898 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005368
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152824400000 size 2097152 ipcDesc 0x15284c013650
+gpu017:2795775:2795898 [1] NCCL INFO UDS converted handle 0x14ecf8011b40 to fd 80 on remote peer 0
+gpu017:2795775:2795898 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152824600000
+gpu017:2795775:2795898 [1] NCCL INFO UDS converted handle 0x14ecf8013420 to fd 79 on remote peer 0
+gpu017:2795775:2795898 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152825000000
+gpu017:2795775:2795904 [1] NCCL INFO Channel 00/1 : 1[1] -> 2[2] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 10 from local rank 1, transport 0
+gpu017:2795775:2795904 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c0053e0
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152825a00000 size 2097152 ipcDesc 0x15284c014d50
+gpu017:2795775:2795904 [1] NCCL INFO Channel 01/1 : 1[1] -> 2[2] via P2P/CUMEM
+gpu017:2795775:2795889 [1] NCCL INFO New proxy send connection 11 from local rank 1, transport 0
+gpu017:2795775:2795904 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005458
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152825c00000 size 2097152 ipcDesc 0x15284c016450
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005110
+gpu017:2795776:2795894 [2] NCCL INFO UDS converted handle 0x14ecf8008bc0 to fd 77 on remote peer 0
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 5 from local rank 0, transport 0
+gpu017:2795776:2795894 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x15507e000000
+gpu017:2795776:2795894 [2] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005188
+gpu017:2795776:2795894 [2] NCCL INFO UDS converted handle 0x15284c00bca0 to fd 79 on remote peer 1
+gpu017:2795776:2795894 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x15507ea00000
+gpu017:2795776:2795894 [2] NCCL INFO UDS converted handle 0x14ecf800a560 to fd 79 on remote peer 0
+gpu017:2795776:2795894 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x15507ec00000
+gpu017:2795776:2795894 [2] NCCL INFO UDS converted handle 0x15284c00d3c0 to fd 79 on remote peer 1
+gpu017:2795776:2795894 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x15507f600000
+gpu017:2795776:2795894 [2] NCCL INFO Connected all rings, use ring PXN 0 GDR 1
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 6 from local rank 2, transport 0
+gpu017:2795776:2795901 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005200
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x155037400000 size 10485760 ipcDesc 0x15503800ea70
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 7 from local rank 2, transport 0
+gpu017:2795776:2795901 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005278
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15504a000000 size 10485760 ipcDesc 0x1550380103f0
+gpu017:2795776:2795901 [2] NCCL INFO UDS converted handle 0x14ecf8014b20 to fd 79 on remote peer 0
+gpu017:2795776:2795901 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x155037e00000
+gpu017:2795776:2795901 [2] NCCL INFO UDS converted handle 0x14ecf8016220 to fd 79 on remote peer 0
+gpu017:2795776:2795901 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x15504aa00000
+gpu017:2795776:2795903 [2] NCCL INFO Channel 00/1 : 2[2] -> 0[0] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 8 from local rank 2, transport 0
+gpu017:2795776:2795903 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x1550380052f0
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x155018200000 size 2097152 ipcDesc 0x155038011d70
+gpu017:2795776:2795903 [2] NCCL INFO Channel 01/1 : 2[2] -> 0[0] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 9 from local rank 2, transport 0
+gpu017:2795776:2795903 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005368
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x155018400000 size 2097152 ipcDesc 0x155038013650
+gpu017:2795776:2795903 [2] NCCL INFO UDS converted handle 0x14ecf8017920 to fd 79 on remote peer 0
+gpu017:2795776:2795903 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x155018600000
+gpu017:2795776:2795903 [2] NCCL INFO UDS converted handle 0x14ecf8019020 to fd 78 on remote peer 0
+gpu017:2795776:2795903 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x155019000000
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 10 from local rank 2, transport 0
+gpu017:2795776:2795905 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x1550380053e0
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15501a000000 size 10485760 ipcDesc 0x155038014d50
+gpu017:2795776:2795888 [2] NCCL INFO New proxy recv connection 11 from local rank 2, transport 0
+gpu017:2795776:2795905 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005458
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15501aa00000 size 10485760 ipcDesc 0x1550380166d0
+gpu017:2795776:2795905 [2] NCCL INFO UDS converted handle 0x15284c014da0 to fd 79 on remote peer 1
+PROBE {"tag": "p2p_sys", "kind": "pair 1->2", "mb": 4.0, "best_ms": 0.479, "mean_ms": 0.489, "gbps": 8.75}
+PROBE {"tag": "p2p_sys", "kind": "pair 1<->2", "mb": 4.0, "best_ms": 0.503, "mean_ms": 0.509, "gbps": 8.34}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->0", "mb": 4.0, "best_ms": 0.476, "mean_ms": 0.492, "gbps": 8.81}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->1", "mb": 4.0, "best_ms": 0.479, "mean_ms": 0.51, "gbps": 8.75}
+PROBE {"tag": "p2p_sys", "kind": "ring", "mb": 4.0, "best_ms": 3.439, "mean_ms": 3.863, "gbps": 1.22}
+PROBE {"tag": "p2p_sys", "kind": "pair 0->1", "mb": 64.0, "best_ms": 4.145, "mean_ms": 5.13, "gbps": 16.19}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->1", "mb": 64.0, "best_ms": 4.341, "mean_ms": 4.397, "gbps": 15.46}
+PROBE {"tag": "p2p_sys", "kind": "pair 0->2", "mb": 64.0, "best_ms": 4.211, "mean_ms": 4.264, "gbps": 15.94}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->2", "mb": 64.0, "best_ms": 4.334, "mean_ms": 4.391, "gbps": 15.49}
+PROBE {"tag": "p2p_sys", "kind": "pair 1->0", "mb": 64.0, "best_ms": 4.041, "mean_ms": 4.072, "gbps": 16.61}
+PROBE {"tag": "p2p_sys", "kind": "pair 1->2", "mb": 64.0, "best_ms": 3.244, "mean_ms": 3.303, "gbps": 20.69}
+PROBE {"tag": "p2p_sys", "kind": "pair 1<->2", "mb": 64.0, "best_ms": 3.222, "mean_ms": 3.263, "gbps": 20.83}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->0", "mb": 64.0, "best_ms": 3.941, "mean_ms": 4.057, "gbps": 17.03}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->1", "mb": 64.0, "best_ms": 3.183, "mean_ms": 3.221, "gbps": 21.09}
+PROBE {"tag": "p2p_sys", "kind": "ring", "mb": 64.0, "best_ms": 38.167, "mean_ms": 44.529, "gbps": 1.76}
+PROBE {"tag": "p2p_sys", "kind": "pair 0->1", "mb": 256.0, "best_ms": 16.209, "mean_ms": 16.345, "gbps": 16.56}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->1", "mb": 256.0, "best_ms": 17.149, "mean_ms": 17.265, "gbps": 15.65}
+PROBE {"tag": "p2p_sys", "kind": "pair 0->2", "mb": 256.0, "best_ms": 16.819, "mean_ms": 16.861, "gbps": 15.96}
+PROBE {"tag": "p2p_sys", "kind": "pair 0<->2", "mb": 256.0, "best_ms": 17.24, "mean_ms": 17.331, "gbps": 15.57}
+PROBE {"tag": "p2p_sys", "kind": "pair 1->0", "mb": 256.0, "best_ms": 15.968, "mean_ms": 16.092, "gbps": 16.81}
+PROBE {"tag": "p2p_sys", "kind": "pair 1->2", "mb": 256.0, "best_ms": 12.888, "mean_ms": 12.945, "gbps": 20.83}
+PROBE {"tag": "p2p_sys", "kind": "pair 1<->2", "mb": 256.0, "best_ms": 12.751, "mean_ms": 12.856, "gbps": 21.05}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->0", "mb": 256.0, "best_ms": 15.691, "mean_ms": 15.938, "gbps": 17.11}
+PROBE {"tag": "p2p_sys", "kind": "pair 2->1", "mb": 256.0, "best_ms": 12.472, "mean_ms": 12.606, "gbps": 21.52}
+PROBE {"tag": "p2p_sys", "kind": "ring", "mb": 256.0, "best_ms": 157.984, "mean_ms": 177.916, "gbps": 1.7}
+ P2P/CUMEM
+gpu017:2795774:2795887 [0] NCCL INFO New proxy send connection 11 from local rank 0, transport 0
+gpu017:2795774:2795900 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005458
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd1c00000 size 2097152 ipcDesc 0x14ecf80161d0
+gpu017:2795774:2795900 [0] NCCL INFO UDS converted handle 0x15503800eac0 to fd 90 on remote peer 2
+gpu017:2795774:2795900 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ecd2000000
+gpu017:2795774:2795900 [0] NCCL INFO UDS converted handle 0x155038010440 to fd 90 on remote peer 2
+gpu017:2795774:2795900 [0] NCCL INFO Imported shareable buffer device 0 size 10485760 ptr 0x14ecd2a00000
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 12 from local rank 0, transport 0
+gpu017:2795774:2795902 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf80054d0
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd3400000 size 10485760 ipcDesc 0x14ecf80178d0
+gpu017:2795774:2795887 [0] NCCL INFO New proxy recv connection 13 from local rank 0, transport 0
+gpu017:2795774:2795902 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14ecf8005548
+gpu017:2795774:2795887 [0] NCCL INFO Allocated shareable buffer 0x14ecd3e00000 size 10485760 ipcDesc 0x14ecf8018fd0
+gpu017:2795774:2795902 [0] NCCL INFO UDS converted handle 0x155038011dc0 to fd 91 on remote peer 2
+gpu017:2795774:2795902 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ecd1e00000
+gpu017:2795774:2795902 [0] NCCL INFO UDS converted handle 0x1550380136a0 to fd 90 on remote peer 2
+gpu017:2795774:2795902 [0] NCCL INFO Imported shareable buffer device 0 size 2097152 ptr 0x14ecd4800000
+gpu017:2795774:2795774 [0] NCCL INFO comm 0x562183a476b0 rank 0 nranks 3 cudaDev 0 busId 21000 - Destroy COMPLETE
+gpu017:2795776:2795905 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x155019a00000
+gpu017:2795776:2795905 [2] NCCL INFO UDS converted handle 0x15284c0164a0 to fd 78 on remote peer 1
+gpu017:2795776:2795905 [2] NCCL INFO Imported shareable buffer device 2 size 2097152 ptr 0x155019c00000
+gpu017:2795776:2795909 [2] NCCL INFO Channel 00/1 : 2[2] -> 1[1] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 12 from local rank 2, transport 0
+gpu017:2795776:2795909 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x1550380054d0
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x155019e00000 size 2097152 ipcDesc 0x155038017dd0
+gpu017:2795776:2795909 [2] NCCL INFO Channel 01/1 : 2[2] -> 1[1] via P2P/CUMEM
+gpu017:2795776:2795888 [2] NCCL INFO New proxy send connection 13 from local rank 2, transport 0
+gpu017:2795776:2795909 [2] NCCL INFO Connected to proxy localRank 2 -> connection 0x155038005548
+gpu017:2795776:2795888 [2] NCCL INFO Allocated shareable buffer 0x15501b400000 size 2097152 ipcDesc 0x1550380191b0
+gpu017:2795776:2795909 [2] NCCL INFO UDS converted handle 0x15284c017ba0 to fd 80 on remote peer 1
+gpu017:2795776:2795909 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x15501b600000
+gpu017:2795776:2795909 [2] NCCL INFO UDS converted handle 0x15284c0192a0 to fd 79 on remote peer 1
+gpu017:2795776:2795909 [2] NCCL INFO Imported shareable buffer device 2 size 10485760 ptr 0x15501c000000
+gpu017:2795776:2795776 [2] NCCL INFO comm 0x56516b237fc0 rank 2 nranks 3 cudaDev 2 busId e2000 - Destroy COMPLETE
+gpu017:2795775:2795904 [1] NCCL INFO UDS converted handle 0x155038014da0 to fd 80 on remote peer 2
+gpu017:2795775:2795904 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152826000000
+gpu017:2795775:2795904 [1] NCCL INFO UDS converted handle 0x155038016720 to fd 79 on remote peer 2
+gpu017:2795775:2795904 [1] NCCL INFO Imported shareable buffer device 1 size 10485760 ptr 0x152826a00000
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 12 from local rank 1, transport 0
+gpu017:2795775:2795908 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c0054d0
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152827400000 size 10485760 ipcDesc 0x15284c017b50
+gpu017:2795775:2795889 [1] NCCL INFO New proxy recv connection 13 from local rank 1, transport 0
+gpu017:2795775:2795908 [1] NCCL INFO Connected to proxy localRank 1 -> connection 0x15284c005548
+gpu017:2795775:2795889 [1] NCCL INFO Allocated shareable buffer 0x152827e00000 size 10485760 ipcDesc 0x15284c019250
+gpu017:2795775:2795908 [1] NCCL INFO UDS converted handle 0x155038017e20 to fd 79 on remote peer 2
+gpu017:2795775:2795908 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x152825e00000
+gpu017:2795775:2795908 [1] NCCL INFO UDS converted handle 0x155038019200 to fd 78 on remote peer 2
+gpu017:2795775:2795908 [1] NCCL INFO Imported shareable buffer device 1 size 2097152 ptr 0x152828800000
+gpu017:2795775:2795775 [1] NCCL INFO comm 0x5631b5023e80 rank 1 nranks 3 cudaDev 1 busId 81000 - Destroy COMPLETE
