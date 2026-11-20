@@ -25,7 +25,7 @@ inline bool experimental_graph_enabled() {
 // bindings must be restored by its own scope guard on both success and failure.
 class GraphReplay {
  public:
-  using Key = std::array<uint64_t, 16>;
+  using Key = std::array<uint64_t, 17>;  // 9 canonical CUDA key fields, 7 staging addresses, epoch
   enum class Result { EagerDisabled, EagerWarmup, EagerFallback, Captured, Updated, Reinstantiated, Replayed };
 
   explicit GraphReplay(int device, bool enabled = false) : device_(device), enabled_(enabled) {

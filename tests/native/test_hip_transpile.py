@@ -280,13 +280,13 @@ def test_experimental_graph_uses_staged_io_and_conservative_lifetime_hooks(tmp_p
     impl = (tmp_path / "hip_engine_impl.cuh").read_text()
     plan = (tmp_path / "hip_plan.hip").read_text()
     assert "experimental_graph_enabled()" in engine
-    for restriction in ("!E.halo.on", "E.inputs.empty()", "!prof.on", "E.active_tile_rows == 0",
+    for restriction in ("!E.halo.on", "!E.atom_vir_out", "E.inputs.empty()", "!prof.on", "E.active_tile_rows == 0",
                         "!E.geo_tiled", "!hip_detail::rtc::add_enabled()", "!E.rtc_add_context_tried"):
         assert restriction in engine
-    assert "for (size_t i = 0; i < 8; ++i) hip_key[i] = uint64_t(raw_key[i]);" in engine
+    assert "for (size_t i = 0; i < 9; ++i) hip_key[i] = uint64_t(raw_key[i]);" in engine
     for pointer in ("st_pos", "st_shift", "st_cells", "st_en", "st_fo", "st_vi", "st_ne"):
         assert f"uintptr_t(E.{pointer}.p)" in engine
-    assert "hip_key[15] = uint64_t(E.graph_epoch)" in engine
+    assert "hip_key[16] = uint64_t(E.graph_epoch)" in engine
     assert engine.index("E.hip_replay->run") < engine.index("hipMemcpyAsync((void*)energy, E.st_en.p")
     assert "E.stream != user) E.hip_graph_invalidate(false)" in engine
     assert "if (!dry) hip_graph_invalidate(false)" in plan
