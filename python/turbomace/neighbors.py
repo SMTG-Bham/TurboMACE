@@ -12,6 +12,7 @@ from typing import Callable, List, Sequence, Tuple
 import numpy as np
 
 from ._graph_version import next_graph_version
+from ._env import env_off
 from ._memory import _is_oom
 
 
@@ -747,7 +748,7 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
 
     if cache is not None and "ref" in cache and cache["system"] is system:
         mode, cell_c, cinv = cache["ref"]
-        keep_pos = mode != "strain" or os.environ.get("TM_SKIN_TABLE", "") == "0"  # (the strain rule reads frac)
+        keep_pos = mode != "strain" or env_off("TM_SKIN_TABLE")  # (the strain rule reads frac)
         out = {"pos": pos.clone() if keep_pos else None, "cell": cell_c, "system": system, "cinv": cinv, "frac": None,
                "mode": mode}
         if mode == "strain":
@@ -820,7 +821,7 @@ def _skin_reference(pos, cell, pbc, system):
     import torch
 
     out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
-    if os.environ.get("TM_NL_PREP", "") == "0":  # A/B: one host read per decision
+    if env_off("TM_NL_PREP"):  # A/B: one host read per decision
         if not bool(torch.as_tensor(pbc).any()):
             return dict(out, mode="free")
         det = torch.linalg.det(cell).abs()
@@ -1012,7 +1013,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     sysi = system_idx.detach().cpu().numpy()
     order = np.argsort(sysi, kind="stable")
     bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
-    if (os.environ.get("TM_NL_PAR", "1") != "0" and bounds[-1] > bounds[0] and len(pos) < 2**31
+    if (not env_off("TM_NL_PAR") and bounds[-1] > bounds[0] and len(pos) < 2**31
             and pos.dtype == np.float64 and pos.ndim == 2 and pos.shape[1] == 3
             and cells.dtype == np.float64 and cells.ndim == 3 and cells.shape[1:] == (3, 3)
             and cells.shape[0] >= n_systems and pbcs.shape[0] >= n_systems and pbcs.dtype.kind in "bui"):
@@ -1125,7 +1126,7 @@ def _native_batch_nl(atoms_list, cutoff):
     indices are those of the loop; on an error the loop runs again and raises its own error in its own order
     (the list of an earlier structure, or ``species_of``, may fail first).
     """
-    if os.environ.get("TM_NL_PAR", "1") == "0" or len(atoms_list) < 2:
+    if env_off("TM_NL_PAR") or len(atoms_list) < 2:
         return None
     try:
         from . import _core
