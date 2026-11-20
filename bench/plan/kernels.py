@@ -38,23 +38,16 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench.plan.common import append, gpu_mem_mb, n_samples, provenance as common_provenance, run_worker_process
+from bench.plan.common import (CACHE, ENV, ENVS, ROOT, Unsupported, append, gpu_mem_mb, is_oom, n_samples,
+                               provenance as common_provenance, run_worker_process)
 
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-ENVS = ROOT / "scripts" / "cluster" / "envs"
-CACHE = HERE / "cache"
 TILING = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling")
 PEAK = {"fp32": 19.5e12, "fp64": 9.7e12}
 BW = 2039e9
-ENV = {"tm": "tm", "mt": "tm", "mt-cueq": "cueq"}
 Z3 = (8, 22, 38)
 Z8 = (1, 6, 7, 8, 9, 15, 16, 17)
-
-
-class Unsupported(Exception):
-    pass
 
 
 # ----------------------------------------------------------------------------- model
@@ -211,11 +204,6 @@ def free_gpu():
     import torch
     gc.collect()
     torch.cuda.empty_cache()
-
-
-def is_oom(msg):
-    m = msg.lower()
-    return "out of memory" in m or "outofmemory" in m or "cudamalloc" in m or "bad_alloc" in m or "oom" in m.split()
 
 
 # ----------------------------------------------------------------------------- tm worker

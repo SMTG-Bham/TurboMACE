@@ -66,7 +66,8 @@ MODELS = {
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
        "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
-       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012"}
+       "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012",
+       "tm-tiled": "tm"}  # package -> scripts/cluster/envs/<env>.sh, for every plan driver (common, drv, kernels, capacity)
 SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
 MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
@@ -75,6 +76,13 @@ KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "
 
 class Unsupported(Exception):
     pass
+
+
+def is_oom(msg):
+    """The plan drivers' allocation-failure rule (drv, kernels): an exception message or a worker's stderr."""
+    m = msg.lower()
+    return ("out of memory" in m or "outofmemory" in m or "cudamalloc" in m or "bad_alloc" in m
+            or "failed to allocate" in m or "oom" in m.split())
 
 
 def resolve(name):
