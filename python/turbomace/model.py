@@ -83,10 +83,7 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     if per_atom:  # the search needs this much, not the list estimate below
         if not env_is("TM_NL_RELEASE", "1"):
             try:
-                import torch
-
-                free, _ = torch.cuda.mem_get_info(device)
-                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                free = _free_bytes(device)
                 if free >= per_atom * n_atoms + (1 << 30):
                     return
             except Exception:  # noqa: BLE001 - no estimate: release as before
@@ -95,13 +92,11 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
         return
     if not env_is("TM_NL_RELEASE", "1"):
         try:
-            import torch
             rep = engine.memory_report()
             n_prev, e_prev = int(rep.get("n_nodes", 0)), int(rep.get("n_edges", 0))
             if n_prev > 0 and e_prev > 0:
                 edges = 1.05 * e_prev * n_atoms / n_prev
-                free, _ = torch.cuda.mem_get_info(device)
-                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                free = _free_bytes(device)
                 if env_set("TM_DEBUG"):
                     need = _LIST_BYTES_PER_EDGE * edges + (1 << 30)
                     print(f"neighbour list: free {free / 2**30:.1f} GiB, estimate {need / 2**30:.1f} GiB "
@@ -864,9 +859,7 @@ class TurboMACE:
         def no_room(n_edges):
             if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids (#112)
                 return True
-            free, _ = torch.cuda.mem_get_info(dev)
-            free += torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
-            return free < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
+            return _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
 
         return no_room
 
@@ -1682,8 +1675,9 @@ class TurboMACE:
             pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         marks("setup")
-        mode = int(getattr(self.engine, "regen_edges", 0))
-        regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
+        from ._driver_graph import _regen_cells
+
+        regen = _regen_cells(self, len(pos), gate=False)  # the plan's regen_edges (1, or automatic from 2^20 atoms)
         # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr from
         # it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
         counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
