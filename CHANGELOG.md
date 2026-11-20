@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#23): `MultiGPU` validates the model backends at construction for both single-structure and batched calls.
+
 Unreleased (#386): `tests/parity/test_polar_rotation.py` (slow) measures the rotation error of open-boundary
 MACE-POLAR-1-S/M/L models. It rotates SO2, water and an ethanol cation four ways and requires TurboMACE's energy
 change and rotated-force residual to equal mace-torch's, on the CPU and on CUDA. It also checks that a NaCl crystal

@@ -51,11 +51,13 @@ class MultiGPU:
         if not models:
             raise ValueError("MultiGPU needs at least one model")
         self.models = list(models)
-        hip = [bool(getattr(model, "is_hip", False)) for model in self.models]
-        if any(hip) and not all(hip):
-            raise ValueError("MultiGPU cannot mix HIP and other backends")
-        self.is_hip = all(hip)
         devs = [str(m.device) for m in self.models]
+        backends = {device.partition(":")[0] for device in devs}
+        if not backends <= {"cuda", "hip"}:
+            raise ValueError(f"MultiGPU requires CUDA or HIP models, got {devs}")
+        if len(backends) > 1:
+            raise ValueError("MultiGPU cannot mix HIP and other backends")
+        self.is_hip = backends == {"hip"}
         if len(set(devs)) != len(devs):
             raise ValueError(f"MultiGPU needs one model per device, got {devs}")
 

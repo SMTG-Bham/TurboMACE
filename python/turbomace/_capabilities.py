@@ -200,12 +200,12 @@ FEATURES = (
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
     dict(id="multigpu", group="scale", label="`MultiGPU` (batches over devices)", cells=dict(
-        cpu=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
+        cpu=_c("no", "`MultiGPU` raises `ValueError` at construction",
                ("probe", "multigpu_rejects_model")),
         cuda=_c("yes"),
         hip=_c("partial", "inference only: its MD and relaxation raise",
                _src("python/turbomace/multi_gpu.py", "HIP MultiGPU MD is not implemented")),
-        metal=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
+        metal=_c("no", "`MultiGPU` raises `ValueError` at construction",
                  ("probe", "multigpu_rejects_model")))),
 )
 

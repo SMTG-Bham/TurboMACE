@@ -66,7 +66,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
-| `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own |
+| `MultiGPU` (batches over devices) | **no**: `MultiGPU` raises `ValueError` at construction | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: `MultiGPU` raises `ValueError` at construction |
 <!-- capability-matrix:end -->
 
 ## Intentional boundaries
@@ -77,9 +77,8 @@ These are limits of the hardware or of the design, not work waiting to be done.
   `ValueError`. Positions, cells and the host-side long-range and dispersion sums stay in float64; the network values
   and the engine's outputs on the GPU are float32.
 - **Domain decomposition and `MultiGPU` are CUDA features** (`MultiGPU` also runs HIP inference). One structure over
-  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` does not reject a CPU
-  or Metal model when you build it: `compute` then fails inside PyTorch (`torch.cuda.device`) with a message about the
-  device type, not about `MultiGPU`.
+  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` raises `ValueError` at construction
+  for CPU and Metal models.
 - **Metal has no tiling, checkpointing, counts-only graphs or graph replay.** Tiling and checkpointing exist for the
   memory of very large systems on CUDA and HIP; counts-only graphs exist so that a fully tiled CUDA plan can
   regenerate every tile's edges. Metal's engine is not tiled, so `prepare_graph_counts` and `set_cell_list` raise
