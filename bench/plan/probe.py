@@ -14,11 +14,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import resource
 import threading
 import time
 
 import numpy as np
+
+from bench.suite import _peak_rss_bytes
 
 ROOT = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE"
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
@@ -234,7 +235,7 @@ def main():
         out["status"] = "oom" if oom else "failed"
         out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
     out["wall_s"] = time.perf_counter() - t_start
-    out["host_rss_gb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    out["host_rss_gb"] = _peak_rss_bytes() / 2**30
     print("PROBE_JSON " + json.dumps(out), flush=True)
     os._exit(0)
 

@@ -403,6 +403,8 @@ class UnsupportedCase(Exception):
 
 
 def _peak_rss_bytes():
+    """This process's peak resident set size in bytes (``ru_maxrss`` is in KiB on Linux, bytes on macOS), or None
+    without the ``resource`` module. The one RSS rule of the bench tools: callers convert to their own units."""
     try:
         import resource
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
