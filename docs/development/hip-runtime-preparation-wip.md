@@ -63,20 +63,28 @@ async lifetime behavior, Radeon support or a 3% timing/memory gate.
 
 Branch merged with main `3a92aa0`; ROCm 6.3.4, PrgEnv-gnu, LibSci, `pytorch/2.9.1-gpu`,
 `gfx90a`, budget `e05-pool`. The PR head before the merge (`85c2285`) gave the same
-test results as the merged branch. Merging needed one adaptation: main's CUDA graph
+generic and graph-replay test results as the merged branch; its generated-add run was
+stopped before it finished. Merging needed one adaptation: main's CUDA graph
 key has nine fields (the polar long-range epoch), so the HIP replay key now carries
 nine canonical fields, seven staging addresses and the epoch, and per-atom virial
 requests stay eager.
 
 - HIP suite and native tests (`321abee8`/`b007ecb8`): 173 passed, 8 skipped. The only
   failure is `test_all_variants_against_cpu_and_oracle[spline-fp64]` (stress 1.104e-9
-  against 1e-9). It fails identically on main and passes with `TM_SPLINE_PACK=0`: the CPU
-  reference's packed fp64 spline table (#294) moves the result, not this PR.
+  against 1e-9). It fails identically on main and passes with `TM_SPLINE_PACK=0` (set for the whole
+  process), so the packed fp64 spline table (#294) moves the result, not this PR. Which
+  side (CPU reference or HIP model) was not isolated. Tracked in #456.
 - `TM_HIP_EXPERIMENTAL_GRAPH=1`: `test_hip_experimental_graph.py` (fp64/fp32 x
   exact/spline) passes with positive captures and replays, plus inference and runtime
-  tests (25 passed). `TM_GRAPH=0` vetoes it.
+  tests (25 passed). With `TM_GRAPH=0` set as well, captures and replays stay at zero
+  (1 capture and 119 replays without it).
 - `TM_HIP_RTC_ADD=1`: generated add passes in fp64 and fp32 with positive launches and no
   fallbacks; a missing provider falls back once; `TM_JIT=0` gives zero launches.
+- Real ROCm 6.3.4 HIPRTC provider with the narrowed closure (20 provider files, 0.76 s to
+  hash in a small process): offline compilation in fp64/fp32, generated add, cross-process
+  disk-cache hits, eight same-key prewarm callers sharing one object with a stable closure
+  after compilation, and the GPU smoke test (logical-32 AOT/RTC parity, release, target,
+  truncation and missing-function rejection, cold then warm cache).
 - Two test defects were fixed: the fallback test called the `notices` property, and three
   native tests hard-coded `c++` (ARCHER2's system GCC rejects `-std=c++20`).
 
@@ -92,8 +100,9 @@ exact radial, median of 400 calls:
 
 Replay captured once and replayed 419 times for the residual model and used 14.7 MB more
 device memory for staging; node inputs keep the embedding model eager, as intended. At
-this size the call is not launch-bound, so replay gains little. Generated add is at the
-3% regression limit and is not an accepted optimisation.
+this size the call is not launch-bound, so replay gains little. Generated add is 2.8-3.2%
+slower, over the 3% regression limit in two of four cases, and is not an accepted
+optimisation.
 
 Larger batches (K independent copies of the same 22-atom batch, one MI210 each, ABBA,
 median of 300 calls; replay captured once and replayed every call):
@@ -121,17 +130,21 @@ for a second engine in the same process; generic first call 0.08 s.
 
 Also found on main while qualifying #355: running `tests/backends/hip/test_hip_runtime.py`
 before PyTorch initialises HIP in the same process leaves PyTorch with "No HIP GPUs are
-available" for every later test.
+available" for every later test. Calling `turbomace._hip.device_count()` before `load()`
+fails the same way (#457).
 
 ## Remaining hardware work
 
-1. Decide whether generated add is worth keeping: it is correct but 3% slower on the
-   measured case. Graph replay is correct but gains at most 1% from 22 to 4,400 atoms.
+1. Decide whether generated add is worth keeping: it is correct but never faster. Graph replay is correct but gains at most 1% from 22 to 4,400 atoms.
    The measured cost is in the generic conv (especially the backward sender pass) and
    symcon kernels, so runtime specialisation of those (#208) is the likely AMD gain.
-2. Measure larger systems and memory on controlled hardware before any acceptance claim.
-   The 3% regression criterion is unchanged.
-3. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
+   Generated add costs a fixed ~0.2 ms per call: +0.6% (fp64) and +1.0% (fp32) at 220
+   atoms, +0.2% and 0.0% at 1,100 atoms (ABBA, 642 launches, no fallbacks), never faster.
+2. Still untested on hardware: caller streams and unsupported schedules with replay
+   enabled, and host/Torch memory alongside device memory.
+3. Measure memory on controlled hardware before any acceptance claim. The 3% regression
+   criterion is unchanged.
+4. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
 
 Earlier immutable resource-r1/r2 and engine-add-r1 archives remain useful component
 snapshots; do not relabel them as this combined source. Raw artifacts stay ignored
