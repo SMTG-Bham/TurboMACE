@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import torch
 
-from .. import _graphed  # noqa: F401  (the step graphs' switch is TM_MD_GRAPH: md.driver._step_graph_on)
+from .. import _graphed  # capture(); the step graphs' switch is TM_MD_GRAPH (md.driver._step_graph_on)
 
 _F64 = torch.float64
 
@@ -154,20 +154,8 @@ class StepGraph:
     # ------------------------------------------------------------------ capture
     def _capture(self, body):
         b = self.b
-        cur = torch.cuda.current_stream(b.pos.device)
-        side = torch.cuda.Stream(b.pos.device)
-        side.wait_stream(cur)
-        g = torch.cuda.CUDAGraph()
-        if b.gen is not None:
-            g.register_generator_state(b.gen)
-        with torch.cuda.stream(side):
-            g.capture_begin(pool=self.pool, capture_error_mode="thread_local")
-            try:
-                body()
-            finally:
-                g.capture_end()
-        cur.wait_stream(side)
-        return g
+        # the batch's generator is registered: replays draw torch.randn noise as the eager step does
+        return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen)
 
     def _warm(self):
         """Run both halves eagerly once on a copy of the state (lazy kernels, cached constants, cuBLAS handles),
