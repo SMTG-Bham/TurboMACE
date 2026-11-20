@@ -60,10 +60,6 @@ inline int pow2_at_least(int x) {
   while (p < x) p *= 2;
   return p;
 }
-inline bool env_off(const char* name) {  // switch explicitly set to 0
-  const char* v = std::getenv(name);
-  return v && std::string(v) == "0";
-}
 inline int32_t to_i32(int64_t v, const char* what) {
   if (v < 0 || v > INT32_MAX) fail(std::string(what) + " exceeds the int32 range");
   return int32_t(v);
@@ -654,7 +650,7 @@ template <typename Scalar>
 static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
                               const Scalar* positions, const Scalar* shifts, bool float_inverse) {
   auto shift = [shifts](int64_t, int64_t ue, int k) { return shifts[3 * ue + k]; };
-  if (Ne < 4096 || env_off("TM_METAL_HOST_POST")) {
+  if (Ne < 4096 || !env_on("TM_METAL_HOST_POST")) {
     validate_geometry_with(E, N, positions, shift, float_inverse, 0, Ne);
     return;
   }

@@ -10,16 +10,13 @@
 #include <new>
 #include <utility>
 
+#include "turbomace/env.hpp"
+
 namespace turbomace {
 
 namespace detail {
-inline bool env_on(const char* name, bool dflt) {
-  const char* v = std::getenv(name);
-  if (!v || !*v) return dflt;
-  return !(v[0] == '0' && v[1] == 0);
-}
 inline bool align_enabled() {
-  static const bool on = env_on("TM_ALIGN", true);
+  static const bool on = env_on("TM_ALIGN");
   return on;
 }
 constexpr size_t kAlign = 64;

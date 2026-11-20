@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "turbomace/env.hpp"
 #include "turbomace/parallel.hpp"
 #include "polar_gemm.hpp"
 #include "simd.hpp"
@@ -47,10 +48,7 @@ void polar_tile(int64_t k, const double* a, int64_t lda, const double* b,
 void PolarGemm::run(bool trans, int64_t m, int64_t n, int64_t k, const double* a, int64_t lda,
                     const double* b, int64_t ldb, double beta, double* c, int64_t ldc) {
 #if defined(__AVX2__)
-  static const bool enabled = [] {
-    const char* v = std::getenv("TM_POLAR_PACK");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool enabled = env_on("TM_POLAR_PACK");
   // For larger serial products BLAS is at least as fast, without retaining packed weights.
   // Short molecular batches and column-parallel work benefit from the compact tile layout.
   if (enabled && (tm_max_threads() > 1 || m <= 9) && m >= 2 && n >= 64 && k >= 64) {

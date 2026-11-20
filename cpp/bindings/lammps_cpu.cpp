@@ -10,7 +10,9 @@
 #include <string>
 #include <type_traits>
 
+#include "../src/halo_schedule.hpp"
 #include "turbomace/engine.hpp"
+#include "turbomace/env.hpp"
 
 #ifdef TM_CPU_F32
 #define TM_SFX(name) name##_32
@@ -28,19 +30,7 @@ namespace {
 // tables), printed per rank to stderr when the pair style is destroyed (tm_cpu_report). Timers only: results
 // are unchanged.
 bool glue_profile() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_LAMMPS_PROFILE");
-    return v && *v && std::string(v) != "0";
-  }();
-  return on;
-}
-
-// TM_HALO_PAR=0 (#312): the image rows copied in one thread, as the engine's own exchange passes then are.
-bool glue_halo_par() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_HALO_PAR");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool on = turbomace::env_flag("TM_LAMMPS_PROFILE");
   return on;
 }
 
@@ -124,7 +114,7 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
                  const TmLammpsCpu& st = *sp;
                  const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
                  const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
-                 if (glue_halo_par()) {  // images of own rows: a copy, in blocks of rows over the threads (#312)
+                 if (turbomace::detail::halo_par()) {  // TM_HALO_PAR=0: one thread. Images of own rows: a copy, in blocks of rows over the threads (#312)
                    const int64_t n0 = from[0], n1 = from[size_t(st.n_self)], blk = 64;
                    const int64_t nb = (n1 - n0 + blk - 1) / blk;
 #ifdef TURBOMACE_OPENMP

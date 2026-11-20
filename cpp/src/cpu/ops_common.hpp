@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "turbomace/engine.hpp"
+#include "turbomace/env.hpp"
 #include "turbomace/parallel.hpp"
 #include "simd.hpp"
 
@@ -59,7 +60,7 @@ inline T act_df(int fn, T x) {
 // accurate than act_df's 1 - s and 1 - t^2). TM_ACT_SIMD=0 calls act_f / act_df per element, the previous code
 // bit for bit. The host-side table construction keeps calling act_f / act_df directly.
 inline bool act_simd_enabled() {
-  static const bool on = [] { const char* v = std::getenv("TM_ACT_SIMD"); return !(v && std::string(v) == "0"); }();
+  static const bool on = env_on("TM_ACT_SIMD");
   return on;
 }
 constexpr int64_t ACT_BLOCK = 256;  // elements per block of the callers' blocked loops (stack scratch)

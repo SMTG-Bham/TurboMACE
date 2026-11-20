@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "turbomace/env.hpp"
 #include "turbomace/neighbors.hpp"
 
 namespace turbomace {
@@ -41,8 +42,7 @@ void inv3(const double* A, double* B) {
 
 // TM_NL_PAR=0: the earlier implementation (read at every call, so tests can switch it).
 bool par_path() {
-  const char* v = std::getenv("TM_NL_PAR");
-  return !(v && std::string(v) == "0");
+  return env_on("TM_NL_PAR");
 }
 
 // body(c) for c in [0, n), in parallel when `par`. Each task stops at its first error; the error of the lowest

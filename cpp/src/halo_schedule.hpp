@@ -5,7 +5,18 @@
 #include <string_view>
 #include <vector>
 
+#include "turbomace/env.hpp"
+
 namespace turbomace::detail {
+
+// TM_HALO_PAR=0 (#312): the serial halo exchange (the CPU engine's reverse pack, zeroing and owner sums in one
+// thread, the element address searched per element; the LAMMPS CPU glue's image-row copies in one thread).
+// Default: every pass parallel, the owner sums per distinct owned row in the same slot order, so the results are
+// the same bytes. Read once per process, for the engine and the glue alike.
+inline bool halo_par() {
+  static const bool on = env_on("TM_HALO_PAR");
+  return on;
+}
 
 inline std::vector<int> sender_reads(std::string_view kind, const std::vector<int>& inputs) {
   if (kind == "conv") return {inputs[0]};

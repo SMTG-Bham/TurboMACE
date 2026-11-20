@@ -305,7 +305,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
         sph::eval<double>(L_, a[0], a[1], a[2], Yl);
         for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
       };
-      if (!env_off("TM_METAL_HOST_POST") && nY == (L_ + 1) * (L_ + 1)) {
+      if (env_on("TM_METAL_HOST_POST") && nY == (L_ + 1) * (L_ + 1)) {
         // the harmonics four edges at a time in 4-lane float64 vectors (the same operations lane by lane)
         typedef double d4 __attribute__((ext_vector_type(4)));
         const int64_t nq = Ne / 4;
@@ -407,7 +407,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // registers. The same float64 operations in the same order per edge, atom and chunk as the scalar loops, so the
     // forces and the virial are bitwise the same (0.84 -> 0.42 ms dE/dvec, 0.37 -> 0.1 ms virial at 77k edges on an
     // M1 Max). TM_METAL_HOST_POST=0: the scalar loops (read at every call; for A/B).
-    const bool fast_post = !env_off("TM_METAL_HOST_POST");
+    const bool fast_post = env_on("TM_METAL_HOST_POST");
     E.g_vec.resize(size_t(3 * Ne));
     if (fast_post) {
       typedef double d4 __attribute__((ext_vector_type(4)));
