@@ -1769,7 +1769,7 @@ class TurboMACE:
             from .polar import inputs_from_atoms
 
             x = inputs_from_atoms(atoms_list)
-            if self.dispersion is not None and not np.array_equal(x["total_charge"], total_charges):
+            if total_charges is not None and not np.array_equal(x["total_charge"], total_charges):
                 raise ValueError("the D4 total charge and the polar model's total charge differ")
             total_charges = x["total_charge"]
             polar = dict(total_spins=x["total_spin"], external_fields=x["external_field"])

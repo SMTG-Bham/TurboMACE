@@ -86,3 +86,10 @@ def test_d4_and_polar_charges_must_agree(path):
     # a fixed D4 charge with no charge in atoms.info: D4 takes 1, the polar model its default 0
     with pytest.raises(ValueError, match=MISMATCH):
         path(Dispersion(model="d4", method="pbe", charge=1), [_h2()])
+
+
+@pytest.mark.parametrize("path", [_compute_built, _batched])
+def test_d3_and_polar_take_the_polar_charges(path):
+    """D3 has no charge (``charges_from_atoms`` is None): nothing to reconcile, the polar charges are used."""
+    kw = path(Dispersion(model="d3", method="pbe"), [_h2(charge=1.0)])
+    assert kw["total_charges"].tolist() == [1.0]
