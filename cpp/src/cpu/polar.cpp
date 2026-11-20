@@ -250,22 +250,6 @@ void tgemm(int64_t nb, int64_t nk, int64_t m, double sign, const double* T, cons
   }
 }
 
-// ------------------------------------------------------------------------------------------- GTO bases
-GtoBasis read_basis(const Params& p, const std::string& pre, int lmax) {
-  GtoBasis B;
-  B.lmax = lmax;
-  const auto& s2 = p.reals(pre + "_sigma2");
-  const auto& pf = p.reals(pre + "_pref");  // [nw, 2]
-  if (s2.size() > size_t(polar::kMaxW)) throw std::runtime_error("polar: more than 8 GTO widths");
-  B.nw = int(s2.size());
-  for (int w = 0; w < B.nw; ++w) {
-    B.sigma2[w] = s2[size_t(w)];
-    B.pref[w][0] = pf[size_t(2 * w)];
-    B.pref[w][1] = pf[size_t(2 * w + 1)];
-  }
-  return B;
-}
-
 // ------------------------------------------------------------------------------------------- op helpers
 // gather spin-resolved multipoles of system s into Q[n, 2 nd] (column c * nd + d)
 void gather_multipoles(const Irreps& ir, int ld, const real* x, int64_t N, const LrGeom& G, int64_t s, int nchan,
@@ -712,41 +696,13 @@ struct NodeMlpOp : Op {
 };
 
 // --------------------------------------------------------------------------------------------- long range
-struct LrConsts {
-  int ld = 0, lf = 0, nw = 0, mode = 0;
-  double kc = 0, C = 0, sigma_d = 0;
-  GtoBasis dens, feat;
-  bool field_si = false, energy_si = true;
-  std::vector<double> si_feat, si_energy;  // [l][w], [l]
-  double rs_off_f = 0.1, rs_off_e = 0.02;
-  std::vector<double> rs_l0, rs_l1, rs_tau;
-  std::vector<double> ext;    // [F, 4] (columns V, E_z, E_x, E_y as graph_longrange orders them)
-  std::vector<double> norms;  // [F]
+struct LrConsts : polar::LrParams {  // the parameters (polar_common.hpp) and the widths of the field features
+  int nw = 0;
   int nd() const { return (ld + 1) * (ld + 1); }
   int nf() const { return (lf + 1) * (lf + 1); }
   int F() const { return nw * nf(); }
-  explicit LrConsts(const Params& p) {
-    ld = int(p.i("multipoles_l"));
-    lf = int(p.i("field_l"));
-    mode = int(p.i("mode"));
-    kc = p.f("kspace_cutoff");
-    C = p.f("field_constant");
-    sigma_d = p.f("density_width");
-    dens = read_basis(p, "dens", ld);
-    feat = read_basis(p, "feat", lf);
-    nw = feat.nw;
-    field_si = p.i("field_si") != 0;
-    energy_si = p.i("energy_si") != 0;
-    si_feat = p.reals("si_feat");
-    si_energy = p.reals("si_energy");
-    rs_off_f = p.f("rs_feat_offset");
-    rs_off_e = p.f("rs_energy_offset");
-    rs_l0 = p.reals("rs_l0");
-    rs_l1 = p.reals("rs_l1");
-    rs_tau = p.reals("rs_tau");
-    ext = p.reals("ext_matrix");
-    norms = p.reals("norms");
-  }
+  explicit LrConsts(const Params& p)
+      : polar::LrParams(polar::read_lr_params(p, polar::kMaxW, "polar: more than 8 GTO widths")), nw(feat.nw) {}
   // column of feature (l, w, m)
   int fcol(int l, int w, int m) const { return nw * l * l + w * (2 * l + 1) + m; }
   double si_f(int l, int w) const { return si_feat[size_t(l * nw + w)]; }
