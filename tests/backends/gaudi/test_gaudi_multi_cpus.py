@@ -121,3 +121,29 @@ def test_pack_structures_round_trip():
         assert np.array_equal(x.positions, y.positions) and np.array_equal(x.numbers, y.numbers)
         assert np.array_equal(x.cell.array, y.cell.array) and np.array_equal(x.pbc, y.pbc)
         assert x.info == y.info
+
+
+def test_work_estimate_tells_dense_from_sparse():
+    """MultiHPU splits batches by estimated edges as well as atoms (#408)."""
+    import numpy as np
+    from ase import Atoms
+    from ase.build import bulk, molecule
+    from turbomace.gaudi.multi import EDGE_COST, work_estimate
+    from turbomace.multi_gpu import split_by_work
+
+    dense = bulk("Cu", "fcc", a=3.61, cubic=True) * (6, 6, 6)  # 864 atoms, 78 edges per atom within 6 A
+    rng = np.random.default_rng(0)
+    gas = Atoms("Cu864", positions=rng.uniform(0, 40, (864, 3)), cell=[40] * 3, pbc=True)  # 12 per atom
+    w = work_estimate([dense, gas], 6.0)
+    assert abs((w[0] - 864) / EDGE_COST / 864 - 78) < 2 and abs((w[1] - 864) / EDGE_COST / 864 - 12.1) < 0.5
+    h2o = molecule("H2O")  # no periodicity: at most n (n - 1) edges
+    assert work_estimate([h2o], 6.0)[0] <= 3 + EDGE_COST * 6 + 1e-12
+    slab = dense.copy()
+    slab.pbc = (True, True, False)
+    assert 864 < work_estimate([slab], 6.0)[0] < w[0] * 1.5
+    # dense and sparse interleaved: atom counts give one card every dense cell, the estimate does not
+    batch = [dense, gas] * 4
+    by_atoms = split_by_work([len(a) for a in batch], 2)
+    assert {0, 2, 4, 6} in [set(g) for g in by_atoms]
+    by_work = split_by_work(work_estimate(batch, 6.0), 2)
+    assert all(sum(1 for i in g if i % 2 == 0) == 2 for g in by_work)

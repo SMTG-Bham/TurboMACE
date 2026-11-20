@@ -33,7 +33,7 @@ import numpy as np
 
 from ..multi_gpu import MultiGPU, split_by_work
 
-__all__ = ["MultiHPU", "assigned_cards", "caller_reserve", "cpu_shares", "pin_rank"]
+__all__ = ["MultiHPU", "assigned_cards", "caller_reserve", "cpu_shares", "pin_rank", "work_estimate"]
 
 
 def assigned_cards() -> int:
@@ -135,6 +135,36 @@ def pack_structures(items) -> dict:
             "info": [dict(a.info) if a.info else None for a in items]}
 
 
+# card work of one edge relative to one atom (#408): one card, MP-0 medium, 8 x 864 Cu atoms at two densities,
+# bulk fcc (78 edges per atom) 50.4 ms and a periodic gas (12 per atom) 24.4 ms: about 2.8 us per atom and
+# 0.057 us per edge (gaudi003, job 2085836)
+EDGE_COST = 1.0 / 50.0
+
+
+def work_estimate(items, r_max: float) -> np.ndarray:
+    """Estimated card work of each structure for splitting a batch (#408): atoms + ``EDGE_COST`` x expected edges.
+    The edges are n^2 / V x (4/3) pi r_max^3, with V the cell volume when the structure is periodic in all three
+    directions, else the product of the cell lengths along periodic directions and the atoms' extent (+1 A) along
+    the others; capped at n (n - 1) without periodicity. Exact enough to tell bulk from sparse structures (bulk Cu
+    fcc 76.9 against 78 edges per atom, a periodic gas 12.2 against 12.1); atom counts alone treat them alike."""
+    sphere = 4.0 / 3.0 * np.pi * float(r_max) ** 3
+    out = np.zeros(len(items))
+    for i, a in enumerate(items):
+        n = len(a)
+        if n == 0:
+            continue
+        cell, pbc = np.asarray(a.cell.array, np.float64), np.asarray(a.pbc, bool)
+        vol = abs(float(np.linalg.det(cell))) if pbc.all() else 0.0
+        if vol <= 1e-10:
+            ext = np.ptp(np.asarray(a.positions, np.float64), axis=0) + 1.0
+            vol = float(np.prod(np.where(pbc, np.linalg.norm(cell, axis=1), ext)))
+        edges = n * n / vol * sphere
+        if not pbc.any():
+            edges = min(edges, n * (n - 1.0))
+        out[i] = n + EDGE_COST * edges
+    return out
+
+
 def unpack_structures(p: dict) -> list:
     """The ``ase.Atoms`` of :func:`pack_structures` (positions, numbers, cell, pbc and info as sent)."""
     from ase import Atoms
@@ -158,7 +188,7 @@ def _worker(conn, card: int, program, model_kwargs: dict) -> None:
     except BaseException as exc:  # reported to the parent, which raises
         conn.send(("err", _describe(exc)))
         return
-    conn.send(("ok", None))
+    conn.send(("ok", {"r_max": float(model.r_max)}))
     while True:
         try:
             op, payload = conn.recv()
@@ -224,6 +254,9 @@ class MultiHPU(MultiGPU):
     **model_kwargs
         Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
 
+    Batches are split by estimated card work (:func:`work_estimate`: atoms plus expected edges within r_max, #408);
+    set ``pool.balance = "atoms"`` to split by atom counts as before.
+
     Use it as a context manager, or call :meth:`close`, to stop the workers (they also stop with the caller).
     """
 
@@ -249,6 +282,7 @@ class MultiHPU(MultiGPU):
         held = caller_reserve(cpus, k) if split_cpus and reserve_caller else []
         shares = cpu_shares([c for c in cpus if c not in held], k) if split_cpus else [cpus] * k
         self.cpu_shares, self.caller_cpus = shares, held
+        self.balance = "edges"  # how batches are split: "edges" (work_estimate) or "atoms" (#408)
         try:
             for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
                 mine, theirs = socket.socketpair()
@@ -265,7 +299,8 @@ class MultiHPU(MultiGPU):
                 self._procs.append(p)
                 self._send(len(self._conns) - 1, (program, model_kwargs))
             for conn, c in zip(self._conns, cards):
-                self._reply(conn, f"loading the model on card {c}")
+                info = self._reply(conn, f"loading the model on card {c}")
+            self.r_max = float(info["r_max"])
         except BaseException:
             self.close()
             raise
@@ -306,6 +341,13 @@ class MultiHPU(MultiGPU):
         if err is not None:
             raise err
         return groups, out
+
+    def _work(self, items) -> np.ndarray:
+        """Per-structure work for the split: :func:`work_estimate` with ``balance="edges"`` (the default), else
+        the atom counts."""
+        if self.balance == "atoms":
+            return np.array([len(a) for a in items], dtype=np.float64)
+        return work_estimate(items, self.r_max)
 
     def close(self) -> None:
         """Stop the workers (idempotent)."""
@@ -383,7 +425,7 @@ class MultiHPU(MultiGPU):
             return self._reply(self._conns[0], "computing")
         items = list(atoms_list)
         counts = np.array([len(a) for a in items], dtype=np.int64)
-        groups, parts = self._run(lambda sub, idx: ("compute", (pack_structures(sub), kw)), items, counts)
+        groups, parts = self._run(lambda sub, idx: ("compute", (pack_structures(sub), kw)), items, self._work(items))
         B, starts = len(items), np.concatenate([[0], np.cumsum(counts)])
         out = {}
         for d, res in parts.items():
@@ -432,7 +474,7 @@ class MultiHPU(MultiGPU):
                 kw["structure_ids"] = [(ids[i] if ids is not None else i) for i in idx]
             return ("drive", (driver, sub, kw))
 
-        groups, parts = self._run(request, items, [len(a) for a in items])
+        groups, parts = self._run(request, items, self._work(items))
         results = [None] * n
         stats = {}
         for d, res in parts.items():

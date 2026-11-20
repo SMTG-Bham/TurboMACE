@@ -90,6 +90,11 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   to the caller over socket pairs. A script that uses MultiHPU needs no `if __name__ == "__main__"` guard.
 - **Pickling.** Structures, options and results are pickled. A `callback` must be picklable, and it runs in the
   worker. An unpicklable option raises `TypeError`.
+- **Split.** A batch is split by estimated card work, not atom count (#408): atoms plus 1/50 per expected edge
+  within r_max (`turbomace.gaudi.multi.work_estimate`, from the density). On one card an atom costs about 2.8 µs
+  and an edge 0.057 µs. On 2 cards, 4 bulk Cu and 4 sparse gas cells of 864 atoms, interleaved, ran one-shot
+  `compute` in 21.5–22.6 ms instead of 27.1–28.1 ms (the atom split gave one card every bulk cell), with bitwise
+  the same results. `pool.balance = "atoms"` splits by atoms as before.
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
   (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms. `compute` sends each share as a few contiguous
