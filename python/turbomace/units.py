@@ -7,8 +7,13 @@ The values follow from the CODATA 2014 constants, ASE's default, so they agree w
 importing ASE.
 
 The path-integral code (:mod:`turbomace.pimd`) takes every conversion from here: ``hbar`` in eV times internal
-time for the ring-polymer spring frequency ``omega_P = P kB T / hbar``, ``kB`` for temperatures, ``fs`` for
-timesteps and ``eV_to_kJmol`` for PLUMED's energy unit.
+time for the ring-polymer spring frequency ``omega_P = P kB T / hbar``, ``kB`` for temperatures and ``fs`` for
+timesteps. ``eV_to_kJmol`` is ASE's kJ/mol per eV, for users; the PLUMED interface uses PLUMED's own eV instead
+(:data:`turbomace.pimd.plumed.PLUMED_EV_KJMOL`).
+
+The molecular dynamics (:mod:`turbomace.md`, and its domain-decomposed driver) takes its units from
+:mod:`ase.units` on purpose: these values agree with ASE's only to about 1e-15 relative, and MD trajectories and
+their golden fixtures were recorded with ASE's, to the last bit.
 """
 
 from math import pi, sqrt
