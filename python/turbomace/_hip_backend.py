@@ -1,12 +1,33 @@
-"""Lazy loading of the optional native HIP backend, without importing PyTorch."""
+"""Lazy loading of the optional native HIP backend.
+
+PyTorch is imported first when it is installed, so that both use one HIP runtime (#457); it is never required."""
 
 from importlib import import_module
+from importlib.util import find_spec
 import sys
 from functools import wraps
 
 
+def _import_torch_first():
+    """Import an installed PyTorch before the native HIP extension (#457).
+
+    `_hip` links the system ROCm `libamdhip64`/`libhsa-runtime64`. When PyTorch is already loaded, those sonames
+    resolve to its bundled copies and the process has one HIP runtime. Loading `_hip` first adds a second runtime,
+    and whichever opens the device first leaves the other with no GPU. Importing is enough; Torch is not
+    initialized here, and a missing or unimportable PyTorch is not an error.
+    """
+    if "torch" in sys.modules:
+        return
+    try:
+        if find_spec("torch") is not None:
+            import_module("torch")
+    except Exception:  # noqa: BLE001 - optional; host-array HIP inference does not need Torch
+        pass
+
+
 def load_backend():
     """Return the HIP extension or explain why it cannot provide inference."""
+    _import_torch_first()
     try:
         backend = import_module("turbomace._hip")
     except ModuleNotFoundError as exc:
