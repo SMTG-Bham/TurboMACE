@@ -340,3 +340,41 @@ def test_ase_calculator_passes_charge_and_spin():
         x = a.copy()
         x.calc = calc
         assert abs(x.get_potential_energy() - float(ref.compute(a)["energy"])) < 1e-5 * len(a), i
+
+
+def test_density_host_data_follows_the_replayed_plan():
+    """Density normalisation (node_div) keeps host data per call; a replayed launch plan must use its own recording's,
+    not the last forward's (#167): a padded batch, then a skin-list call of another size, raised a shape error."""
+    import torch
+    from ase.build import bulk
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi.model import GaudiModel
+    from turbomace.neighbors import build_graph
+
+    prog = _program("density", 64)
+    model, ref = GaudiModel(prog), GaudiModel(prog, plans=False)
+    calc = TurboMACECalculator(model, skin=0.3)
+    base = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+    base.set_atomic_numbers(np.random.default_rng(3).choice((1, 6, 8), size=len(base)))
+    rng = np.random.default_rng(0)
+    t = lambda x, d: torch.from_numpy(np.array(x, dtype=d))  # noqa: E731
+    version = [100]
+
+    def skin(a):
+        version[0] += 1
+        g, _, _ = build_graph([a], model.r_max, model.species_of)
+        return float(model.compute_torch(t(g.positions, np.float64), t(g.species, np.int32), t(g.system, np.int32),
+                                         t(g.sender, np.int32), t(g.receiver, np.int32), t(g.shifts, np.float64), 1,
+                                         version=version[0])["energy"][0])
+
+    def ase(a):
+        b = a.copy()
+        b.calc = calc
+        return b.get_potential_energy()
+
+    modes = {"batch2": lambda a: float(model.compute([a, a.copy()])["energy"][0]), "ase": ase, "skin": skin,
+             "compute": lambda a: float(model.compute(a)["energy"])}
+    for name in ["batch2", "ase", "skin", "compute", "batch2", "skin", "ase", "batch2", "compute"]:
+        a = base.copy()
+        a.positions += rng.normal(0, 0.02, a.positions.shape)
+        assert abs(modes[name](a) - float(ref.compute(a)["energy"])) < 1e-5 * len(a), name

@@ -448,6 +448,19 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: density models replayed launch plans with another call's host data (fixed, #167)
+
+- **Bug.** The host data of density normalisation (`node_div`: the node of every row, and recorded buffers) was one
+  dict, refreshed only when a step ran its forward pass. A replayed launch plan used whichever call had last run
+  its forward.
+- **Reproducer** (64-atom `density` variant): a padded batch of 2 (136 nodes), then a skin-list call of 64 atoms
+  that replays its plan. `_host_terms` raised `operands could not be broadcast together with shapes (136,) (64,)`.
+  With equal node counts and a different graph, density gradients would have been wrong without an error.
+- **Fix.** Each plan key keeps its recording's `node_div` data (`_plan_nd`), and a replay restores a copy of it.
+- **Test.** `test_density_host_data_follows_the_replayed_plan` fails without the fix. The extended audit has 0
+  mismatches on the density variant.
+- **Affects:** models with density normalisation (MP-0b3, MPA-0, OMAT-0, MH-1) when one model mixes call sizes.
+
 ### Gaudi2: the ASE calculator ignored charge and spin (fixed, #162)
 
 - **Bug.** `GaudiModel._compute_built`, the ASE calculator's path, did not read `total_charge` and `total_spin`

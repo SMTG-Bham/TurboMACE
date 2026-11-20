@@ -1185,6 +1185,7 @@ class GaudiModel:
         self.host_ops: Dict[str, object] = {}  # outputs computed on the host (ZBL), see _host_terms
         self.edge_sums: Dict[str, object] = {}  # density sums (edge_sum) evaluated on the host for node_div
         self._nd: Dict[str, tuple] = {}  # per node_div of the current call: host data for its rho gradient
+        self._plan_nd: Dict[tuple, dict] = {}  # per plan key: the recording call's _nd (restored on replay)
         self.node_inputs: Dict[str, object] = {}  # node_input ops (joint embedding), fed by set_features
         self._hx_cache = None  # (key, joint embedding rows) of the last call's features
         self._rc_cache: Dict[tuple, tuple] = {}
@@ -2486,6 +2487,9 @@ class GaudiModel:
         hit = self._plans.get(key)
         if hit is not None:
             plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
+            # host data of the key's node_div ops (rows, recorded buffers): a replay skips the forward that sets it,
+            # so it must be the recording call's, not the last call's that ran its forward (another graph)
+            self._nd = dict(self._plan_nd.get(key, self._nd))  # a copy: a later forward replaces this dict's entries
             job = self._fusing.get(key)
             if job is not None and not job[0].is_alive():  # fused in the background: swap the plans in
                 del self._fusing[key]
@@ -2545,6 +2549,7 @@ class GaudiModel:
                 self._drop_plan(k)
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
             self._plan_kept[key] = kept
+            self._plan_nd[key] = dict(self._nd)
             # read this key's fused recipes from the disk cache while the next calls run (#166); None: nothing to
             # wait for (fusion off now, so a later switch-on fuses at the next replay)
             self._plan_pf[key] = rt.plan_prefetch(seg[0], seg[1]) if self.fuse_plans else None
@@ -2593,6 +2598,7 @@ class GaudiModel:
         """Free a plan key's two segments and the buffers its recording kept alive."""
         self._join_fusion(key)
         old = self._plans.pop(key)
+        self._plan_nd.pop(key, None)
         self._plan_pf.pop(key, None)
         self.rt.plan_free(old[0])
         self.rt.plan_free(old[1])
