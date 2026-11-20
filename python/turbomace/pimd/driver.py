@@ -43,6 +43,9 @@ from .thermostats import PILE, check_thermostat, mode_frequencies
 
 __all__ = ["LOG_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log", "read_trajectory"]
 
+#: Below this effective sample fraction of the Takahashi-Imada weights, ``PIMDResult.mean(..., reweight="ti")``
+#: warns (#136; 32 waters at P = 8 and 300 K give 0.003, at P = 16 0.17).
+TI_MIN_SAMPLE_FRACTION = 0.1
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 _LOG_NAME = "log.csv"
@@ -112,12 +115,46 @@ class PIMDResult:
     failed: bool
     config: dict
 
-    def mean(self, name: str, discard: float = 0.0):
+    def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
+             temperature: Optional[float] = None):
         """``(mean, standard error, statistical inefficiency)`` of a log field over the rows at times of at least
-        ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`)."""
-        from .statistics import mean_and_error
+        ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`).
 
-        return mean_and_error(self.log[name][self.log["time"] >= discard])
+        ``reweight="ti"`` gives the Takahashi-Imada estimator instead (#136; ``potential``, ``kinetic_prim`` or the
+        primitive ``energy``; :func:`~turbomace.pimd.estimators.takahashi_imada`), fourth order in ``1/P``, with
+        the error of :func:`~turbomace.pimd.statistics.reweighted_mean`. ``temperature`` (K) is the walker's; it
+        may be left out when every walker of the run has the same. Unbiased runs only. Warns
+        (:class:`~turbomace.TurboMACEWarning`) when the weights' effective sample fraction is below
+        :data:`TI_MIN_SAMPLE_FRACTION`."""
+        from .statistics import mean_and_error, reweighted_mean
+
+        rows = self.log[self.log["time"] >= discard]
+        if reweight is None:
+            return mean_and_error(rows[name])
+        if reweight != "ti":
+            raise ValueError(f"reweight is None or 'ti', not {reweight!r}")
+        if self.config.get("bias") is not None:
+            raise ValueError("Takahashi-Imada reweighting needs an unbiased run")
+        if temperature is None:
+            temps = set(self.config["temperature"])
+            if len(temps) != 1:
+                raise ValueError("the walkers have different temperatures: pass this walker's temperature")
+            temperature = temps.pop()
+        from .estimators import takahashi_imada
+        from .statistics import effective_sample_fraction
+
+        values, log_w = takahashi_imada(rows, name, temperature)
+        frac = effective_sample_fraction(log_w)
+        if frac < TI_MIN_SAMPLE_FRACTION:
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            warnings.warn(f"Takahashi-Imada weights are uneven (effective sample fraction {frac:.3g} < "
+                          f"{TI_MIN_SAMPLE_FRACTION}): few samples carry the average, so the reweighted mean and its "
+                          f"error are unreliable; use more beads or fewer atoms per walker", TurboMACEWarning,
+                          stacklevel=2)
+        return reweighted_mean(values, log_w)
 
 
 @dataclass
@@ -1298,8 +1335,9 @@ def read_log(checkpoint_dir, structure_id) -> np.ndarray:
     path = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _LOG_NAME
     rows = [line.split() for line in path.read_text().splitlines() if line and not line.startswith("#")]
     out = np.zeros(len(rows), dtype=LOG_DTYPE)
-    for j, r in enumerate(rows):
-        out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) for k in range(len(LOG_DTYPE.names)))
+    for j, r in enumerate(rows):  # fields added since a row was written (at the end) read as NaN
+        out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) if k < len(r) else float("nan")
+                       for k in range(len(LOG_DTYPE.names)))
     return out
 
 

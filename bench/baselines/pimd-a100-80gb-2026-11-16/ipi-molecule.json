@@ -1,0 +1,92 @@
+{
+ "meta": {
+  "model": "/home/lslocomb/.cache/mace/MACE-OFF23_small.tmace",
+  "precision": "fp64",
+  "system": "molecule",
+  "atoms": 3,
+  "beads": 32,
+  "ipi_steps": 400,
+  "pimd_steps": 400,
+  "temperature_K": 300.0,
+  "timestep_fs": 0.25,
+  "thermostat": "PILE-L, centroid tau 100 fs",
+  "ipi": "/scratch/lslocomb/TurboMACE/.conda/ref/bin/i-pi",
+  "gpu": "NVIDIA A100 80GB PCIe",
+  "cores": 8,
+  "turbomace": "0.1.0",
+  "torch": "2.8.0+cu126"
+ },
+ "rows": [
+  {
+   "forces": "i-PI + 1 turbomace-ipi client(s) on cuda",
+   "clients": 1,
+   "device": "cuda",
+   "omp_threads_per_client": 1,
+   "requests": 12832,
+   "expected_requests": 12832,
+   "client_requests": [
+    12832
+   ],
+   "client_seconds": [
+    19.6
+   ],
+   "ipi_wall_s": 25.0036027492024,
+   "bead_evaluations_per_s": 654.6938775510204
+  },
+  {
+   "forces": "i-PI + 4 turbomace-ipi client(s) on cuda",
+   "clients": 4,
+   "device": "cuda",
+   "omp_threads_per_client": 1,
+   "requests": 12832,
+   "expected_requests": 12832,
+   "client_requests": [
+    3208,
+    3208,
+    3208,
+    3208
+   ],
+   "client_seconds": [
+    26.1,
+    26.1,
+    26.1,
+    26.1
+   ],
+   "ipi_wall_s": 31.031452258117497,
+   "bead_evaluations_per_s": 491.64750957854403
+  },
+  {
+   "forces": "turbomace.pimd on cuda, 1 walker(s)",
+   "walkers": 1,
+   "device": "cuda",
+   "walls_s": [
+    0.31848904164507985,
+    0.31778728356584907,
+    0.3215118097141385
+   ],
+   "bead_evaluations_per_s": 40278.51541563556
+  },
+  {
+   "forces": "turbomace.pimd on cuda, 8 walker(s)",
+   "walkers": 8,
+   "device": "cuda",
+   "walls_s": [
+    0.5128628220409155,
+    0.5113442288711667,
+    0.5125018348917365
+   ],
+   "bead_evaluations_per_s": 200256.48910921748
+  },
+  {
+   "forces": "turbomace.pimd on cuda, 64 walker(s)",
+   "walkers": 64,
+   "device": "cuda",
+   "walls_s": [
+    1.3442593612708151,
+    1.3907522857189178,
+    1.3459145589731634
+   ],
+   "bead_evaluations_per_s": 609406.2080591036
+  }
+ ]
+}

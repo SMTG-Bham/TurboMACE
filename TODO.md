@@ -1515,14 +1515,25 @@ coefficients per edge.
         frequency at 8/32 beads. Ring-polymer contraction of a fixed-cell correction is available (#137). The longer water comparison including RDFs, molecular-crystal qualification and contracted virials remain open.
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
-  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); Takahashi-Imada reweighted estimators,
-        with their effective sample size measured against system size (#136).
+  - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); economized path integrals (#373, Zeng and
+        Manolopoulos 2026: fitted internal ring-polymer frequencies, an explicit `path_integral="trotter"|"eco"`
+        selector, checkpoint and estimator changes; clean room, do not read the GPUMD patch). Takahashi-Imada
+        reweighting (#136, 16 November): `ti_correction` log field, `PIMDResult.mean(..., reweight="ti")` for the
+        potential, primitive kinetic and total energy, `statistics.reweighted_mean` and
+        `effective_sample_fraction`; exact finite-P harmonic checks in `tests/pimd/test_pimd_ti.py`, the water study in
+        `examples/pimd/water_ti.py`. Not done: a TI centroid-virial kinetic energy (needs Hessian-vector products) and
+        TI position averages (`rgyr`), which plain reweighting leaves second order.
   - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the
         i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
         power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is
         now marked failed (`RUNAWAY_FORCE`, 11 November).
   - Validation: the liquid-water qualification (#146) closed 11 November (`docs/accuracy.md`, "Liquid water"; MACE-MP
     and P > 64 not run).
+  - Benchmarks on present main (follow-ups of #318; #367 and #368 closed 16 November): the liquid-water throughput
+    and the i-PI comparison (#368) and the PIMD rows of `docs/performance.md` (#367) were measured on an A100 80 GB PCIe on 16 November
+    (`bench/baselines/pimd-a100-80gb-2026-11-16/`, `bench/pimd_ipi.py`), and #367's polar rows the same day, after
+    fixing fp64 receiver launches for 512-channel models.
+  - AMD/HIP: qualify the PIMD workflows on AMD (#269), after the HIP MD driver (#256).
 - [ ] Polar models (MACE-POLAR, `PolarMACE`) follow-ups: spin outputs (mace-torch's `spins` and
       `spin_charge_density`: the spin-resolved multipoles `meta["polar"]["charges"]` would need an `add_output`
       too), charges/dipoles from the torch-sim model, and an end-to-end A/B of the charge/dipole outputs on an idle

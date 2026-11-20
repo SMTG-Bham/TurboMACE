@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#136, #367, #368): fixed-cell PIMD now logs the Takahashi–Imada action correction. The A100 water, dispersion, i-PI and polar benchmark inputs and results are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
+
 Unreleased (#384): a `PolarMACE` trained with pair repulsion now leaves the ZBL term out of its energy by default,
 as mace-torch through 0.3.17 does (ACEsuit/mace#1776: `PolarMACE.forward` computes `pair_node_energy` and never adds
 it), so the model gives the energies it was fitted to. Before, the export always added the term, scaled with the
