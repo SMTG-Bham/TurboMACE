@@ -448,6 +448,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU` relaxations from a shared queue, opt-in (#408, part 2)
+
+- **What it does.** With `pool.relax_chunks = c` (c > 1), `relax` splits the batch into c work-balanced chunks per
+  card and hands them out largest first. A worker that finishes takes the next chunk. `return_stats` merges each
+  card's `RelaxStats`. All of this lives in `MultiHPU`; the shared relaxation driver is unchanged.
+- **The default stays 1** (one fixed share per card) because of the measurement (gaudi003, job 2085836, 2 cards,
+  two warm rounds):
+
+  | Batch | Fixed split | 3 chunks per card |
+  |---|---|---|
+  | 8 × 864 Cu cells, 0.3 Å and 0.005 Å rattles alternating, so the fixed split gives one card every slow cell | 793–800 ms | 715–734 ms |
+  | 20-step relaxation of the 24 mixed Cu cells | 1103–1173 ms | 1404–1520 ms |
+
+  Each chunk is a smaller batch with more fixed cost per step. A per-structure queue inside the relaxation driver
+  would avoid that, but it would change the driver all backends share.
+- **Tests.** `test_relax_chunks_from_a_shared_queue`: same energies as the fixed split, in input order, with
+  merged stats. `test_merge_relax_stats`.
+
 ### Gaudi2: relaxations no longer re-permute the skin list's image shifts every step (#409)
 
 - **Measured** (#409; gaudi003, job 2085836, MP-0 medium, one card). One card relaxing one 8-card worker's share

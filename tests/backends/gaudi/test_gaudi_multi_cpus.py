@@ -155,3 +155,15 @@ def test_work_estimate_degenerate_cell():
 
     a = Atoms("Cu2", positions=[[0, 0, 0], [2, 0, 0]], cell=[0, 0, 0], pbc=True)
     assert work_estimate([a], 6.0)[0] == 2
+
+
+def test_merge_relax_stats():
+    """A card's RelaxStats over several chunks (#408): counters add, lists join, the limit is the larger."""
+    from turbomace.gaudi.multi import _merge_stats
+    from turbomace.relax import RelaxStats
+
+    a = RelaxStats(steps=10, rebuilds=1, skin=0.5, wall=1.0, max_atoms=100, batch_atoms=[50], step_overhead=0.1)
+    b = RelaxStats(steps=5, rebuilds=2, skin=0.4, wall=0.5, max_atoms=200, batch_atoms=[60], step_overhead=0.2)
+    m = _merge_stats(a, b)
+    assert (m.steps, m.rebuilds, m.wall, m.max_atoms, m.batch_atoms) == (15, 3, 1.5, 200, [50, 60])
+    assert (m.skin, m.step_overhead) == (0.4, 0.2) and a.steps == 10 and a.batch_atoms == [50]

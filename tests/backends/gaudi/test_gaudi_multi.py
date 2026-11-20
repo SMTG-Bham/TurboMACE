@@ -90,6 +90,30 @@ def test_relax_and_md_through_the_pool(pool):
         assert np.allclose(x.atoms.positions, y.atoms.positions, rtol=0, atol=1e-5)
 
 
+def test_relax_chunks_from_a_shared_queue(pool):
+    """Relaxations go out as chunks from a shared queue (#408): every structure comes back in input order with the
+    result of a fixed split, and return_stats merges each card's chunks."""
+    from turbomace.relax import NoCell
+
+    items = []
+    for k in range(6):
+        a = _structures()[k % 2].copy()
+        a.rattle(0.02 + 0.02 * (k % 3), seed=10 + k)
+        items.append(a)
+    old = pool.relax_chunks
+    try:
+        pool.relax_chunks = 1
+        fixed = pool.relax(items, fmax=0.02, steps=300, cell=NoCell())
+        pool.relax_chunks = 3
+        queued, stats = pool.relax(items, fmax=0.02, steps=300, cell=NoCell(), return_stats=True)
+    finally:
+        pool.relax_chunks = old
+    for a, x, y in zip(items, fixed, queued):
+        assert len(y.atoms) == len(a) and x.converged and y.converged
+        assert abs(x.energy - y.energy) < 1e-4
+    assert sum(st.steps for st in stats.values()) > 0 and set(stats) <= {m.device for m in pool.models}
+
+
 def test_unpicklable_option_is_reported(pool):
     from turbomace.md import NVE
 

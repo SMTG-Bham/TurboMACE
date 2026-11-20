@@ -26,7 +26,7 @@ import socket
 import subprocess
 import sys
 import traceback
-from multiprocessing.connection import Connection
+from multiprocessing.connection import Connection, wait
 from typing import Optional, Sequence
 
 import numpy as np
@@ -169,6 +169,25 @@ def work_estimate(items, r_max: float) -> np.ndarray:
     return out
 
 
+def _merge_stats(a, b):
+    """Two RelaxStats of one card's chunks as one (#408): counters and wall times add, lists join, the batch limit
+    is the larger and the skin and fitted step times are the later chunk's."""
+    import dataclasses
+
+    out = dataclasses.replace(a)
+    for f in dataclasses.fields(a):
+        x, y = getattr(a, f.name), getattr(b, f.name)
+        if isinstance(x, list):
+            setattr(out, f.name, list(x) + list(y))
+        elif f.name == "max_atoms":
+            setattr(out, f.name, max(x, y))
+        elif f.name in ("skin", "step_time_per_atom", "step_overhead"):
+            setattr(out, f.name, y)
+        else:
+            setattr(out, f.name, x + y)
+    return out
+
+
 def unpack_structures(p: dict) -> list:
     """The ``ase.Atoms`` of :func:`pack_structures` (positions, numbers, cell, pbc and info as sent)."""
     from ase import Atoms
@@ -259,7 +278,9 @@ class MultiHPU(MultiGPU):
         Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
 
     Batches are split by estimated card work (:func:`work_estimate`: atoms plus expected edges within r_max, #408);
-    set ``pool.balance = "atoms"`` to split by atom counts as before.
+    set ``pool.balance = "atoms"`` to split by atom counts as before. With ``pool.relax_chunks = c`` > 1, relaxations
+    go out as c chunks per card from a shared queue, so a card whose structures converge early takes the next chunk;
+    it pays only when convergence is very uneven (smaller batches cost more per step), so the default is 1.
 
     Use it as a context manager, or call :meth:`close`, to stop the workers (they also stop with the caller).
     """
@@ -287,6 +308,10 @@ class MultiHPU(MultiGPU):
         shares = cpu_shares([c for c in cpus if c not in held], k) if split_cpus else [cpus] * k
         self.cpu_shares, self.caller_cpus = shares, held
         self.balance = "edges"  # how batches are split: "edges" (work_estimate) or "atoms" (#408)
+        # relaxations: chunks per card handed out from a shared queue (#408); 1 (default) = one fixed share per card.
+        # On 2 cards, 3 chunks took a strongly uneven batch 793-800 -> 715-734 ms but 24 mixed cells 1103-1173 ->
+        # 1404-1520 ms: each chunk is a smaller batch, with more fixed cost per step
+        self.relax_chunks = 1
         try:
             for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
                 mine, theirs = socket.socketpair()
@@ -478,16 +503,60 @@ class MultiHPU(MultiGPU):
                 kw["structure_ids"] = [(ids[i] if ids is not None else i) for i in idx]
             return ("drive", (driver, sub, kw))
 
-        groups, parts = self._run(request, items, self._work(items))
+        work = self._work(items)
+        k = len(self.models)
+        if not global_ids and self.relax_chunks > 1 and n > k:  # relaxations: chunks from a shared queue (#408)
+            parts = self._run_chunks(request, items, work, k * int(self.relax_chunks))
+        else:
+            groups, out = self._run(request, items, work)
+            parts = {d: [(groups[d], res)] for d, res in out.items()}
         results = [None] * n
         stats = {}
-        for d, res in parts.items():
-            sub, st = res if return_stats else (res, None)
-            sub = [sub] if not isinstance(sub, list) else sub
-            for j, i in enumerate(groups[d]):
-                results[i] = sub[j]
-            if return_stats:
-                stats[self.models[d].device] = st
+        for d, done in parts.items():
+            for idx, res in done:
+                sub, st = res if return_stats else (res, None)
+                sub = [sub] if not isinstance(sub, list) else sub
+                for j, i in enumerate(idx):
+                    results[i] = sub[j]
+                if return_stats:
+                    dev = self.models[d].device
+                    stats[dev] = st if dev not in stats else _merge_stats(stats[dev], st)
         out = results[0] if single else results
         return (out, stats) if return_stats else out
+
+    def _run_chunks(self, request, items: list, work: Sequence[float], n_chunks: int) -> dict:
+        """Split ``items`` into ``n_chunks`` groups of similar work and hand them out from a shared queue, largest
+        first: every worker starts on one, and a worker that finishes gets the next (#408). Relaxations converge
+        after different numbers of steps, so a fixed split leaves cards idle while one still runs. Per card, the
+        (indices, result) of each chunk it ran."""
+        if not self._procs:
+            raise RuntimeError("MultiHPU is closed")
+        chunks = [g for g in split_by_work(work, min(n_chunks, len(items))) if g]
+        chunks.sort(key=lambda g: (-sum(float(work[i]) for i in g), g[0]))
+        queue = list(reversed(chunks))  # pop() gives the largest first
+        busy, done, err = {}, {}, None
+
+        def send(d):
+            idx = queue.pop()
+            self._send(d, request([items[i] for i in idx], idx))
+            busy[d] = idx
+
+        for d in range(len(self.models)):
+            if queue:
+                send(d)
+        while busy:
+            ready = wait([self._conns[d] for d in busy])
+            for d in [d for d in list(busy) if self._conns[d] in ready]:
+                idx = busy.pop(d)
+                try:
+                    done.setdefault(d, []).append((idx, self._reply(self._conns[d], f"running card {self.cards[d]}'s share")))
+                except BaseException as exc:  # collect the other replies before raising
+                    err = err or exc
+                    queue.clear()
+                    continue
+                if queue and err is None:
+                    send(d)
+        if err is not None:
+            raise err
+        return done
 

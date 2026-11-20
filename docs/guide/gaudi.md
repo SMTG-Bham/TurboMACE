@@ -95,6 +95,15 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   and an edge 0.082 µs, so the weight is 1/13 per edge. On 2 cards, 4 bulk Cu and 4 sparse gas cells of 864 atoms, interleaved, ran one-shot
   `compute` in 21.5–22.6 ms instead of 27.1–28.1 ms (the atom split gave one card every bulk cell), with bitwise
   the same results. `pool.balance = "atoms"` splits by atoms as before.
+- **Relaxations from a shared queue** (#408, opt-in). With `pool.relax_chunks = c` (c > 1), a relaxation is split
+  into c work-balanced chunks per card, handed out largest first. A card that finishes takes the next chunk, and
+  `return_stats` merges each card's chunks. Each chunk is a smaller batch, so this pays only when convergence is
+  very uneven. On 2 cards (job 2085836), 3 chunks per card changed these:
+
+  | Batch | Fixed split (`relax_chunks=1`, default) | 3 chunks per card |
+  |---|---|---|
+  | 8 × 864 Cu cells, alternating 0.3 Å and 0.005 Å rattles | 793–800 ms | 715–734 ms |
+  | 20-step relaxation of 24 mixed Cu cells | 1103–1173 ms | 1404–1520 ms |
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
   (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms. `compute` sends each share as a few contiguous
