@@ -24,16 +24,9 @@ import numpy as np
 import torch
 
 from ..program import block_offsets, irreps_dim
+from .mace_export import _irreps, _np
 
 MODES = ("auto", "realspace", "pbc", "slab", "mixed_periodic")
-
-
-def _np(t) -> np.ndarray:
-    return t.detach().cpu().to(torch.float64).numpy()
-
-
-def _irreps(ir):
-    return [[int(mul), int(irrep.l), int(irrep.p)] for mul, irrep in ir]
 
 
 class PolarExporter:
