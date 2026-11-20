@@ -1,5 +1,5 @@
 // Context plumbing shared by the D3 and D4 pipelines: device selection, stage
-// timings, and the neighbour graph with its skin-based reuse.
+// timings, the neighbour graph with its skin-based reuse, and the ATM launches.
 #pragma once
 
 #include <array>
@@ -89,5 +89,17 @@ class NeighborCache {
   PinnedBuffer<double> rebuild_positions_;
   bool device_reference_valid_ = false;
 };
+
+// ATM over the work items of ``graph`` in launches of at most ``items_per_launch`` items (0: about
+// 2^30 candidate triangles per launch, so a launch stays short even on display GPUs with a watchdog),
+// with the canonical kernel when ``optimized``. ``w`` / ``dw`` are the reference weights and their CN
+// derivatives (``dw`` null without derivatives). With ``collect_counts`` the triangle counters are
+// downloaded into ``info`` (one stream synchronisation).
+void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized,
+             const GeometryView& g, const ModelView& mv, const GraphView& gv, const double* w,
+             const double* dw, const ContractedView& cv, bool split_atoms, const AccumView& accum,
+             DeviceBuffer<double>& partials, DeviceBuffer<unsigned long long>& counters,
+             PinnedBuffer<unsigned long long>& host_counters, const Stream& stream, EvalInfo& info,
+             bool collect_counts);
 
 }  // namespace vanderfast::cuda

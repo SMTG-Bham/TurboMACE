@@ -7,6 +7,7 @@
 
 #include "../common/d3_math.hpp"
 #include "../core/neighbor_reuse.hpp"
+#include "kernels.cuh"
 #include "vanderfast/error.hpp"
 
 namespace vanderfast::cuda {
@@ -219,6 +220,46 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   valid = false;
   ensure(host, lattice, g, radius, options, canonical_atm, info, stats);
   device_reference_valid_ = true;
+}
+
+void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_per_launch, bool optimized,
+             const GeometryView& g, const ModelView& mv, const GraphView& gv, const double* w,
+             const double* dw, const ContractedView& cv, bool split_atoms, const AccumView& accum,
+             DeviceBuffer<double>& partials, DeviceBuffer<unsigned long long>& counters,
+             PinnedBuffer<unsigned long long>& host_counters, const Stream& stream, EvalInfo& info,
+             bool collect_counts) {
+  const long long items = graph.atm_items();
+  if (items == 0) return;
+  cudaStream_t s = stream.get();
+  // Bound the candidate triangles per launch (about 2^30) so a single
+  // launch stays short even on display GPUs with a watchdog.
+  const double mean_row = static_cast<double>(graph.edges(kViewAtm)) /
+                          static_cast<double>(std::max<std::size_t>(1, n_atoms));
+  const double work_per_item = 0.5 * kAtmItemWidth * std::max(1.0, mean_row);
+  const long long per_launch = std::clamp<long long>(
+      static_cast<long long>(1073741824.0 / work_per_item), 1024, 1 << 20);
+  const long long chunk = std::min(items, items_per_launch > 0 ? items_per_launch : per_launch);
+  partials.resize(static_cast<std::size_t>(7 * chunk));
+  counters.resize(3);
+  counters.zero_async();
+  for (long long begin = 0; begin < items; begin += chunk) {
+    const long long count = std::min(chunk, items - begin);
+    if (optimized) {
+      launch_atm_canonical(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, cv, accum,
+                           partials.data(), counters.data(), split_atoms, s);
+    } else {
+      launch_atm(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, accum, partials.data(),
+                 counters.data(), s);
+    }
+  }
+  if (collect_counts) {
+    host_counters.reserve(3);
+    counters.download_async(host_counters.data(), 3);
+    stream.synchronize();
+    info.atm_candidates = host_counters.data()[0];
+    info.atm_accepted = host_counters.data()[1];
+    info.atm_c6_skipped = host_counters.data()[2];
+  }
 }
 
 }  // namespace vanderfast::cuda

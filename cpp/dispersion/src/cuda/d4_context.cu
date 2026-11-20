@@ -692,40 +692,10 @@ struct D4Context::Impl {
 
   void run_atm(const cuda::GeometryView& g, const cuda::ModelView& mv, const cuda::GraphView& gv,
                const cuda::ContractedView& cv0, bool derivatives, bool split_atoms,
-               const cuda::AccumView& accum, EvalInfo& info, bool collect_counts = true) {
-    const cuda::NeighborGraph& graph = neighbors.graph;
-    const long long items = graph.atm_items();
-    if (items == 0) return;
-    cudaStream_t s = stream.get();
-    const double mean_row = static_cast<double>(graph.edges(cuda::kViewAtm)) /
-                            static_cast<double>(std::max<std::size_t>(1, numbers.size()));
-    const double work_per_item = 0.5 * cuda::kAtmItemWidth * std::max(1.0, mean_row);
-    const long long per_launch = std::clamp<long long>(
-        static_cast<long long>(1073741824.0 / work_per_item), 1024, 1 << 20);
-    const long long chunk =
-        std::min(items, options.atm_items_per_launch > 0 ? options.atm_items_per_launch : per_launch);
-    atm_partials.resize(static_cast<std::size_t>(7 * chunk));
-    atm_counters.resize(3);
-    atm_counters.zero_async();
-    for (long long begin = 0; begin < items; begin += chunk) {
-      const long long count = std::min(chunk, items - begin);
-      const double* d0 = derivatives ? dw0.data() : nullptr;
-      if (optimized()) {
-        cuda::launch_atm_canonical(g, mv, gv, graph.atm_item_prefix(), begin, count, w0.data(), d0, cv0,
-                                   accum, atm_partials.data(), atm_counters.data(), split_atoms, s);
-      } else {
-        cuda::launch_atm(g, mv, gv, graph.atm_item_prefix(), begin, count, w0.data(), d0, accum,
-                         atm_partials.data(), atm_counters.data(), s);
-      }
-    }
-    if (collect_counts) {
-      host_counters.reserve(3);
-      atm_counters.download_async(host_counters.data(), 3);
-      stream.synchronize();
-      info.atm_candidates = host_counters.data()[0];
-      info.atm_accepted = host_counters.data()[1];
-      info.atm_c6_skipped = host_counters.data()[2];
-    }
+               const cuda::AccumView& accum, EvalInfo& info, bool collect_counts) {
+    cuda::run_atm(neighbors.graph, numbers.size(), options.atm_items_per_launch, optimized(), g, mv, gv,
+                  w0.data(), derivatives ? dw0.data() : nullptr, cv0, split_atoms, accum, atm_partials,
+                  atm_counters, host_counters, stream, info, collect_counts);
   }
 
   void download_debug(D4Debug& debug, bool derivatives, const cuda::AccumView& accum, const double* q) {
