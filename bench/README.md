@@ -83,6 +83,16 @@ python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda 
     --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
 ```
 
+For the fixed-cell D3 comparison, use the `contraction` subcommand. It times the bare model, D3 on all
+32 beads, D3 on four beads, and D3 at the centroid. Each walker contributes one mean potential and
+centroid-virial kinetic energy per molecule, and intermolecular O–O, O–H and H–H distributions calculated
+from equal-time beads after equilibration. Match walkers by index when comparing the runs.
+
+```bash
+python -m bench.pimd contraction --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda \
+    --steps 4000 --walkers 4 --output bench/results/water-contraction.json
+```
+
 ## Polar models (MACE-POLAR)
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl

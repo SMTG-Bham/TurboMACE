@@ -1,49 +1,84 @@
-"""Ring-polymer contraction of the D3 dispersion on liquid water (#137): speed and K_cv / potential against the
-uncontracted run.
+"""Compare all-bead and contracted D3 on 32 waters at 300 K with MACE-OFF23 small.
 
-32 waters (``_common.water_box``), MACE-OFF23 small fp32, P = 32, 4 walkers, PILE at 300 K, 0.25 fs, the first 0.25 ps
-discarded. ``Dispersion(skin=2.0)`` (see the guide). Runs: MACE alone, MACE + D3 on every bead, and MACE on every bead
-with the D3 difference on P' = 4 and P' = 1 contracted beads (``pimd(..., contraction=Contraction(full, beads=P'))``).
+    python -m bench.pimd contraction --model model.tmace --steps 4000 --output water.json
 
-    python examples/pimd/dispersion_contraction.py --model model.tmace --steps 4000
+The default is four walkers of 1 ps each, discarding the first quarter. Output includes the potential and
+centroid-virial kinetic energy per molecule and intermolecular, bead-resolved O-O, O-H and H-H RDFs for each
+walker. Corresponding walkers use the same starting box and noise stream in each run.
 """
-import time
-import numpy as np
-import torch
-from _common import load_model, parser, water_box
-import turbomace as tm
-from turbomace.pimd import PILE, pimd
-from turbomace.pimd.forces import Contraction
 
-args_parser = parser(__doc__, steps=4000)
-args_parser.set_defaults(precision="fp32")
-args = args_parser.parse_args()
-if args.steps <= 0:
-    args_parser.error("--steps must be positive")
-mace = load_model(args)
-full = tm.load(mace.program, device=mace.device, precision=mace.precision,
-               dispersion=tm.Dispersion(model="d3", method="pbe", skin=2.0))
-box = water_box(mace, 32, 300.0)
-W, P = 4, 32
-steps = args.steps
-discard = 0.25 * steps * 0.25  # first quarter, in fs
-kw = dict(beads=P, temperature=300.0, timestep=0.25, steps=steps, thermostat=PILE(tau=100.0), init="classical",
-          log_interval=4, seed=7)
-for label, model, contr in (("no dispersion", mace, None), ("D3 uncontracted", full, None),
-                            ("D3 contracted P'=4", mace, Contraction(full, beads=4)),
-                            ("D3 contracted P'=1", mace, Contraction(full, beads=1))):
-    pimd([box] * W, model, **dict(kw, steps=40), contraction=contr)  # warm-up
-    if mace.is_cuda:
-        torch.cuda.synchronize(mace.device)
-    t0 = time.perf_counter()
-    res = pimd([box] * W, model, contraction=contr, **kw)
-    if mace.is_cuda:
-        torch.cuda.synchronize(mace.device)
-    wall = time.perf_counter() - t0
-    out = {}
-    for name in ("kinetic_cv", "potential"):
-        st = [r.mean(name, discard) for r in res]
-        out[name] = (np.mean([s[0] for s in st]) / 32 * 1000, np.sqrt(np.sum([s[1] ** 2 for s in st])) / W / 32 * 1000)
-    print(f"{label}: {1e3 * wall / steps:.2f} ms/step; K_cv {out['kinetic_cv'][0]:.1f} +- {out['kinetic_cv'][1]:.1f}, "
-          f"potential {out['potential'][0]:.1f} +- {out['potential'][1]:.1f} meV/molecule; failed {sum(r.failed for r in res)}",
-          flush=True)
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+
+if __package__:
+    from ._common import load_model, parser, water_box, water_rdf
+else:
+    from _common import load_model, parser, water_box, water_rdf
+
+
+def main(argv=None):
+    import torch
+    from turbomace import Dispersion, load
+    from turbomace.pimd import PILE, pimd
+    from turbomace.pimd.forces import Contraction
+
+    p = parser(__doc__, steps=4000)
+    p.set_defaults(precision="fp32")
+    p.add_argument("--walkers", type=int, default=4)
+    p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
+    args = p.parse_args(argv)
+    if min(args.steps, args.walkers) < 1:
+        p.error("--steps and --walkers must be positive")
+
+    base = load_model(args)
+    full = load(base.program, device=base.device, precision=base.precision,
+                dispersion=Dispersion(model="d3", method="pbe", skin=2.0))
+    box = water_box(base, 32, 300.0)
+    length = box.cell.lengths()[0]
+    edges = np.linspace(0, length / 2, 51)
+    oxygen, hydrogen = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
+    pairs = {"OO": (oxygen, oxygen), "OH": (oxygen, hydrogen), "HH": (hydrogen, hydrogen)}
+    dt, beads, seed = 0.25, 32, 7
+    discard = args.steps * dt / 4
+    stride = min(80, args.steps)  # one saved bead frame per 20 fs in production
+    kw = dict(beads=beads, temperature=300.0, timestep=dt, thermostat=PILE(tau=100.0),
+              init="classical", seed=seed)
+    report = dict(model="synthetic" if args.synthetic else Path(args.model).name, device=str(base.device),
+                  gpu=torch.cuda.get_device_name(base.device) if base.is_cuda else None, precision=base.precision,
+                  beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
+                  temperature_K=300, seed=seed, discard_fs=discard, trajectory_interval=stride,
+                  dispersion="D3(BJ), PBE, skin 2.0 Å", rdf_edges_A=edges.tolist(), runs={})
+    for label, model, corr in (("base", base, None), ("full", full, None),
+                               ("four", base, Contraction(full, 4)), ("centroid", base, Contraction(full, 1))):
+        structures = [box] * args.walkers
+        pimd(structures, model, steps=min(40, args.steps), contraction=corr, **kw)
+        if base.is_cuda:
+            torch.cuda.synchronize(base.device)
+        start = time.perf_counter()
+        results = pimd(structures, model, steps=args.steps, contraction=corr, log_interval=min(4, args.steps),
+                       trajectory_interval=stride, beads_in_trajectory=True, **kw)
+        if base.is_cuda:
+            torch.cuda.synchronize(base.device)
+        ms = 1000 * (time.perf_counter() - start) / args.steps
+        samples = []
+        for r in results:
+            if r.failed or r.steps != args.steps:
+                raise RuntimeError(f"{label} stopped at step {r.steps}")
+            frames = r.trajectory[r.trajectory_steps * dt >= discard]
+            log = r.log[r.log["time"] >= discard]
+            samples.append(dict(kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / 32),
+                                potential_meV_per_molecule=float(log["potential"].mean() * 1000 / 32),
+                                frames=len(frames),
+                                rdf={k: water_rdf(frames, a, b, length, edges).tolist() for k, (a, b) in pairs.items()}))
+        report["runs"][label] = dict(ms_per_step=ms, samples=samples)
+        print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers", flush=True)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()
