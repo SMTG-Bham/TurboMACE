@@ -50,3 +50,49 @@ def test_regen_cells_gate_rejects_before_reading_the_engine(monkeypatch):
     monkeypatch.setenv("TM_MD_REGEN", "0")
     assert _driver_graph._regen_cells(tm, 1) is False
     assert _driver_graph._regen_cells(tm, 1, gate=False) is True
+
+
+def _cuda_stand_in(monkeypatch, limit):
+    """A stand-in CUDA model for TurboMACE._compute_cuda: chunks above ``limit`` atoms run out of memory."""
+    import numpy as np
+    from ase import Atoms
+
+    calls, log = [], []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: log.append("cache"))
+
+    def chunk(atoms_list, forces, stress, node_energy):
+        calls.append([a.info["i"] for a in atoms_list])
+        if sum(len(a) for a in atoms_list) > limit:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return {"energy": np.array([float(a.info["i"]) for a in atoms_list])}
+
+    tm = SimpleNamespace(device="cuda", engine=SimpleNamespace(release_workspace=lambda: log.append("workspace")),
+                         _compute_chunk_cuda=chunk, _finish=lambda res, *a: res)
+    structures = []
+    for i, n in enumerate((2, 3, 1, 4, 2)):
+        at = Atoms("H" * n, positions=[[0, 0, k] for k in range(n)])
+        at.info["i"] = i
+        structures.append(at)
+    return tm, structures, calls, log
+
+
+def test_cuda_compute_halves_the_budget_and_keeps_the_engine_workspace(monkeypatch):
+    """compute() on CUDA (``_compute_cuda``): chunks under the atom budget, on OOM the cache is returned (not the engine
+    workspace), the budget halved from the failed chunk's atoms and the chunk retried; order is kept."""
+    tm, structures, calls, log = _cuda_stand_in(monkeypatch, limit=4)
+    res = model.TurboMACE._compute_cuda(tm, structures, True, False, False, False, 100)
+    assert res["energy"].tolist() == [0, 1, 2, 3, 4]
+    # 12 atoms fail: budget 6, [0, 1, 2] (6 atoms) fail: budget 3, then one structure per chunk
+    assert calls == [[0, 1, 2, 3, 4], [0, 1, 2], [0], [1], [2], [3], [4]]
+    assert log == ["cache", "cache"]
+    tm, structures, calls, log = _cuda_stand_in(monkeypatch, limit=3)
+    with pytest.raises(torch.cuda.OutOfMemoryError):  # a single structure that does not fit is not retried
+        model.TurboMACE._compute_cuda(tm, structures[3:4], True, False, False, False, 1)
+    assert calls == [[3]] and log == []
+
+
+def test_cuda_compute_single_structure_skips_the_memory_query(monkeypatch):
+    tm, structures, calls, _ = _cuda_stand_in(monkeypatch, limit=100)
+    monkeypatch.setattr("turbomace._memory._auto_max_atoms", lambda *a: pytest.fail("queried device memory"))
+    assert model.TurboMACE._compute_cuda(tm, structures[:1], True, False, False, False, None)["energy"].tolist() == [0]
+    assert calls == [[0]]
