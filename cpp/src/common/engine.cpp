@@ -150,10 +150,8 @@ void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_
 }
 
 int64_t Engine::halo_width() const {
-  int64_t w = 0;
-  for (size_t i = 0; i < ops.size(); ++i)
-    for (int v : halo_values(i, true)) w = std::max(w, values[size_t(v)].width());
-  return w;
+  return detail::halo_width(
+      ops.size(), [&](size_t i) { return halo_values(i, true); }, [&](int v) { return values[size_t(v)].width(); });
 }
 
 std::vector<int> Engine::halo_values(size_t op, bool any) const {
@@ -329,12 +327,11 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
     build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
     return;
   }
-  std::vector<int32_t> key(species, species + N);
+  std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
   for (int32_t r : halo.recv_user)
     if (key[size_t(r)] < n_elements) key[size_t(r)] += n_elements;
-  build_graph_host(g, node_perm, node_inv, edge_perm, 2 * n_elements, N, E, S, key.data(), system, sender, receiver);
-  for (auto& v : g.species) v %= n_elements;
-  g.n_el = n_elements;
+  build_graph_host_split(g, node_perm, node_inv, edge_perm, n_elements, 2, N, E, S, key.data(), system, sender,
+                         receiver);
   owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 

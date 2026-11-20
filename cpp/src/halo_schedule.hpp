@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -42,6 +43,16 @@ std::vector<int> halo_values(const Ops& ops, std::size_t op, Kind kind) {
     if (first && std::find(out.begin(), out.end(), value) == out.end()) out.push_back(value);
   }
   return out;
+}
+
+// Floats per row of the widest value a halo exchanges (buffer sizing): the widest value that values_of(op), the
+// backend's halo_values(op, any = true), names over the n_ops ops; width(value) is its row width.
+template <class ValuesOf, class Width>
+int64_t halo_width(std::size_t n_ops, ValuesOf&& values_of, Width&& width) {
+  int64_t w = 0;
+  for (std::size_t i = 0; i < n_ops; ++i)
+    for (int v : values_of(i)) w = std::max(w, int64_t(width(v)));
+  return w;
 }
 
 }  // namespace turbomace::detail
