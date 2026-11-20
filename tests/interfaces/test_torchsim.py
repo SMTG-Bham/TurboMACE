@@ -30,6 +30,15 @@ def test_invalid_skin_is_rejected(models):
         TorchSimModel(tm, skin=float("nan"))
 
 
+@pytest.mark.parametrize("skin", [-0.1, float("inf"), "-1"])
+def test_skin_is_converted_to_float_then_checked(models, skin):
+    """The torch-sim skin is ``float(skin)`` checked by ``neighbors.check_skin``: numeric strings convert first."""
+    _, tm = models
+    with pytest.raises(ValueError, match="skin must be finite and non-negative"):
+        TorchSimModel(tm, skin=skin)
+    assert TorchSimModel(tm, skin="0.25").skin == 0.25
+
+
 def test_matches_mace_torchsim_with_skin(models):
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 

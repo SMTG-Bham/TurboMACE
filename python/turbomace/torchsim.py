@@ -16,12 +16,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-import numpy as np
 import torch
 
 from ._graph_version import next_graph_version
 from .model import TurboMACE, as_model
-from .neighbors import skin_bound, skin_reference
+from .neighbors import check_skin, skin_bound, skin_reference
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -131,9 +130,7 @@ class TorchSimModel(ModelInterface):
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
         self._memory_scales_with = "n_atoms_x_density"
-        self.skin = float(skin)
-        if not np.isfinite(self.skin) or self.skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        self.skin = check_skin(float(skin))  # a number ("auto" is not accepted here)
         self.r_max = self.tm.r_max
         if neighbor_list_fn is None and self._device.type == "cuda":
             from .neighbors import cuda_neighbor_list
