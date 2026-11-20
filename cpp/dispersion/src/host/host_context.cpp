@@ -1,8 +1,12 @@
 // Host (CPU) D3(BJ), D4/EEQ and ATM: float64, OpenMP over centres.
 //
-// The terms follow the CUDA pipeline (src/cuda) stage by stage and use the
-// same host setup (reference tables, species tables, lattice and Ewald setup,
-// neighbour-reuse rule). Rows of the directed neighbour graph are owned by
+// The terms follow the CUDA pipeline (src/cuda) stage by stage. The setup
+// (reference data, species tables, pair constants, lattice and Ewald setup,
+// neighbour-reuse rule and radius bands) comes from src/core; the neighbour
+// builders, the term loops and the charge solvers are separate host code, so
+// the host-vs-CUDA parity tests compare independent implementations of those
+// (for partial PBC, #428, that parity is the only cross-check). Rows of the
+// directed neighbour graph are owned by
 // their centre: the pair term, coordination numbers and their reverse passes
 // give the centre the full-weight partials and rely on the exact reverse edge
 // for the other endpoint, so these loops need no scatter. ATM visits every
