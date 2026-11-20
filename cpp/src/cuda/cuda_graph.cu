@@ -187,7 +187,7 @@ static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, in
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
-void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+template <> void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                          uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                          std::function<void(int, int64_t)> callback) {
   auto& E = *impl;
@@ -220,21 +220,21 @@ void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_id
   E.halo.on = true;
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
-int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+template <> int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
   return detail::halo_width(
       E.ops.size(), [&](size_t i) { return E.halo_values(int(i), true); },
       [&](int v) { return E.values[size_t(v)].width(); });
 }
-void TM_ENGINE::clear_halo() {
+template <> void TM_ENGINE::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
 }
-void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+template <> void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
   impl->halo.allreduce = std::move(callback);
   impl->halo.lr_first = first;
 }
-void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+template <> void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {
   auto& E = *impl;
