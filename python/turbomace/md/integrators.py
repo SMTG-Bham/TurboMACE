@@ -49,6 +49,28 @@ def kinetic_energy(vel, mass, system, n_systems):
     return 0.5 * system_sum(mass * (vel * vel).sum(1), system, n_systems)
 
 
+def temperature(k, dof, kB):
+    """Instantaneous temperature (K) ``2 K / (dof kB)``, 0 without degrees of freedom: per system for a tensor or
+    an array ``k`` (``dof`` the same shape), or one float."""
+    if torch.is_tensor(k):
+        return torch.where(dof > 0, 2 * k / (dof.clamp_min(1) * kB), torch.zeros_like(k))
+    if isinstance(k, np.ndarray):
+        return np.where(dof > 0, 2 * k / (np.maximum(dof, 1) * kB), 0.0)
+    return 2 * k / (dof * kB) if dof > 0 else 0.0
+
+
+def pressure(k, tr_w, volume):
+    """Pressure with the kinetic term, ``(2 K - tr W) / (3 V)`` (eV/A^3; ``W = dE/dstrain``), per system or one
+    float."""
+    return (2 * k - tr_w) / (3 * volume)
+
+
+def stress(w, kinetic_tensor, volume):
+    """Stress with the kinetic term, ``(W - sum m v v^T) / V`` (eV/A^3), from ``W`` and the kinetic tensor
+    ``sum m v v^T / 2``; ``volume`` broadcasts against them."""
+    return (w - 2 * kinetic_tensor) / volume
+
+
 def half_kick(vel, forces, inv_mass, h):
     """``v += h f / m`` in place (``h`` is half a time step)."""
     vel.addcmul_(forces, inv_mass[:, None], value=h)
@@ -188,7 +210,7 @@ def mc_barostat_stream(seed: int) -> int:
 
 def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
     """``d eps`` of every system (all per-system tensors; ``xi`` standard normals)."""
-    p_int = (2 * k - tr_w) / (3 * volume)
+    p_int = pressure(k, tr_w, volume)
     drift = -(beta / tau_p) * (p0 - p_int) * dt
     return drift + torch.sqrt(2 * kt * beta * dt / (volume * tau_p)) * xi
 

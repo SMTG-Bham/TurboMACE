@@ -236,17 +236,14 @@ class _DomainMDRun:
             )
         self.at = self.dom.atoms
         self.f64 = torch.float64
-        self.dof = max(3 * n_total - 3, 0) if self.fix_com else 3 * n_total
-        if constrained:
-            from ..md.driver import check_npt_constraints
+        from ..md.driver import check_npt_constraints, degrees_of_freedom
 
+        if constrained:
             check_npt_constraints(self.ensemble, [bound])
-            com = self.fix_com and not cons_mod.anchors(bound)
-            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(cat.get_masses(), dtype=np.float64))
-            if com and not cons_mod.fixes_com(bound):
-                self.dof -= cons_mod.free_translations(bound)
-            self.dof = max(self.dof, 0)
-            self.fix_com = com
+            masses = np.asarray(cat.get_masses(), dtype=np.float64)
+            self.dof, self.fix_com = degrees_of_freedom(n_total, bound, masses, self.fix_com)
+        else:
+            self.dof = degrees_of_freedom(n_total, [], None, self.fix_com)[0]
         self.stepper = MDStepper(self.ensemble)
         stats = MDStats(batches=1, max_atoms=n_total, batch_atoms=[n_total])
         self.log, frames, frame_steps = [], [], []
@@ -438,10 +435,10 @@ class _DomainMDRun:
 
     def record(self, step, out):
         k = self.kinetic()
-        temp = 2 * k / (self.dof * self.units.kB) if self.dof > 0 else 0.0
+        temp = integ.temperature(k, self.dof, self.units.kB)
         vol = self.volume()
         if "stress" in out:
-            pres = (2 * k - out["tr_w"]) / (3 * vol) / self.units.GPa
+            pres = integ.pressure(k, out["tr_w"], vol) / self.units.GPa
         else:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
@@ -450,7 +447,7 @@ class _DomainMDRun:
         row = (step, out["energy"], k, temp, pres, vol, conserved, target)
         if self.log_stress:
             if "w" in out:
-                stress = ((out["w"] - 2 * self.st.kinetic_tensor()[0]) / vol / self.units.GPa).cpu().numpy()
+                stress = (integ.stress(out["w"], self.st.kinetic_tensor()[0], vol) / self.units.GPa).cpu().numpy()
             else:
                 stress = np.full((3, 3), np.nan)
             row += (stress,)
