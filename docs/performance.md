@@ -168,7 +168,11 @@ three runs (spread under 2%); 6 and 9 GPUs: one run.
   halo a small part of the step: 6.66M atoms reach 97% on 9 GPUs.
 - **The two 1M series.** Recompute scales better only because its step is ~30% longer; tiled-keep is faster at every
   GPU count (3.0M against 2.45M atom-steps/s on 9 GPUs).
-- **Weak 170k at 2 GPUs** sits below 3 GPUs in all three repeats with the halo fully hidden at both; not explained yet.
+- **Weak 170k at 2 GPUs** sits below 3 GPUs: the overlap costs about as much as it hides there. It runs each rank's
+  owned rows as an interior and a boundary tile, and at this size the cut costs ~9 ms per step (the same order without
+  the overlap: 404 -> 413 ms; one GPU cut into the same tiles: 356 -> 367 ms), against an 18 ms exchange: 409 ms with
+  the overlap, 404 ms with the exchange first. On 3 GPUs the exchange is 24-34 ms per rank and the overlap gains
+  ~19 ms (416 -> 398 ms). Job 2295797.
 - **Same answer on any number of GPUs.** The potential energy of the 345k strong series agrees on 1, 2, 3 and 9 GPUs
   to 5e-4 eV of 2.74e6 eV at step 10 (2e-10) and 9e-5 eV at step 40 (summation order only, no drift); repeats are
   bit-identical across jobs and nodes.

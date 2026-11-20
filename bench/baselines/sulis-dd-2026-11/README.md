@@ -112,9 +112,13 @@ means of 3 repeats (spread under 2%); 9 GPUs: one run. Efficiency for weak scali
   alone rewards a slower baseline, so both are reported.
 - **Weak 170k dips at 2 GPUs** (91.4%, against 94.5% at 3) in all three repeats (404–415 ms against 397–399 ms). The
   halo is fully hidden at both (0.01–0.04 ms per step exposed), and without the overlap the first pass ran 2 GPUs at
-  the same 408 ms, so the extra ~35 ms per step (against ~22 ms at 3 GPUs) is not the exchange. Not yet explained:
-  the multi-GPU ranks run their owned rows as two tiles (interior, boundary) and ghosts in the first layer, the
-  1-GPU run is untiled; a per-op profile at 1, 2 and 3 GPUs would tell.
+  the same 408 ms, so the extra ~35 ms per step (against ~22 ms at 3 GPUs) is not the exchange. Profile (job
+  2295797): the overlap runs each rank's owned rows as an interior and a boundary tile, and that cut costs ~9 ms per
+  step at this size (2 GPUs in the same order without the overlap: 404.1 -> 413.0 ms; one GPU in tiles of the 2-GPU
+  interior size: 356.1 -> 367.5 ms), about half the 18.2 ms exchange it hides. On 3 GPUs the exchange is 24-34 ms
+  per rank and the cut ~1 ms (416.2 -> 417.4 ms), so the overlap gains ~19 ms. The rest of the 2-GPU gap is each
+  rank's engine: 378.8 ms against 367 ms for its 172k owned atoms at the 1-GPU rate (ghost rows in the first
+  layer).
 
 **Failures:** 2292632 (6 GPUs, 2 nodes): every case failed at start-up, torch.distributed's 10-minute rendezvous
 timeout ("client socket has timed out ... trying to connect to (gpu008, 32635)"), until the 45-minute limit.

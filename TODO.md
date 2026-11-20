@@ -466,8 +466,10 @@ this section; the finished parts are in `CHANGELOG.md`.
 ## Multi-GPU domain decomposition (#120, Sulis results in `bench/baselines/sulis-dd-2026-11`)
 - [ ] 6-GPU points of the fixed-mode scaling series and weak 170k on 9 GPUs (start-up failures of jobs 2292632/3;
       reruns 2295043/4 with `bench/domain/slurm/scale.slurm`).
-- [ ] Weak 170k atoms/GPU (untiled) is slower on 2 GPUs (91.4%) than on 3 (94.5%), halo hidden at both: profile
-      (job 2295797, `bench/domain/slurm/w170k_prof.slurm`).
+- [ ] Halo overlap where the exchange is short: on 2 GPUs at 170k atoms/GPU (untiled) the interior/boundary tile cut
+      costs ~9 ms per step, about half the 18 ms exchange it hides, so 2 GPUs run 91.4% against 94.5% on 3 (job
+      2295797, `bench/domain/slurm/w170k_prof.slurm`). Choose the overlap per graph (exchange time against the
+      cut's cost), or make the cut cheaper.
 - [ ] Small domains across nodes: 345k atoms on 9 GPUs reach 77%, 14.5 ms of halo per step left exposed. Fewer bytes:
       fp32/bf16 halo rows, only the channels the next layer reads, or a per-step ghost selection (25-36% fewer rows,
       `halo_rows.py`).
