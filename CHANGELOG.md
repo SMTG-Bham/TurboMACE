@@ -448,6 +448,39 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: batches no longer slow down per atom as they grow (host malloc, #404)
+
+- **Cause.** One `compute` call grew faster than its batch: 864-atom cells cost 6.5 ms per cell up to about 13
+  cells and 8.0–8.4 ms from 16 cells on. The device time is linear; the step was in the host's neighbour-list and
+  graph work.
+  - glibc maps large arrays with a fresh `mmap` and returns freed heap memory to the system. Every call therefore
+    page-faulted its temporaries in again, in 4 KB pages, since transparent huge pages are off on Sol.
+  - Which size crossed over depended on the heap's history (glibc's dynamic mmap threshold), so 13 cells took 84 ms
+    in one process and 105 ms in another. That explains the reading in the issue that did not reproduce.
+- **Fix.** `GaudiModel` calls `turbomace.gaudi.runtime.tune_host_malloc()` once per process:
+  `mallopt(M_MMAP_MAX, 0)` and `mallopt(M_TRIM_THRESHOLD, INT_MAX)`, so the process keeps and reuses the memory
+  it frees. `model.host_malloc_tuned` says whether it applied.
+  - `TM_GAUDI_MALLOC=0` turns it off.
+  - It is skipped when the user sets a glibc malloc variable (`MALLOC_MMAP_MAX_`, `MALLOC_MMAP_THRESHOLD_`,
+    `MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_`) or a `glibc.malloc` tunable, or when `mallopt` is missing.
+- **Measured** (job 2085836, gaudi003, MP-0 medium, one card, 18 CPUs, same process order, medians of 5 calls):
+
+  | Cells (atoms) | glibc default | heap kept |
+  |---|---|---|
+  | 8 (6,912) | 51.7 ms | 51.7 ms |
+  | 16 (13,824) | 128.4 ms | 101.3 ms |
+  | 32 (27,648) | 261.6 ms | 205.0 ms |
+  | 64 (55,296) | 536.1 ms | 414.8 ms |
+
+  - Host RSS after the 64-cell batch is 2.30 against 1.82 GiB.
+  - Unchanged: 108 atoms 1.64 ms, 864 atoms 5.20 ms, 32 × 108 atoms 15.0 ms and 97,556 atoms 0.42 s.
+  - The device's share was linear before too: launch-synced kernel times total 29.8 ms at 8 cells and 54.6 ms at
+    16.
+- **Effect on #157's figures.** The multi-card speed-ups measured before this change (64 × 864 8.04× on 8 cards,
+  16 × 864 2.30× on 2) were inflated by the slow one-card baseline.
+- **Tests.** `test_gaudi_malloc.py` runs in fresh processes and needs no card: tuned by default, applied once, and
+  user settings win.
+
 ### Gaudi2: `MultiHPU` keeps a core free for the caller (#407)
 
 - **What changed.** When the workers' CPU shares would cover every CPU the caller may use, `MultiHPU` now holds

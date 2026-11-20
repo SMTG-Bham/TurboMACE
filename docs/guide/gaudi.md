@@ -118,10 +118,13 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   With 9 cores per card (an `-c 18`-per-card booking) the figures are within ~10% of these. One-shot `compute`
   of the 24 mixed cells: 2.00×, 2.24×, 6.04× (292 → 48 ms); repeated calls on the same single structure reuse its
   list, so one-structure shares (12 mixed cells on 8 cards) are not a fair measure.
-- **Why more than N× on N cards.** One card's time is not proportional to the batch. For 864-atom cells, 8 take
-  46 ms, 16 take 113 ms, 32 take 213 ms and 64 take 455–473 ms (one card, 19 cores, steady over 40 calls; the cause
-  of the jump from 8 to 16 is not known yet). A pool whose shares are 8 such cells gains from that: 64 × 864 on
-  8 cards is 8.04×, and 16 × 864 on 2 cards 2.30×.
+- **Why more than N× on N cards (measured before #404's fix).** One card's time was not proportional to the
+  batch: for 864-atom cells, 8 took 46 ms, 16 took 113 ms, 32 took 213 ms and 64 took 455–473 ms. A pool whose
+  shares were 8 such cells gained from that, so 64 × 864 on 8 cards was 8.04× and 16 × 864 on 2 cards 2.30×. The
+  cause was host memory: glibc gave each call's large temporaries back to the system and the next call
+  page-faulted them in again. Since #404 one card runs these batches in proportion to their size (see "Speed and
+  accuracy"), so the scaling figures above, all measured before it, overstate the multi-card gain for batches of
+  more than about 8 such cells.
 - **Results.** Each card's share gives bitwise the result it gives on one card when it takes the same paths as the
   whole batch. They differ at rounding level (up to 5e-6 eV, 7e-7 eV/Å) when a share is a single structure (the
   one-structure graph path), falls below `R1_MIN_EDGES` (radial path R0 instead of R1) or below `DGEO_MAX_EDGES`
@@ -235,6 +238,7 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
 | `TM_GAUDI_DGEO=0` | Skin lists: edge geometry on the host for every list size (default: on the card below 2^17 listed edges, #167) |
 | `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
+| `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel` keeps freed host memory in the process heap (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), so large batches stop page-faulting their temporaries on every call (#404). Any `MALLOC_*_` variable or `glibc.malloc` tunable set by the user also skips it |
 | `TM_GAUDI_MEM_LIMIT=<GiB>` | Testing: cap the device bytes the runtime allocates; an allocation past it raises `GaudiOutOfMemory` as a full card does (#403) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 
@@ -244,6 +248,30 @@ MACE-MP-0 medium, float32 on one card, against the fp64 CPU engine: 3–5e-8 eV/
 Warm `compute()` calls (gaudi001, 11 November 2026): 108 atoms 1.76 ms, 864 atoms 5.35 ms, 10,976 atoms
 49.4 ms, 97,556 atoms 0.42 s (233k atom-steps/s). The first call at a new structure size compiles about 60
 device recipes (cached on disk for later processes).
+
+Host memory (#404): a `GaudiModel` sets glibc's `mallopt(M_MMAP_MAX, 0)` and `mallopt(M_TRIM_THRESHOLD, INT_MAX)`
+once per process (`turbomace.gaudi.runtime.tune_host_malloc`; `model.host_malloc_tuned` says whether it applied).
+- **Why.** By default glibc maps every large array with a fresh `mmap` and returns freed heap memory to the
+  system. Every call then page-faults its neighbour-list and graph temporaries in again: 4 KB pages, since
+  transparent huge pages are off on Sol.
+- **Before.** Batches of 864-atom cells cost 6.5 ms per cell up to about 13 cells and 8.0–8.4 ms from 16 cells on.
+  The point where it switched depended on the heap's history, so it varied between processes.
+- **With the setting:** 6.3–6.5 ms per cell from 8 to 64 cells (job 2085836, gaudi003, MP-0 medium, one card, 18
+  CPUs, medians of 5 calls):
+
+  | Cells (atoms) | glibc default | heap kept |
+  |---|---|---|
+  | 8 (6,912) | 51.7 ms | 51.7 ms |
+  | 16 (13,824) | 128.4 ms | 101.3 ms |
+  | 32 (27,648) | 261.6 ms | 205.0 ms |
+  | 64 (55,296) | 536.1 ms | 414.8 ms |
+
+- **Unchanged:** 108 atoms (1.64 ms), 864 atoms (5.20 ms), 32 × 108 atoms (15.0 ms) and the single 97,556-atom
+  structure (0.42 s).
+- **Cost.** The process keeps memory it frees: host RSS about 0.4 GiB higher after a 64-cell batch.
+- **Turning it off.** It is process-wide. It is skipped when the user sets any glibc malloc variable
+  (`MALLOC_MMAP_MAX_`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_` or `glibc.malloc`
+  tunables). `TM_GAUDI_MALLOC=0` turns it off.
 
 MACE-MH-1 (omat_pbe head), MACE-OFF23 small and MACE-OMOL-0 extra large (neutral, charged and open-shell
 molecules) agree with the fp64 CPU engine to at most 6e-7 eV/atom and 4e-6 eV/Å. MH-1 runs 404 atoms in 8.1 ms

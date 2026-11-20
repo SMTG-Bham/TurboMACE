@@ -29,7 +29,7 @@ from ..program import Op, Program
 from ..reference.executor import ReferenceExecutor
 from . import d3 as gaudi_d3
 from . import gen_conv, gen_geom, gen_node, gen_symcon
-from .runtime import Buffers, GaudiOutOfMemory, runtime
+from .runtime import Buffers, GaudiOutOfMemory, runtime, tune_host_malloc
 from .tune import best_backward_recv, best_backward_recv_r1
 
 
@@ -1126,6 +1126,7 @@ class GaudiModel:
         why = check_program(self.program)
         if why:
             raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))
+        self.host_malloc_tuned = tune_host_malloc()  # host temporaries stay in the heap between calls (#404)
         self.rt = rt = runtime(card)
         self.card = rt.card
         self._z2idx = np.full(119, -1, dtype=np.int32)

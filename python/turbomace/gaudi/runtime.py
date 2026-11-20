@@ -796,6 +796,38 @@ class Runtime:
             self.L.tmg_shutdown()
 
 
+_MALLOC_ENV = ("MALLOC_MMAP_MAX_", "MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_", "MALLOC_TOP_PAD_")
+_MALLOC_TUNED: Optional[bool] = None
+
+
+def tune_host_malloc() -> bool:
+    """Keep the host's per-call temporaries in the process heap (#404): glibc ``mallopt(M_MMAP_MAX, 0)`` and
+    ``mallopt(M_TRIM_THRESHOLD, INT_MAX)``, once per process. By default glibc maps every large array (neighbour
+    lists, graph arrays) with a fresh ``mmap`` and returns freed heap memory to the system, so every call
+    page-faults its temporaries in again: 4 KB pages, as transparent huge pages are off on Sol. Batches of 864-atom
+    cells then cost 8.1-8.4 ms per cell from 16 cells on, against 6.5 at 8; with the heap kept, 6.4 ms per cell from
+    8 to 64 cells (64 cells 536 -> 408 ms), for about 0.4 GiB more resident host memory.
+
+    Skipped (returns False) with ``TM_GAUDI_MALLOC=0``, when the user set any glibc malloc variable
+    (``MALLOC_MMAP_MAX_``, ``MALLOC_MMAP_THRESHOLD_``, ``MALLOC_TRIM_THRESHOLD_``, ``MALLOC_TOP_PAD_``, or
+    ``glibc.malloc`` tunables in ``GLIBC_TUNABLES``), or without glibc's ``mallopt``. It is process-wide: the
+    calling process keeps the memory it frees for reuse (allocations larger than a thread arena's heap still fall
+    back to ``mmap``)."""
+    global _MALLOC_TUNED
+    if _MALLOC_TUNED is None:
+        _MALLOC_TUNED = False
+        if (os.environ.get("TM_GAUDI_MALLOC", "1").strip() != "0" and not any(k in os.environ for k in _MALLOC_ENV)
+                and "glibc.malloc" not in os.environ.get("GLIBC_TUNABLES", "")):
+            try:
+                mallopt = ctypes.CDLL(None).mallopt
+            except (OSError, AttributeError):
+                return False
+            mallopt.argtypes, mallopt.restype = (ctypes.c_int, ctypes.c_int), ctypes.c_int
+            # M_MMAP_MAX = -4, M_TRIM_THRESHOLD = -1 (malloc.h)
+            _MALLOC_TUNED = bool(mallopt(-4, 0)) and bool(mallopt(-1, 2**31 - 1))
+    return _MALLOC_TUNED
+
+
 def runtime(card: Optional[int] = None) -> Runtime:
     """The process's Gaudi runtime (created on first use) on the job's card ``card`` (an index into the
     cards assigned to the job, ``HABANA_VISIBLE_MODULES`` or ``SLURM_JOB_GPUS``; default 0). Synapse
