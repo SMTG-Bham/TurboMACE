@@ -31,11 +31,6 @@ def main(argv=None):
     ValueError
         If ``--head`` is not a head of the model.
     """
-    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    import torch
-
-    from .mace_export import export_model
-
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", help="mace-torch .model file")
     ap.add_argument("-o", "--output", required=True, help="output .tmace file")
@@ -45,6 +40,12 @@ def main(argv=None):
     ap.add_argument("--total-spin", type=float, default=None,
                     help="fix the joint embedding's spin multiplicity (as --total-charge)")
     a = ap.parse_args(argv)
+
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    import torch
+
+    from .mace_export import export_model
+
     model = torch.load(a.model, map_location="cpu", weights_only=False)
     prog = export_model(model, head=a.head)
     fixed = {k: v for k, v in (("total_charge", a.total_charge), ("total_spin", a.total_spin)) if v is not None}

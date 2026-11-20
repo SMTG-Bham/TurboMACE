@@ -87,10 +87,6 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
 def main(argv=None):
     import argparse
 
-    from ase.io import read
-
-    import turbomace
-
     p = argparse.ArgumentParser(prog="turbomace-ipi", description="Serve an i-PI socket with TurboMACE forces.")
     p.add_argument("--model", required=True, help="a .tmace model")
     p.add_argument("--structure", required=True, help="species in i-PI's atom order (e.g. i-PI's init.xyz)")
@@ -102,6 +98,11 @@ def main(argv=None):
     p.add_argument("--precision", default="fp64", choices=["fp64", "fp32"])
     p.add_argument("--timeout", type=float, default=None)
     args = p.parse_args(argv)
+
+    from ase.io import read
+
+    import turbomace
+
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     stats = serve(model, read(args.structure), unixsocket=args.unix, host=args.host, port=args.port,
                   timeout=args.timeout)
