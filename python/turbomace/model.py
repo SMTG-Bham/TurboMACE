@@ -1719,18 +1719,14 @@ class TurboMACE:
             torch.cuda.empty_cache()
         marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
-        if self.dispersion is not None:
-            if packed:
-                pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
-            extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
-        if self.is_polar:
-            from .polar import inputs_from_atoms
+        if self.dispersion is not None or self.is_polar:
+            from .polar import system_inputs
 
             if packed:
                 pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
-            x = inputs_from_atoms(atoms_list)
-            extra.update(pbc=pbc, total_charges=x["total_charge"], total_spins=x["total_spin"],
-                         external_fields=x["external_field"])
+            # D4 and polar charges reconciled as on the other paths (DR3: the polar charges used to replace the D4
+            # ones here without the check)
+            extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.is_polar))
         if packed and not node_energy and self.dispersion is None and not self.is_polar:
             views = io.outputs(len(pos_np), S, forces, stress)
             self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
