@@ -84,7 +84,7 @@ def test_experimental_add_unavailable_provider_uses_generic(hip_native, variant_
         for key in expected:
             np.testing.assert_array_equal(actual[key], expected[key])
     assert model.engine.memory_report()["rtc_add_launches"] == 0
-    assert sum("HIPRTC add uses generic fallback" in notice for notice in model.engine.notices()) == 1
+    assert sum("HIPRTC add uses generic fallback" in notice for notice in model.engine.notices) == 1
 
 
 @pytest.mark.parametrize("variant,radial,precision", [("embedding", "exact", "fp64"), ("embedding", "spline", "fp32")])

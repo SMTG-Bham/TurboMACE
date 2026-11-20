@@ -328,7 +328,7 @@ def test_experimental_graph_drop_inside_callback_defers_helper_destruction(tmp_p
                       'assert(failed && E.poisoned && E.hip_replay && graph_test::exec_count==1);\n'
                       'E.hip_replay.reset(); assert(graph_test::exec_count==0);\n'
                       'assert(hipStreamDestroy(user)==hipSuccess); }\n')
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     assert compiler
     binary = tmp_path / "deferred"
     for command in ([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror",

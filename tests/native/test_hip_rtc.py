@@ -1,4 +1,5 @@
 """Optional compiler/module ownership with host stand-ins; no GPU acceptance."""
+import os
 import sys
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ def test_hip_rtc_resource_contracts(tmp_path):
 
 
 def test_hip_rtc_provider_identity(tmp_path):
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if not compiler:
         pytest.skip("a C++ compiler is required")
     root = Path(__file__).resolve().parents[2]
