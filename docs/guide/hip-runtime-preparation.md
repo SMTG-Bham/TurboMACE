@@ -86,7 +86,7 @@ Host tests use synthetic providers and injected faults; they do not establish GP
 correctness. The current standalone GPU smoke tests fp64/fp32 logical32 output,
 persistent cache reuse, parallel preparation, module ownership and fallback. Run it
 twice with the same executable/cache root, retaining full provider-file reports.
-PR277 is merged; this draft still needs a usable GPU allocation for qualification.
+MI210 results (20 November 2026) are in the development notes.
 No engine performance or issue-closure claim follows from this resource smoke.
 
 ## Experimental graph replay

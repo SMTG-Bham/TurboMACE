@@ -431,6 +431,6 @@ allocation ranges and logical tensor extents, aliases, failed embedding lifetime
 entry and event failure cleanup have focused host tests. Existing host-only and CPU/CUDA/Metal paths
 retain their contracts; native device graph build, graph replay and autograd remain separate issues.
 
-Runtime preparation (#208/#220/#209) is incomplete work in draft279: optional compiler/module/cache/queue scaffolding does not enable JIT or graph replay. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.
+Runtime preparation (#208/#220/#209) is experimental and opt-in (#279): generated node add and staged graph replay pass on an MI210 but are not faster than the generic path; see `docs/development/hip-runtime-preparation-wip.md`. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.
 
 Local implementation update (#208/#220/#209): optional compiler/module ownership, provider-keyed persistent cache, bounded per-engine preparation reuse, generated node add and staged graph replay are implemented for experimental validation. Defaults remain generic. Local compiler and fault tests are distinct from pending GPU numerical, stream-lifetime, cache/replay and performance acceptance; no Radeon execution is established.
