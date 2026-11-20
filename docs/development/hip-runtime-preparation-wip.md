@@ -95,6 +95,21 @@ device memory for staging; node inputs keep the embedding model eager, as intend
 this size the call is not launch-bound, so replay gains little. Generated add is at the
 3% regression limit and is not an accepted optimisation.
 
+Larger batches (K independent copies of the same 22-atom batch, one MI210 each, ABBA,
+median of 300 calls; replay captured once and replayed every call):
+
+| Atoms / edges | Model | Generic | Graph replay | Extra device memory |
+| --- | --- | ---: | ---: | ---: |
+| 220 / 12,900 | residual fp64 | 9.151 ms | 9.119 ms (-0.3%) | 14 MB |
+| 220 / 12,900 | residual fp32 | 8.032 ms | 7.955 ms (-1.0%) | 15 MB |
+| 1,100 / 64,500 | residual fp64 | 18.248 ms | 18.204 ms (-0.2%) | 17 MB |
+| 1,100 / 64,500 | residual fp32 | 14.244 ms | 14.221 ms (-0.2%) | 16 MB |
+| 4,400 / 258,000 | residual fp32 | 39.965 ms | 39.963 ms (0.0%) | 23 MB |
+
+A 22-atom call already takes about 7 ms and a 220-atom call about 8 ms, so most of a small
+call is fixed per-call cost that replay does not remove. With `TM_HIP_RTC_ADD=1` the whole
+HIP suite also passes (148 passed) apart from the spline-fp64 check above.
+
 Provider snapshot cost: hashing every loaded ELF read 8.49 GB under ROCm PyTorch
 (rocSOLVER, rocSPARSE, MAGMA, RCCL, MIOpen, Triton) and the first generated-add call took
 34.4 s cold and 32.5 s with a warm disk cache. With the `DT_NEEDED` provider closure hashed
@@ -108,7 +123,8 @@ available" for every later test.
 ## Remaining hardware work
 
 1. Decide whether generated add is worth keeping: it is correct but 3% slower on the
-   measured case. Graph replay needs launch-bound or larger cases to show a gain.
+   measured case. Graph replay is correct but gains at most 1% from 22 to 4,400 atoms;
+   the fixed per-call cost of a small HIP call should be understood first.
 2. Measure larger systems and memory on controlled hardware before any acceptance claim.
    The 3% regression criterion is unchanged.
 3. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
