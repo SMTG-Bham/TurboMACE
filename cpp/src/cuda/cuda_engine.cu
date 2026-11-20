@@ -1235,13 +1235,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     } else if (split) {
       for (int64_t i = E.owned_rows; i < N; ++i) sp[size_t(i)] += E.n_elements;
     }
-    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm,
-                     split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements, N, Ne, S, sp.data(),
-                     sy.data(), sn.data(), rc.data());
-    if (split) {
-      for (auto& v : E.hg.species) v %= E.n_elements;
-      E.hg.n_el = E.n_elements;
-    }
+    build_graph_host_split(E.hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, split3 ? 3 : split ? 2 : 1, N,
+                           Ne, S, sp.data(), sy.data(), sn.data(), rc.data());
     // per-system node / edge lists (internal ids) for deterministic reductions
     std::vector<int64_t> snp(S + 1, 0), sep(S + 1, 0);
     for (int64_t j = 0; j < N; ++j) snp[E.hg.system[j] + 1]++;

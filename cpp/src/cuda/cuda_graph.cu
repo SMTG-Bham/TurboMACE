@@ -222,10 +222,9 @@ void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_id
 }
 int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
-  int64_t w = 0;
-  for (int i = 0; i < int(E.ops.size()); ++i)
-    for (int v : E.halo_values(i, true)) w = std::max(w, E.values[size_t(v)].width());
-  return w;
+  return detail::halo_width(
+      E.ops.size(), [&](size_t i) { return E.halo_values(int(i), true); },
+      [&](int v) { return E.values[size_t(v)].width(); });
 }
 void TM_ENGINE::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
