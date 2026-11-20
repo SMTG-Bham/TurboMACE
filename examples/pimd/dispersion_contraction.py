@@ -28,10 +28,12 @@ def main(argv=None):
     p = parser(__doc__, steps=4000)
     p.set_defaults(precision="fp32")
     p.add_argument("--walkers", type=int, default=4)
+    p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
     args = p.parse_args(argv)
-    if min(args.steps, args.walkers) < 1:
-        p.error("--steps and --walkers must be positive")
+    batch = args.walkers if args.walker_batch is None else args.walker_batch
+    if min(args.steps, args.walkers, batch) < 1:
+        p.error("--steps, --walkers and --walker-batch must be positive")
 
     base = load_model(args)
     full = load(base.program, device=base.device, precision=base.precision,
@@ -49,17 +51,20 @@ def main(argv=None):
     report = dict(model="synthetic" if args.synthetic else Path(args.model).name, device=str(base.device),
                   gpu=torch.cuda.get_device_name(base.device) if base.is_cuda else None, precision=base.precision,
                   beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
-                  temperature_K=300, seed=seed, discard_fs=discard, trajectory_interval=stride,
+                  temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers), discard_fs=discard, trajectory_interval=stride,
                   dispersion="D3(BJ), PBE, skin 2.0 Å", rdf_edges_A=edges.tolist(), runs={})
     for label, model, corr in (("base", base, None), ("full", full, None),
                                ("four", base, Contraction(full, 4)), ("centroid", base, Contraction(full, 1))):
-        structures = [box] * args.walkers
-        pimd(structures, model, steps=min(40, args.steps), contraction=corr, **kw)
+        pimd([box] * min(batch, args.walkers), model, steps=min(40, args.steps), contraction=corr, **kw)
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
         start = time.perf_counter()
-        results = pimd(structures, model, steps=args.steps, contraction=corr, log_interval=min(4, args.steps),
-                       trajectory_interval=stride, beads_in_trajectory=True, **kw)
+        results = []
+        for first in range(0, args.walkers, batch):
+            ids = list(range(first, min(first + batch, args.walkers)))
+            results.extend(pimd([box] * len(ids), model, steps=args.steps, structure_ids=ids, contraction=corr,
+                                log_interval=min(4, args.steps), trajectory_interval=stride,
+                                beads_in_trajectory=True, **kw))
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
         ms = 1000 * (time.perf_counter() - start) / args.steps
@@ -74,7 +79,10 @@ def main(argv=None):
                                 frames=len(frames),
                                 rdf={k: water_rdf(frames, a, b, length, edges).tolist() for k, (a, b) in pairs.items()}))
         report["runs"][label] = dict(ms_per_step=ms, samples=samples)
-        print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers", flush=True)
+        kinetic = np.mean([s["kinetic_cv_meV_per_molecule"] for s in samples])
+        potential = np.mean([s["potential_meV_per_molecule"] for s in samples])
+        print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers, "
+              f"K_cv {kinetic:.3f} and potential {potential:.3f} meV/molecule", flush=True)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(report, indent=1, allow_nan=False) + "\n")

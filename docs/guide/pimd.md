@@ -115,8 +115,11 @@ energy. Choosing as many contracted beads as original beads runs the full model 
 supports fixed-cell dynamics.
 
 For 32 water molecules with 32 beads, the archived A100 run took 66.8 ms/step with D3 on every bead, 19.6 ms
-with four contracted beads and 12.5 ms with one. The potential and centroid-virial kinetic energies agreed within
-the uncertainties of four 1 ps trajectories. The example `examples/pimd/dispersion_contraction.py` accepts
+with four contracted beads and 12.5 ms with one. The separately averaged potential and centroid-virial kinetic energies agreed within
+the reported sampling uncertainties. A paired RTX 4080 SUPER comparison on four 1 ps walkers resolved
+increases of 0.246 ± 0.024 and 0.308 ± 0.063 meV per molecule in centroid-virial kinetic energy with
+four and one D3 beads respectively (95% intervals). The corresponding potentials agreed within the
+paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
 `--model`, `--device` and `--steps`.
 
 ### Shared centroid neighbour lists
