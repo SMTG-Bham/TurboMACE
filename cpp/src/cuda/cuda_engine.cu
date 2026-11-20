@@ -693,6 +693,11 @@ void TM_ENGINE::set_host_offload(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::host_offload() const { return impl->h_mode; }
+void TM_ENGINE::set_halo_overlap(int mode) {
+  if (mode < -1 || mode > 2) throw std::invalid_argument("halo_overlap must be -1 (default: off), 0, 1 or 2");
+  impl->hx_user = mode;  // (read per call; a change of the node order rebuilds the graph, see `rebuild`)
+}
+int TM_ENGINE::halo_overlap() const { return impl->hx_user; }
 bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
 void TM_ENGINE::set_conv_ghbuf(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
@@ -1057,9 +1062,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
-  {  // TM_HALO_OVERLAP (#120), read per call: 0 off (default), 1 overlap, 2 its node order only
+  {  // halo overlap (#120), read per call: TM_HALO_OVERLAP when set, else halo_overlap (default off); 0 off, 1 overlap,
+     // 2 its node order only
     const char* v = std::getenv("TM_HALO_OVERLAP");
-    E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : 0;
+    E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
     E.hx_warm = E.hx_warm || E.hx_ran;  // an earlier call ran in the overlap's order: overlap from now on (warm-up)
     const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
     E.hxt = t && *t && std::strcmp(t, "0") != 0;

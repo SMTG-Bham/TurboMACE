@@ -468,6 +468,7 @@ struct CudaEngineImpl {
   // TM_HALO_OVERLAP (#120), read per call: 0 off; 1 interior/boundary node order and the conv overlapping its
   // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
   int hx = 0;
+  int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
   bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;
