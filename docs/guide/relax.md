@@ -133,6 +133,11 @@ the largest observed energy as the prior and scale the energy noise by the kerne
 radius for the whole structure. ASE 3.29's `GoodOldQuasiNewton` defaults to a diagonal of 20 eV/Å²
 and exposes a transition-state mode. TurboMACE's trust-region solver targets minima.
 
+`ConjugateGradient` uses the batched strong-Wolfe line search, curvature constant
+0.1 and a first step scaled by `1/alpha` (default `alpha=70`). ASE's SciPy CG
+and BFGS wrappers are minimum-energy comparators for `ConjugateGradient` and
+`BFGSLineSearch`. Their line searches can take different paths and step counts.
+
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
 search uses several evaluations per iteration, and `steps` counts evaluations.

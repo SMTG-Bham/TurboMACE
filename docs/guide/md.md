@@ -121,6 +121,16 @@ dynamics: it walks each structure along a surface of constant potential energy (
 Rondinelli, 2021), as ASE's `ContourExploration` does. TurboMACE starts with a quarter of
 `maxstep`. Set `initialization_step_scale=0.01` to match ASE 3.29's initial step.
 
+The contour walk always uses the Frenet expansion and angle limit. Its default
+potentiostat scale is `1.1 + 0.6 * parallel_drift`, and `fix_com=True` removes
+translation from the walk direction.
+
+`VECLangevin` follows the published Vanden-Eijnden–Ciccotti step. With the same
+two unit normals ξ and η, both it and ASE's Langevin use the leading position
+noise σh³ᐟ²(ξ/2 + η/(2√3)). At nonzero friction ASE 3.29 scales these coefficients
+by (1 − γh/4) and (1 − γh/2), respectively. The zero-temperature position
+difference (ASE minus TurboMACE) is −γh³(F/m − γv)/8 on the first step.
+
 ## Initial velocities
 
 Structures that carry momenta (for example from ASE's `MaxwellBoltzmannDistribution`, or the result
