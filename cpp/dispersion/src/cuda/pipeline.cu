@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../common/d3_math.hpp"
+#include "../core/neighbor_reuse.hpp"
 #include "vanderfast/error.hpp"
 
 namespace vanderfast::cuda {
@@ -14,30 +15,8 @@ namespace {
 
 constexpr long long kBruteForceLimit = 1LL << 24;  // candidate pairs for the O(N^2) builder
 
-struct AffineMap {
-  double value[9];
-};
-
-AffineMap deformation(const std::array<double, 9>& inverse,
-                      const std::array<double, 9>& basis) {
-  AffineMap out{};
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j)
-      for (int k = 0; k < 3; ++k) out.value[3*i+j] += inverse[3*i+k] * basis[3*k+j];
-  return out;
-}
-
-double strain_bound(const AffineMap& map) {
-  double norm2 = 0;
-  for (int i = 0; i < 9; ++i) {
-    const double d = map.value[i] - (i % 4 == 0 ? 1.0 : 0.0);
-    norm2 += d * d;
-  }
-  return std::sqrt(norm2);  // Frobenius norm bounds the spectral norm.
-}
-
 __global__ void check_movement(const double4_32a* pos, const double* ref, int n,
-                               AffineMap transform, bool reuse, unsigned long long* result) {
+                               AffineDeformation transform, bool reuse, unsigned long long* result) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const auto x = pos[i];
@@ -138,33 +117,7 @@ int checked_device(int device) {
 
 bool NeighborCache::needs_rebuild(const Geometry& geometry, const Lattice& lattice,
                                   const std::array<double, kViewCount>& radius, double skin) const {
-  if (!valid || positions_.size() != 3 * geometry.n_atoms || pbc_ != geometry.pbc ||
-      radius_ != radius || !(skin > 0.0)) {
-    return true;
-  }
-  for (int k = 0; k < 3; ++k) {
-    // A lattice-vector wrap of an atom must exceed the skin to be detected.
-    if (geometry.pbc[static_cast<std::size_t>(k)] &&
-        skin >= 2.0 * lattice.spacing[static_cast<std::size_t>(k)]) {
-      return true;
-    }
-  }
-  const auto transform = deformation(inverse_, lattice.basis);
-  const double eps = strain_bound(transform);
-  double max_d2 = 0.0;
-  for (std::size_t i = 0; i < 3 * geometry.n_atoms; i += 3) {
-    double d2 = 0;
-    for (int c = 0; c < 3; ++c) {
-      const double reference = positions_[i] * transform.value[c] +
-          positions_[i+1] * transform.value[3+c] + positions_[i+2] * transform.value[6+c];
-      const double d = geometry.positions[i+c] - reference;
-      d2 += d * d;
-    }
-    if (!std::isfinite(d2)) return true;
-    max_d2 = std::max(max_d2, d2);
-  }
-  const double rmax = std::max({radius[0], radius[1], radius[2]});
-  return !(2 * std::sqrt(max_d2) + eps * rmax < skin);
+  return neighbor_rebuild_needed(valid, positions_, pbc_, radius_, inverse_, geometry, lattice, radius, skin);
 }
 
 void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, const GeometryView& g,
@@ -223,7 +176,7 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
                radius_ == radius && options.skin > 0;
   for (int k = 0; k < 3; ++k)
     if (geometry.pbc[k] && options.skin >= 2 * lattice.spacing[k]) reuse = false;
-  const auto transform = deformation(inverse_, lattice.basis);
+  const auto transform = affine_deformation(inverse_, lattice.basis);
   const double eps = reuse ? strain_bound(transform) : 0;
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   if (!(eps * rmax < options.skin)) reuse = false;
