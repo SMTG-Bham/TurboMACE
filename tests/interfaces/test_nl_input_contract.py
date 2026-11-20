@@ -1,5 +1,6 @@
 """Input contract of the Metal neighbour search (``metal_neighbor_list``, ``_metal_table``): shapes, cells, cutoff
-and their error messages (the same as the CUDA search's)."""
+and their error messages, which the CUDA search shares (``_nl_cell_pbc``, ``_check_cutoff``, ``_check_cells``,
+``_search_frames``)."""
 
 import numpy as np
 import pytest
@@ -44,3 +45,15 @@ def test_singular_cell_without_periodic_axes_takes_the_identity_frame():
     m, s, sh = _call(torch.zeros(3, 3, dtype=torch.float32), torch.tensor([False] * 3))
     assert m.shape == (2, 2) and not sh.any() and not s.any()
 
+
+def test_search_frames_matches_per_system_and_caller_inverses():
+    rng = np.random.default_rng(1)
+    cells = rng.normal(size=(5, 3, 3)) + 4 * np.eye(3)
+    pbc = np.array([[1, 1, 1], [0, 0, 0], [1, 0, 0], [0, 0, 0], [0, 1, 1]], dtype=bool)
+    frame, cinv = nb._search_frames(cells, pbc)
+    f2, c2 = nb._search_frames(cells, pbc, per_system=True)
+    f3, c3 = nb._search_frames(cells, pbc, lin=(np.linalg.det(cells), np.linalg.inv(cells)))
+    for f, c in ((f2, c2), (f3, c3)):
+        assert np.array_equal(f, frame) and np.array_equal(c, cinv)
+    assert np.array_equal(frame[1], np.eye(3)) and np.array_equal(cinv[3], np.eye(3))
+    assert np.array_equal(frame[0], cells[0]) and np.array_equal(cinv[0], np.linalg.inv(cells[0]))
