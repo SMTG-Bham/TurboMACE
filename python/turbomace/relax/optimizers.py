@@ -525,6 +525,26 @@ def _lbfgs_core(lay, state, x, f, live, p):
     return hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr
 
 
+def _scaled_eye(scale, n_sys, max_rows, like):
+    """``scale * I`` ``[n_sys, 3 max_rows, 3 max_rows]``: the initial dense matrix of every system (the inverse
+    Hessian ``1/alpha I`` of :class:`BFGS`, the Hessian ``alpha I`` of :mod:`turbomace.relax.hessian`)."""
+    d = 3 * max_rows
+    return (torch.eye(d, dtype=like.dtype, device=like.device) * scale).expand(n_sys, d, d).clone()
+
+
+def _resize_dense(st, key, scale, max_rows):
+    """Pad or crop the dense matrices ``st[key]`` to ``max_rows`` rows; new rows and columns are those of
+    ``scale * I``."""
+    h = st[key]
+    d_new, d_old = 3 * max_rows, h.shape[-1]
+    if d_new == d_old:
+        return
+    out = _scaled_eye(scale, h.shape[0], max_rows, h)
+    d = min(d_new, d_old)
+    out[:, :d, :d] = h[:, :d, :d]
+    st[key] = out
+
+
 def _bfgs_update(h, s, y, sy, ok):
     """Dense inverse-Hessian update (Nocedal and Wright, eq. 6.17) for accepted pairs.
 
@@ -553,8 +573,7 @@ class BFGS(Optimizer):
         self.h0 = 1.0 / self.alpha
 
     def _eye(self, n_sys, max_rows, like):
-        d = 3 * max_rows
-        return (torch.eye(d, dtype=like.dtype, device=like.device) * self.h0).expand(n_sys, d, d).clone()
+        return _scaled_eye(self.h0, n_sys, max_rows, like)
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
@@ -563,14 +582,7 @@ class BFGS(Optimizer):
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def resize_dense(self, st, max_rows):
-        h = st["h"]
-        d_new, d_old = 3 * max_rows, h.shape[-1]
-        if d_new == d_old:
-            return
-        out = self._eye(h.shape[0], max_rows, h)
-        d = min(d_new, d_old)
-        out[:, :d, :d] = h[:, :d, :d]
-        st["h"] = out
+        _resize_dense(st, "h", self.h0, max_rows)
 
     @staticmethod
     def _dense(lay, v):
