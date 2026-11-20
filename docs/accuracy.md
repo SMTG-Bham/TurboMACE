@@ -325,8 +325,13 @@ correlation-aware errors.
   that finite offset depends on the molecule's orientation. TurboMACE copies this formulation from
   graph_longrange, so it matches mace-torch and inherits the same error. Upstream (ACEsuit/mace#1719)
   measures 2.2 meV in energy and up to 2.5 meV/Å in forces for SO2 rotated by 157 degrees with MACE-POLAR-1-M,
-  and 1.1 meV with -L. MACE-POLAR-1-S and periodic systems are unaffected: the k-space path treats l = 1
-  analytically. TurboMACE will follow when upstream switches to an analytic l = 1 real-space evaluation.
+  and 1.1 meV with -L. `tests/parity/test_polar_rotation.py` rotates SO2, water and an ethanol cation four
+  ways with all three checkpoints (job 62225220, fp64, CPU and A100). The largest changes are 4.3 meV in energy
+  and 12 meV/Å in forces with -M (ethanol cation), 3.2 meV and 9.3 meV/Å with -L, and 3e-8 eV and 1e-7 eV/Å
+  with -S. All three have l = 1 multipoles, but -S's error is negligible. TurboMACE's errors equal mace-torch's
+  to 3e-11 eV, and the test fails if mace-torch's errors change. A NaCl crystal rotated together with its cell is
+  invariant to 1e-10 eV/Å, because the k-space path treats l = 1 analytically. TurboMACE will follow when
+  upstream switches to an analytic l = 1 real-space evaluation.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are
