@@ -20,7 +20,10 @@ from .._hashrng import KEY_MUL, MASK as _MASK, OFFSET, STREAM_MUL, box_muller, r
 __all__ = ["INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "counter_tag", "hashed_keys", "mode_keys", "normals",
            "normals_tagged", "seed_tag", "stage_seed"]
 
-_STREAM = 1 << 22  # above the streams of turbomace.md (integrators.py)
+# Stream base of the PIMD draws. It equals the Monte-Carlo barostat's base in turbomace.md (integrators._MC_BASE),
+# and the exchange streams (1 << 23) lie above it; the draws are still distinct because PIMD keys are mixed and XORed
+# with a seed and counter tag before the generator. Moving it would change every PIMD draw and checkpoint replay.
+_STREAM = 1 << 22
 THERMOSTAT, INIT_MOMENTA, INIT_POSITIONS = 0, 1, 2
 
 MAX_WALKER_ID = 1 << 23
