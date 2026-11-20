@@ -332,3 +332,31 @@ def test_unicode_and_nul_names_round_trip_without_truncation():
     assert list(ids) == ["Y", "r", "E", value_name, "energy"]
     assert ids[value_name] == 3 and recorder.ops[1][1] == [3]
     np.testing.assert_array_equal(recorder.ops[0][4]["table"], [0.0])
+
+
+class _NoFrameEngine:
+    """Like the HIP engine: no edge-harmonics frame support, and one op kind rejected by name."""
+
+    reject = None
+
+    def __init__(self, *head):
+        pass
+
+    def set_options(self, *options):
+        pass
+
+    def add_op(self, kind, inputs, output, ints, reals):
+        if kind == self.reject:
+            raise ValueError(f"op {kind!r} is not supported by this backend")
+
+
+def test_unsupported_frame_reports_a_rejected_op_first():
+    recorder, _ = lower(all_ops_program(), engine_cls=Recorder)
+    kind = recorder.ops[-1][0]
+    program = all_ops_program()
+    program.meta["sh_frame"] = "yzx"
+    rejects = type("RejectsOne", (_NoFrameEngine,), {"reject": kind})
+    with pytest.raises(ValueError, match=f"op {kind!r} is not supported"):
+        lower(program, engine_cls=rejects)
+    with pytest.raises(ValueError, match="edge harmonics frame 'yzx' is not supported by this engine"):
+        lower(program, engine_cls=_NoFrameEngine)
