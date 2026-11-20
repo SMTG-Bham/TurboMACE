@@ -442,3 +442,26 @@ r = MD(model, ensemble=NVT(Langevin()), constraints=[FixAtoms(indices=[0, 1])]).
 For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu`). For one
 structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over several GPUs with
 the same ensembles and logs; see {doc}`large-systems`.
+
+### Fixed-composition swap Monte Carlo
+
+`SwapMonteCarlo` proposes one exchange of two unlike atoms' positions per walker
+per attempt. It accepts downhill moves and accepts uphill moves of energy ΔE
+with probability exp(−ΔE/kBT). Uniform selection of two distinct element types
+and one atom of each makes the reverse proposal equally likely. Atom identities,
+masses and fixed charges follow the particles.
+
+```python
+from turbomace.md import SwapMonteCarlo
+
+mc = SwapMonteCarlo(model, seed=7)
+walkers = mc.run(structures, temperature=300, cycles=20, swaps_per_cycle=10)
+hybrid = mc.run(structures, temperature=300, cycles=20, swaps_per_cycle=10,
+                md_steps=5, timestep=0.5)
+```
+
+Each hybrid cycle alternates a swap sweep with fixed-cell Langevin MD. Fresh
+Maxwell velocities start each MD block. Each result contains the final atoms,
+potential energy, attempted moves and accepted moves. Supply stable
+`structure_ids` to reproduce a walker's random stream across different batches.
+The driver accepts unconstrained structures with at least two elements.

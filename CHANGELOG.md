@@ -1,5 +1,8 @@
 # Changelog
 
+Unreleased (#45): `SumModel` and fixed-charge Ewald, PME and DSF potentials work with native MD and relaxation.
+`SwapMonteCarlo` runs batched fixed-composition swaps and alternating Langevin MD sweeps.
+
 Unreleased (#200): fixed a missing shared symbol that prevented freshly built HIP wheels from importing.
 
 Unreleased (#137): fixed-cell PIMD can evaluate a dispersion correction on contracted beads. The run records the full model and correction in its checkpoint.
