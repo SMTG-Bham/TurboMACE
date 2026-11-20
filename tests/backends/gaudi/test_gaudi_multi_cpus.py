@@ -1,4 +1,4 @@
-"""MultiHPU's CPU shares (#157) and the core held back for the caller (#407), from a fake sysfs topology (no card needed)."""
+"""MultiHPU without a card: CPU shares (#157), the core held back for the caller (#407), shares sent as arrays (#406)."""
 import os
 
 import pytest
@@ -100,3 +100,24 @@ def test_caller_reserve_keeps_whole_cores(tmp_path):
     assert caller_reserve([0, 1], 3, root) == []
     assert caller_reserve(range(3), 2, str(tmp_path / "missing")) == [2]
     assert caller_reserve(range(2), 2, str(tmp_path / "missing")) == []
+
+
+def test_pack_structures_round_trip():
+    """MultiHPU sends a share as arrays (#406); the worker's structures must be the caller's."""
+    import numpy as np
+    from ase.build import bulk, molecule
+    from turbomace.gaudi.multi import pack_structures, unpack_structures
+
+    a = bulk("Cu", "fcc", a=3.61, cubic=True) * (2, 2, 2)
+    a.rattle(0.05, seed=1)
+    b = molecule("H2O")
+    b.info.update(charge=-1, spin=2)
+    c = bulk("Si", "diamond", a=5.43)
+    c.pbc = (True, True, False)
+    items = [a, b, c]
+    back = unpack_structures(pack_structures(items))
+    assert len(back) == 3
+    for x, y in zip(items, back):
+        assert np.array_equal(x.positions, y.positions) and np.array_equal(x.numbers, y.numbers)
+        assert np.array_equal(x.cell.array, y.cell.array) and np.array_equal(x.pbc, y.pbc)
+        assert x.info == y.info

@@ -806,7 +806,7 @@ def tune_host_malloc() -> bool:
     lists, graph arrays) with a fresh ``mmap`` and returns freed heap memory to the system, so every call
     page-faults its temporaries in again: 4 KB pages, as transparent huge pages are off on Sol. Batches of 864-atom
     cells then cost 8.1-8.4 ms per cell from 16 cells on, against 6.5 at 8; with the heap kept, 6.4 ms per cell from
-    8 to 64 cells (64 cells 536 -> 408 ms), for about 0.4 GiB more resident host memory.
+    8 to 64 cells (64 cells 536 -> 415 ms), for about 0.5 GiB more resident host memory.
 
     Skipped (returns False) with ``TM_GAUDI_MALLOC=0``, when the user set any glibc malloc variable
     (``MALLOC_MMAP_MAX_``, ``MALLOC_MMAP_THRESHOLD_``, ``MALLOC_TRIM_THRESHOLD_``, ``MALLOC_TOP_PAD_``, or

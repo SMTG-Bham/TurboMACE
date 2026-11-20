@@ -92,7 +92,10 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   worker. An unpicklable option raises `TypeError`.
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
-  (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms.
+  (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms. `compute` sends each share as a few contiguous
+  arrays instead of pickled `ase.Atoms` (#406): the caller's pickling of a 16 × 108 share takes 0.03 instead of
+  0.33 ms. That is serial on the caller's thread, so it matters most on 8 cards; on 2 cards the wall time is the
+  same either way.
 - **CPU shares.** Each worker gets a disjoint share of the caller's physical cores, one CPU per core
   (`turbomace.gaudi.multi.cpu_shares`): its affinity, and `OMP_NUM_THREADS` and the BLAS thread counts set to the
   share's size (`split_cpus=True`). Hyperthread siblings are never split between workers: Slurm on Sol hands out
@@ -124,7 +127,8 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   cause was host memory: glibc gave each call's large temporaries back to the system and the next call
   page-faulted them in again. Since #404 one card runs these batches in proportion to their size (see "Speed and
   accuracy"), so the scaling figures above, all measured before it, overstate the multi-card gain for batches of
-  more than about 8 such cells.
+  more than about 8 such cells. Rechecked after it (job 2085836, 9 cores for the pool): 16 × 864 atoms 1.61–1.64× on
+  2 cards, 64 × 864 1.68–1.72×, bitwise the one-card results; the 4- and 8-card figures still need a full node.
 - **Results.** Each card's share gives bitwise the result it gives on one card when it takes the same paths as the
   whole batch. They differ at rounding level (up to 5e-6 eV, 7e-7 eV/Å) when a share is a single structure (the
   one-structure graph path), falls below `R1_MIN_EDGES` (radial path R0 instead of R1) or below `DGEO_MAX_EDGES`
@@ -268,7 +272,7 @@ once per process (`turbomace.gaudi.runtime.tune_host_malloc`; `model.host_malloc
 
 - **Unchanged:** 108 atoms (1.64 ms), 864 atoms (5.20 ms), 32 × 108 atoms (15.0 ms) and the single 97,556-atom
   structure (0.42 s).
-- **Cost.** The process keeps memory it frees: host RSS about 0.4 GiB higher after a 64-cell batch.
+- **Cost.** The process keeps memory it frees: host RSS 2.30 against 1.82 GiB after a 64-cell batch.
 - **Turning it off.** It is process-wide. It is skipped when the user sets any glibc malloc variable
   (`MALLOC_MMAP_MAX_`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_` or `glibc.malloc`
   tunables). `TM_GAUDI_MALLOC=0` turns it off.

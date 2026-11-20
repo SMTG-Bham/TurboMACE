@@ -121,6 +121,34 @@ def pin_rank(rank: int, size: int) -> list:
     return share
 
 
+def pack_structures(items) -> dict:
+    """Structures as a few contiguous arrays for a worker (#406): positions, numbers, cells, pbc and atom counts,
+    plus each structure's ``info`` (charge, spin and other model features). Pickling a share of ``ase.Atoms``
+    took about 10x longer on the caller's thread (16 x 108 atoms: 0.33 against 0.03 ms), and the caller pickles
+    every card's share in turn."""
+    counts = np.fromiter((len(a) for a in items), np.int64, len(items))
+    return {"counts": counts,
+            "positions": np.concatenate([a.positions for a in items]).astype(np.float64, copy=False),
+            "numbers": np.concatenate([a.numbers for a in items]).astype(np.int64, copy=False),
+            "cells": np.array([a.cell.array for a in items], np.float64).reshape(len(items), 3, 3),
+            "pbc": np.array([a.pbc for a in items], bool).reshape(len(items), 3),
+            "info": [dict(a.info) if a.info else None for a in items]}
+
+
+def unpack_structures(p: dict) -> list:
+    """The ``ase.Atoms`` of :func:`pack_structures` (positions, numbers, cell, pbc and info as sent)."""
+    from ase import Atoms
+
+    out, s = [], 0
+    for i, n in enumerate(p["counts"].tolist()):
+        a = Atoms(numbers=p["numbers"][s:s + n], positions=p["positions"][s:s + n], cell=p["cells"][i], pbc=p["pbc"][i])
+        if p["info"][i]:
+            a.info.update(p["info"][i])
+        out.append(a)
+        s += n
+    return out
+
+
 def _worker(conn, card: int, program, model_kwargs: dict) -> None:
     """Worker process: load the model on ``card``, then serve requests until told to stop."""
     try:
@@ -141,7 +169,7 @@ def _worker(conn, card: int, program, model_kwargs: dict) -> None:
         try:
             if op == "compute":
                 items, kw = payload
-                res = model.compute(items, **kw)
+                res = model.compute(unpack_structures(items) if isinstance(items, dict) else items, **kw)
             elif op == "drive":
                 driver, items, kw = payload
                 res = driver(items, model, **kw)
@@ -355,7 +383,7 @@ class MultiHPU(MultiGPU):
             return self._reply(self._conns[0], "computing")
         items = list(atoms_list)
         counts = np.array([len(a) for a in items], dtype=np.int64)
-        groups, parts = self._run(lambda sub, idx: ("compute", (sub, kw)), items, counts)
+        groups, parts = self._run(lambda sub, idx: ("compute", (pack_structures(sub), kw)), items, counts)
         B, starts = len(items), np.concatenate([[0], np.cumsum(counts)])
         out = {}
         for d, res in parts.items():

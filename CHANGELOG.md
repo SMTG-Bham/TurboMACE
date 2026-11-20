@@ -448,6 +448,24 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU.compute` sends shares as arrays (#406, step 1)
+
+- **What changed.** Each card's share goes to its worker as contiguous arrays (positions, numbers, cells, pbc,
+  atom counts, plus each structure's `info`) instead of a list of pickled `ase.Atoms`. The worker rebuilds the
+  structures (`turbomace.gaudi.multi.pack_structures` / `unpack_structures`).
+- **Caller's pickling plus unpickling of one share** (the caller pickles every card's share in turn):
+
+  | Share | Before | After |
+  |---|---|---|
+  | 16 × 108 atoms | 0.33 ms | 0.03 ms |
+  | 128 × 108 atoms | 2.8 ms | 0.19 ms |
+  | 32 × 864 atoms | 1.1 ms | 0.39 ms |
+
+- **Wall time on 2 cards** (gaudi003, job 2085836; 32 × 108, 256 × 108 and 16 × 864, alternating processes):
+  unchanged within the node's noise. Results are bitwise the same. The 8-card case, where the serial part is
+  largest, has not been rerun.
+- **Tests.** `test_pack_structures_round_trip`.
+
 ### Gaudi2: batches no longer slow down per atom as they grow (host malloc, #404)
 
 - **Cause.** One `compute` call grew faster than its batch: 864-atom cells cost 6.5 ms per cell up to about 13
