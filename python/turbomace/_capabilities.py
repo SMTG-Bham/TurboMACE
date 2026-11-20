@@ -26,8 +26,9 @@ Every cell is ``{"status": ..., "note": ..., "guard": ...}``.
 
 from __future__ import annotations
 
-BACKENDS = ("cpu", "cuda", "hip", "metal")
-BACKEND_TITLES = {"cpu": "CPU", "cuda": "CUDA", "hip": "HIP (experimental)", "metal": "Metal"}
+BACKENDS = ("cpu", "cuda", "hip", "metal", "gaudi")
+BACKEND_TITLES = {"cpu": "CPU", "cuda": "CUDA", "hip": "HIP (experimental)", "metal": "Metal",
+                  "gaudi": "Gaudi2 (in development)"}
 STATUSES = ("yes", "partial", "no", "gap", "n/a")
 
 _M = "python/turbomace/model.py"
@@ -175,6 +176,48 @@ FEATURES = (
         metal=_c("no", "CUDA and HIP devices only; `compute` fails inside torch, with no message of its own",
                  ("probe", "multigpu_rejects_model")))),
 )
+
+
+_G = "python/turbomace/gaudi/model.py"
+# Gaudi2 (device="hpu", turbomace.gaudi.GaudiModel). Its "no" and "gap" cells use source-level guards: the card is
+# not on the machines that run this test, so the static probes read the Gaudi source instead (test_capabilities.py)
+_GAUDI = dict(
+    precision_fp64=_c("no", "the card computes in float32; `load` raises `ValueError`",
+                      _src(_M, "device='hpu' runs float32 on the Gaudi card")),
+    precision_fp32=_c("yes", "the only precision"),
+    radial_spline=_c("yes", "the default spline options"),
+    radial_exact=_c("no", "`ValueError`", _src(_M, "device='hpu' supports radial='spline' with the default spline_tol only")),
+    polar=_c("no", "`NotImplementedError` at load: unsupported op kinds (#190)",
+             _src(_G, "the Gaudi backend cannot run this program yet")),
+    dispersion=_c("yes", "D3(BJ) on the card; D4 and ATM on the host in fp64"),
+    embedding=_c("yes"),
+    blocks=_c("partial", "NonLinear (gate) blocks and ZBL; attention blocks raise `NotImplementedError` at load"),
+    num_threads=_c("gap", "`load(device='hpu', num_threads=...)` ignores it; host threads follow `OMP_NUM_THREADS`",
+                   _src(_M, 'return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, '
+                            'dispersion=dispersion)')),
+    resident=_c("n/a", "no torch device for the card: `compute_torch` takes CPU tensors"),
+    prepare_graph=_c("yes", "host"),
+    counts_only=_c("no", "no such method", ("probe", "gaudi_no_counts_only")),
+    device_neighbors=_c("partial", "host lists; skin lists below 2^17 edges form their edge geometry on the card"),
+    tiling=_c("partial", "only the R1 radial buffers are tiled (`r1_budget`), R0 beyond it; no receiver tiling"),
+    checkpointing=_c("no", "no such option", ("probe", "gaudi_no_checkpointing")),
+    graph_replay=_c("n/a", "a CUDA feature; launch plans replay recorded steps below 2^17 edges"),
+    ase=_c("yes", "skin lists, device geometry below 2^17 edges"),
+    md_relax=_c("yes", "state on the host; `GaudiModel.md_nve` keeps NVE on the card"),
+    pimd=_c("yes", "state on the host (CPU tensors); checked against the CPU engine on H2O, 4 beads"),
+    vibrations=_c("yes"),
+    torch_op=_c("yes", "CPU tensors"),
+    higher_order=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
+    embedding_frontends=_c("partial", "`compute`, `compute_graph` and `compute_torch` take `features`; `md_nve` "
+                                      "raises `ValueError`; not checked through MD, relaxation or PIMD"),
+    torchsim=_c("yes", "state on `device='cpu'`"),
+    lammps=_c("no", "`device` takes cuda, metal, cpu or auto",
+              _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
+    domains=_c("partial", "host-staged halo exchange (gloo), `pin_rank` per rank; fully periodic, no dispersion"),
+    multigpu=_c("yes", "through `turbomace.gaudi.MultiHPU`: one worker process per card"),
+)
+for _f in FEATURES:
+    _f["cells"].setdefault("gaudi", _GAUDI.get(_f["id"]))
 
 
 def feature(fid):

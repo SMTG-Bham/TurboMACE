@@ -167,8 +167,23 @@ def probe_multigpu_rejects_model(models, backend, program, atoms):
         MultiGPU([tm]).compute([atoms])
 
 
+def _gaudi_source():
+    path = ROOT / "python/turbomace/gaudi/model.py"
+    if not path.is_file():
+        pytest.skip("no Gaudi backend in this tree")
+    return path.read_text()
+
+
+def probe_gaudi_no_counts_only(models, backend, program, atoms):
+    assert "def prepare_graph_counts" not in _gaudi_source(), "GaudiModel now has counts-only graphs"
+
+
+def probe_gaudi_no_checkpointing(models, backend, program, atoms):
+    assert "checkpoint" not in _gaudi_source(), "GaudiModel now mentions checkpointing: update the matrix"
+
+
 PROBES = {name[len("probe_"):]: fn for name, fn in globals().items() if name.startswith("probe_")}
-STATIC_PROBES = set()  # probes that read the source, whatever the backend
+STATIC_PROBES = {"gaudi_no_counts_only", "gaudi_no_checkpointing"}  # probes that read the source, whatever the backend
 
 
 def _probe_cases():
@@ -200,8 +215,8 @@ def test_probe_names_resolve_and_cuda_hip_cells_use_source_guards():
         if g is None or g[0] != "probe":
             continue
         assert g[1] in PROBES, f"{fid}/{b}: no probe {g[1]!r} in this file"
-        if b in ("cuda", "hip"):
-            assert g[1] in STATIC_PROBES, f"{fid}/{b}: CUDA and HIP cells need a source-level guard"
+        if b in ("cuda", "hip", "gaudi"):
+            assert g[1] in STATIC_PROBES, f"{fid}/{b}: CUDA, HIP and Gaudi2 cells need a source-level guard"
 
 
 @pytest.mark.parametrize("fid,backend,path,text", [
