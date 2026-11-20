@@ -202,6 +202,31 @@ def unpack_structures(p: dict) -> list:
     return out
 
 
+def chunk_by_atoms(counts: Sequence[int], target: int) -> list:
+    """Consecutive index ranges of about ``target`` atoms each (a structure is never split; at least one per chunk)."""
+    out, start, acc = [], 0, 0
+    for i, n in enumerate(counts):
+        if acc and acc + n > target:
+            out.append((start, i))
+            start, acc = i, 0
+        acc += n
+    if start < len(counts):
+        out.append((start, len(counts)))
+    return out
+
+
+def _compute_chunked(model, items: list, kw: dict, target: int) -> dict:
+    """A worker's share as chunks of about ``target`` atoms through ``GaudiModel.compute_pipelined`` (#405): one
+    chunk's host work (neighbour list, graph arrays) overlaps the card's work on the previous one. Results are
+    reassembled in the batch layout of one ``compute`` call."""
+    ranges = chunk_by_atoms([len(a) for a in items], int(target))
+    if len(ranges) < 2:
+        return model.compute(items, **kw)
+    parts = list(model.compute_pipelined([items[a:b] for a, b in ranges], **kw))
+    return {key: np.concatenate([np.atleast_1d(np.asarray(p[key])) if key == "energy" else np.asarray(p[key])
+                                 for p in parts]) for key in parts[0]}
+
+
 def _worker(conn, card: int, program, model_kwargs: dict) -> None:
     """Worker process: load the model on ``card``, then serve requests until told to stop."""
     try:
@@ -221,8 +246,10 @@ def _worker(conn, card: int, program, model_kwargs: dict) -> None:
             return
         try:
             if op == "compute":
-                items, kw = payload
-                res = model.compute(unpack_structures(items) if isinstance(items, dict) else items, **kw)
+                items, kw, *rest = payload
+                items = unpack_structures(items) if isinstance(items, dict) else items
+                chunk = rest[0] if rest else 0
+                res = _compute_chunked(model, items, kw, chunk) if chunk and len(items) > 1 else model.compute(items, **kw)
             elif op == "drive":
                 driver, items, kw = payload
                 res = driver(items, model, **kw)
@@ -312,6 +339,11 @@ class MultiHPU(MultiGPU):
         # On 2 cards, 3 chunks took a strongly uneven batch 793-800 -> 715-734 ms but 24 mixed cells 1103-1173 ->
         # 1404-1520 ms: each chunk is a smaller batch, with more fixed cost per step
         self.relax_chunks = 1
+        # compute: each worker runs its share in chunks of about this many atoms through compute_pipelined, so the
+        # host work of one chunk overlaps the card's work on the previous (#405); 0 (default) = one call per share.
+        # It pays only with about 8 or more CPUs per worker (the two threads both do host work): on one card with 9
+        # cores 64x864 437 -> 280 ms; on 2 cards with 4 CPUs each 227 -> 340 ms, with 8 each 219 -> 195-203 ms
+        self.pipeline_atoms = 0
         try:
             for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
                 mine, theirs = socket.socketpair()
@@ -454,7 +486,8 @@ class MultiHPU(MultiGPU):
             return self._reply(self._conns[0], "computing")
         items = list(atoms_list)
         counts = np.array([len(a) for a in items], dtype=np.int64)
-        groups, parts = self._run(lambda sub, idx: ("compute", (pack_structures(sub), kw)), items, self._work(items))
+        groups, parts = self._run(lambda sub, idx: ("compute", (pack_structures(sub), kw, self.pipeline_atoms)), items,
+                                  self._work(items))
         B, starts = len(items), np.concatenate([[0], np.cumsum(counts)])
         out = {}
         for d, res in parts.items():

@@ -104,6 +104,23 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   |---|---|---|
   | 8 × 864 Cu cells, alternating 0.3 Å and 0.005 Å rattles | 793–800 ms | 715–734 ms |
   | 20-step relaxation of 24 mixed Cu cells | 1103–1173 ms | 1404–1520 ms |
+- **Pipelined workers** (#405, opt-in). With `pool.pipeline_atoms = n`, each worker runs its share of a `compute`
+  in chunks of about n atoms through `GaudiModel.compute_pipelined`: one chunk's host work (neighbour list, graph
+  arrays) overlaps the card's work on the previous one. Results keep the batch layout; they are bitwise those of one
+  call per share unless a chunk holds a single structure (rounding level, about 2e-6 eV). It needs CPUs: the two
+  threads of a worker both do host work. Measured (gaudi008, job 2094305, MP-0 medium, fresh rattles per call):
+
+  | Batch | Cards, CPUs per worker | `pipeline_atoms=0` | 3456 | 1728 |
+  |---|---|---|---|---|
+  | 64 × 864 Cu | 1, 9 | 437–466 ms | 280–284 ms | 282 ms |
+  | 24 mixed Cu cells | 1, 9 | 288–317 ms | 203–252 ms | 171–176 ms |
+  | 64 × 864 Cu | 2, 4 | 226–227 ms | 340–379 ms | 469–484 ms |
+  | 24 mixed Cu cells | 2, 4 | 161–166 ms | 203–229 ms | 95–97 ms |
+  | 64 × 864 Cu | 2, 8 (siblings) | 219–220 ms | 195–203 ms | |
+  | 24 mixed Cu cells | 2, 8 (siblings) | 165–169 ms | 109–112 ms | |
+
+  So set it when each worker has about 8 or more CPUs (a full node gives each of 8 workers 9 cores), and not on a
+  small allocation split over several cards. The default stays 0.
 - **Cards.** The calling process must not hold one of the pool's cards (no `GaudiModel` on that card in the caller).
 - **Overhead.** On one card, measured against a `GaudiModel` in the caller: about 2 ms per batch of 16 × 108 atoms
   (10.5 against 8 ms), and nothing measurable at 4 × 864 atoms. `compute` sends each share as a few contiguous

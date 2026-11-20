@@ -167,3 +167,12 @@ def test_merge_relax_stats():
     m = _merge_stats(a, b)
     assert (m.steps, m.rebuilds, m.wall, m.max_atoms, m.batch_atoms) == (15, 3, 1.5, 200, [50, 60])
     assert (m.skin, m.step_overhead) == (0.4, 0.2) and a.steps == 10 and a.batch_atoms == [50]
+
+
+def test_chunk_by_atoms():
+    """#405: a worker's share in chunks of about a target atom count, structures whole, in order."""
+    from turbomace.gaudi.multi import chunk_by_atoms
+
+    assert chunk_by_atoms([864] * 8, 3456) == [(0, 4), (4, 8)]
+    assert chunk_by_atoms([100, 5000, 100, 100], 1000) == [(0, 1), (1, 2), (2, 4)]
+    assert chunk_by_atoms([10], 1) == [(0, 1)] and chunk_by_atoms([], 100) == []

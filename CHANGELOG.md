@@ -448,6 +448,20 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU` workers can pipeline their share (#405, opt-in)
+
+- **What.** `pool.pipeline_atoms = n` makes each worker run its share of a `compute` in chunks of about n atoms
+  (`multi.chunk_by_atoms`, structures whole) through `GaudiModel.compute_pipelined`, so one chunk's host work
+  overlaps the card's work on the previous one. The default stays 0 (one call per share).
+- **Measured** (gaudi008, job 2094305, MP-0 medium, `build/gaudi/multi/multi_hpu_scale.py`): on one card with 9
+  cores, 64 × 864 atoms 437–466 → 280–284 ms and 24 mixed cells 288–317 → 171–176 ms (chunks of 1728 atoms). On 2
+  cards it pays only with enough CPUs per worker: with 4 CPUs each, 64 × 864 went 227 → 340–480 ms; with 8 each
+  (hyperthread siblings), 219 → 195–203 ms and the mixed cells 165–169 → 109–112 ms. Table in `docs/guide/gaudi.md`.
+- **Results** keep the batch layout and are bitwise those of one call per share, except chunks holding a single
+  structure (rounding level, 2.2e-6 eV).
+- **Tests.** `test_pipelined_compute_in_the_workers`, `test_chunk_by_atoms`. The 2-card hang of the first attempt
+  was the shared neighbour-list state fixed in bb31da9e.
+
 ### Gaudi2: `compute_pipelined` aborted on single-structure batches (fixed, #405)
 
 - **Bug.** The runtime kept the last native neighbour list (`tmg_neighbors`, read by `tmg_graph_prep_last`) in one

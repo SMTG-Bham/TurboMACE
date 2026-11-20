@@ -114,6 +114,27 @@ def test_relax_chunks_from_a_shared_queue(pool):
     assert sum(st.steps for st in stats.values()) > 0 and set(stats) <= {m.device for m in pool.models}
 
 
+def test_pipelined_compute_in_the_workers(pool):
+    """#405: with pipeline_atoms each worker runs its share in chunks through compute_pipelined; the results keep
+    the batch layout and input order, and match one call per share to float32 rounding."""
+    items = _structures() * 3
+    old = pool.pipeline_atoms
+    try:
+        pool.pipeline_atoms = 0
+        ref = pool.compute(items)
+        pool.pipeline_atoms = 200
+        res = pool.compute(items)
+    finally:
+        pool.pipeline_atoms = old
+    assert set(res) == set(ref)
+    for key in ref:
+        assert np.shape(res[key]) == np.shape(ref[key])
+    n = np.array([len(a) for a in items])
+    assert (np.abs(res["energy"] - ref["energy"]) / n).max() < 1e-6
+    assert np.abs(res["forces"] - ref["forces"]).max() < 1e-5
+    assert np.abs(res["stress"] - ref["stress"]).max() < 1e-6
+
+
 def test_unpicklable_option_is_reported(pool):
     from turbomace.md import NVE
 
