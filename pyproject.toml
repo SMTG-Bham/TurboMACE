@@ -5,11 +5,16 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "turbomace"
 version = "0.1.0"
-description = "Fast standalone inference engine for MACE interatomic potentials (CPU + CUDA)"
+description = "Fast standalone inference for MACE interatomic potentials on CPU, CUDA, Metal, and experimental AMD HIP"
 readme = "README.md"
 license = { text = "MIT AND LGPL-3.0-or-later AND Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = ["numpy>=2", "safetensors>=0.4"]
+
+[project.urls]
+Repository = "https://github.com/SMTG-Bham/TurboMACE"
+Documentation = "https://github.com/SMTG-Bham/TurboMACE/tree/main/docs"
+Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]

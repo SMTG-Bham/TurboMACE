@@ -65,9 +65,8 @@ engine changes also need the same-hardware 3% comparison before acceptance.
       The separate CPU NonLinear planner and historical-trajectory failures have
       fixes passing the Linux CPU suite (2629 passed, 46 skipped); evidence is in `bench/baselines/cpu-nl-gate-2026-11/`
       and `tests/fixtures/ensembles_golden/README.md`. Actions still needs its own run.
-- [ ] Add a top-level MIT `LICENSE` file and complete the package metadata: authors, project URLs,
-  classifiers,
-      keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
+- [ ] Add a top-level MIT `LICENSE` file and complete the package metadata with authors, classifiers
+      and keywords. Preserve the native dispersion licences and third-party notices; `pyproject.toml` now declares
       `MIT AND LGPL-3.0-or-later AND Apache-2.0`.
 - [ ] Run the CUDA suite and the CUDA benchmark matrix on the A100 against the merged `main`;
       `bench/baselines/a100-cuda.json` is the reference. The later RTX 4080 SUPER runs, including dispersion,
