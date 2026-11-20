@@ -45,6 +45,7 @@
 #include "../core/d4_model.hpp"
 #include "../core/ewald.hpp"
 #include "../core/lattice.hpp"
+#include "../core/neighbor_reuse.hpp"
 #include "../core/pair_constants.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
@@ -145,7 +146,7 @@ struct Edge {
   std::int16_t a, b, c, pad;
 };
 
-constexpr int kViews = 3;  // CN, pair, ATM
+constexpr int kViews = kNeighborViews;  // CN, pair, ATM
 
 // Directed lattice-site edges (i -> j, n) in CSR rows. Each row is ordered by
 // radius band at build time so the CN, pair and ATM views are row prefixes.
@@ -160,30 +161,7 @@ struct Graph {
   }
 };
 
-struct Bands {
-  int n = 0;
-  double radius2[kViews] = {0, 0, 0};
-  int view_band[kViews] = {-1, -1, -1};
-};
-
-Bands make_bands(const std::array<double, kViews>& radius) {
-  std::vector<double> distinct;
-  for (double r : radius) {
-    if (r > 0.0) distinct.push_back(r * r);
-  }
-  std::sort(distinct.begin(), distinct.end());
-  distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
-  Bands bands;
-  bands.n = static_cast<int>(distinct.size());
-  for (int b = 0; b < bands.n; ++b) bands.radius2[b] = distinct[static_cast<std::size_t>(b)];
-  for (int v = 0; v < kViews; ++v) {
-    const double r = radius[static_cast<std::size_t>(v)];
-    bands.view_band[v] = r > 0.0 ? static_cast<int>(std::lower_bound(distinct.begin(), distinct.end(), r * r) -
-                                                    distinct.begin())
-                                 : -1;
-  }
-  return bands;
-}
+using Bands = RadiusBands;
 
 inline int band_of(double r2, const Bands& bands) {
   for (int b = 0; b < bands.n; ++b) {
@@ -203,7 +181,7 @@ constexpr long long kBruteForceLimit = 1LL << 22;
 // Build the band-ordered graph. Returns the smallest r^2 among the edges.
 double build_graph(const Lattice& lattice, const double* x, std::size_t n,
                    const std::array<double, kViews>& radius, Graph& graph, const char** builder) {
-  const Bands bands = make_bands(radius);
+  const Bands bands = make_radius_bands(radius);
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   graph.row_ptr.assign(n + 1, 0);
   graph.edges.clear();
@@ -396,7 +374,7 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   return *std::min_element(min_r2.begin(), min_r2.end());
 }
 
-// The CUDA NeighborCache reuse rule: rebuild unless 2u + eps R < skin, with u
+// The CUDA NeighborCache reuse rule (core/neighbor_reuse.hpp): rebuild unless 2u + eps R < skin, with u
 // measured from the affinely deformed reference positions.
 class NeighborCache {
  public:
@@ -430,39 +408,7 @@ class NeighborCache {
  private:
   bool needs_rebuild(const Geometry& geometry, const Lattice& lattice, const std::array<double, kViews>& radius,
                      double skin) const {
-    if (!valid || positions_.size() != 3 * geometry.n_atoms || pbc_ != geometry.pbc || radius_ != radius ||
-        !(skin > 0.0)) {
-      return true;
-    }
-    for (int k = 0; k < 3; ++k) {
-      if (geometry.pbc[static_cast<std::size_t>(k)] && skin >= 2.0 * lattice.spacing[static_cast<std::size_t>(k)]) {
-        return true;
-      }
-    }
-    double t[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j)
-        for (int k = 0; k < 3; ++k) t[3 * i + j] += inverse_[static_cast<std::size_t>(3 * i + k)] *
-                                                     lattice.basis[static_cast<std::size_t>(3 * k + j)];
-    double norm2 = 0;
-    for (int i = 0; i < 9; ++i) {
-      const double d = t[i] - (i % 4 == 0 ? 1.0 : 0.0);
-      norm2 += d * d;
-    }
-    const double eps = std::sqrt(norm2);
-    double max_d2 = 0.0;
-    for (std::size_t i = 0; i < 3 * geometry.n_atoms; i += 3) {
-      double d2 = 0;
-      for (int c = 0; c < 3; ++c) {
-        const double reference = positions_[i] * t[c] + positions_[i + 1] * t[3 + c] + positions_[i + 2] * t[6 + c];
-        const double d = geometry.positions[i + static_cast<std::size_t>(c)] - reference;
-        d2 += d * d;
-      }
-      if (!std::isfinite(d2)) return true;
-      max_d2 = std::max(max_d2, d2);
-    }
-    const double rmax = std::max({radius[0], radius[1], radius[2]});
-    return !(2 * std::sqrt(max_d2) + eps * rmax < skin);
+    return neighbor_rebuild_needed(valid, positions_, pbc_, radius_, inverse_, geometry, lattice, radius, skin);
   }
 
   std::vector<double> positions_;
