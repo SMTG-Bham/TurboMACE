@@ -62,6 +62,15 @@ _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this ma
 _LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
 
 
+def _free_bytes(device):
+    """Device memory a new allocation can use: the driver's free memory plus the blocks torch's caching allocator
+    holds unused (``_memory._auto_max_atoms`` reads the driver's figure alone, on purpose)."""
+    import torch
+
+    free, _ = torch.cuda.mem_get_info(device)
+    return free + (torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device))
+
+
 def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it.
 

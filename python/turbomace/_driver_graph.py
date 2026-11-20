@@ -113,12 +113,16 @@ class EngineReserve:
         self.set(0)
 
 
-def _regen_cells(tm, n_atoms):
+def _regen_cells(tm, n_atoms, gate=True):
     """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
-    as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph."""
+    as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph.
+
+    ``gate`` (the drivers): ``TM_MD_REGEN=0`` and anything but a CUDA :class:`TurboMACE` give ``False`` before the
+    engine is read. :meth:`TurboMACE.compute` passes ``False`` for its own CUDA model: the plan's ``regen_edges``
+    alone decides (1 always, negative from ``_CUDA_RELEASE_CACHE_ATOMS`` atoms)."""
     from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE) or not tm.is_cuda:
+    if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE) or not tm.is_cuda):
         return False
     mode = int(getattr(tm.engine, "regen_edges", 0))
     return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
