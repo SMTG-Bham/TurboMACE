@@ -21,7 +21,8 @@ qualification is still required. Defaults remain generic and eager.
   eager. Captured-address invalidation, checked drains and deferred callback drops
   protect storage ownership. See [contracts and counters](../guide/hip-runtime-preparation.md).
 
-Provider snapshots cover loaded ELF/build files and explicit extra inputs. They
+Provider snapshots cover the HIPRTC/COMGR/runtime/executable `DT_NEEDED` closure
+and explicit extra inputs, hashed once per process. They
 are not proof of every non-DSO or lazily loaded compiler dependency: use immutable,
 fully pinned providers. Owner cancellation suppresses stale publication;
 `queue.drop()` is the explicit cancel-and-wake operation.
@@ -58,23 +59,59 @@ The local frontend environment uses existing CUDA PyTorch, not ROCm PyTorch.
 Host stand-ins and offline AMD code generation do not establish GPU correctness,
 async lifetime behavior, Radeon support or a 3% timing/memory gate.
 
+## ARCHER2 MI210 results, 20 November 2026
+
+Branch merged with main `3a92aa0`; ROCm 6.3.4, PrgEnv-gnu, LibSci, `pytorch/2.9.1-gpu`,
+`gfx90a`, budget `e05-pool`. The PR head before the merge (`85c2285`) gave the same
+test results as the merged branch. Merging needed one adaptation: main's CUDA graph
+key has nine fields (the polar long-range epoch), so the HIP replay key now carries
+nine canonical fields, seven staging addresses and the epoch, and per-atom virial
+requests stay eager.
+
+- HIP suite and native tests (`321abee8`/`b007ecb8`): 173 passed, 8 skipped. The only
+  failure is `test_all_variants_against_cpu_and_oracle[spline-fp64]` (stress 1.104e-9
+  against 1e-9). It fails identically on main and passes with `TM_SPLINE_PACK=0`: the CPU
+  reference's packed fp64 spline table (#294) moves the result, not this PR.
+- `TM_HIP_EXPERIMENTAL_GRAPH=1`: `test_hip_experimental_graph.py` (fp64/fp32 x
+  exact/spline) passes with positive captures and replays, plus inference and runtime
+  tests (25 passed). `TM_GRAPH=0` vetoes it.
+- `TM_HIP_RTC_ADD=1`: generated add passes in fp64 and fp32 with positive launches and no
+  fallbacks; a missing provider falls back once; `TM_JIT=0` gives zero launches.
+- Two test defects were fixed: the fallback test called the `notices` property, and three
+  native tests hard-coded `c++` (ARCHER2's system GCC rejects `-std=c++20`).
+
+Paired timing, one MI210, separate processes in ABBA order, 22 atoms / 1290 edges,
+exact radial, median of 400 calls:
+
+| Model | Generic | Graph replay | Generated add |
+| --- | ---: | ---: | ---: |
+| residual fp64 | 7.159 ms | 7.114 ms (-0.6%) | 7.362 ms (+2.8%) |
+| residual fp32 | 6.852 ms | 6.798 ms (-0.8%) | 7.053 ms (+2.9%) |
+| embedding fp64 | 7.157 ms | 7.172 ms (+0.2%, not captured) | 7.388 ms (+3.2%) |
+| embedding fp32 | 6.896 ms | 6.876 ms (-0.3%, not captured) | 7.107 ms (+3.1%) |
+
+Replay captured once and replayed 419 times for the residual model and used 14.7 MB more
+device memory for staging; node inputs keep the embedding model eager, as intended. At
+this size the call is not launch-bound, so replay gains little. Generated add is at the
+3% regression limit and is not an accepted optimisation.
+
+Provider snapshot cost: hashing every loaded ELF read 8.49 GB under ROCm PyTorch
+(rocSOLVER, rocSPARSE, MAGMA, RCCL, MIOpen, Triton) and the first generated-add call took
+34.4 s cold and 32.5 s with a warm disk cache. With the `DT_NEEDED` provider closure hashed
+once per process (`d63b7b76`): 2.71 s cold (including compilation), 0.94 s warm, 0.024 s
+for a second engine in the same process; generic first call 0.08 s.
+
+Also found on main while qualifying #355: running `tests/backends/hip/test_hip_runtime.py`
+before PyTorch initialises HIP in the same process leaves PyTorch with "No HIP GPUs are
+available" for every later test.
+
 ## Remaining hardware work
 
-1. Obtain a usable allocation. All four assigned ARCHER accounts were explicitly
-   CPU-minute-per-job limited to zero at the last audit; both pending job IDs were
-   preserved. Do not compile on ARCHER login nodes. Keep the existing SSH connection
-   alive, but verify its current state before reuse.
-2. Build the frozen current source with the qualified ARCHER GNU/ROCm6.3/LibSci
-   environment and retain exact source, compiler, provider and component provenance.
-3. Run resource/compiler/cache/prewarm smoke tests, then the actual engine tests
-   under `tests/backends/hip/` for experimental add and graph replay. Require positive
-   optional dispatch counters; fallback alone is not acceptance. Test both feature
-   precisions and radial modes, output/topology changes, release/reuse, caller
-   streams and unsupported schedules.
-4. Compare generic and opt-in accuracy against the existing oracle limits, and
-   cold/warm cost, full-call wall time, atom-steps/s and native/Torch/host memory on
-   the same otherwise idle GPU. Retain the unchanged 3% regression criterion.
-5. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
+1. Decide whether generated add is worth keeping: it is correct but 3% slower on the
+   measured case. Graph replay needs launch-bound or larger cases to show a gain.
+2. Measure larger systems and memory on controlled hardware before any acceptance claim.
+   The 3% regression criterion is unchanged.
+3. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
 
 Earlier immutable resource-r1/r2 and engine-add-r1 archives remain useful component
 snapshots; do not relabel them as this combined source. Raw artifacts stay ignored

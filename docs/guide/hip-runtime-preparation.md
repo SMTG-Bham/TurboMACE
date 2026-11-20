@@ -47,9 +47,18 @@ gates remain pending on controlled hardware.
 `provider_snapshot` verifies the HIPRTC compile symbol belongs to the explicitly
 opened provider, resolves COMGR through that provider's loader scope, and identifies
 the actual runtime symbol's provider. Its dependency digest includes canonical
-paths and SHA256 bytes for every file-backed loaded ELF, including the executable
-and loader, plus explicitly supplied extra input files. This conservatively binds
-the build and loaded dependency versions rather than relying on HIPRTC API version.
+paths and SHA256 bytes for the provider closure: the HIPRTC provider, its COMGR,
+the HIP runtime and the executable, with every loaded library they need
+(`DT_NEEDED`, transitively, including the loader), plus explicitly supplied extra
+input files. Libraries the host application loaded for other reasons (PyTorch's
+ROCm math libraries, for example) are not compiler inputs and are excluded; if a
+needed name cannot be matched to a loaded object, every loaded ELF is hashed
+instead. Loaded files are hashed once per process while their device, inode, size
+and modification/change times are unchanged; extra inputs are rehashed on every
+snapshot. On ARCHER2 with ROCm PyTorch, hashing every loaded ELF read 8.49 GB and
+made the first generated-add call take 33-40 s even with a warm disk cache. This
+binds the build and compiler dependency versions rather than relying on HIPRTC API
+version.
 The request key separately includes source, headers, target/features, precision,
 runtime ABI and every selected compiler option.
 
@@ -57,7 +66,8 @@ These snapshots require immutable provider installations for the lifetime of the
 process. They identify loaded files, not an arbitrary compiler's filesystem reads.
 Every non-DSO input (separate device libraries, external headers or build provenance)
 must be supplied explicitly as an absolute file path. Compiler dependencies loaded
-lazily must be initialized before snapshot/cache lookup. Do not qualify an unknown
+lazily with `dlopen` (outside the `DT_NEEDED` closure, other than COMGR) must be
+passed as extra inputs. Do not qualify an unknown
 provider using a snapshot alone. Missing symbols, inaccessible files or a provider
 mismatch reject optional preparation; callers retain the checked generic fallback.
 The current engine-add integration supplies self-contained source and builtin types
