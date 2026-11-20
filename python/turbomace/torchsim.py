@@ -263,8 +263,9 @@ class TorchSimModel(ModelInterface):
             ``"forces"``
                 Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
             ``"stress"``
-                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero unless
-                periodic boundary conditions are enabled in all directions.
+                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
+                that is not periodic in all three directions or whose cell volume is at most 1e-10
+                (per system, as :meth:`TurboMACE.compute`, also in a batch of mixed periodicity).
 
         Raises
         ------
@@ -334,8 +335,10 @@ class TorchSimModel(ModelInterface):
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
+            # per system, as compute(): stress only for a system periodic along all three axes with V > 1e-10, zero
+            # for the others (also within a mixed batch); pbc is (3,) for the whole batch or (S, 3)
             vol = torch.linalg.det(cell).abs()
-            periodic = c["periodic"]
-            st = res["dE_dstrain"] / vol.clamp_min(1e-12).view(-1, 1, 1)
-            out["stress"] = (st if periodic else torch.zeros_like(st)).to(self._dtype)
+            ok = pbc.to(vol.device).reshape(-1, 3).all(-1) & (vol > 1e-10)
+            st = res["dE_dstrain"] / torch.where(ok, vol, torch.ones_like(vol)).view(-1, 1, 1)
+            out["stress"] = torch.where(ok.view(-1, 1, 1), st, torch.zeros_like(st)).to(self._dtype)
         return out
