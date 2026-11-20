@@ -520,6 +520,33 @@ def test_compute_torch_matches_compute(model):
     assert abs(float(res["node_energy"].sum()) - float(res["energy"][0])) < 1e-8 * len(at)
 
 
+def test_plan_key_separates_geometry_paths(model):
+    """A host-geometry step and a device-geometry step of the same sizes (#167) must not share a launch plan: the
+    device-geometry step replayed the host plan, which re-uploaded the last host call's edge vectors."""
+    import torch
+
+    from turbomace.neighbors import build_graph
+
+    assert model.device_geometry
+    at, _ = atoms_of("mp0_864")
+    g, _, _ = build_graph([at], model.r_max, model.species_of)
+    t = lambda a, d: torch.from_numpy(np.array(a, dtype=d))  # noqa: E731
+
+    def energy(shifts, version):
+        r = model.compute_torch(t(g.positions, np.float64), t(g.species, np.int32), t(g.system, np.int32),
+                                t(g.sender, np.int32), t(g.receiver, np.int32), t(shifts, np.float64), 1,
+                                version=version)
+        return float(r["energy"][0])
+
+    moved = np.asarray(g.shifts) * 1.002
+    ref = energy(g.shifts, -1)  # host geometry (no skin list), records the key's plan
+    energy(moved, -1)
+    energy(moved, -1)  # the host plan replays, its pinned edge vectors hold the moved geometry
+    dev = energy(g.shifts, 7002)  # a skin list below DGEO_MAX_EDGES: device geometry, same sizes
+    assert abs(dev - ref) < 1e-6 * len(at)
+    assert abs(energy(moved, -1) - dev) > 1e-3
+
+
 def test_md_driver_nve_follows_cpu_engine(model):
     """turbomace.md (NVE) with the Gaudi model follows the fp64 CPU engine's trajectory."""
     import turbomace as tm

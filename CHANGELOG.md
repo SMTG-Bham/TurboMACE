@@ -448,6 +448,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: a device-geometry step could replay a host-geometry launch plan (fixed, #167)
+
+- **What went wrong.** The launch-plan key did not record which geometry path a step took. A skin-list step with
+  the geometry on the card and a step with host geometry could have the same sizes, and then shared one plan.
+  The device-geometry step then replayed the host plan, which re-uploaded the last host call's edge vectors from
+  its pinned buffer, and returned that call's energies and forces.
+- **Reproduced** on MP-0 medium with 864 atoms (67k edges, below `DGEO_MAX_EDGES`):
+  - `compute_torch` without a skin list, with strained image shifts;
+  - then a skin list with the original shifts.
+
+  The second call returned the strained energy (−4221.4287 against −4221.6719 eV). The full test suite showed it
+  only through test order: `test_skin_device_geometry[mp0_864]` running before a host-path call of the same size.
+- **Fix.** The path (`_dgeo_step`) is part of the plan key.
+- **Test.** `test_plan_key_separates_geometry_paths` fails without the fix and passes with it.
+
 ### Gaudi2: `MultiHPU` splits batches by estimated card work (#408, part 1)
 
 - **What changed.** `MultiHPU` now weights each structure by atoms + `EDGE_COST` (1/13) × expected edges within

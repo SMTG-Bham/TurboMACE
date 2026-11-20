@@ -1121,6 +1121,7 @@ class GaudiModel:
         self._halo_perm = None  # input order of the device's real nodes for the current domain-decomposed call
         self._prepared = None  # prepare_graph: (species, system, sender, receiver, image shifts, S, version)
         self.reuse_topology = True
+        self._dgeo_step = False  # the last _upload took the device-geometry path (#167); part of the plan key
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
         self.program = split_wide_convs(pad_channels(program if isinstance(program, Program) else Program.load(program)))
         why = check_program(self.program)
@@ -1505,7 +1506,10 @@ class GaudiModel:
         vectors for the virial ``dV6``). Large arrays go up asynchronously from pinned memory. With
         ``defer_sender`` the sender grouping is computed by :meth:`_sender_arrays`, called once the
         forward pass is queued."""
-        if out.get("_dgeo"):
+        # which geometry path this step takes is part of the plan key: the two paths can have the same sizes, and a
+        # device-geometry step replaying a host-geometry plan re-uploaded that plan's stale edge vectors (#167)
+        self._dgeo_step = bool(out.get("_dgeo"))
+        if self._dgeo_step:
             return self._upload_dgeo(out, N, E, species)
         rptr = out["rptr"]
         self._hg = (out, N, E)  # host graph arrays of this call (density and host terms)
@@ -2196,7 +2200,7 @@ class GaudiModel:
         convs = tuple((c.r1, c.has_z, getattr(c, "z_key", None)) for c in self.conv_list)
         tiles = (tuple((c0, c1) for c0, c1, _ in g.get("r1_tiles", ())), g.get("r1_Mt"), g.get("r1_slot"))
         return (self.rt.gen, need_grad, g["N"], g["E"], g.get("E16"), g["nch"], g["nnch"], ranges, convs, tiles,
-                self._sv_dev_key, self._dg_resident)
+                self._sv_dev_key, self._dg_resident, self._dgeo_step)
 
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
         try:
