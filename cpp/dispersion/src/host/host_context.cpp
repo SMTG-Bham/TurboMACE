@@ -45,6 +45,7 @@
 #include "../core/d4_model.hpp"
 #include "../core/ewald.hpp"
 #include "../core/lattice.hpp"
+#include "../core/pair_constants.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
 
@@ -54,6 +55,7 @@ namespace {
 
 constexpr int kPad = 8;
 constexpr int kBlock = kPad * kPad;
+static_assert(D3SpeciesTables::kPad == kPad && D4SpeciesTables::kPad == kPad, "species tables share the padding");
 
 inline int n_threads() {
 #ifdef _OPENMP
@@ -122,9 +124,7 @@ class StageTimer {
   std::string note_;
 };
 
-struct PairConst {
-  double rc_cn, kappa, r0_6, r0_8, r0_atm, aux;
-};
+using PairConst = PairConstants;
 
 // Species tables of either model (the host counterpart of cuda::ModelView).
 struct Model {
@@ -1812,48 +1812,13 @@ struct D3HostContext::Impl {
   }
 
   void build_model() {
-    const std::size_t S = unique.size();
-    m.S = static_cast<int>(S);
-    m.nref.resize(S);
-    m.cnref.assign(S * kPad, 0.0);
-    m.maxmask.assign(S, 0u);
-    m.c6ref.assign(S * S * kBlock, 0.0);
-    for (std::size_t s = 0; s < S; ++s) {
-      const int z = unique[s];
-      const int nref = reference->nref(z);
-      m.nref[s] = nref;
-      double maximum = reference->reference_cn(z, 0);
-      for (int a = 0; a < nref; ++a) {
-        m.cnref[s * kPad + static_cast<std::size_t>(a)] = reference->reference_cn(z, a);
-        maximum = std::max(maximum, reference->reference_cn(z, a));
-      }
-      for (int a = 0; a < nref; ++a) {
-        if (reference->reference_cn(z, a) == maximum) m.maxmask[s] |= 1u << a;
-      }
-    }
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t t = 0; t < S; ++t) {
-        double* block = m.c6ref.data() + (s * S + t) * kBlock;
-        for (int a = 0; a < m.nref[s]; ++a) {
-          for (int b = 0; b < m.nref[t]; ++b) block[a * kPad + b] = reference->c6(unique[s], unique[t], a, b);
-        }
-      }
-    }
-    m.pair.resize(S * S);
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t t = 0; t <= s; ++t) {
-        PairConst value{};
-        value.rc_cn = reference->rcov(unique[s]) + reference->rcov(unique[t]);
-        value.kappa = 3 * reference->r4r2(unique[s]) * reference->r4r2(unique[t]);
-        const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-        const double r0_2 = r0 * r0;
-        value.r0_6 = r0_2 * r0_2 * r0_2;
-        value.r0_8 = value.r0_6 * r0_2;
-        value.r0_atm = D3Parameters::kRs9 * reference->rvdw(unique[s], unique[t]);
-        m.pair[s * S + t] = value;
-        m.pair[t * S + s] = value;
-      }
-    }
+    D3SpeciesTables tables = make_d3_species(*reference, unique);
+    m.S = static_cast<int>(unique.size());
+    m.nref = std::move(tables.nref);
+    m.cnref = std::move(tables.cnref);
+    m.maxmask = std::move(tables.maxmask);
+    m.c6ref = std::move(tables.c6ref);
+    m.pair = make_d3_pair_constants(*reference, unique, parameters);
     m.s6 = parameters.s6;
     m.s8 = parameters.s8;
     m.s9 = parameters.s9;
@@ -2046,8 +2011,6 @@ constexpr double kSqrt2Pi = 0.79788456080286541;  // sqrt(2/pi)
 constexpr double kEpsNorm = 1.4916681462400413e-154;
 constexpr double kEwaldEps = 1.4901161193847656e-08;
 constexpr double kWsTol = 0.01;
-constexpr double kK4 = 4.10451;
-constexpr double kK5 = 19.08857;
 
 inline double erf_count(double rc, double r) { return 0.5 * (1.0 + std::erf(-kKcnD4 * (r - rc) / rc)); }
 
@@ -2056,14 +2019,9 @@ inline double erf_dcount(double rc, double r) {
   return -(kKcnD4 * std::exp(-(exponent * exponent))) / (kSqrtPi * rc);
 }
 
-inline double zeta(double a, double c, double qref, double qmod) {
-  if (qmod < 0.0) return std::exp(a);
-  return std::exp(a * (1.0 - std::exp(c * (1.0 - qref / qmod))));
-}
-
 inline double dzeta(double a, double c, double qref, double qmod) {
   if (qmod <= 0.0) return 0.0;
-  return -a * c * std::exp(c * (1.0 - qref / qmod)) * zeta(a, c, qref, qmod) * qref / (qmod * qmod);
+  return -a * c * std::exp(c * (1.0 - qref / qmod)) * d4_zeta(a, c, qref, qmod) * qref / (qmod * qmod);
 }
 
 // Wigner-Seitz images of the pair (a, b) in upstream mode; 27-bit mask.
@@ -2294,24 +2252,7 @@ struct D4HostContext::Impl {
     m.cnref = t.cnref;
     m.maxmask = t.maxmask;
     m.c6ref = t.c6ref;
-    m.pair.resize(S * S);
-    const double k6 = 2 * std::pow(11.28174, 2.0);
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t v = 0; v <= s; ++v) {
-        PairConst value{};
-        value.rc_cn = t.rcov[s] + t.rcov[v];
-        value.kappa = 3 * t.r4r2[s] * t.r4r2[v];
-        const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-        const double r0_2 = r0 * r0;
-        value.r0_6 = r0_2 * r0_2 * r0_2;
-        value.r0_8 = value.r0_6 * r0_2;
-        value.r0_atm = r0;
-        const double xx = std::fabs(t.en[s] - t.en[v]) + kK5;
-        value.aux = kK4 * std::exp(-(xx * xx) / k6);
-        m.pair[s * S + v] = value;
-        m.pair[v * S + s] = value;
-      }
-    }
+    m.pair = make_d4_pair_constants(t, parameters);
     m.s6 = parameters.s6;
     m.s8 = parameters.s8;
     m.s9 = parameters.s9;
@@ -2585,7 +2526,7 @@ struct D4HostContext::Impl {
           dgwk = 0.0;
         }
         const double qref = t.qref[s * kPad + static_cast<std::size_t>(a)];
-        const double scale = zeta(parameters.ga, gi, qref, qi);
+        const double scale = d4_zeta(parameters.ga, gi, qref, qi);
         const std::size_t slot = i * kPad + static_cast<std::size_t>(a);
         w[slot] = gwk * scale;
         if (derivatives) {
@@ -2593,7 +2534,7 @@ struct D4HostContext::Impl {
           dwq[slot] = gwk * dzeta(parameters.ga, gi, qref, qi);
         }
         if (atm) {
-          const double scale0 = zeta(parameters.ga, gi, qref, zi);
+          const double scale0 = d4_zeta(parameters.ga, gi, qref, zi);
           w0[slot] = gwk * scale0;
           if (derivatives) dw0[slot] = dgwk * scale0;
         }
