@@ -19,7 +19,10 @@ def main(argv=None):
         (mace-torch ``.model`` file), the required ``-o``/``--output`` (``.tmace`` file to
         write), the optional ``--head`` (head to export for multihead models) and ``--total-charge`` /
         ``--total-spin``, which fix a joint embedding's per-system features
-        (:func:`turbomace.embedding.fix_features`; the default of a feature left out).
+        (:func:`turbomace.embedding.fix_features`; the default of a feature left out), and
+        ``--polar-pair-repulsion {omit,include}`` for a ``PolarMACE`` trained with pair repulsion
+        (``polar_pair_repulsion`` of :func:`~turbomace.export.mace_export.export_model`; default ``omit``, as
+        released mace-torch).
 
     Raises
     ------
@@ -44,9 +47,14 @@ def main(argv=None):
                     help="fix the joint embedding's total charge (for LAMMPS, which cannot supply it per structure)")
     ap.add_argument("--total-spin", type=float, default=None,
                     help="fix the joint embedding's spin multiplicity (as --total-charge)")
+    ap.add_argument("--polar-pair-repulsion", choices=("omit", "include"), default=None,
+                    help="PolarMACE trained with pair repulsion: leave the ZBL term out of the energy, as released "
+                         "mace-torch does (omit, the default), or include it, as the upstream fix "
+                         "ACEsuit/mace#1799 does (include)")
     a = ap.parse_args(argv)
     model = torch.load(a.model, map_location="cpu", weights_only=False)
-    prog = export_model(model, head=a.head)
+    ppr = None if a.polar_pair_repulsion is None else a.polar_pair_repulsion == "include"
+    prog = export_model(model, head=a.head, polar_pair_repulsion=ppr)
     fixed = {k: v for k, v in (("total_charge", a.total_charge), ("total_spin", a.total_spin)) if v is not None}
     if fixed:  # #429: the constant embedding row folded into the element table
         from ..embedding import fix_features

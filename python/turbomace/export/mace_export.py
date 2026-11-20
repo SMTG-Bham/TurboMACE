@@ -126,6 +126,14 @@ class Exporter:
         Head to export for a multihead model. If omitted, the head named ``"Default"``
         (case-insensitive) is used if present, else the first head, with a warning. Ignored
         for single-head models.
+    polar_pair_repulsion : bool, optional
+        For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
+        repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. Released mace-torch (up to
+        0.3.17 at least) computes the term for ``PolarMACE`` and leaves it out of the energy (ACEsuit/mace#1776),
+        so a model trained with it was fitted without the term. The default, ``False``, leaves it out and matches
+        that; ``True`` includes it, for a model trained with the upstream fix (ACEsuit/mace#1799). Either way a
+        :class:`~turbomace.TurboMACEWarning` names the choice. It changes nothing for a ``PolarMACE`` without pair
+        repulsion; other model classes always include their pair repulsion and refuse the argument.
 
     Attributes
     ----------
@@ -143,13 +151,19 @@ class Exporter:
     UnsupportedModelError
         If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``.
     ValueError
-        If ``head`` is not one of the model's heads.
+        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
+        than ``PolarMACE``.
     """
 
-    def __init__(self, model: torch.nn.Module, head: Optional[str] = None):
+    def __init__(self, model: torch.nn.Module, head: Optional[str] = None,
+                 polar_pair_repulsion: Optional[bool] = None):
         cls = type(model).__name__
         if cls not in SUPPORTED_MODELS:
             raise UnsupportedModelError(f"model class {cls} is not supported")
+        if polar_pair_repulsion is not None and cls != "PolarMACE":
+            raise ValueError(f"polar_pair_repulsion applies to PolarMACE only; a {cls} always includes its pair "
+                             "repulsion, as in mace-torch")
+        self.polar_pair_repulsion = bool(polar_pair_repulsion)
         self.model = model.double().eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
@@ -334,6 +348,32 @@ class Exporter:
                 "neighbour-list changes in MD and relaxation; see ACEsuit/mace#1784). The model is exported "
                 "unchanged, matching mace-torch; train with apply_cutoff=False to avoid the discontinuity",
                 TurboMACEWarning, stacklevel=2)
+
+    def include_pair_repulsion(self) -> bool:
+        """Whether the exported energy includes the model's ZBL pair repulsion (scaled with the interaction energy).
+
+        ``MACE`` and ``ScaleShiftMACE`` include it whenever the model has it, as mace-torch does. A ``PolarMACE``
+        with pair repulsion follows ``polar_pair_repulsion`` and warns either way: released mace-torch leaves the
+        term out of its energy (ACEsuit/mace#1776), the open upstream fix adds it (ACEsuit/mace#1799), and the
+        checkpoint does not say which code trained it.
+        """
+        if not hasattr(self.model, "pair_repulsion"):
+            return False
+        if self.cls != "PolarMACE":
+            return True
+        if self.polar_pair_repulsion:
+            msg = ("PolarMACE with pair_repulsion: the energy, forces and stress INCLUDE the ZBL pair repulsion "
+                   "(polar_pair_repulsion=True), as the upstream fix ACEsuit/mace#1799 does. Released mace-torch "
+                   "leaves it out (ACEsuit/mace#1776), so a model trained with a released mace-torch was fitted "
+                   "without it and differs from this export wherever two atoms are inside the ZBL cutoff; export "
+                   "such a model with polar_pair_repulsion=False")
+        else:
+            msg = ("PolarMACE with pair_repulsion: the energy, forces and stress LEAVE OUT the ZBL pair repulsion "
+                   "(polar_pair_repulsion=False, the default), as released mace-torch does (ACEsuit/mace#1776), so "
+                   "they match the code a released mace-torch trained the model with. A model trained with the "
+                   "upstream fix (ACEsuit/mace#1799) includes the term: export it with polar_pair_repulsion=True")
+        warnings.warn(msg, TurboMACEWarning, stacklevel=3)
+        return self.polar_pair_repulsion
 
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
@@ -572,7 +612,8 @@ class Exporter:
         if groups:
             P.add_op("radial", ["r"], "R", rattrs, rparams)
 
-        if hasattr(m, "pair_repulsion"):
+        zbl = self.include_pair_repulsion()
+        if zbl:
             zb = m.pair_repulsion_fn
             P.add_op("zbl", ["r"], "e_zbl", {
                 "c": _np(zb.c).tolist(), "p": int(zb.p),
@@ -582,7 +623,7 @@ class Exporter:
 
         h = "h0"
         h_irreps = emb_irreps
-        energy_terms = ["e_zbl"] if hasattr(m, "pair_repulsion") else []
+        energy_terms = ["e_zbl"] if zbl else []
         feats = []
         for i, (inter, prod) in enumerate(zip(m.interactions, m.products)):
             cname = type(inter).__name__
@@ -657,6 +698,8 @@ class Exporter:
         }
         if polar_meta is not None:
             P.meta["polar"] = polar_meta
+            if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows
+                P.meta["polar"]["pair_repulsion"] = "included" if zbl else "omitted"
             # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
             # l >= 1 features are in that frame: the engines do the same
             P.meta["sh_frame"] = "yzx"
@@ -932,17 +975,21 @@ def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:
     return act["cst"] * y
 
 
-def export_model(model, head: Optional[str] = None) -> Program:
+def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None) -> Program:
     """Compile a mace-torch model into a TurboMACE op program.
 
     Parameters
     ----------
     model : torch.nn.Module
-        A ``MACE`` or ``ScaleShiftMACE`` model. It is converted to float64, set to eval mode
+        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is converted to float64, set to eval mode
         and its parameters are frozen in place.
     head : str, optional
         Head to export for a multihead model. Defaults to the head named ``"Default"`` if
         there is one, otherwise the first head (a warning is logged).
+    polar_pair_repulsion : bool, optional
+        ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
+        repulsion out of the energy, as released mace-torch does (ACEsuit/mace#1776); ``True`` includes it, as the
+        upstream fix ACEsuit/mace#1799 does. Both warn. See :class:`Exporter`.
 
     Returns
     -------
@@ -955,6 +1002,7 @@ def export_model(model, head: Optional[str] = None) -> Program:
     UnsupportedModelError
         If the model or one of its components is not supported (a subclass of ``ValueError``).
     ValueError
-        If ``head`` is not one of the model's heads.
+        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
+        than ``PolarMACE``.
     """
-    return Exporter(model, head).export()
+    return Exporter(model, head, polar_pair_repulsion=polar_pair_repulsion).export()

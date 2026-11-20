@@ -28,6 +28,23 @@ model = torch.load("MACE-POLAR-1-S.model", map_location="cpu", weights_only=Fals
 export_model(model).save("polar.tmace")
 ```
 
+**Models trained with pair repulsion** (`pair_repulsion=True`, a ZBL term at short range). Released mace-torch
+(0.3.17 and earlier) computes the ZBL term for a `PolarMACE` but leaves it out of the energy
+(ACEsuit/mace#1776), so such a model was fitted without it. The open upstream fix (ACEsuit/mace#1799) adds it,
+scaled with the interaction energy as in `ScaleShiftMACE`. The checkpoint does not record which code trained
+it, so the export lets you choose:
+
+- `export_model(model)` or `polar_pair_repulsion=False` (`turbomace-export ... --polar-pair-repulsion omit`):
+  leaves the term out, as released mace-torch. Use this for a model trained with a released mace-torch.
+- `polar_pair_repulsion=True` (`--polar-pair-repulsion include`): includes it. Use this for a model trained
+  with the upstream fix.
+
+Both print a `TurboMACEWarning` naming the choice, and the program records it in
+`program.meta["polar"]["pair_repulsion"]` (`"omitted"` or `"included"`). The two differ wherever two atoms are
+inside the ZBL cutoff (about the sum of their covalent radii): by 6.2 eV for a compressed water molecule with
+a synthetic model (#384). A `PolarMACE` without pair repulsion is not affected, and neither are `MACE` and
+`ScaleShiftMACE`, which always include their ZBL term, as mace-torch does.
+
 `compute` and the ASE calculator read the total charge (`total_charge` or `charge`), the spin multiplicity
 (`total_spin` or `spin`; 1 for a singlet) and the external field (`external_field`, V/Angstrom) from
 `atoms.info`, with the same keys and defaults as mace-torch's calculator: neutral, singlet, no field.
