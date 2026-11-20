@@ -258,16 +258,31 @@ __attribute__((visibility("default"))) int tmg_d2h(uint64_t dev, void* host, uin
 __attribute__((visibility("default"))) int tmg_sync() { return guard([&] { g_dev->sync(); }); }
 
 // Pinned host memory the caller reads in place (no staging copy); freed by tmg_pinned_free/shutdown.
+// g_pinned_m guards the list: two threads (compute_pipelined, MultiHPU pipelined workers) grow their buffers (#405).
+std::mutex g_pinned_m;
 std::vector<void*> g_pinned;
 __attribute__((visibility("default"))) void* tmg_pinned(uint64_t bytes) {
   void* p = nullptr;
-  if (guard([&] { p = g_dev->hmalloc(bytes); g_pinned.push_back(p); })) return nullptr;
+  if (guard([&] {
+        p = g_dev->hmalloc(bytes);
+        std::lock_guard<std::mutex> l(g_pinned_m);
+        for (auto& q : g_pinned)
+          if (!q) {  // reuse a freed slot, so the list does not grow with every regrown buffer
+            q = p;
+            return;
+          }
+        g_pinned.push_back(p);
+      }))
+    return nullptr;
   return p;
 }
 
 __attribute__((visibility("default"))) int tmg_pinned_free(void* p) {
   return guard([&] {
-    for (auto& q : g_pinned) if (q == p) q = nullptr;
+    {
+      std::lock_guard<std::mutex> l(g_pinned_m);
+      for (auto& q : g_pinned) if (q == p) q = nullptr;
+    }
     SYN(synHostFree(g_dev->id, p, 0));
   });
 }

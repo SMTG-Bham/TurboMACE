@@ -716,6 +716,8 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   under another's copy; now a mutex from the size check to the copy's sync), the error string and the last
   recipe-cache path (now per thread), the recipe-cache statistics (atomic) and the cache key's version string
   (initialised once, thread-safely).
+  A second pass found the list of pinned host buffers (`tmg_pinned`/`tmg_pinned_free`) unguarded too: both threads
+  grow their buffers. It is now under a mutex, and freed slots are reused.
 - **Test.** `test_compute_pipelined_single_structures` (8 cells of 864 atoms, equal sizes, 3 rounds, bitwise
   against `compute`). The reproducer `build/gaudi/s1120/pipe_repro.py` now runs chunks of 1 cell at 66 ms per
   round of 16 cells, bitwise equal to `compute`.
