@@ -106,8 +106,11 @@ median of 300 calls; replay captured once and replayed every call):
 | 1,100 / 64,500 | residual fp32 | 14.244 ms | 14.221 ms (-0.2%) | 16 MB |
 | 4,400 / 258,000 | residual fp32 | 39.965 ms | 39.963 ms (0.0%) | 23 MB |
 
-A 22-atom call already takes about 7 ms and a 220-atom call about 8 ms, so most of a small
-call is fixed per-call cost that replay does not remove. With `TM_HIP_RTC_ADD=1` the whole
+A 22-atom call already takes about 7 ms and a 220-atom call about 8 ms. Python accounts
+for under 0.1 ms of it: with `TM_PROFILE=1` the device time is backward conv 3.17 ms (its
+sender pass 2.47 ms), backward symcon 1.31 ms, forward conv 1.28 ms and forward symcon
+0.96 ms. The generic conv and symmetric-contraction kernels are latency-bound at small
+sizes; launch overhead, which replay removes, is a small fraction of the call. With `TM_HIP_RTC_ADD=1` the whole
 HIP suite also passes (148 passed) apart from the spline-fp64 check above.
 
 Provider snapshot cost: hashing every loaded ELF read 8.49 GB under ROCm PyTorch
@@ -123,8 +126,9 @@ available" for every later test.
 ## Remaining hardware work
 
 1. Decide whether generated add is worth keeping: it is correct but 3% slower on the
-   measured case. Graph replay is correct but gains at most 1% from 22 to 4,400 atoms;
-   the fixed per-call cost of a small HIP call should be understood first.
+   measured case. Graph replay is correct but gains at most 1% from 22 to 4,400 atoms.
+   The measured cost is in the generic conv (especially the backward sender pass) and
+   symcon kernels, so runtime specialisation of those (#208) is the likely AMD gain.
 2. Measure larger systems and memory on controlled hardware before any acceptance claim.
    The 3% regression criterion is unchanged.
 3. Actual wave32/Radeon execution remains separate; MI210 results cannot supply it.
