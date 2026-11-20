@@ -1,5 +1,24 @@
 # Changelog
 
+Unreleased (#384): a `PolarMACE` trained with pair repulsion now leaves the ZBL term out of its energy by default,
+as mace-torch through 0.3.17 does (ACEsuit/mace#1776: `PolarMACE.forward` computes `pair_node_energy` and never adds
+it), so the model gives the energies it was fitted to. Before, the export always added the term, scaled with the
+interaction energy as in `ScaleShiftMACE` and the merged upstream fix (ACEsuit/mace#1799); the two differed by
+6.2 eV on a compressed water molecule.
+
+- `export_model(..., polar_pair_repulsion=True)` and `turbomace-export --polar-pair-repulsion include` keep the
+  term, for a model trained with the upstream fix; `False` / `omit` is the default. Both warn
+  (`TurboMACEWarning`), and the program records the choice in `meta["polar"]["pair_repulsion"]`. A `PolarMACE`
+  without pair repulsion is unchanged and does not warn; `MACE` and `ScaleShiftMACE` keep their ZBL term and
+  refuse the argument (`ValueError`).
+- `tests/parity/test_polar_pair_repulsion.py`: an open water molecule and a periodic crystal, both compressed into
+  the ZBL range, on the reference executor and the CPU and CUDA engines (fp64, exact radial), against mace-torch
+  without the pair term and against that plus mace-torch's own ZBL module times the interaction scale (forces and
+  stress by autograd). The installed mace-torch must match one convention for all three observables in both
+  systems. `make_polar_model(pair_repulsion=True)` builds the synthetic model.
+- Docs: `docs/guide/polar.md` (which convention to choose), the known limits in `docs/accuracy.md`, the table
+  in `docs/guide/export.md`.
+
 Unreleased (#45): `SumModel` and fixed-charge Ewald, PME and DSF potentials work with native MD and relaxation.
 `SwapMonteCarlo` runs batched fixed-composition swaps and alternating Langevin MD sweeps.
 

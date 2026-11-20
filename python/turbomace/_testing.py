@@ -108,12 +108,14 @@ def make_polar_model(
     field_norm_factor=0.5,
     field_feature_norms=None,
     pbc_handling="auto",
+    pair_repulsion=False,
     seed=0,
 ):
     """A seeded synthetic mace-torch ``PolarMACE`` (needs graph_longrange and a mace-torch whose PolarMACE runs
     with it, 0.3.17 or later).
 
     Parameters are randomised as in :func:`make_model`, so no path of the electrostatic stage is trivially zero.
+    ``pair_repulsion=True`` enables the ZBL module used to test both PolarMACE training conventions (#384).
     """
     import numpy as np
     import torch
@@ -131,7 +133,7 @@ def make_polar_model(
         atomic_energies=np.random.default_rng(seed).normal(size=len(zs)), avg_num_neighbors=7.3,
         atomic_numbers=list(zs), correlation=correlation, gate=torch.nn.functional.silu,
         radial_MLP=[16, 16], readout_cls=getattr(blocks, readout), atomic_inter_scale=1.3,
-        atomic_inter_shift=-0.2,
+        atomic_inter_shift=-0.2, pair_repulsion=pair_repulsion,
     )
     model = PolarMACE(
         kspace_cutoff_factor=kspace_cutoff_factor, atomic_multipoles_max_l=multipoles_l,
