@@ -41,7 +41,8 @@
     "2293308": "capacity, tiled and offload, 1 and 3 GPUs (stored edges)",
     "2293464, 2293465": "counts-only graph: A100 tests and speed; capacity tiled and offload, 1 and 3 GPUs",
     "2293544": "tiled-keep fit check (largest system on one GPU) and its 1/3 GPU speed",
-    "2293597": "untiled and untiled-offload capacity, 1 and 3 GPUs"
+    "2293597": "untiled and untiled-offload capacity, 1 and 3 GPUs",
+    "2295797": "weak 170k untiled on 1-3 GPUs: step split with the overlap off (0) and the order without it (2); one GPU cut into the 2-GPU interior tile (bench/domain/slurm/w170k_prof.slurm)"
   },
   "status": "single runs at 6 and 9 GPUs, three repeats at 1-3 GPUs (spread under 2%) for the fixed-mode series; the 6-GPU fixed-mode points are missing until 2295043/4 run"
 }
