@@ -1,0 +1,140 @@
+PROBE {"tag": "gdr_sys", "kind": "peer_access", "nodes": "gpu[015,029]", "ranks": 2, "peer": {}, "env": {"NCCL_NET_GDR_LEVEL": "SYS", "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT,P2P,SHM,NET"}}
+gpu015:3476217:3476217 [0] NCCL INFO cudaDriverVersion 12060
+gpu015:3476217:3476217 [0] NCCL INFO NCCL version 2.27.3+cuda12.9
+gpu015:3476217:3476291 [0] NCCL INFO NET/Plugin: Could not find: libnccl-net.so. 
+gpu015:3476217:3476291 [0] NCCL INFO NET/IB: [0] mlx5_0:uverbs0:1/IB provider=Mlx5 speed=100000 context=0x1481af721220 pciPath=/sys/devices/pci0000:40/0000:40:01.1/0000:41:00.0 ar=1
+gpu015:3476217:3476291 [0] NCCL INFO NET/IB : Made virtual device [0] name=mlx5_0 speed=100000 ndevs=1
+gpu015:3476217:3476291 [0] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [RO]; OOB ib0:10.1.36.235<0>
+gpu015:3476217:3476291 [0] NCCL INFO Initialized NET plugin IB
+gpu015:3476217:3476291 [0] NCCL INFO Assigned NET plugin IB to comm
+gpu015:3476217:3476291 [0] NCCL INFO Using network IB
+gpu015:3476217:3476291 [0] NCCL INFO ncclCommInitRankConfig comm 0x563ffc6cd1d0 rank 0 nranks 2 cudaDev 0 nvmlDev 0 busId e2000 commId 0x81a63a0a944b3c1b - Init START
+gpu015:3476217:3476291 [0] NCCL INFO RAS client listening socket at 127.0.0.1<28028>
+gpu015:3476217:3476291 [0] NCCL INFO NET/IB : GPU Direct RDMA Disabled for HCA 0 'mlx5_0'
+gpu015:3476217:3476291 [0] NCCL INFO Setting affinity for GPU 0 to 64-79
+gpu015:3476217:3476291 [0] NCCL INFO comm 0x563ffc6cd1d0 rank 0 nRanks 2 nNodes 2 localRanks 1 localRank 0 MNNVL 0
+gpu015:3476217:3476291 [0] NCCL INFO Channel 00/02 : 0 1
+gpu015:3476217:3476291 [0] NCCL INFO Channel 01/02 : 0 1
+gpu015:3476217:3476291 [0] NCCL INFO Trees [0] 1/-1/-1->0->-1 [1] -1/-1/-1->0->1
+gpu015:3476217:3476291 [0] NCCL INFO P2P Chunksize set to 131072
+gpu015:3476217:3476291 [0] NCCL INFO PROFILER/Plugin: Could not find: libnccl-profiler.so. 
+gpu015:3476217:3476291 [0] NCCL INFO Check P2P Type isAllDirectP2p 0 directMode 0
+gpu015:3476217:3476309 [0] NCCL INFO [Proxy Service UDS] Device 0 CPU core 70
+gpu015:3476217:3476308 [0] NCCL INFO [Proxy Service] Device 0 CPU core 72
+gpu015:3476217:3476291 [0] NCCL INFO threadThresholds 8/8/64 | 16/8/64 | 512 | 512
+gpu015:3476217:3476291 [0] NCCL INFO 2 coll channels, 2 collnet channels, 0 nvls channels, 2 p2p channels, 2 p2p channels per peer
+gpu015:3476217:3476291 [0] NCCL INFO CC Off, workFifoBytes 1048576
+gpu015:3476217:3476291 [0] NCCL INFO TUNER/Plugin: Could not find: libnccl-tuner.so. Using internal tuner plugin.
+gpu015:3476217:3476291 [0] NCCL INFO ncclCommInitRankConfig comm 0x563ffc6cd1d0 rank 0 nranks 2 cudaDev 0 nvmlDev 0 busId e2000 commId 0x81a63a0a944b3c1b - Init COMPLETE
+gpu015:3476217:3476291 [0] NCCL INFO Init timings - ncclCommInitRankConfig: rank 0 nranks 2 total 0.30 (kernels 0.19, alloc 0.02, bootstrap 0.04, allgathers 0.00, topo 0.01, graphs 0.00, connections 0.00, rest 0.01)
+gpu015:3476217:3476308 [0] NCCL INFO New proxy recv connection 0 from local rank 0, transport 2
+gpu015:3476217:3476313 [0] NCCL INFO [Proxy Progress] Device 0 CPU core 74
+gpu015:3476217:3476311 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c004f30
+gpu015:3476217:3476311 [0] NCCL INFO Channel 00/0 : 1[0] -> 0[0] [receive] via NET/IB/0
+gpu015:3476217:3476308 [0] NCCL INFO New proxy recv connection 1 from local rank 0, transport 2
+gpu015:3476217:3476311 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c004fa8
+gpu015:3476217:3476311 [0] NCCL INFO Channel 01/0 : 1[0] -> 0[0] [receive] via NET/IB/0
+gpu015:3476217:3476308 [0] NCCL INFO New proxy send connection 2 from local rank 0, transport 2
+gpu015:3476217:3476311 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005020
+gpu015:3476217:3476311 [0] NCCL INFO Channel 00/0 : 0[0] -> 1[0] [send] via NET/IB/0
+gpu015:3476217:3476308 [0] NCCL INFO New proxy send connection 3 from local rank 0, transport 2
+gpu015:3476217:3476311 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005098
+gpu015:3476217:3476311 [0] NCCL INFO Channel 01/0 : 0[0] -> 1[0] [send] via NET/IB/0
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 87288 mtu 5 LID 178 subnet-prefix 33022  FLID 0 fifoRkey=0x1612d3 fifoLkey=0x1612d3
+gpu029:1038603:1038603 [0] NCCL INFO cudaDriverVersion 12060
+gpu029:1038603:1038603 [0] NCCL INFO NCCL version 2.27.3+cuda12.9
+gpu029:1038603:1038688 [0] NCCL INFO NET/Plugin: Could not find: libnccl-net.so. 
+gpu029:1038603:1038688 [0] NCCL INFO NET/IB: [0] mlx5_0:uverbs0:1/IB provider=Mlx5 speed=100000 context=0x14a2af720f80 pciPath=/sys/devices/pci0000:40/0000:40:01.1/0000:41:00.0 ar=1
+gpu029:1038603:1038688 [0] NCCL INFO NET/IB : Made virtual device [0] name=mlx5_0 speed=100000 ndevs=1
+gpu029:1038603:1038688 [0] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [RO]; OOB ib0:10.1.36.249<0>
+gpu029:1038603:1038688 [0] NCCL INFO Initialized NET plugin IB
+gpu029:1038603:1038688 [0] NCCL INFO Assigned NET plugin IB to comm
+gpu029:1038603:1038688 [0] NCCL INFO Using network IB
+gpu029:1038603:1038688 [0] NCCL INFO ncclCommInitRankConfig comm 0x561a29f27260 rank 1 nranks 2 cudaDev 0 nvmlDev 0 busId 81000 commId 0x81a63a0a944b3c1b - Init START
+gpu029:1038603:1038688 [0] NCCL INFO RAS client listening socket at 127.0.0.1<28028>
+gpu029:1038603:1038688 [0] NCCL INFO NET/IB : GPU Direct RDMA Disabled for HCA 0 'mlx5_0'
+gpu029:1038603:1038688 [0] NCCL INFO Setting affinity for GPU 0 to 70-71
+gpu029:1038603:1038688 [0] NCCL INFO comm 0x561a29f27260 rank 1 nRanks 2 nNodes 2 localRanks 1 localRank 0 MNNVL 0
+gpu029:1038603:1038688 [0] NCCL INFO Trees [0] -1/-1/-1->1->0 [1] 0/-1/-1->1->-1
+gpu029:1038603:1038688 [0] NCCL INFO P2P Chunksize set to 131072
+gpu029:1038603:1038688 [0] NCCL INFO PROFILER/Plugin: Could not find: libnccl-profiler.so. 
+gpu029:1038603:1038691 [0] NCCL INFO [Proxy Service] Device 0 CPU core 71
+gpu029:1038603:1038692 [0] NCCL INFO [Proxy Service UDS] Device 0 CPU core 71
+gpu029:1038603:1038688 [0] NCCL INFO threadThresholds 8/8/64 | 16/8/64 | 512 | 512
+gpu029:1038603:1038688 [0] NCCL INFO 2 coll channels, 2 collnet channels, 0 nvls channels, 2 p2p channels, 2 p2p channels per peer
+gpu029:1038603:1038688 [0] NCCL INFO TUNER/Plugin: Could not find: libnccl-tuner.so. Using internal tuner plugin.
+gpu029:1038603:1038688 [0] NCCL INFO ncclCommInitRankConfig comm 0x561a29f27260 rank 1 nranks 2 cudaDev 0 nvmlDev 0 busId 81000 commId 0x81a63a0a944b3c1b - Init COMPLETE
+gpu029:1038603:1038688 [0] NCCL INFO Init timings - ncclCommInitRankConfig: rank 1 nranks 2 total 0.28 (kernels 0.11, alloc 0.02, bootstrap 0.13, allgathers 0.00, topo 0.01, graphs 0.00, connections 0.00, rest 0.00)
+gpu029:1038603:1038691 [0] NCCL INFO New proxy recv connection 0 from local rank 0, transport 2
+gpu029:1038603:1038693 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c004f30
+gpu029:1038603:1038693 [0] NCCL INFO Channel 00/0 : 0[0] -> 1[0] [receive] via NET/IB/0
+gpu029:1038603:1038691 [0] NCCL INFO New proxy recv connection 1 from local rank 0, transport 2
+gpu029:1038603:1038693 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c004fa8
+gpu029:1038603:1038693 [0] NCCL INFO Channel 01/0 : 0[0] -> 1[0] [receive] via NET/IB/0
+gpu029:1038603:1038691 [0] NCCL INFO New proxy send connection 2 from local rank 0, transport 2
+gpu029:1038603:1038693 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005020
+gpu029:1038603:1038693 [0] NCCL INFO Channel 00/0 : 1[0] -> 0[0] [send] via NET/IB/0
+gpu029:1038603:1038691 [0] NCCL INFO New proxy send connection 3 from local rank 0, transport 2
+gpu029:1038603:1038693 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005098
+gpu029:1038603:1038693 [0] NCCL INFO Channel 01/0 : 1[0] -> 0[0] [send] via NET/IB/0
+gpu029:1038603:1038694 [0] NCCL INFO [Proxy Progress] Device 0 CPU core 71
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 12725 mtu 5 LID 192 subnet-prefix 33022  FLID 0 fifoRkey=0x15e3a3 fifoLkey=0x15e3a3
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12725 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12725 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87288 quPROBE {"tag": "gdr_sys", "kind": "pair 0->1", "mb": 4.0, "best_ms": 0.535, "mean_ms": 0.595, "gbps": 7.85}
+PROBE {"tag": "gdr_sys", "kind": "pair 0<->1", "mb": 4.0, "best_ms": 1.196, "mean_ms": 1.254, "gbps": 3.51}
+PROBE {"tag": "gdr_sys", "kind": "pair 1->0", "mb": 4.0, "best_ms": 1.305, "mean_ms": 1.323, "gbps": 3.22}
+PROBE {"tag": "gdr_sys", "kind": "pair 0->1", "mb": 64.0, "best_ms": 5.553, "mean_ms": 5.638, "gbps": 12.08}
+PROBE {"tag": "gdr_sys", "kind": "pair 0<->1", "mb": 64.0, "best_ms": 17.098, "mean_ms": 17.413, "gbps": 3.93}
+PROBE {"tag": "gdr_sys", "kind": "pair 1->0", "mb": 64.0, "best_ms": 18.951, "mean_ms": 19.083, "gbps": 3.54}
+PROBE {"tag": "gdr_sys", "kind": "pair 0->1", "mb": 256.0, "best_ms": 21.88, "mean_ms": 22.037, "gbps": 12.27}
+PROBE {"tag": "gdr_sys", "kind": "pair 0<->1", "mb": 256.0, "best_ms": 67.324, "mean_ms": 68.772, "gbps": 3.99}
+PROBE {"tag": "gdr_sys", "kind": "pair 1->0", "mb": 256.0, "best_ms": 74.357, "mean_ms": 75.71, "gbps": 3.61}
+ery_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87288 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 87291 mtu 5 LID 178 subnet-prefix 33022  FLID 0 fifoRkey=0x14e7a7 fifoLkey=0x14e7a7
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87291 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87291 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476311 [0] NCCL INFO Connected all rings, use ring PXN 0 GDR 0
+gpu015:3476217:3476308 [0] NCCL INFO New proxy send connection 4 from local rank 0, transport 2
+gpu015:3476217:3476314 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005110
+gpu015:3476217:3476314 [0] NCCL INFO Channel 00/1 : 0[0] -> 1[0] [send] via NET/IB/0/Shared
+gpu015:3476217:3476308 [0] NCCL INFO New proxy send connection 5 from local rank 0, transport 2
+gpu015:3476217:3476314 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005188
+gpu015:3476217:3476314 [0] NCCL INFO Channel 01/1 : 0[0] -> 1[0] [send] via NET/IB/0/Shared
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 87294 mtu 5 LID 178 subnet-prefix 33022  FLID 0 fifoRkey=0x3f50db fifoLkey=0x3f50db
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87294 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 87295 mtu 5 LID 178 subnet-prefix 33022  FLID 0 fifoRkey=0x40087d fifoLkey=0x40087d
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87295 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87294 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 87295 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu015:3476217:3476308 [0] NCCL INFO New proxy recv connection 6 from local rank 0, transport 2
+gpu015:3476217:3476315 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005200
+gpu015:3476217:3476315 [0] NCCL INFO Channel 00/1 : 1[0] -> 0[0] [receive] via NET/IB/0/Shared
+gpu015:3476217:3476308 [0] NCCL INFO New proxy recv connection 7 from local rank 0, transport 2
+gpu015:3476217:3476315 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14817c005278
+gpu015:3476217:3476315 [0] NCCL INFO Channel 01/1 : 1[0] -> 0[0] [receive] via NET/IB/0/Shared
+gpu015:3476217:3476217 [0] NCCL INFO comm 0x563ffc6cd1d0 rank 0 nranks 2 cudaDev 0 busId e2000 - Destroy COMPLETE
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 12730 mtu 5 LID 192 subnet-prefix 33022  FLID 0 fifoRkey=0x16d191 fifoLkey=0x16d191
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12730 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12730 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038693 [0] NCCL INFO Connected all rings, use ring PXN 0 GDR 0
+gpu029:1038603:1038691 [0] NCCL INFO New proxy recv connection 4 from local rank 0, transport 2
+gpu029:1038603:1038695 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005110
+gpu029:1038603:1038695 [0] NCCL INFO Channel 00/1 : 0[0] -> 1[0] [receive] via NET/IB/0/Shared
+gpu029:1038603:1038691 [0] NCCL INFO New proxy recv connection 5 from local rank 0, transport 2
+gpu029:1038603:1038695 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005188
+gpu029:1038603:1038695 [0] NCCL INFO Channel 01/1 : 0[0] -> 1[0] [receive] via NET/IB/0/Shared
+gpu029:1038603:1038691 [0] NCCL INFO New proxy send connection 6 from local rank 0, transport 2
+gpu029:1038603:1038696 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005200
+gpu029:1038603:1038696 [0] NCCL INFO Channel 00/1 : 1[0] -> 0[0] [send] via NET/IB/0/Shared
+gpu029:1038603:1038691 [0] NCCL INFO New proxy send connection 7 from local rank 0, transport 2
+gpu029:1038603:1038696 [0] NCCL INFO Connected to proxy localRank 0 -> connection 0x14a27c005278
+gpu029:1038603:1038696 [0] NCCL INFO Channel 01/1 : 1[0] -> 0[0] [send] via NET/IB/0/Shared
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 12735 mtu 5 LID 192 subnet-prefix 33022  FLID 0 fifoRkey=0x15cd8d fifoLkey=0x15cd8d
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12735 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: NCCL Dev 0 IbDev 0 Port 1 qpn 12736 mtu 5 LID 192 subnet-prefix 33022  FLID 0 fifoRkey=0x16fbba fifoLkey=0x16fbba
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12736 query_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12735 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038691 [0] NCCL INFO NET/IB: IbDev 0 Port 1 qpn 12736 set_ece={supported=1, vendor_id=0x15b3, options=0x30000000, comp_mask=0x0}
+gpu029:1038603:1038603 [0] NCCL INFO comm 0x561a29f27260 rank 1 nranks 2 cudaDev 0 busId 81000 - Destroy COMPLETE

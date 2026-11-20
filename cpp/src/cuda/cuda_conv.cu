@@ -79,6 +79,12 @@ struct ConvDev {
   const int32_t *sk_ptr, *sm1, *sg_ptr, *sord_t, *sord_M;  // sender pass: groups (path, m1) -> (t, M)
 };
 
+// TM_HALO_OVERLAP (#120): sender ids 0 .. n-1, so a range of senders runs from the whole transpose
+static __global__ void k_hx_iota(int64_t n, int32_t* p) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) p[i] = int32_t(i);
+}
+
 // Sender pass from the per-edge dE/dH rows the receiver pass wrote (TM_CONV_GHBUF): dE/dH[s] += the rows of s's
 // edges in sender-list order (fixed order, no atomics). Block x = sender, threads over the row's nci * C values
 // (each 4 consecutive values of one component when the row allows it). With lq (the per-edge spline rows,
@@ -857,14 +863,14 @@ using turbomace::cuda_detail::csr_row;
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
-    const fp2* __restrict__ lt, int J) {
+    const fp2* __restrict__ lt, int J, long long n_beg) {
   // J warps share a (node, slab) on small graphs, each over every J-th edge, then add their sums in warp order
   // through shared memory (J = 1: one warp, no barrier; J divides the 4 warps of a block)
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   const int jj = (int)(wid % J);
   const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
-  const long long n = (wid / J) / slabs;
+  const long long n = n_beg + (wid / J) / slabs;  // (rows n_beg .. N: TM_HALO_OVERLAP runs a range, #120)
   if (J == 1 && n >= N) return;
   const int u = (int)((wid / J) % slabs) * 32 * FCPT + lane;
   if (J == 1 && u >= C) return;
@@ -1419,12 +1425,24 @@ using turbomace::cuda_detail::csr_row;
     while (J < 4 && w * J * 2 <= int64_t(E.n_sm) * per_sm) J *= 2;  // w * J stays within per_sm warps per SM
     return J;
   }
+  bool halo_delegate() const override { return true; }
   void forward(CudaEngineImpl& E) override {
-    if (E.gv.N == 0) return;
+    // TM_HALO_OVERLAP (#120): the engine left this layer's exchange of H to this op (hx_now)
+    const bool hx = E.hx_now;
+    E.hx_now = false;
+    if (E.gv.N == 0) {
+      if (hx) E.halo_exchange(in[0], false);
+      return;
+    }
     const DValue& Yv = E.val(in[1]);
     const HIn hi = h_in(E);
-    if (CUfunction kf = k_fwd(E)) {
-      long long Nn = E.gv.N, NHn = hi.NH;
+    CUfunction kf = k_fwd(E);
+    // the interior rows (no ghost sender) run while the ghost rows arrive: the whole graph, the NVRTC kernels, H in
+    // place (not the host offload's row cache); otherwise the exchange first, as without the overlap
+    const bool ov = hx && kf && E.gv.n0 == 0 && E.gv.N == E.g.N && hi.H == E.val(in[0]).data.p && E.g.n_interior >= 0;
+    if (hx && !ov) E.halo_exchange(in[0], false);
+    if (kf) {
+      long long Nn = E.gv.N, NHn = hi.NH, n_beg = 0;
       int Ci = int(c.C);
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
@@ -1432,15 +1450,30 @@ using turbomace::cuda_detail::csr_row;
       const void* a_spr = E.gv.species.p;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       void* a_O = E.val(out).data.p;
-      auto [a_lq, a_lt] = loc_run(E, hi.snd, hi.sp);
+      auto [a_lq, a_lt] = loc_run(E, hi.snd, hi.sp);  // (senders' species and r only: no ghost features)
       int Ji = fwd_split(E);
-      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji};
-      const long long warps = Nn * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt())) * Ji;
+      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
+                      &n_beg};
       const unsigned shb = Ji > 1 ? unsigned(4 * fwd_cpt() * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u;
-      for (CUfunction f : pass_kernels(E, 'f', kf)) {
-        if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
-        if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
+      const std::vector<CUfunction> kfs = pass_kernels(E, 'f', kf);
+      // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
+      auto launch = [&](int64_t r0, int64_t r1) {
+        n_beg = r0;
+        const long long warps = (r1 - r0) * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt())) * Ji;
+        if (warps <= 0) return;
+        for (CUfunction f : kfs) {
+          if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
+          if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
+        }
+      };
+      if (ov) {
+        const int64_t nI = E.g.n_interior;
+        E.halo_exchange(in[0], false, [&] { launch(0, nI); });
+        launch(nI, E.gv.N);
+        ++E.hx_calls[0];
+      } else {
+        launch(0, E.gv.N);
       }
       return;
     }
@@ -1469,6 +1502,8 @@ using turbomace::cuda_detail::csr_row;
     return pair_sym == 1;
   }
   void backward(CudaEngineImpl& E) override {
+    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself (#120)
+    E.hx_now = false;
     if (E.gv.N == 0) return;
     DValue& Hv = E.val(in[0]);
     DValue& Yv = E.val(in[1]);
@@ -1593,6 +1628,36 @@ using turbomace::cuda_detail::csr_row;
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
+        // TM_HALO_OVERLAP (#120): the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
+        // sender has a boundary receiver); their reverse exchange runs while the interior receivers' rows and the
+        // owned senders' sums compute. Each sender's sum keeps its order, so the bits are those of one block.
+        const bool hxb = hx && ghb.size() == 1 && ghb[0].n0 == 0 && ghb[0].n1 == E.gv.N && E.gv.n0 == 0 &&
+                         E.gv.N == E.g.N && E.gv.n_snd == E.g.N && !E.gv.snodes.p && E.gv.send_base == 0 &&
+                         E.gv.send_ptr.p && hi.H == Hv.data.p && E.g.n_interior >= 0 && Hv.needs_grad;
+        if (hxb) {
+          const int64_t N = E.gv.N, nI = E.g.n_interior, nA = E.g.n_active;
+          auto rows = [&](int64_t r0, int64_t r1) {
+            a_GE = E.gh_edge.p;  // (whole graph: the rows of every edge, by global id)
+            a_gn0 = r0;
+            if (r1 > r0 && cuLaunchKernel(kr, unsigned((r1 - r0) * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream,
+                                          args_gh, nullptr) != CUDA_SUCCESS)
+              throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
+          };
+          E.hx_iota.ensure(size_t(N));
+          k_hx_iota<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.hx_iota.p);
+          rows(nI, N);  // boundary receivers (ghost rows have no edges)
+          GhBlock ghost{0, N, N - nA, E.hx_iota.p + nA, E.gv.send_ptr.p + nA, E.gv.send_edges32.p, 0, 0};
+          gh_sum(ghost);
+          E.halo_exchange(in[0], true, [&] {
+            rows(0, nI);
+            GhBlock own{0, N, nA, E.hx_iota.p, E.gv.send_ptr.p, E.gv.send_edges32.p, 0, 0};
+            gh_sum(own);
+          });
+          ++E.hx_calls[1];
+          E.hx_done = true;
+          E.unmark();
+          return;
+        }
         for (const auto& b : ghb) {
           a_GE = E.gh_edge.p - b.e0 * ghW;
           a_gn0 = b.n0;

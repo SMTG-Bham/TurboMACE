@@ -762,6 +762,11 @@ void TM_ENGINE::set_host_offload(int mode) {
   impl->drop_graph();
 }
 int TM_ENGINE::host_offload() const { return impl->h_mode; }
+void TM_ENGINE::set_halo_overlap(int mode) {
+  if (mode < -1 || mode > 2) throw std::invalid_argument("halo_overlap must be -1 (default: off), 0, 1 or 2");
+  impl->hx_user = mode;  // (read per call; a change of the node order rebuilds the graph, see `rebuild`)
+}
+int TM_ENGINE::halo_overlap() const { return impl->hx_user; }
 bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
 void TM_ENGINE::set_conv_ghbuf(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
@@ -796,17 +801,18 @@ void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species
   compute(N, E, S, 0, species, system, sender, receiver, image_shifts, nl_version, false, false, 0, 0, 0, 0, stream);
 }
 void TM_ENGINE::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system,
-                                      uintptr_t counts, int64_t nl_version, uintptr_t stream) {
+                                      uintptr_t counts, int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts) {
   struct Flag {
     CudaEngineImpl& i;
     ~Flag() {
       i.graph_only = false;
-      i.counts_in = 0;
+      i.counts_in = i.counts_ghost_in = 0;
     }
   } guard{*impl};
   if (!counts || N <= 0) throw std::invalid_argument("prepare_graph_counts needs the search's per-atom degrees");
   impl->graph_only = true;
   impl->counts_in = counts;
+  impl->counts_ghost_in = ghost_counts;
   compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
 }
 bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
@@ -998,6 +1004,15 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
   // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
   m["node_values"] = bytes(E.arena);
+  // TM_HALO_OVERLAP (#120): exchanges the conv overlapped with its interior rows (counts, not bytes)
+  m["halo_overlap_fwd"] = E.hx_calls[0];
+  m["halo_overlap_bwd"] = E.hx_calls[1];
+  // TM_HALO_TIME (#120): totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
+  E.hxt_drain();
+  m["halo_gap_fwd_us"] = int64_t(1e3 * E.hxt_gap_ms[0]);
+  m["halo_gap_bwd_us"] = int64_t(1e3 * E.hxt_gap_ms[1]);
+  m["halo_cb_us"] = int64_t(1e3 * E.hxt_cb_ms);
+  m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
@@ -1128,8 +1143,22 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
+  {  // halo overlap (#120), read per call: TM_HALO_OVERLAP when set, else halo_overlap (default off); 0 off, 1 overlap,
+     // 2 its node order only
+    const char* v = std::getenv("TM_HALO_OVERLAP");
+    E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
+    // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce, #427) from inside the
+    // ops: with the overlap it could run while the transfer thread is in NCCL, and the ranks' collectives would
+    // interleave in different orders. Keep the overlap's order and tiles (mode 2, the same bits) without the overlap.
+    if (E.hx == 1 && E.halo.allreduce) E.hx = 2;
+    E.hx_warm = E.hx_warm || E.hx_ran;  // an earlier call ran in the overlap's order: overlap from now on (warm-up)
+    const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
+    E.hxt = t && *t && std::strcmp(t, "0") != 0;
+    E.hxt_drain();  // the previous call's rounds
+  }
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
-                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
+                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built ||
+                       (E.split_rows(N) && E.hx > 0) != g.split3;
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = g.counts_built = false;
@@ -1164,7 +1193,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                       reinterpret_cast<const int32_t*>(system),
-                                      reinterpret_cast<const int64_t*>(E.counts_in));
+                                      reinterpret_cast<const int64_t*>(E.counts_in),
+                                      reinterpret_cast<const int64_t*>(E.counts_ghost_in));
     if (!built) throw std::invalid_argument("prepare_graph_counts: invalid species, system or atom count");
   } else if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
@@ -1193,10 +1223,21 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // owned rows set (#40): sort by (ghost, species); only valid species are keyed (the host build reports others)
     bool split = E.split_rows(N);
     for (int64_t i = 0; split && i < N; ++i) split = sp[size_t(i)] >= 0 && sp[size_t(i)] < E.n_elements;
-    if (split)
+    // TM_HALO_OVERLAP (#120): (interior, boundary, ghost) x species; a boundary row has a ghost sender
+    const bool split3 = split && E.hx > 0;
+    if (split3) {
+      std::vector<uint8_t> bnd(size_t(N), 0);
+      for (int64_t e = 0; e < Ne; ++e) {
+        const int64_t s = sn[size_t(e)], r = rc[size_t(e)];
+        if (s >= E.owned_rows && s < N && r >= 0 && r < E.owned_rows) bnd[size_t(r)] = 1;
+      }
+      for (int64_t i = 0; i < N; ++i) sp[size_t(i)] += E.n_elements * (i >= E.owned_rows ? 2 : bnd[size_t(i)] ? 1 : 0);
+    } else if (split) {
       for (int64_t i = E.owned_rows; i < N; ++i) sp[size_t(i)] += E.n_elements;
-    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, split ? 2 * E.n_elements : E.n_elements, N, Ne, S,
-                     sp.data(), sy.data(), sn.data(), rc.data());
+    }
+    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm,
+                     split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements, N, Ne, S, sp.data(),
+                     sy.data(), sn.data(), rc.data());
     if (split) {
       for (auto& v : E.hg.species) v %= E.n_elements;
       E.hg.n_el = E.n_elements;
@@ -1219,7 +1260,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.E = Ne;
     g.S = S;
     g.elem_ptr_h = E.hg.elem_ptr;
-    g.n_active = split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_active = split3 ? E.hg.elem_ptr[size_t(2 * E.n_elements)] : split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_interior = split3 ? E.hg.elem_ptr[size_t(E.n_elements)] : -1;
+    g.split3 = split3;
     g.owned_built = split ? E.owned_rows : -1;
     g.species.upload(E.hg.species);
     g.system.upload(E.hg.system);
@@ -1374,6 +1417,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // (not for polar models: their long-range stage reads every node, ghosts included, #427)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
+    // TM_HALO_OVERLAP (#120): instead of one tile of the owned rows, tiles of the interior rows' count, so the first
+    // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is
+    // the larger part); hx_tiled overlaps the exchanges with the interior tile
+    if (skip_ghosts && rows == E.tile_cover() && E.hx > 0 && g.split3 && g.n_interior > 0 && g.n_interior < rows)
+      rows = g.n_interior;
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
@@ -1594,16 +1642,24 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.hk_copied = 0;
     if (E.hk_run) E.hk_events();
   }
+  if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
-      prof.begin("halo forward");
-      E.halo_exchange(hv, false);
-      prof.end();
-    }
+    // TM_HALO_OVERLAP (#120): untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
+    // owned rows), the exchange runs beside the interior tile (below)
+    E.hx_now = E.hx_delegate(i);
+    const bool hx_t = E.hx_tiled(i);
+    if (!E.hx_now && !hx_t)
+      for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
+        prof.begin("halo forward");
+        E.halo_exchange(hv, false);
+        prof.end();
+        if (!E.h_list.empty()) E.h_store_value(hv);  // host offload: the copy once the ghost rows are in
+      }
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
+      E.hx_now = false;
       prof.end();
       if (!E.h_list.empty()) E.h_store(i);  // conv inputs to host memory (cuda_offload.cu)
       ++i;
@@ -1611,7 +1667,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
     const bool hk = E.hk_run && !ts.hkeep.empty();
-    for (const auto& t : E.tiles) {
+    auto tile_fwd = [&](const auto& t) {
       const size_t tid = size_t(&t - E.tiles.data());
       E.cur_tile = int(tid);
       E.tile_view(t);
@@ -1652,6 +1708,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
+    };
+    if (hx_t) {  // TM_HALO_OVERLAP: the interior tiles (no ghost sender) while the ghost rows arrive, then the others
+      size_t k = 0;
+      while (k < E.tiles.size() && E.tiles[k].n1 <= g.n_interior) ++k;
+      E.halo_exchange(E.halo_values(i)[0], false, [&] {
+        for (size_t u = 0; u < k; ++u) tile_fwd(E.tiles[u]);
+      });
+      for (size_t u = k; u < E.tiles.size(); ++u) tile_fwd(E.tiles[u]);
+      if (k) ++E.hx_calls[0];
+    } else {
+      for (const auto& t : E.tiles) tile_fwd(t);
     }
     E.tile_bind(ts, false);
     E.full_view();
@@ -1778,7 +1845,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
-      for (const auto& t : E.tiles) {
+      auto tile_bwd = [&](const auto& t) {
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
         const bool hk_here = hkk && E.hk_tile(size_t(ti), me);
@@ -1883,11 +1950,35 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
+      };
+      // TM_HALO_OVERLAP (#120): the tiles with boundary rows first (every edge of a ghost sender is in them, so after
+      // them the ghost rows' dE/dH is complete), then the interior tiles, beside the return of those rows (mode 1;
+      // mode 2 keeps this order and returns them after all tiles, the same bits). Otherwise in tile order.
+      bool hx_back = false;
+      if (E.hx_order(ts.first) && hk < 0 && !hkk) {
+        std::vector<size_t> inner, outer;
+        for (size_t u = 0; u < E.tiles.size(); ++u) (E.tiles[u].n1 <= g.n_interior ? inner : outer).push_back(u);
+        for (size_t u : outer) tile_bwd(E.tiles[u]);
+        auto run_inner = [&] {
+          for (size_t u : inner) tile_bwd(E.tiles[u]);
+        };
+        if (E.hx == 1 && !inner.empty()) {
+          E.tile_bind(ts, false);  // (the exchange packs from the graph-sized gradient)
+          E.full_view();
+          E.halo_exchange(E.halo_values(ts.first)[0], true, run_inner);
+          ++E.hx_calls[1];
+          hx_back = true;
+        } else {
+          run_inner();
+        }
+      } else {
+        for (const auto& t : E.tiles) tile_bwd(t);
       }
       E.tile_bind(ts, false);
       E.full_view();
       E.h_bound = -1;
       if (hk >= 0) E.h_end(hk);
+      if (!hx_back)
       for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);
@@ -1906,17 +1997,23 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     COp& op = *E.ops[size_t(i)];
     bool any = false;
     for (int k : op.in) any = any || E.val(k).needs_grad;
+    // TM_HALO_OVERLAP: the conv may return its ghost rows' gradients itself, beside its interior rows (#120)
+    E.hx_done = false;
     if (any) {
       prof.begin("bwd " + op.tag);
       zero(E.zero_before[size_t(i)]);
+      E.hx_now = E.hx_delegate(i);
       op.backward(E);
+      E.hx_now = false;
       prof.end();
     }
-    for (int hv : E.halo_values(i)) {
-      prof.begin("halo reverse");
-      E.halo_exchange(hv, true);
-      prof.end();
-    }
+    if (!E.hx_done)
+      for (int hv : E.halo_values(i)) {
+        prof.begin("halo reverse");
+        E.halo_exchange(hv, true);
+        prof.end();
+      }
+    E.hx_done = false;
   }
   prof.begin("bwd final");
   if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)

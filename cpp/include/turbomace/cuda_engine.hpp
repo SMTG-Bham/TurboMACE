@@ -51,6 +51,13 @@ class CudaEngine {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
+  // Domain halo (set_halo, #120): overlap each layer's halo exchange with the work that does not need the ghost rows.
+  // -1 (default) and 0 off, 1 overlap, 2 the overlap's node order and tiles without it (A/B, bit-identical to 1).
+  // TM_HALO_OVERLAP, when set, overrides it. With 1 the exchange callback runs on a thread of its own while the engine
+  // queues the interior work, so a callback that may not run off the calling thread (MPI without
+  // MPI_THREAD_MULTIPLE, as in LAMMPS) needs the default. DomainSystem sets 1.
+  void set_halo_overlap(int mode);
+  int halo_overlap() const;
   // Conv sender pass from per-edge dE/dH rows (TM_CONV_GHBUF, the initial value): -1 when the rows fit in device
   // memory (default), 0 never (the sender kernels; less memory, slower), 1 always. Set it before the first call: the
   // receiver variant that writes the rows is compiled only while this is not 0. conv_ghbuf_active: what the last
@@ -161,8 +168,10 @@ class CudaEngine {
   // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
   // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
   // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  // A domain (set_owned_rows, #120): counts are the receiver degrees (0 for ghosts) and ghost_counts (int64, or 0)
+  // each owned atom's ghost neighbours, which make it a boundary row of the halo overlap's node order.
   void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
-                            int64_t nl_version, uintptr_t stream);
+                            int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts = 0);
   bool graph_owned() const;  // the current graph keeps its own image shifts
   // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
   // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of
@@ -244,6 +253,13 @@ class CudaEngineF32 {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
+  // Domain halo (set_halo, #120): overlap each layer's halo exchange with the work that does not need the ghost rows.
+  // -1 (default) and 0 off, 1 overlap, 2 the overlap's node order and tiles without it (A/B, bit-identical to 1).
+  // TM_HALO_OVERLAP, when set, overrides it. With 1 the exchange callback runs on a thread of its own while the engine
+  // queues the interior work, so a callback that may not run off the calling thread (MPI without
+  // MPI_THREAD_MULTIPLE, as in LAMMPS) needs the default. DomainSystem sets 1.
+  void set_halo_overlap(int mode);
+  int halo_overlap() const;
   // Conv sender pass from per-edge dE/dH rows (TM_CONV_GHBUF, the initial value): -1 when the rows fit in device
   // memory (default), 0 never (the sender kernels; less memory, slower), 1 always. Set it before the first call: the
   // receiver variant that writes the rows is compiled only while this is not 0. conv_ghbuf_active: what the last
@@ -354,8 +370,10 @@ class CudaEngineF32 {
   // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
   // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
   // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
+  // A domain (set_owned_rows, #120): counts are the receiver degrees (0 for ghosts) and ghost_counts (int64, or 0)
+  // each owned atom's ghost neighbours, which make it a boundary row of the halo overlap's node order.
   void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
-                            int64_t nl_version, uintptr_t stream);
+                            int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts = 0);
   bool graph_owned() const;  // the current graph keeps its own image shifts
   // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
   // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of

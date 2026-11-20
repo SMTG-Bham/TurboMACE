@@ -778,8 +778,11 @@ class TurboMACE:
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
         counts = cells["counts"]
-        for name, t, shape, dt in (("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
-                                   ("counts", counts, (N,), torch.int64)):
+        ghost = cells.get("ghost_counts")  # a domain's search (receiver_limit): owned atoms' ghost neighbours (#120)
+        checks = [("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
+                  ("counts", counts, (N,), torch.int64)] + ([] if ghost is None else
+                                                            [("ghost_counts", ghost, (N,), torch.int64)])
+        for name, t, shape, dt in checks:
             if not (isinstance(t, torch.Tensor) and t.device == dev and t.dtype == dt and t.is_contiguous()
                     and t.shape == shape):
                 raise ValueError(f"{name} must be a contiguous {dt} tensor of shape {shape} on {dev}")
@@ -789,7 +792,7 @@ class TurboMACE:
         stream = torch.cuda.current_stream(dev).cuda_stream
         try:
             self.engine.prepare_graph_counts(N, E, S, species.data_ptr(), system.data_ptr(), counts.data_ptr(),
-                                             int(version), stream)
+                                             int(version), stream, 0 if ghost is None else ghost.data_ptr())
         except RuntimeError as exc:
             if _is_oom(exc):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
