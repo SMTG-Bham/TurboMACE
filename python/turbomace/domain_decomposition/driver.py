@@ -26,10 +26,15 @@ __all__ = ["DomainSystem", "checkpoint", "restart"]
 _RELEASE_ATOMS = 1 << 20
 
 
-def _halo_overlap() -> bool:
-    """``TM_HALO_OVERLAP=1``: the CUDA engine's conv overlaps its halo exchanges with its interior rows (#120); read
-    per exchange, as the engine reads it per call (``2`` is its node order without the overlap)."""
-    return os.environ.get("TM_HALO_OVERLAP", "0").strip() == "1"
+def _halo_overlap(tm=None) -> bool:
+    """Whether the CUDA engine overlaps its halo exchanges with the work that does not need the ghost rows (#120), so
+    the exchange callback runs on a thread of its own: ``TM_HALO_OVERLAP`` when set (``1``; ``0`` off, ``2`` the
+    overlap's node order without it), else the engine's ``halo_overlap`` (DomainSystem sets 1). Read per exchange, as
+    the engine reads it per call."""
+    v = os.environ.get("TM_HALO_OVERLAP", "").strip()
+    if v:
+        return v == "1"
+    return tm is not None and int(getattr(tm.engine, "halo_overlap", -1)) == 1
 
 
 class DomainSystem:
@@ -47,12 +52,19 @@ class DomainSystem:
     halo_buffer_mb : float, optional
         Size of each of the two per-layer exchange buffers. A layer whose rows do not fit is exchanged in
         column chunks (one message round per chunk); ``0`` sizes them for whole rows.
+    halo_overlap : bool, optional
+        CUDA: overlap each layer's halo exchange with the work on the atoms that have no ghost neighbour (default; the
+        engine's ``halo_overlap = 1``). ``TM_HALO_OVERLAP`` overrides it (``0`` off). Results agree with the
+        exchange-first order to rounding.
     """
 
-    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
+    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0,
+                 halo_overlap: bool = True):
         if getattr(model, "is_hip", False):
             raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
+        if hasattr(model.engine, "halo_overlap"):  # (CUDA engines; TM_HALO_OVERLAP still wins)
+            model.engine.halo_overlap = 1 if halo_overlap else 0
         self.grid: Grid = atoms.grid
         self.skin = float(skin)
         self.halo_buffer_mb = float(halo_buffer_mb)
@@ -232,7 +244,7 @@ class DomainSystem:
             # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
             # thread's current device may be another) and only that stream is waited for (a device synchronisation
             # would wait for the interior rows too)
-            overlap = _halo_overlap()
+            overlap = _halo_overlap(tm)
             if not overlap:
                 torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
