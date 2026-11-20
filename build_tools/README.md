@@ -430,6 +430,9 @@ When submitting from elsewhere, pass `--chdir=/work/.../TurboMACE` and the absol
 path to `scripts/archer2/hip_test.slurm`; the script preserves Slurm's working
 directory.
 
-The test job records environment/results under `build/hip-validation/<job-id>`.
+The test job records results under `build/hip-validation/<job-id>`. The validator saves pytest's JUnit XML
+beside the log and records outcome counts in `environment.json`. It requires the all-variants numerical
+comparison to pass in fp32 and fp64 with both exact and spline radial evaluation. Skips for optional capabilities,
+such as a second GPU, remain visible in the report.
 It uses a shared development allocation; timing acceptance requires a separate
 exclusive idle allocation and the same-hardware 3% gate after numerical success.
