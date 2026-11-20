@@ -19,14 +19,12 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import json
-import os
 from pathlib import Path
 import re
 import shlex
 import statistics
-import subprocess
+import subprocess  # noqa: F401  (the worker runs through suite.run_worker; tests patch subprocess.run here)
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -107,36 +105,16 @@ def pin_prefix(threads, socket_cores, one_socket, wide):
 
 
 def run_worker(python, root, case, prefix, round_index, timeout, validate_all):
-    """One fresh worker process for one case (the same protocol as bench.suite.run_suite)."""
-    with tempfile.TemporaryDirectory(prefix="turbomace-gate-") as temp:
-        input_path, result_path = Path(temp) / "case.json", Path(temp) / "result.json"
-        input_path.write_text(json.dumps(case))
-        env = os.environ.copy()
-        env.update({key: str(case["threads"]) for key in suite.THREAD_VARIABLES})
-        env["PYTHONHASHSEED"] = "0"
-        env["TM_BENCH_ENGINE_ROOT"] = str(root)
-        env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-        if round_index > 0 and not validate_all:
-            env["TM_BENCH_VALIDATE"] = "repeat"  # the oracle ran in round 1; later rounds only time
-        else:
-            env.pop("TM_BENCH_VALIDATE", None)
-        # the per-op profile pass (#284, after the timed samples) runs in round 1 only; TM_BENCH_PROFILE_CALLS=0 skips it
-        env["TM_BENCH_PROFILE_CALLS"] = env.get("TM_BENCH_PROFILE_CALLS", "3") if round_index == 0 else "0"
-        command = [*prefix, str(python), str(Path(suite.__file__).resolve()), "_worker", str(input_path), str(result_path)]
-        row = {}
-        try:
-            proc = subprocess.run(command, cwd=root, env=env, text=True, capture_output=True, timeout=timeout)
-            if result_path.exists():
-                row.update(json.loads(result_path.read_text()))
-            else:
-                row.update(status="error", error=f"worker exited {proc.returncode} without a result")
-            if proc.returncode and row.get("status") == "success":
-                row.update(status="error", error=f"worker exited {proc.returncode}")
-            row["worker_returncode"] = proc.returncode
-            row["stdout_tail"], row["stderr_tail"] = proc.stdout[-2000:], proc.stderr[-2000:]
-        except subprocess.TimeoutExpired:
-            row.update(status="timeout", error=f"worker exceeded {timeout:g} seconds")
-        return row
+    """One fresh worker process for one case (bench.suite.run_worker, the protocol of bench.suite.run_suite)."""
+    env = suite.worker_env(case)
+    env["TM_BENCH_ENGINE_ROOT"] = str(root)
+    if round_index > 0 and not validate_all:
+        env["TM_BENCH_VALIDATE"] = "repeat"  # the oracle ran in round 1; later rounds only time
+    else:
+        env.pop("TM_BENCH_VALIDATE", None)
+    # the per-op profile pass (#284, after the timed samples) runs in round 1 only; TM_BENCH_PROFILE_CALLS=0 skips it
+    env["TM_BENCH_PROFILE_CALLS"] = env.get("TM_BENCH_PROFILE_CALLS", "3") if round_index == 0 else "0"
+    return suite.run_worker(case, env, timeout, python=python, prefix=prefix, cwd=root, tail=2000)
 
 
 def build_report(label, root, config_name, cases, per_case_rows, rounds, started):
