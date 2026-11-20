@@ -450,13 +450,14 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 ### Gaudi2: `MultiHPU` splits batches by estimated card work (#408, part 1)
 
-- **What changed.** `MultiHPU` now weights each structure by atoms + `EDGE_COST` (1/50) × expected edges within
+- **What changed.** `MultiHPU` now weights each structure by atoms + `EDGE_COST` (1/13) × expected edges within
   r_max, where it used atoms alone (`work_estimate`). The edges come from the density: n²/V × (4/3)π r_max³, with
   extents along non-periodic directions. `pool.balance = "atoms"` restores the old split.
 - **The estimate.** It gives bulk Cu fcc 76.9 edges per atom against the true 78, and a sparse periodic gas 12.2
   against 12.1.
-- **The weight.** On one card (MP-0 medium, 8 × 864 atoms), bulk takes 50.4 ms and the gas 24.4 ms, so an atom
-  costs about 2.8 µs and an edge about 0.057 µs.
+- **The weight.** A least-squares fit of one card's time (MP-0 medium; bulk 4 and 8 cells, 26.6 and 50.9 ms; gas
+  16 and 24 cells, 28.9 and 41.8 ms; every point above 2^17 edges) gives about 1.04 µs per atom and 0.082 µs per
+  edge. A structure with a degenerate cell counts its atoms only.
 - **Measured** (gaudi003, job 2085836, 2 cards, 4 bulk and 4 gas cells interleaved): one-shot `compute` takes
   21.5–22.6 ms against 27.1–28.1 ms, because the atom split gave one card every bulk cell. Results are bitwise
   the same. A 20-step relaxation was within noise (405–490 against 418–441 ms).

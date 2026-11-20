@@ -135,10 +135,11 @@ def pack_structures(items) -> dict:
             "info": [dict(a.info) if a.info else None for a in items]}
 
 
-# card work of one edge relative to one atom (#408): one card, MP-0 medium, 8 x 864 Cu atoms at two densities,
-# bulk fcc (78 edges per atom) 50.4 ms and a periodic gas (12 per atom) 24.4 ms: about 2.8 us per atom and
-# 0.057 us per edge (gaudi003, job 2085836)
-EDGE_COST = 1.0 / 50.0
+# card work of one edge relative to one atom (#408): least-squares fit of one card's compute time, MP-0 medium,
+# 864-atom Cu cells at two densities, every point above 2^17 edges (bulk fcc 78 edges per atom, 4 and 8 cells:
+# 26.6 and 50.9 ms; a periodic gas 12.2 per atom, 16 and 24 cells: 28.9 and 41.8 ms): about 1.04 us per atom and
+# 0.082 us per edge (gaudi003, job 2085836)
+EDGE_COST = 1.0 / 13.0
 
 
 def work_estimate(items, r_max: float) -> np.ndarray:
@@ -158,6 +159,9 @@ def work_estimate(items, r_max: float) -> np.ndarray:
         if vol <= 1e-10:
             ext = np.ptp(np.asarray(a.positions, np.float64), axis=0) + 1.0
             vol = float(np.prod(np.where(pbc, np.linalg.norm(cell, axis=1), ext)))
+        if vol <= 1e-10:  # no volume to take a density from (a degenerate cell): atoms only
+            out[i] = n
+            continue
         edges = n * n / vol * sphere
         if not pbc.any():
             edges = min(edges, n * (n - 1.0))

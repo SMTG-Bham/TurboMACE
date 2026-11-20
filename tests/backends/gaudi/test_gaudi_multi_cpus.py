@@ -147,3 +147,11 @@ def test_work_estimate_tells_dense_from_sparse():
     assert {0, 2, 4, 6} in [set(g) for g in by_atoms]
     by_work = split_by_work(work_estimate(batch, 6.0), 2)
     assert all(sum(1 for i in g if i % 2 == 0) == 2 for g in by_work)
+
+
+def test_work_estimate_degenerate_cell():
+    from ase import Atoms
+    from turbomace.gaudi.multi import work_estimate
+
+    a = Atoms("Cu2", positions=[[0, 0, 0], [2, 0, 0]], cell=[0, 0, 0], pbc=True)
+    assert work_estimate([a], 6.0)[0] == 2
