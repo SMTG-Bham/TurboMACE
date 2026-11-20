@@ -4,6 +4,7 @@ Unreleased (#457): loading the HIP backend imports an installed PyTorch before `
 native extension loaded first, ROCm PyTorch's bundled HIP runtime and the system ROCm runtime were both in
 the process, and whichever opened the device first left the other with no GPU (`torch.cuda.init()`: "No HIP
 GPUs are available"). `tests/backends/hip/test_hip_runtime.py` no longer breaks later tests in the same process.
+
 Unreleased (#355): loading a PolarMACE model on HIP now fails with the polar op it cannot run (`polar
 (long-range) models are not supported by the HIP backend (op 'fukui'); use the CPU backend`) instead of
 `edge harmonics frame 'yzx' is not supported by this engine`. When an engine lacks the model's harmonics frame,
