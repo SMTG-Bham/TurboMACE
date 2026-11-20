@@ -6,8 +6,6 @@ boundary. :class:`~turbomace.model.TurboMACE` calls :func:`lower` when a model i
 
 Attributes
 ----------
-ACT_CODES : dict of str to int
-    Integer codes of the activation functions understood by the engine.
 RESERVED : dict of str to int
     Value ids reserved by the engine for the spherical harmonics (``"Y"``), the edge lengths
     (``"r"``) and the radial basis (``"E"``).
@@ -25,9 +23,8 @@ from . import _core
 from . import _isa
 from .program import Program
 
-__all__ = ["ACT_CODES", "RESERVED", "lower", "fuse_nl_gate"]
+__all__ = ["RESERVED", "lower", "fuse_nl_gate"]
 
-ACT_CODES = {"identity": 0, "silu": 1, "tanh": 2, "abs": 3, "sigmoid": 4}
 RESERVED = {"Y": 0, "r": 1, "E": 2}
 
 
