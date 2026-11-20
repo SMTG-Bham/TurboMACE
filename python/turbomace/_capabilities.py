@@ -68,6 +68,14 @@ FEATURES = (
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
+    dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
+        cpu=_c("yes"), cuda=_c("yes", "single device"),
+        hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
+        metal=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")))),
+    dict(id="fixed_charges", group="model", label="Fixed-charge Ewald, PME and DSF potentials", cells=dict(
+        cpu=_c("yes"), cuda=_c("yes", "single device"),
+        hip=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")),
+        metal=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")))),
     dict(id="dispersion", group="model", label="D3(BJ) / D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",

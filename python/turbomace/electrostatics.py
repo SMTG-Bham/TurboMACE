@@ -76,6 +76,8 @@ class Electrostatics:
     shifted pair energy with zero at the cutoff and no position-independent self offset.
     """
 
+    supports_domains = False
+
     def __init__(self, method, *, cutoff=10.0, alpha=0.35, grid=None, device="cpu"):
         if method not in ("ewald", "pme", "dsf"):
             raise ValueError("method must be 'ewald', 'pme' or 'dsf'")

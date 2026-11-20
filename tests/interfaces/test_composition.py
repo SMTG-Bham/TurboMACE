@@ -26,6 +26,9 @@ def _check_drivers(device, program):
             np.testing.assert_allclose(result.atoms.get_forces(), ref["forces"], atol=1e-8)
     with pytest.raises(NotImplementedError, match="domains="):
         MD(model, domains="auto")
+    from turbomace.domain_decomposition import DomainSystem
+    with pytest.raises(NotImplementedError, match="domain decomposition"):
+        DomainSystem(model, None, None)
 
 
 def test_sum_cpu(variant_cases):

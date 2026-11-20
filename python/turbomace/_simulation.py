@@ -22,7 +22,7 @@ class _SimulationConfig:
     def _configure(self, model, options):
         options = dict(options)
         if options.get("domains") is not None:
-            if hasattr(model, "_batched_evaluator"):
+            if not getattr(model, "supports_domains", True):
                 raise NotImplementedError(f"{type(model).__name__} does not support domains=")
             from copy import deepcopy
             from .domain_decomposition.grid import Grid

@@ -10,7 +10,16 @@ from ._evaluation import make_evaluator
 
 def _sum_outputs(parts, keys):
     """Accumulate into fresh arrays, never into an engine's reusable output buffers."""
-    return {key: sum(result[key] * count for result, count in parts) for key in keys}
+    total = {}
+    for result, count in parts:
+        for key in keys:
+            if key not in total:
+                total[key] = result[key] * count
+            elif count == 1:
+                total[key] += result[key]
+            else:
+                total[key] += result[key] * count
+    return total
 
 
 class SumModel:
@@ -19,6 +28,8 @@ class SumModel:
     Each component owns its species mapping, input features, neighbour graph and cutoff.
     Only additive observables (energy, forces, stress and atomic energies) are returned.
     """
+
+    supports_domains = False
 
     def __init__(self, *models):
         self.models = tuple(term for model in models
@@ -50,7 +61,7 @@ class SumModel:
         structures, single = _structure_list(atoms_list)
         atoms = structures[0] if single else structures
         options = dict(forces=forces, stress=stress, node_energy=node_energy, max_atoms=max_atoms)
-        parts = [(model.compute(atoms, **options), count) for model, count in self._terms()]
+        parts = ((model.compute(atoms, **options), count) for model, count in self._terms())
         keys = ["energy"] + (["forces"] if forces else []) + (["stress"] if stress else [])
         return _sum_outputs(parts, keys + (["node_energy"] if node_energy else []))
 
@@ -81,15 +92,13 @@ class _SumEvaluator:
             rebuild = True
         else:
             slots = batch.nl["components"]
-        parts = []
-        for slot, (_, count, evaluator) in zip(slots, self.terms):
-            result = evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial,
-                                        forces=forces, node_energy=node_energy)
-            parts.append((result, count))
-        if rebuild:
-            batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
+        parts = ((evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial,
+                                     forces=forces, node_energy=node_energy), count)
+                 for slot, (_, count, evaluator) in zip(slots, self.terms))
         keys = ["energy"] + (["forces"] if forces else []) + (["dE_dstrain"] if virial else [])
         result = _sum_outputs(parts, keys + (["node_energy"] if node_energy else []))
+        if rebuild:
+            batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
         if out is not None:
             for key, dest in zip(("energy", "forces", "dE_dstrain"), out):
                 if key in result and dest is not None:
