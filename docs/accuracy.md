@@ -364,8 +364,12 @@ molecule (plain P = 64: potential -2,081,265.3 +- 1.1, centroid-virial kinetic 3
   total -2,080,890.8), plain P = 16 is 25, 29 and 54 meV per molecule off, and TI is:
   - +1.9 +- 1.3 for the potential, so it agrees;
   - -6.0 for the kinetic energy and -4.1 for the total. 4.4 meV of that is the primitive estimator's own timestep
-    bias at 0.25 fs, which enters every TI kinetic and total energy. The plain primitive estimator falls below the
+    bias at 0.25 fs, which enters the TI primitive kinetic and total energies shown in the table. The plain primitive estimator falls below the
     centroid-virial one by 1.0, 4.4 and 18.6 meV at P = 8, 16 and 64.
+  The fourth-order virial kinetic estimate reconstructed from these archived means is 371.28 meV per
+  molecule at P = 16, compared with 371.08 for the plain P = 64 reference. The archive lacks the
+  row-level covariance needed for an error bar on that difference. The P = 16 TI potential lies
+  3.52 ± 1.25 meV per molecule above the P = 64 reference (one standard error).
   TI's total at P = 16 matches plain P = 64 within errors, but partly by coincidence: plain P = 64 is still 3.4 meV
   below the limit.
 - **P = 8:** the weights collapse. A few frames carry each walker's average (effective sample fraction 0.001-0.011),

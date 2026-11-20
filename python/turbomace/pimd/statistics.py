@@ -48,22 +48,31 @@ def mean_and_error(x, skip: int = 0):
     return float(np.mean(x)), err, g
 
 
-def reweighted_mean(x, log_weights, skip: int = 0):
+def reweighted_mean(x, log_weights, skip: int = 0, *, offset=None):
     """``(mean, standard error, g)`` of ``x[skip:]`` with weights ``exp(log_weights[skip:])`` (#136).
 
     The mean is the ratio ``sum w x / sum w``. Its error follows from the delta method: the correlation-aware
     standard error (:func:`mean_and_error`) of ``z = w (x - mean) / mean(w)``, whose statistical inefficiency is
     ``g``. Uneven weights lower the effective number of samples (:func:`effective_sample_fraction`), and the error
-    grows with them."""
+    grows with them. An optional per-row unweighted ``offset`` adds its ordinary mean to the
+    ratio. Both terms enter the same influence series so their covariance contributes to the error."""
     x = np.asarray(x, dtype=np.float64)[skip:]
     lw = np.asarray(log_weights, dtype=np.float64)[skip:]
     if len(x) != len(lw):
         raise ValueError(f"{len(x)} values and {len(lw)} weights")
+    if offset is not None:
+        offset = np.asarray(offset, dtype=np.float64)[skip:]
+        if offset.shape != x.shape:
+            raise ValueError("offset must have one value per sample")
     if len(x) == 0:
         return float("nan"), float("nan"), float("nan")
     w = np.exp(lw - lw.max())
     mean = float(np.sum(w * x) / np.sum(w))
-    _, err, g = mean_and_error(w * (x - mean) / np.mean(w))
+    influence = w * (x - mean) / np.mean(w)
+    if offset is not None:
+        mean += float(np.mean(offset))
+        influence += offset - np.mean(offset)
+    _, err, g = mean_and_error(influence)
     return mean, err, g
 
 

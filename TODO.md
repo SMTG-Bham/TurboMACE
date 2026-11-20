@@ -1512,17 +1512,16 @@ coefficients per edge.
         (#138) are implemented as an opt-in (`TM_PIMD_CENTROID=1`): faster rebuilds can be offset by the extra
         candidate-pair work. CPU/CUDA force, skin, microbatch and restart checks pass; the
         [measurement report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records full-run time and rebuild
-        frequency at 8/32 beads. Ring-polymer contraction of a fixed-cell correction is available (#137). The longer water comparison including RDFs, molecular-crystal qualification and contracted virials remain open.
+        frequency at 8/32 beads. Ring-polymer contraction of a fixed-cell correction is available (#137). The paired 32-water comparison found a kinetic-energy bias at one and four D3 beads. See the [water results](bench/baselines/pimd-rtx4080s-2026-11-20/README.md).
         Larger timesteps (#139) closed 11 November: `free_ring="cayley"` with `splitting="bcocb"` keeps
         water's `K_cv` within errors at 0.75 fs and within 2% at 1.25 fs.
   - [ ] Fewer beads: PIGLET as a separately validated sampler (#135); economized path integrals (#373, Zeng and
         Manolopoulos 2026: fitted internal ring-polymer frequencies, an explicit `path_integral="trotter"|"eco"`
         selector, checkpoint and estimator changes; clean room, do not read the GPUMD patch). Takahashi-Imada
         reweighting (#136, 16 November): `ti_correction` log field, `PIMDResult.mean(..., reweight="ti")` for the
-        potential, primitive kinetic and total energy, `statistics.reweighted_mean` and
+        potential, primitive and virial kinetic energies, total energy and the finite-bead path radius, `statistics.reweighted_mean` and
         `effective_sample_fraction`; exact finite-P harmonic checks in `tests/pimd/test_pimd_ti.py`, the water study in
-        `examples/pimd/water_ti.py`. Not done: a TI centroid-virial kinetic energy (needs Hessian-vector products) and
-        TI position averages (`rgyr`), which plain reweighting leaves second order.
+        `examples/pimd/water_ti.py`. The P = 16 potential differs from the plain P = 64 water reference by 2.8 standard errors.
   - [ ] Features: polar models in PIMD, and with them TRPMD infrared spectra (#140). Closed 11 November: the
         i-PI socket client `turbomace-ipi` (#145); isotope FEP, TI restarts and water fractionation (#142); TRPMD
         power spectra and the water O-H stretch red shift (#141). A walker that runs away with finite forces is

@@ -41,7 +41,7 @@ FIELDS = ("potential", "kinetic_cv", "kinetic_prim", "energy", "spring", "kineti
           "bias", "bias_ext", "rgyr", "ti_correction")
 
 #: Log fields with a Takahashi-Imada estimator, and the multiple of ``ti_correction`` each adds (#136).
-TI_FIELDS = {"potential": 2.0, "kinetic_prim": 1.0, "energy": 3.0}
+TI_FIELDS = {"potential": 2.0, "kinetic_prim": 1.0, "energy": 3.0, "rgyr": 0.0}
 
 
 def radius_of_gyration(state):
@@ -102,16 +102,21 @@ def takahashi_imada(log, name: str, temperature: float):
     With ``Z_TI = Z_Trotter <exp(-beta dV)>``, the mass derivative gives the kinetic energy
     ``<w (kinetic_prim + dV)>/<w>`` and the temperature derivative the total ``<w (kinetic_prim + potential +
     3 dV)>/<w>``, so the potential is ``<w (potential + 2 dV)>/<w>`` (``w = exp(-beta dV)``). Each is fourth order
-    in ``1/P`` (:data:`TI_FIELDS`). ``energy`` here is the primitive form, not the logged ``kinetic_cv +
-    potential``. The centroid-virial form needs Hessian-vector products of the potential and is not available;
-    nor are position averages such as ``rgyr``, which reweighting alone leaves second order."""
+    in ``1/P``. ``energy`` here is the primitive form, not the logged ``kinetic_cv +
+    potential``. For ``rgyr`` the weighted mean gives the geometry of the finite-P TI paths.
+    Use ``PIMDResult.mean("kinetic_cv", reweight="ti")`` for the virial estimator, which also has an
+    unweighted term."""
     import numpy as np
 
     if name not in TI_FIELDS:
-        hint = " (use kinetic_prim: the centroid-virial form needs Hessians)" if name == "kinetic_cv" else ""
+        hint = " (use PIMDResult.mean for the centroid-virial estimator)" if name == "kinetic_cv" else ""
         raise ValueError(f"no Takahashi-Imada estimator for {name!r}{hint}; available: {', '.join(TI_FIELDS)}")
     if "ti_correction" not in log.dtype.names or np.isnan(log["ti_correction"]).any():
         raise ValueError("the log has no ti_correction (written by an older TurboMACE): rerun to reweight")
+    if not np.isfinite(temperature) or temperature <= 0:
+        raise ValueError("temperature must be finite and positive")
     dv = log["ti_correction"]
+    if not np.isfinite(dv).all():
+        raise ValueError("nonfinite ti_correction in log")
     base = log["kinetic_prim"] + log["potential"] if name == "energy" else log[name]
     return base + TI_FIELDS[name] * dv, -dv / (units.kB * float(temperature))

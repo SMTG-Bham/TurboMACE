@@ -120,7 +120,7 @@ def test_takahashi_imada_estimators_match_exact_finite_p():
         return (np.mean([s[0] for s in stats]) / dof,
                 np.sqrt(np.sum([s[1] ** 2 for s in stats])) / W / dof)
 
-    for name, ref in (("potential", v_ti), ("kinetic_prim", k_ti), ("energy", v_ti + k_ti)):
+    for name, ref in (("potential", v_ti), ("kinetic_prim", k_ti), ("kinetic_cv", k_ti), ("energy", v_ti + k_ti)):
         m, e = replica(name, "ti")
         assert abs(m - ref) < 4 * e + 2e-3 * ref, (name, m, e, ref)
     pot_plain, _ = replica("potential", None)
@@ -135,13 +135,18 @@ def test_takahashi_imada_estimators_match_exact_finite_p():
 def test_takahashi_imada_contracts(tmp_path):
     res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=4, temperature=T, steps=20, seed=1, log_interval=5,
                checkpoint_dir=tmp_path, checkpoint_interval=10)
-    with pytest.raises(ValueError, match="kinetic_prim"):
-        res.mean("kinetic_cv", reweight="ti")
     with pytest.raises(ValueError, match="no Takahashi-Imada estimator"):
-        res.mean("rgyr", reweight="ti")
+        res.mean("spring", reweight="ti")
+    with pytest.raises(ValueError, match="sampling temperature"):
+        res.mean("kinetic_cv", reweight="ti", temperature=T + 2)
+    for key, value, message in (("contraction", {"beads": 1}, "full-bead"),
+                                ("freeze_centroid", "mask", "unconstrained"),
+                                ("bias", {}, "unbiased")):
+        with pytest.raises(ValueError, match=message):
+            dataclasses.replace(res, config={**res.config, key: value}).mean("potential", reweight="ti")
     with pytest.raises(ValueError, match="reweight"):
         res.mean("potential", reweight="tI")
-    assert set(TI_FIELDS) == {"potential", "kinetic_prim", "energy"}
+    assert set(TI_FIELDS) == {"potential", "kinetic_prim", "energy", "rgyr"}
     # Uneven weights (one row dominates) warn; even ones do not.
     import warnings
 
@@ -161,3 +166,43 @@ def test_takahashi_imada_contracts(tmp_path):
     assert np.isnan(old["ti_correction"]).all() and np.isfinite(old["potential"]).all()
     with pytest.raises(ValueError, match="older TurboMACE"):
         takahashi_imada(old, "potential", T)
+
+
+def test_virial_offset_includes_covariance():
+    rng = np.random.default_rng(9)
+    x = rng.normal(size=512)
+    log_w = np.cos(x)
+    w = np.exp(log_w) / np.mean(np.exp(log_w))
+    ratio = np.mean(w * x)
+    offset = -w * (x - ratio) + 0.01 * x
+    actual = reweighted_mean(x, log_w, offset=offset)
+    expected = mean_and_error(0.01 * x)
+    assert actual == pytest.approx((ratio + offset.mean(), *expected[1:]))
+    assert reweighted_mean(x, np.zeros_like(x), 5, offset=offset) == pytest.approx(mean_and_error((x + offset)[5:]))
+
+
+def test_two_bead_ti_radius_matches_harmonic_path_geometry():
+    # For P=2 the radius is the length of the three-component antisymmetric normal mode divided by sqrt(2).
+    from turbomace.pimd.driver import LOG_DTYPE
+
+    beta = 1 / (units.kB * T)
+    eps = beta / 2
+    spring = 4 * M_H / (eps * units.hbar**2)
+    rng = np.random.default_rng(301)
+    modes = rng.normal(size=(60000, 2, 3)) / np.sqrt([[[eps * K_TRAP], [spring + eps * K_TRAP]]])
+    log = np.zeros(len(modes), dtype=LOG_DTYPE)
+    log["rgyr"] = np.linalg.norm(modes[:, 1], axis=1) / np.sqrt(2)
+    log["ti_correction"] = (eps * units.hbar * K_TRAP)**2 * (modes**2).sum(axis=(1, 2)) / (48 * M_H)
+    radius, error, _ = reweighted_mean(*takahashi_imada(log, "rgyr", T))
+    k_ti = K_TRAP + (eps * units.hbar * K_TRAP)**2 / (12 * M_H)
+    exact_radius = 2 / np.sqrt(np.pi * (spring + eps * k_ti))
+    assert abs(radius - exact_radius) < 4 * error
+
+
+def test_reweight_uses_each_walkers_sampling_temperature():
+    results = pimd(hydrogens(2, 2), HarmonicTrap(K_TRAP), beads=4, temperature=[T, 2 * T],
+                   steps=12, log_interval=2, structure_ids=[12, 3])
+    for r, temp in zip(results, (T, 2 * T)):
+        assert r.mean("rgyr", reweight="ti") == pytest.approx(reweighted_mean(*takahashi_imada(r.log, "rgyr", temp)))
+        with pytest.raises(ValueError, match="sampling temperature"):
+            r.mean("rgyr", reweight="ti", temperature=3 * T - temp)

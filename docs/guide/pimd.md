@@ -96,7 +96,9 @@ potential within 2e-7 eV of the CPU fp64 run. Limits:
   with a Metal model (or the reverse): the restart raises `ValueError`. Start a new `checkpoint_dir`, with
   `initial_beads` from the last frame if needed.
 
-**Dispersion costs most of a step**, because it is evaluated on every bead (#137). Ring-polymer beads move about
+### Cost of all-bead dispersion
+
+Dispersion costs most of a step when evaluated on every bead (#137). Ring-polymer beads move about
 `sqrt(P)` times faster than atoms, so the dispersion neighbour list (`Dispersion(skin=0.5)` by default) is rebuilt
 often. Each rebuild enumerates the periodic images out to the dispersion cutoff (60 bohr for D3), so a small cell
 costs more per rebuild than a large one. Give the dispersion a larger skin in path-integral runs:
@@ -247,7 +249,7 @@ diffuses under its thermostat, which does not affect the estimators.
 ### Takahashi-Imada reweighting
 
 The primitive (Trotter) path integral converges static averages as `1/P^2`. The Takahashi-Imada (TI)
-factorisation converges as `1/P^4`. Its partition function is the Trotter one reweighted by `w = exp(-beta dV)`,
+factorisation converges the partition function and its thermodynamic energy derivatives as `1/P^4`. Its partition function is the Trotter one reweighted by `w = exp(-beta dV)`,
 where `dV` is the logged `ti_correction`, and it needs only the forces each step already computes:
 
 ```python
@@ -257,16 +259,17 @@ k, err, g = res.mean("kinetic_prim", discard=500, reweight="ti")  # <w (kinetic_
 e, err, g = res.mean("energy", discard=500, reweight="ti")       # <w (kinetic_prim + potential + 3 dV)> / <w>
 ```
 
-- **Estimators:** the potential, the primitive kinetic energy and their sum. They are the temperature and mass
-  derivatives of `ln Z_TI` (Jang, Jang and Voth, J. Chem. Phys. 115, 7832 (2001)). `energy` with `reweight="ti"`
-  uses the primitive kinetic energy, not the logged `kinetic_cv + potential`.
-- **Not available:**
-  - The centroid-virial kinetic energy: its TI form needs Hessian-vector products of the potential.
-  - Position averages such as `rgyr`: reweighting them alone stays second order.
-  - Biased runs.
-  `mean` raises for these.
-- **Errors:** the ratio `<w A>/<w>` has its error by the delta method, with the correlation-aware error of
-  `w (A - mean)/<w>` (`turbomace.pimd.statistics.reweighted_mean`).
+The reweighted `potential`, `kinetic_prim` and `energy` are derivatives of the TI partition function.
+For a centroid-virial estimate, use `res.mean("kinetic_cv", discard=500, reweight="ti")`. This adds the
+ordinary mean of `kinetic_cv - kinetic_prim` to the TI primitive kinetic estimate. Both terms use the same
+rows. The reported error includes their covariance and time correlations. The estimate uses the forces
+already evaluated by the integrator. [Derivation, equation 22](https://doi.org/10.1021/ct400911m).
+
+`res.mean("rgyr", reweight="ti")` weights the logged mean radius of gyration in Å. It measures the geometry
+of the finite-bead TI paths. Fourth-order convergence of the thermodynamic energies gives no such guarantee
+for this path observable. Reweighting requires unbiased sampling with unconstrained centroids and full-bead
+forces.
+
 - **Uneven weights:** `turbomace.pimd.statistics.effective_sample_fraction` gives Kish's effective sample size over
   the number of samples. The spread of `beta dV` grows as the square root of the number of atoms, so the weights
   become uneven in large systems and at low temperature (Ceriotti, Brain, Riordan and Manolopoulos, Proc. R. Soc. A
@@ -275,10 +278,10 @@ e, err, g = res.mean("energy", discard=500, reweight="ti")       # <w (kinetic_p
   molecules per walker, but 0.62 / 0.05 / 0.008 at P = 8. At P = 16, the 32-molecule box's TI energies are within
   2-6 meV per molecule of the converged limit, where plain P = 16 is 25-54 meV off ({doc}`../accuracy`, "Takahashi-Imada
   reweighting"). Where the fraction is small, more beads cost less than the lost samples.
-- **Timestep:** the TI kinetic and total energies contain the primitive kinetic energy, whose timestep bias grows
+- **Timestep:** the TI primitive kinetic and total energies contain the primitive kinetic energy, whose timestep bias grows
   with `P` (liquid water at 0.25 fs: 1, 4 and 19 meV per molecule below the centroid-virial value at P = 8, 16
   and 64). Check it at the timestep you use.
-- `temperature` is the walker's temperature. It may be left out when every walker of the run has the same one.
+- The temperature defaults to the walker's sampling temperature.
   Logs written before `ti_correction` existed read it as NaN, and `reweight="ti"` refuses them.
 
 ## Isotopes

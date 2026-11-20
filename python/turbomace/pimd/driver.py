@@ -98,6 +98,8 @@ class PIMDResult:
         from a checkpoint returns the same result for it.
     config : dict
         The run's configuration record.
+    structure_id : int or None
+        This walker's identifier in the configuration record.
     """
 
     atoms: object
@@ -114,16 +116,17 @@ class PIMDResult:
     steps: int
     failed: bool
     config: dict
+    structure_id: Optional[int] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
         """``(mean, standard error, statistical inefficiency)`` of a log field over the rows at times of at least
         ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`).
 
-        ``reweight="ti"`` gives the Takahashi-Imada estimator instead (#136; ``potential``, ``kinetic_prim`` or the
-        primitive ``energy``; :func:`~turbomace.pimd.estimators.takahashi_imada`), fourth order in ``1/P``, with
-        the error of :func:`~turbomace.pimd.statistics.reweighted_mean`. ``temperature`` (K) is the walker's; it
-        may be left out when every walker of the run has the same. Unbiased runs only. Warns
+        ``reweight="ti"`` gives the Takahashi-Imada potential, kinetic (``kinetic_cv`` or ``kinetic_prim``)
+        and primitive total energy, or the mean radius of gyration of the finite-P TI paths (``rgyr``).
+        ``temperature`` (K) defaults to the walker's sampling temperature. Applies to unbiased, unconstrained
+        runs with full-bead forces. Warns
         (:class:`~turbomace.TurboMACEWarning`) when the weights' effective sample fraction is below
         :data:`TI_MIN_SAMPLE_FRACTION`."""
         from .statistics import mean_and_error, reweighted_mean
@@ -135,14 +138,28 @@ class PIMDResult:
             raise ValueError(f"reweight is None or 'ti', not {reweight!r}")
         if self.config.get("bias") is not None:
             raise ValueError("Takahashi-Imada reweighting needs an unbiased run")
+        if self.config.get("freeze_centroid") is not None or self.config.get("constrain_centroid") is not None:
+            raise ValueError("Takahashi-Imada reweighting needs unconstrained centroids")
+        correction = self.config.get("contraction")
+        if correction and correction["beads"] != self.config["beads"]:
+            raise ValueError("Takahashi-Imada reweighting needs full-bead forces")
+        temps = self.config["temperature"]
+        if self.structure_id is not None:
+            temps = [temps[self.config["structure_ids"].index(self.structure_id)]]
         if temperature is None:
-            temps = set(self.config["temperature"])
-            if len(temps) != 1:
-                raise ValueError("the walkers have different temperatures: pass this walker's temperature")
-            temperature = temps.pop()
+            if len(set(temps)) != 1:
+                raise ValueError("pass the sampling temperature of this walker")
+            temperature = temps[0]
+        if temperature not in temps:
+            raise ValueError("temperature must match the walker's sampling temperature")
         from .estimators import takahashi_imada
         from .statistics import effective_sample_fraction
 
+        # Eq. 22 of doi:10.1021/ct400911m adds the primitive TI correction to the ordinary virial mean.
+        offset = None
+        if name == "kinetic_cv":
+            name = "kinetic_prim"
+            offset = rows["kinetic_cv"] - rows["kinetic_prim"]
         values, log_w = takahashi_imada(rows, name, temperature)
         frac = effective_sample_fraction(log_w)
         if frac < TI_MIN_SAMPLE_FRACTION:
@@ -154,7 +171,7 @@ class PIMDResult:
                           f"{TI_MIN_SAMPLE_FRACTION}): few samples carry the average, so the reweighted mean and its "
                           f"error are unreliable; use more beads or fewer atoms per walker", TurboMACEWarning,
                           stacklevel=2)
-        return reweighted_mean(values, log_w)
+        return reweighted_mean(values, log_w, offset=offset)
 
 
 @dataclass
@@ -1318,7 +1335,7 @@ class _Run:
                 trajectory=fr["positions"], trajectory_steps=fr["steps"], rgyr=fr["rgyr"],
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"],
-                steps=int(step), failed=failed, config=self.config.to_dict()))
+                steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 
 
