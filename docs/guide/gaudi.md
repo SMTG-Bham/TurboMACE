@@ -256,7 +256,7 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
 | `TM_GAUDI_DGEO=0` | Skin lists: edge geometry on the host for every list size (default: on the card below 2^17 listed edges, #167) |
 | `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
-| `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel` keeps freed host memory in the process heap (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), so large batches stop page-faulting their temporaries on every call (#404). Any `MALLOC_*_` variable or `glibc.malloc` tunable set by the user also skips it |
+| `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel` keeps freed host memory in the process heap from its first step of 2^18 edges (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), so large batches stop page-faulting their temporaries on every call (#404). Any `MALLOC_*_` variable or `glibc.malloc` tunable set by the user also skips it |
 | `TM_GAUDI_MEM_LIMIT=<GiB>` | Testing: cap the device bytes the runtime allocates; an allocation past it raises `GaudiOutOfMemory` as a full card does (#403) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |
 
@@ -267,8 +267,12 @@ Warm `compute()` calls (gaudi001, 11 November 2026): 108 atoms 1.76 ms, 864 atom
 49.4 ms, 97,556 atoms 0.42 s (233k atom-steps/s). The first call at a new structure size compiles about 60
 device recipes (cached on disk for later processes).
 
-Host memory (#404): a `GaudiModel` sets glibc's `mallopt(M_MMAP_MAX, 0)` and `mallopt(M_TRIM_THRESHOLD, INT_MAX)`
-once per process (`turbomace.gaudi.runtime.tune_host_malloc`; `model.host_malloc_tuned` says whether it applied).
+Host memory (#404): at its first step with at least `GaudiModel.MALLOC_MIN_EDGES` (2^18) edges, a `GaudiModel`
+sets glibc's `mallopt(M_MMAP_MAX, 0)` and `mallopt(M_TRIM_THRESHOLD, INT_MAX)` for the process
+(`turbomace.gaudi.runtime.tune_host_malloc`; `model.host_malloc_tuned` says whether it applied).
+- **Why only from a large step.** Applied from the start, it made a process computing a 32-atom molecule run
+  0.60 → 1.26 ms per call under `bench.suite`, reproducibly. A process that only runs small structures keeps
+  glibc's defaults. Once applied, it stays on for the process.
 - **Why.** By default glibc maps every large array with a fresh `mmap` and returns freed heap memory to the
   system. Every call then page-faults its neighbour-list and graph temporaries in again: 4 KB pages, since
   transparent huge pages are off on Sol.

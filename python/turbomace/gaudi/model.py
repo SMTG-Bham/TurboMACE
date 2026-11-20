@@ -1081,6 +1081,10 @@ class GaudiModel:
     # so the host's per-step edge work was most of the step. Larger lists keep live compaction on the host: every
     # skin edge on the card costs more kernel time than the host work saves (10,976 atoms: 76.7 against 67.3 ms)
     DGEO_MAX_EDGES = 1 << 17
+    # the host malloc setting (runtime.tune_host_malloc, #404) is applied at the first step with this many edges: it
+    # took 64 x 864 atoms 536 -> 415 ms, but a process of 32-atom molecules ran 0.60 -> 1.26 ms per call under
+    # bench.suite with it from the start (gaudi003, job 2085836)
+    MALLOC_MIN_EDGES = 1 << 18
     PLAN_CACHE = 8
     FUSE_AFTER = 2  # replays of a plan key before its segments are fused into recipes (fuse_plans)
     FUSE_WAIT_MAX = 64  # replays to wait for the key's prefetched recipes before fusing anyway (#166)
@@ -1127,7 +1131,8 @@ class GaudiModel:
         why = check_program(self.program)
         if why:
             raise NotImplementedError("the Gaudi backend cannot run this program yet: " + "; ".join(why))
-        self.host_malloc_tuned = tune_host_malloc()  # host temporaries stay in the heap between calls (#404)
+        # host temporaries stay in the heap between calls (#404), from the first step of MALLOC_MIN_EDGES edges
+        self.host_malloc_tuned = False
         self.rt = rt = runtime(card)
         self.card = rt.card
         self._z2idx = np.full(119, -1, dtype=np.int32)
@@ -2470,6 +2475,8 @@ class GaudiModel:
         uploads do not enter the plan and buffers that grow during it are kept for the plan (#166). Results are
         bitwise those of the normal path."""
         rt = self.rt
+        if not self.host_malloc_tuned and up[2] >= self.MALLOC_MIN_EDGES:
+            self.host_malloc_tuned = tune_host_malloc()
         if not (self.plans and self._halo is None and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
             return self._evaluate(species, need_grad)

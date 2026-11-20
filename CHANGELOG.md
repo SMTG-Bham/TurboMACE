@@ -448,6 +448,17 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: the host malloc setting applies from the first large step (#404 follow-up)
+
+- **Regression found.** A 3% gate run (`bench.suite`, `bench/configs/gaudi2.json`) compared HEAD with the start
+  of the day (b56ae662) on one node (gaudi003, job 2085836). `molecule-e2e` (32 atoms) went 0.60 → 1.26 ms
+  per call, reproducibly across reruns in both orders. With `TM_GAUDI_MALLOC=0` it passed (−1.3%). Every other
+  case was within ±2%.
+- **Fix.** `tune_host_malloc` now runs at a model's first step with at least `GaudiModel.MALLOC_MIN_EDGES` (2^18)
+  edges, not at construction.
+- **After the fix,** the gate passes on all 8 cases, within ±0.9% of b56ae662. The #404 gain stays: 16 × 864 atoms
+  102.0 ms against 129.6 ms with the setting off, and 64 × 864 436.8 ms against 533.4 ms.
+
 ### Gaudi2: `MultiHPU` relaxations from a shared queue, opt-in (#408, part 2)
 
 - **What it does.** With `pool.relax_chunks = c` (c > 1), `relax` splits the batch into c work-balanced chunks per
