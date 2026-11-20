@@ -75,20 +75,25 @@ def build_model(cfg):
     path = CACHE / f"model-{cfg_key(cfg)}.pt"
     if path.exists():
         return torch.load(path, map_location="cpu", weights_only=False)
-    from turbomace._testing import make_model
+    # this checkout's synthetic-model factory, loaded by path: a cache miss can happen in a worker whose environment
+    # (mt-cueq) has no turbomace installed
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("turbomace_testing", ROOT / "python" / "turbomace" / "_testing.py")
+    testing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(testing)
     torch.set_default_dtype(torch.float64)
     kw0 = VARIANT_KW[cfg["variant"]]
     C, hl = cfg["C"], cfg.get("hid_l", 1)
     block = kw0.get("block", "RealAgnosticResidualInteractionBlock")
-    model = make_model(block=block, first_block=kw0.get("first_block", block),
-                       hidden="+".join([f"{C}x0e", f"{C}x1o", f"{C}x2e", f"{C}x3o"][: hl + 1]),
-                       max_ell=cfg["lmax"], correlation=cfg["corr"], num_interactions=2, zs=tuple(cfg.get("zs", Z3)),
-                       pair_repulsion=kw0.get("pair_repulsion", False),
-                       distance_transform=kw0.get("distance_transform", "None"), apply_cutoff=True,
-                       readout=kw0.get("readout", "NonLinearReadoutBlock"), heads=kw0.get("heads"), agnostic=False,
-                       r_max=cfg.get("r_max", 6.0), seed=0, scale_shift=True, radial_type="bessel",
-                       embedding=cfg["variant"] == "embedding", mlp="16x0e", num_bessel=cfg.get("nb", 8),
-                       avg_num_neighbors=cfg.get("avg_nn", 74.0), radial_MLP=cfg.get("mlp", [64, 64, 64]))
+    model = testing.make_model(block=block, first_block=kw0.get("first_block", block),
+                               hidden="+".join([f"{C}x0e", f"{C}x1o", f"{C}x2e", f"{C}x3o"][: hl + 1]),
+                               max_ell=cfg["lmax"], correlation=cfg["corr"], num_interactions=2, zs=tuple(cfg.get("zs", Z3)),
+                               pair_repulsion=kw0.get("pair_repulsion", False),
+                               distance_transform=kw0.get("distance_transform", "None"), apply_cutoff=True,
+                               readout=kw0.get("readout", "NonLinearReadoutBlock"), heads=kw0.get("heads"), agnostic=False,
+                               r_max=cfg.get("r_max", 6.0), seed=0, scale_shift=True, radial_type="bessel",
+                               embedding=cfg["variant"] == "embedding", mlp="16x0e", num_bessel=cfg.get("nb", 8),
+                               avg_num_neighbors=cfg.get("avg_nn", 74.0), radial_MLP=cfg.get("mlp", [64, 64, 64]))
     CACHE.mkdir(parents=True, exist_ok=True)
     torch.save(model, path)
     return model

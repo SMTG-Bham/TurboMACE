@@ -223,7 +223,7 @@ def main():
         ),
         "provenance": {
             "source": {**_source_metadata(), "runner_sha256": _file_hash(Path(__file__))},
-            "model_helper_sha256": _file_hash(ROOT / "python" / "turbomace" / "_testing.py"),  # defines make_model
+            "model_helper_sha256": _file_hash(ROOT / "tests" / "support" / "helpers.py"),
             "program_sha256": _program_hash(program),
             "runtime": _runtime_metadata(torch, tm._core, "cuda"),
         },
