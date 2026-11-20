@@ -29,7 +29,9 @@ using namespace tmg;
 
 namespace {
 
-std::string g_err;
+// Per thread: Python calls the runtime from several threads (compute_pipelined's twin model, MultiHPU,
+// background fusion), and each reads the message of its own failed call (#405).
+thread_local std::string g_err;
 std::unique_ptr<BenchGlue> g_glue;
 std::string g_glue_path;  // the glue library loaded by tmg_init (its bytes salt the recipe cache keys)
 // Recipe prefetch (#166): files read with synRecipeDeSerialize by background threads before the recipes are asked
@@ -41,9 +43,12 @@ std::map<std::string, synRecipeHandle> g_pf_ready;
 std::set<std::string> g_pf_pending;
 std::vector<std::thread> g_pf_threads;  // guarded by g_pf_m
 bool g_pf_closed = false;               // set by tmg_shutdown: no prefetch after it
-std::string g_last_rc_path;
+thread_local std::string g_last_rc_path;  // per thread, read right after the same thread's lookup (#405)
 std::unique_ptr<Device> g_dev;
-void* g_stage = nullptr;  // pinned staging buffer for host copies
+// Pinned staging buffer for host copies, shared by all threads: g_stage_m is held from ensure_stage to the
+// copy's sync, so one thread cannot regrow (free) it or overwrite it under another's copy (#405).
+std::mutex g_stage_m;
+void* g_stage = nullptr;
 uint64_t g_stage_bytes = 0;
 struct Node;
 std::vector<Node*> g_nodes;  // destroyed by tmg_shutdown before the device
@@ -61,8 +66,8 @@ struct Node {
 // synRecipeDeSerialize instead of compiling (kernel binaries travel inside recipes). Each new graph
 // shape costs about 1.3-2.7 ms of compilation per recipe, 60 recipes per model and size.
 std::string g_rcache;
-uint64_t g_rc_hits = 0, g_rc_miss = 0;
-double g_rc_load_s = 0, g_rc_compile_s = 0;
+std::atomic<uint64_t> g_rc_hits{0}, g_rc_miss{0};  // statistics, updated from several threads
+std::atomic<double> g_rc_load_s{0}, g_rc_compile_s{0};
 
 uint64_t fnv1a(const std::string& s) {
   uint64_t h = 1469598103934665603ull;
@@ -217,6 +222,7 @@ __attribute__((visibility("default"))) int tmg_free(uint64_t addr) {
 __attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t dev, uint64_t bytes) {
   return guard([&] {
     rec_bad();
+    std::lock_guard<std::mutex> lk(g_stage_m);
     ensure_stage(bytes);
     std::memcpy(g_stage, host, bytes);
     g_dev->h2d(g_stage, dev, bytes);
@@ -230,6 +236,7 @@ __attribute__((visibility("default"))) int tmg_h2d(const void* host, uint64_t de
 // a recording (#166: the first call's plan was discarded because of these uploads).
 __attribute__((visibility("default"))) int tmg_h2d_const(const void* host, uint64_t dev, uint64_t bytes) {
   return guard([&] {
+    std::lock_guard<std::mutex> lk(g_stage_m);
     ensure_stage(bytes);
     std::memcpy(g_stage, host, bytes);
     g_dev->h2d(g_stage, dev, bytes);
@@ -240,6 +247,7 @@ __attribute__((visibility("default"))) int tmg_h2d_const(const void* host, uint6
 __attribute__((visibility("default"))) int tmg_d2h(uint64_t dev, void* host, uint64_t bytes) {
   return guard([&] {
     rec_bad();
+    std::lock_guard<std::mutex> lk(g_stage_m);
     ensure_stage(bytes);
     g_dev->d2h(dev, g_stage, bytes);
     g_dev->sync();
@@ -530,7 +538,12 @@ struct NlState {
   std::vector<std::array<int64_t, 4>> loc;
   std::vector<int64_t> off;
   int64_t N = 0, E = 0;
-} g_nl;
+};
+// The last tmg_neighbors list of the calling thread, for its tmg_graph_prep_last. Per thread (#405): two models
+// run on two threads in compute_pipelined (and MultiHPU workers' pipelined chunks), and a shared state let one
+// thread's search resize the other's buffers mid-read (glibc double free). The search and prep workers (par_for)
+// reach it through a reference taken on the calling thread, never through g_nl itself.
+thread_local NlState g_nl;
 
 void sender_sort(int T, int64_t N, int64_t E, const int32_t* jj, int32_t* sedge, int32_t* sptr);
 
@@ -911,15 +924,16 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
     int32_t* erow, float* et, int32_t* snd, int32_t* rptr, int32_t* sedge, int32_t* sptr, int32_t do_sender,
     int64_t vec_stride, const int32_t* elem, int32_t* esp) {
   return guard([&] {
-    if (N != g_nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
+    NlState& nl = g_nl;  // the calling thread's list; the par_for workers below have their own g_nl
+    if (N != nl.N) throw std::runtime_error("graph prep: atom count differs from the last neighbour list");
     const double t0 = now_s();
     const int T = threads_of(n_threads);
-    const int64_t E = g_nl.E, nchunk = int64_t(g_nl.loc.size());
+    const int64_t E = nl.E, nchunk = int64_t(nl.loc.size());
     std::atomic<int64_t> nx{0};
     par_for(T, [&](int) {
       for (int64_t c; (c = nx.fetch_add(1)) < nchunk;) {
-        const TBuf& B = g_nl.tb[g_nl.loc[c][0]];
-        const int64_t f = g_nl.loc[c][1], n = g_nl.loc[c][2] - f, e0 = g_nl.off[c];
+        const TBuf& B = nl.tb[nl.loc[c][0]];
+        const int64_t f = nl.loc[c][1], n = nl.loc[c][2] - f, e0 = nl.off[c];
         // the search kept each edge's vector and length (from the wrapped float64 displacement, equal to
         // pos[i] - pos[j] - S @ cell up to the wrap's rounding): no position lookups here
         const float* V = &B.V[3 * f];
@@ -933,7 +947,7 @@ __attribute__((visibility("default"))) int tmg_graph_prep_last(
           if (esp) esp[e] = elem[B.J[f + k]];
         }
         // receiver CSR for this chunk's receivers (the search recorded each receiver's end)
-        const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk, ie0 = g_nl.loc[c][3];
+        const int64_t i0 = N * c / nchunk, i1 = N * (c + 1) / nchunk, ie0 = nl.loc[c][3];
         for (int64_t r = i0; r < i1; ++r) rptr[r] = int32_t(e0 + (r == i0 ? 0 : B.IE[ie0 + r - i0 - 1] - f));
       }
     });
@@ -1725,8 +1739,9 @@ std::string file_hash(const std::string& path) {
 }
 
 std::string rcache_path(const std::string& sig) {
-  static std::string version;
-  if (version.empty()) {
+  // initialised once, thread-safely (a static local's initialiser): two threads' first lookups raced on it (#405)
+  static const std::string version = [] {
+    std::string version;
     char v[256] = {0};
     if (synDriverGetVersion(v, sizeof(v)) == synSuccess) version = v;
     // the key holds the values of the glue library's parameters (glue.cpp, BenchParams), not their meaning, and a
@@ -1735,7 +1750,8 @@ std::string rcache_path(const std::string& sig) {
     Dl_info self{};
     const std::string rt_path = dladdr(reinterpret_cast<void*>(&file_hash), &self) && self.dli_fname ? self.dli_fname : "";
     version += "|tmg-rcache-3|glue:" + file_hash(g_glue_path) + "|rt:" + file_hash(rt_path);
-  }
+    return version;
+  }();
   char hex[17];
   std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)fnv1a(version + "|" + sig));
   return g_rcache + "/" + hex + ".recipe";

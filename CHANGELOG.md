@@ -448,6 +448,23 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `compute_pipelined` aborted on single-structure batches (fixed, #405)
+
+- **Bug.** The runtime kept the last native neighbour list (`tmg_neighbors`, read by `tmg_graph_prep_last`) in one
+  process-wide variable. `compute_pipelined` runs two models on two threads, and with single-structure batches
+  both take that path: one thread's search resized the other's buffers mid-read. 16 cells of 864 atoms in chunks of
+  one aborted with glibc `double free or corruption`. Batches of 2 or more build their graphs in Python and were
+  not affected.
+- **Fix** (`cpp/src/gaudi/runtime.cpp`). The list state is per thread (`thread_local`; the prep workers read it
+  through a reference taken on the calling thread). The same audit found other shared state that two threads could
+  corrupt: the pinned staging buffer of `tmg_h2d`/`tmg_h2d_const`/`tmg_d2h` (one thread could regrow and free it
+  under another's copy; now a mutex from the size check to the copy's sync), the error string and the last
+  recipe-cache path (now per thread), the recipe-cache statistics (atomic) and the cache key's version string
+  (initialised once, thread-safely).
+- **Test.** `test_compute_pipelined_single_structures` (8 cells of 864 atoms, equal sizes, 3 rounds, bitwise
+  against `compute`). The reproducer `build/gaudi/s1120/pipe_repro.py` now runs chunks of 1 cell at 66 ms per
+  round of 16 cells, bitwise equal to `compute`.
+
 ### Gaudi2: density models replayed launch plans with another call's host data (fixed, #167)
 
 - **Bug.** The host data of density normalisation (`node_div`: the node of every row, and recorded buffers) was one

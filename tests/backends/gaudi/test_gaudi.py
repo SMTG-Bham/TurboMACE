@@ -500,6 +500,27 @@ def test_compute_pipelined(model):
         assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
 
 
+def test_compute_pipelined_single_structures(model):
+    """Single-structure chunks through compute_pipelined: both threads take the native neighbour list
+    (tmg_neighbors, then tmg_graph_prep_last). With the list's state shared by the process, one thread's
+    search resized the other's buffers mid-read and the process aborted (glibc double free, #405).
+    Structures of the same size, so a mixed-up list would also pass the atom-count check."""
+    from ase.build import bulk
+
+    rng = np.random.default_rng(405)
+    chunks = []
+    for _ in range(8):
+        a = bulk("Cu", "fcc", a=3.6, cubic=True) * (6, 6, 6)
+        a.positions += rng.normal(0, 0.01, a.positions.shape)
+        chunks.append([a])
+    seq = [model.compute(c) for c in chunks]
+    for _ in range(3):
+        pip = list(model.compute_pipelined(chunks))
+        assert len(pip) == len(seq)
+        for r, r0 in zip(pip, seq):
+            assert np.array_equal(r["energy"], r0["energy"]) and np.array_equal(r["forces"], r0["forces"])
+
+
 def test_compute_torch_matches_compute(model):
     """compute_torch on host tensors (the batched drivers' entry point) gives compute()'s results."""
     import torch
