@@ -12,8 +12,9 @@ timesteps. ``eV_to_kJmol`` is ASE's kJ/mol per eV, for users; the PLUMED interfa
 (:data:`turbomace.pimd.plumed.PLUMED_EV_KJMOL`).
 
 The molecular dynamics (:mod:`turbomace.md`, and its domain-decomposed driver) takes its units from
-:mod:`ase.units` on purpose: these values agree with ASE's only to about 1e-15 relative, and MD trajectories and
-their golden fixtures were recorded with ASE's, to the last bit.
+:mod:`ase.units` on purpose (only :mod:`turbomace.md.swap` takes ``kB`` from here): these values agree with
+ASE's only to about 1e-15 relative, and MD trajectories and their golden fixtures were recorded with ASE's, to
+the last bit.
 """
 
 from math import pi, sqrt

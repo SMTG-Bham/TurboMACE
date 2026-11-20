@@ -8,8 +8,9 @@ step. Ensembles (:class:`NVE`, :class:`NVT`, :class:`NPT`) are built from thermo
 :class:`turbomace.md.MD`, :class:`ReplicaExchange` (temperature replica exchange between the structures of a run),
 :mod:`turbomace.md.component` (how to add a method) and the MD guide (``docs/guide/md.md``).
 
-Units are :mod:`ase.units`, not :mod:`turbomace.units` (which the path-integral code uses): the two agree only to
-about 1e-15 relative, and MD trajectories and their golden fixtures depend on ASE's values to the last bit.
+Units are :mod:`ase.units` (``md.swap``'s ``kB`` excepted), not :mod:`turbomace.units` (which the path-integral
+code uses): the two agree only to about 1e-15 relative, and MD trajectories and their golden fixtures depend on
+ASE's values to the last bit.
 """
 
 from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,

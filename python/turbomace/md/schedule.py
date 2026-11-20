@@ -23,7 +23,6 @@ import math
 import warnings
 from typing import Optional
 
-import numpy as np
 import torch
 
 from .._validation import integral, real
