@@ -21,3 +21,9 @@ def test_known_activations_are_unchanged(fn):
     got = mace_export._np_mlp(X, [{"w": np.eye(4), "act": spec}])
     assert np.array_equal(got, 1.25 * EXPECTED[fn](X @ np.eye(4)))
 
+
+
+def test_unknown_activation_raises_at_export():
+    """An activation name the evaluator does not know fails instead of being taken as the identity."""
+    with pytest.raises(KeyError):
+        mace_export._np_mlp(X, [{"w": np.eye(4), "act": {"fn": "gelu", "cst": 1.0}}])
