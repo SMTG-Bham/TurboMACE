@@ -26,10 +26,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -100,37 +102,63 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
     sock = Path(f"/tmp/ipi_{address}")
     if sock.exists():
         sock.unlink()
-    threads = 1 if device.startswith("cuda") else max(1, _cores() // clients)
+    cpu_share = max(1, _cores() // clients)
+    threads = 1 if device.startswith("cuda") else min(cpu_share, int(os.environ.get("OMP_NUM_THREADS", cpu_share)))
     env = dict(os.environ, OMP_NUM_THREADS=str(threads))
     t0 = time.perf_counter()
-    with open(workdir / "ipi.log", "w") as log:
-        server = subprocess.Popen([ipi, "input.xml"], cwd=workdir, stdout=log, stderr=subprocess.STDOUT)
+    with ExitStack() as files:
+        server_log = workdir / "ipi.log"
+        log = files.enter_context(server_log.open("w"))
+        server = subprocess.Popen([ipi, "input.xml"], cwd=workdir,
+                                  stdout=log, stderr=subprocess.STDOUT)
+        procs = []
+        client_logs = []
         try:
             for _ in range(600):
                 if sock.exists():
                     break
                 if server.poll() is not None:
-                    raise RuntimeError((workdir / "ipi.log").read_text())
+                    raise RuntimeError(server_log.read_text())
                 time.sleep(0.1)
-            procs = [subprocess.Popen([sys.executable, "-m", "turbomace.ipi", "--model", str(model_path),
-                                       "--structure", str(workdir / "species.xyz"), "--unix", address,
-                                       "--device", device, "--precision", precision], env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                     for _ in range(clients)]
-            server.wait(timeout=7200)
+            else:
+                raise TimeoutError("i-PI did not open its socket in 60 seconds")
+            for i in range(clients):
+                path = workdir / f"client-{i}.log"
+                out = files.enter_context(path.open("w"))
+                procs.append(subprocess.Popen([sys.executable, "-m", "turbomace.ipi", "--model", str(model_path),
+                                               "--structure", str(workdir / "species.xyz"), "--unix", address,
+                                               "--device", device, "--precision", precision], env=env,
+                                              stdout=out, stderr=subprocess.STDOUT))
+                client_logs.append(path)
+            deadline = time.monotonic() + 7200
+            while server.poll() is None:
+                for proc, path in zip(procs, client_logs):
+                    if proc.poll() not in (None, 0):
+                        raise RuntimeError(path.read_text())
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("i-PI exceeded the two-hour timeout")
+                time.sleep(0.1)
+            if server.returncode:
+                raise RuntimeError(server_log.read_text())
             wall = time.perf_counter() - t0
             requests, seconds = [], []
-            for c in procs:
-                out = c.communicate(timeout=120)[0]
-                line = [x for x in out.splitlines() if x.startswith("turbomace-ipi:")]
-                if c.returncode != 0 or not line:
-                    raise RuntimeError(out)
-                words = line[-1].split()
+            for proc, path in zip(procs, client_logs):
+                proc.wait(timeout=120)
+                output = path.read_text()
+                lines = [line for line in output.splitlines() if line.startswith("turbomace-ipi:")]
+                if proc.returncode or not lines:
+                    raise RuntimeError(output)
+                words = lines[-1].split()
                 requests.append(int(words[1]))
                 seconds.append(float(words[4]))
         finally:
-            if server.poll() is None:
-                server.kill()
+            for proc in [server, *procs]:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+            sock.unlink(missing_ok=True)
+    if max(seconds) <= 0:
+        raise ValueError("client times rounded to zero at 0.1 s precision; increase --steps")
     total = sum(requests)
     expected = beads * (steps + 1)
     return {"forces": f"i-PI + {clients} turbomace-ipi client(s) on {device}", "clients": clients, "device": device,
@@ -153,7 +181,9 @@ def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device):
         if device.startswith("cuda"):
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        pimd(batch, model, steps=steps, **kw)
+        results = pimd(batch, model, steps=steps, **kw)
+        if any(r.failed or r.steps != steps for r in results):
+            raise RuntimeError("a PIMD walker stopped before the benchmark finished")
         if device.startswith("cuda"):
             torch.cuda.synchronize()
         walls.append(time.perf_counter() - t0)
@@ -180,8 +210,11 @@ def main(argv=None):
     p.add_argument("--workdir", default=None, help="keep i-PI's inputs and logs here (default: a temporary dir)")
     p.add_argument("--output")
     args = p.parse_args(argv)
-    if args.clients and (not args.ipi or not Path(args.ipi).exists()):
-        raise SystemExit("give --ipi or set TM_IPI to an i-pi executable")
+    if args.clients:
+        executable = shutil.which(args.ipi) if args.ipi else None
+        if executable is None:
+            p.error("give --ipi or set TM_IPI to an i-pi executable")
+        args.ipi = str(Path(executable).resolve())
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     import torch
 
