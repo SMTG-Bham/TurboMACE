@@ -1585,15 +1585,13 @@ class TurboMACE:
         """
         import torch
 
-        from ._memory import _auto_max_atoms
+        from ._batching import _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace
 
         dev = torch.device(self.device)
-        if max_atoms:
-            budget = int(max_atoms)
-        elif len(atoms_list) == 1:  # one structure is one chunk whatever the budget: skip the (synchronising) query
-            budget = 1 << 62
-        else:
-            budget = _auto_max_atoms(dev, "cuda", self)
+        # one structure is one chunk whatever the budget: skip the (synchronising) query. Unlike the HIP path and the
+        # drivers, max_atoms is not validated here (_validate_batch_limits), as before.
+        budget = ((1 << 62) if not max_atoms and len(atoms_list) == 1 else
+                  _atom_budget(max_atoms, dev, "cuda", self))
         parts, start = [], 0
         while start < len(atoms_list):
             stop, n = start + 1, len(atoms_list[start])
@@ -1603,10 +1601,10 @@ class TurboMACE:
             try:
                 parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
-                if not _is_oom(exc) or stop - start == 1:
+                if not _is_device_oom("cuda", exc) or stop - start == 1:
                     raise
-                torch.cuda.empty_cache()
-                budget = max(1, n // 2)
+                _release_device_workspace("cuda", self, workspace=False)  # torch's cache only: the engine keeps its arena
+                budget = _halved_budget(n)
                 continue
             start = stop
         res = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}

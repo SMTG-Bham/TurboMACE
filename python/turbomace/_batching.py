@@ -53,11 +53,14 @@ def _is_device_oom(kind, exc: BaseException) -> bool:
     return _is_cuda_oom(kind, exc)
 
 
-def _release_device_workspace(kind, model):
-    """Release retryable workspace using the owning backend's allocator."""
+def _release_device_workspace(kind, model, workspace=True):
+    """Release retryable workspace using the owning backend's allocator.
+
+    ``workspace=False`` keeps the engine's workspace and returns only the allocator caches (``TurboMACE.compute`` on
+    CUDA backs off this way)."""
     engine = getattr(model, "engine", None)
     release = getattr(engine, "release_workspace", None)
-    if callable(release):
+    if workspace and callable(release):
         release()
     if kind == "hip" and hasattr(model, "_hx_cache"):
         model._hx_cache = None
