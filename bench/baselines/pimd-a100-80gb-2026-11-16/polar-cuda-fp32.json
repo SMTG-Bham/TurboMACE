@@ -1,0 +1,34 @@
+[
+ {
+  "case": "nacl64",
+  "atoms": 64,
+  "turbomace_ms": 3.555906005203724,
+  "mace_ms": 80.05136484280229,
+  "device": "cuda",
+  "precision": "fp32"
+ },
+ {
+  "case": "nacl512",
+  "atoms": 512,
+  "turbomace_ms": 6.236756453290582,
+  "mace_ms": 90.64078284427524,
+  "device": "cuda",
+  "precision": "fp32"
+ },
+ {
+  "case": "nacl1728",
+  "atoms": 1728,
+  "turbomace_ms": 11.778008192777634,
+  "mace_ms": 149.75347369909286,
+  "device": "cuda",
+  "precision": "fp32"
+ },
+ {
+  "case": "water192",
+  "atoms": 192,
+  "turbomace_ms": 4.695076495409012,
+  "mace_ms": 55.56585406884551,
+  "device": "cuda",
+  "precision": "fp32"
+ }
+]
