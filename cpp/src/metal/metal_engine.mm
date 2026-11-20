@@ -168,17 +168,8 @@ void adopt_nodes(MetalEngineImpl& E, int64_t nl_version) {
   g.dev_ready = false;
   ++E.epoch;
   E.version = nl_version;
-  // elements present in this graph extend the prepared set
-  std::vector<int32_t> need = E.present;
-  for (int el = 0; el < E.n_elements; ++el)
-    if (hg.elem_ptr[size_t(el) + 1] > hg.elem_ptr[size_t(el)] &&
-        !std::binary_search(E.present.begin(), E.present.end(), el))
-      need.push_back(el);
-  if (need.size() != E.present.size()) {
-    std::sort(need.begin(), need.end());
-    E.present = need;
-    E.prepared = false;
-  }
+  // elements present in this graph extend the prepared set (no ghost-split rows here: one range per element)
+  if (detail::extend_present_elements(E.present, hg.elem_ptr, E.n_elements)) E.prepared = false;
 }
 
 bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int64_t nl_version) {

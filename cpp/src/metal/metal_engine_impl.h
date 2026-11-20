@@ -39,6 +39,7 @@
 #include "../cpu/radial_host.hpp"
 #include "../cpu/symcon_host.hpp"
 #include "../conv_schedule.hpp"
+#include "../graph_metadata.hpp"
 #include "kernels.hpp"
 #include "specialise.hpp"
 #include "sph_msl.hpp"
