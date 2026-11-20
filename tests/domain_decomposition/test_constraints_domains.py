@@ -1,6 +1,6 @@
 """Constraints with ``domains=`` (one structure over several ranks) against the same run on one GPU.
 
-Four gloo ranks share one GPU (as in test_md_relax_domains.py). Every constraint call gathers the field by atom id,
+Two gloo ranks share a single GPU, or four ranks use multiple GPUs. Every constraint call gathers the field by atom id,
 so the domains run must follow the single-device one to rounding: fixed atoms and rigid bonds in NVT and in NPT
 (stochastic cell rescaling), and a relaxation with fixed atoms.
 """
@@ -33,11 +33,14 @@ def _constraints(at):
     from turbomace.constraints import FixAtoms, FixBondLengths
 
     # rigid bonds between nearest neighbours of a few atoms spread over the cell (some cross domain boundaries)
-    d = at.get_all_distances(mic=True)
-    np.fill_diagonal(d, np.inf)
+    # Only 24 centres are sampled. An all-pairs MIC matrix here exhausts host
+    # memory on a workstation when all four workers build the fixture together.
+    indices = np.arange(len(at))
     pairs, used = [], set()
     for i in range(0, len(at), max(1, len(at) // 24)):
-        j = int(np.argmin(d[i]))
+        distances = at.get_distances(i, indices, mic=True)
+        distances[i] = np.inf
+        j = int(np.argmin(distances))
         if i in used or j in used:
             continue
         used.update((i, j))
@@ -123,10 +126,11 @@ def test_constraints_over_domains_match_one_gpu(tmp_path):
 
     path = str(tmp_path / "model.tmace")
     export_model(make_model()).save(path)
+    size = 4 if torch.cuda.device_count() > 1 else 2
     mp.start_processes(
         _worker,
-        args=(4, 29600 + (os.getpid() % 90), path, str(tmp_path)),
-        nprocs=4,
+        args=(size, 29600 + (os.getpid() % 90), path, str(tmp_path)),
+        nprocs=size,
         start_method="spawn",
     )
     got = np.load(tmp_path / "cons.npz")
