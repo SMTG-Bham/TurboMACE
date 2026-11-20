@@ -15,10 +15,11 @@ about twenty kernels on a GPU.
 
 from __future__ import annotations
 
+from .._hashrng import KEY_MUL, MASK as _MASK, OFFSET, STREAM_MUL, box_muller, rounds, unit
+
 __all__ = ["INIT_MOMENTA", "INIT_POSITIONS", "THERMOSTAT", "counter_tag", "hashed_keys", "mode_keys", "normals",
            "normals_tagged", "seed_tag", "stage_seed"]
 
-_MASK = 0x7FFFFFFFFFFFFFFF
 _STREAM = 1 << 22  # above the streams of turbomace.md (integrators.py)
 THERMOSTAT, INIT_MOMENTA, INIT_POSITIONS = 0, 1, 2
 
@@ -28,19 +29,11 @@ MAX_ATOMS = 1 << 24
 
 
 def _mix_int(x: int) -> int:
-    for _ in range(2):
-        x ^= x >> 29
-        x = (x * 0x5851F42D4C957F2D) & _MASK
-        x ^= x >> 31
-    return x
+    return rounds(x, 2)
 
 
 def _mix(x):
-    for _ in range(2):
-        x = x ^ (x >> 29)
-        x = (x * 0x5851F42D4C957F2D) & _MASK
-        x = x ^ (x >> 31)
-    return x
+    return rounds(x, 2)
 
 
 def hashed_keys(keys):
@@ -60,18 +53,11 @@ def mode_keys(walker_ids, local_index, P: int, device):
 def _normals6(ids, stream: int):
     """Standard normals ``(len(ids), 3)``: :func:`~turbomace.domain_decomposition.system._hash_normal`'s rounds on
     all six uniforms at once."""
-    import math
-
     import torch
 
     k = torch.arange(6, dtype=torch.int64, device=ids.device)
-    x = ids[:, None] * 0x2545F491 + ((stream * 6 + k) * 0x632BE5AB + 0x9E3779B9)[None, :]
-    for _ in range(3):
-        x = x ^ (x >> 29)
-        x = (x * 0x5851F42D4C957F2D) & _MASK
-        x = x ^ (x >> 31)
-    u = ((x >> 11).to(torch.float64) + 0.5) * (1.0 / float(1 << 52))
-    return torch.sqrt(-2.0 * torch.log(u[:, :3])) * torch.cos((2.0 * math.pi) * u[:, 3:])
+    x = ids[:, None] * KEY_MUL + ((stream * 6 + k) * STREAM_MUL + OFFSET)[None, :]
+    return box_muller(unit(rounds(x), torch.float64), 3)
 
 
 def seed_tag(seed: int) -> int:

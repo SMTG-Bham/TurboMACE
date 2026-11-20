@@ -32,6 +32,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from .._hashrng import STEP_MUL
 from .._segsum import Segments
 
 
@@ -105,7 +106,7 @@ def maxwell_boltzmann(masses, kt, rng, fix_com=True):
 # distributed: a run of one structure on one GPU and over many GPUs (``domains=``) draws the same numbers. An
 # atom's key is ``(structure id << 32) + atom index``; the normals come from
 # turbomace.domain_decomposition.system._hash_normal.
-_STEP_MUL = 1_000_003
+_STEP_MUL = STEP_MUL  # turbomace._hashrng.STEP_MUL
 
 
 def atom_keys(structure_id: int, index):

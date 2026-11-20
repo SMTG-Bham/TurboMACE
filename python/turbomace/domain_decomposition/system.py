@@ -21,18 +21,13 @@ def _hash_normal(ids, seed: int, dim: int = 3):
     """Standard normal numbers from a counter-based hash of (id, seed): the same for an atom on any rank."""
     import torch
 
+    from .._hashrng import KEY_MUL, OFFSET, STREAM_MUL, box_muller, rounds, unit
+
     real = torch.float32 if ids.device.type == "mps" else torch.float64  # (MPS has no float64: Metal state, #391)
-    out = []
-    for k in range(2 * dim):
-        x = ids.to(torch.int64) * 0x2545F491 + (seed * 2 * dim + k) * 0x632BE5AB + 0x9E3779B9
-        for _ in range(3):  # xorshift-multiply rounds on 63 bits
-            x = x ^ (x >> 29)
-            x = (x * 0x5851F42D4C957F2D) & 0x7FFFFFFFFFFFFFFF
-            x = x ^ (x >> 31)
-        out.append(((x >> 11).to(real) + 0.5) / float(1 << 52))
-    u = torch.stack(out, dim=1)
-    r = torch.sqrt(-2.0 * torch.log(u[:, :dim]))
-    return r * torch.cos(2.0 * np.pi * u[:, dim:])
+    # one column per uniform, its stream offset a host integer (an offset beyond int64 raises, as it always has)
+    out = [unit(rounds(ids.to(torch.int64) * KEY_MUL + (seed * 2 * dim + k) * STREAM_MUL + OFFSET), real)
+           for k in range(2 * dim)]
+    return box_muller(torch.stack(out, dim=1), dim)
 
 
 class DistributedAtoms:
