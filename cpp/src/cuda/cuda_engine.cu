@@ -1147,6 +1147,10 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
      // 2 its node order only
     const char* v = std::getenv("TM_HALO_OVERLAP");
     E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
+    // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce, #427) from inside the
+    // ops: with the overlap it could run while the transfer thread is in NCCL, and the ranks' collectives would
+    // interleave in different orders. Keep the overlap's order and tiles (mode 2, the same bits) without the overlap.
+    if (E.hx == 1 && E.halo.allreduce) E.hx = 2;
     E.hx_warm = E.hx_warm || E.hx_ran;  // an earlier call ran in the overlap's order: overlap from now on (warm-up)
     const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
     E.hxt = t && *t && std::strcmp(t, "0") != 0;
