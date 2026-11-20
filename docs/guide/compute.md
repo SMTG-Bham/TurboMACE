@@ -67,8 +67,10 @@ enable their separately unqualified HIP policies. HIP public atom/edge counts
 still fit int32; CUDA's newer counts-only/int64 graph support is unchanged.
 
 The resident cluster (#207/#217/#234/#233) is qualified on MI210. Warmed untiled cached calls can enqueue asynchronously; new/default-negative topology setup, feature value checks and explicit geometry checks may block. Tiled enqueue/list behavior is outside that asynchronous measurement scope.
-Import and initialize ROCm PyTorch before native HIP model construction. If ROCm Torch is already
-imported, model construction initializes it first; host-only installations do not import or require it.
+Loading the HIP backend imports an installed PyTorch first, so that both use one HIP runtime: with the
+native extension loaded first, a second runtime appears and whichever opens the device first leaves the
+other with no GPU (#457). If ROCm Torch is already imported, model construction initializes it first;
+host-only installations without PyTorch do not need it.
 Native selection stays `hip:N`; ROCm Torch calls the same device `cuda:N`. A Torch `cuda:N` model
 selection maps to HIP when the imported Torch build identifies ROCm. NVIDIA helpers never receive
 ROCm pointers. The native HIP runtime and Torch's compiled ROCm major/minor must agree.
