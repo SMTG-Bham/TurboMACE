@@ -85,9 +85,14 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     calls = _core._lowered_calls(lowered)
     eng = (engine_cls or _isa.cpu.Engine)(*head)
     eng.set_options(spline, spline_tol, spline_mem_budget)
-    if program.meta.get("sh_frame", "xyz") != "xyz":
-        if program.meta["sh_frame"] != "yzx" or not hasattr(eng, "set_sh_frame"):
-            raise ValueError(f"edge harmonics frame {program.meta['sh_frame']!r} is not supported by this engine")
+    frame = program.meta.get("sh_frame", "xyz")
+    if frame != "xyz":
+        if frame != "yzx" or not hasattr(eng, "set_sh_frame"):
+            # An engine that also rejects one of the ops (HIP and the polar ops of PolarMACE, #355) names
+            # that op, which says more than the frame: let it see them before reporting the frame.
+            for kind, inputs, output, ints, reals in calls:
+                eng.add_op(kind, inputs, output, ints, reals)
+            raise ValueError(f"edge harmonics frame {frame!r} is not supported by this engine")
         eng.set_sh_frame(True)
     for kind, inputs, output, ints, reals in calls:
         eng.add_op(kind, inputs, output, ints, reals)

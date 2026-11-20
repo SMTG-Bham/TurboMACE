@@ -1,5 +1,10 @@
 # Changelog
 
+Unreleased (#355): loading a PolarMACE model on HIP now fails with the polar op it cannot run (`polar
+(long-range) models are not supported by the HIP backend (op 'fukui'); use the CPU backend`) instead of
+`edge harmonics frame 'yzx' is not supported by this engine`. When an engine lacks the model's harmonics frame,
+`lower()` now offers it the ops first, so an engine that rejects one by name reports that op.
+
 Unreleased (#136, #367, #368): fixed-cell PIMD logs the Takahashi–Imada action correction. For unbiased full-bead
 runs, `result.mean(field, reweight="ti")` estimates potential, primitive or virial kinetic energy, primitive total
 energy, and the radius of the finite-bead paths, with correlation-aware errors. The A100 water, dispersion, i-PI and
