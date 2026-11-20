@@ -93,12 +93,12 @@ Batched drivers on one A100-80GB, MACE-OMAT-0 medium, rattled MgO supercells (fp
 
 CPU engine on one socket, 16 threads, default module, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt graph (main `30d33575`, 2026-11-15, three interleaved rounds on an exclusive node per CPU type):
 
-| Atoms | Ice Lake (ms, fp64 / fp32) | Sapphire Rapids (ms, fp64 / fp32) |
-|---|---|---|
-| 135 | 9.03 / 5.99 | 9.20 / 5.37 |
-| 320 | 20.0 / 11.7 | 19.2 / 11.8 |
-| 1080 | 64.6 / 37.8 | 61.9 / 36.9 |
-| 10985 | 664 / 378 | 643 / 352 |
+| Atoms | Ice Lake (ms, fp64 / fp32) | Sapphire Rapids (ms, fp64 / fp32) | Emerald Rapids (ms, fp64 / fp32) |
+|---|---|---|---|
+| 135 | 9.03 / 5.99 | 9.20 / 5.37 | 8.33 / 5.15 |
+| 320 | 20.0 / 11.7 | 19.2 / 11.8 | 17.5 / 10.8 |
+| 1080 | 64.6 / 37.8 | 61.9 / 36.9 | 55.1 / 33.3 |
+| 10985 | 664 / 378 | 643 / 352 | 567 / 311 |
 <!-- benchmarks:end -->
 
 See [performance](docs/performance.md) for the full tables, the comparison with other codes on the CPU and for

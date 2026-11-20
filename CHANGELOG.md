@@ -1,5 +1,11 @@
 # Changelog
 
+Unreleased (#372, follow-up of #318): `bench/baselines/emerald-rapids-cpu-controlled-2026-11-15/` adds the Emerald
+Rapids 8570 controlled set (the #283 procedure on main 30d33575, the commit of the Ice Lake and Sapphire Rapids sets:
+the SrTiO3 matrix on MACE-OMAT-0 medium under `v4`, `v3` and `base`, job 61849856, 19 November).
+`python -m bench.report` picks it up, so the CPU types, time-per-call and ISA-module tables of `docs/_generated/cpu.md`
+and the README CPU table cover all three CPU types the account reaches, and no generated page says a CPU set follows.
+
 Unreleased (#431): per-atom embedding features and partial constraints in finite displacements.
 
 - A joint embedding's per-atom features are read from `atoms.arrays[name]` (then its aliases; a missing array
@@ -561,7 +567,7 @@ Rapids 8480CL controlled set (the #283 procedure on main 30d33575, the SrTiO3 ma
 with the arguments of the earlier CPU run, 16 threads on one socket, job 61849857). `python -m bench.report` picks
 both up: the CPU types, time-per-call and ISA-module tables of `docs/_generated/cpu.md`, the README CPU table, and the
 8480CL rows of `docs/_generated/benchmarks.md`. The cost text of the exact-radial fallback notice (`kExactCostCpu`,
-text only) now says "about 1.8-2.3x", the range of the Ice Lake controlled set; the Emerald Rapids set follows.
+text only) now says "about 1.8-2.3x", the range of the Ice Lake controlled set. The Emerald Rapids set came later (entry above).
 
 Unreleased (#318): every CPU figure in the README and `docs/` comes from a run of the present engine (main 30d33575;
 main at e8e33df8 has the same CPU engine sources) archived under `bench/baselines/`, or is gone.
