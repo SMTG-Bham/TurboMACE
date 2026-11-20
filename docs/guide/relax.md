@@ -126,6 +126,12 @@ With fixed hyperparameters, TurboMACE and ASE 3.29 both use GPMin kernel weight 
 default. In a CPU comparison at `fmax=1e-4` eV/Å, both noise settings took 11 and 16 steps on two
 strained Lennard-Jones argon cells. The 13-atom cluster took 10 steps at 0.005 and 13 at 0.001.
 Both settings reached ASE GPMin's final energy within 2e-7 eV on all three structures.
+With the same hyperparameters, the two surrogate models also agree on energy and gradient. They use
+the largest observed energy as the prior and scale the energy noise by the kernel length scale.
+
+`TrustRegionQuasiNewton` minimises with BFGS updates, an initial Hessian of 70 eV/Å² and a 0.2 Å trust
+radius for the whole structure. ASE 3.29's `GoodOldQuasiNewton` defaults to a diagonal of 20 eV/Å²
+and exposes a transition-state mode. TurboMACE's trust-region solver targets minima.
 
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line

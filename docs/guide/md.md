@@ -118,7 +118,8 @@ collect statistics.
 
 **Contour exploration.** `Contour(ContourExploration(energy_target=None, maxstep=0.5))` is not
 dynamics: it walks each structure along a surface of constant potential energy (Waters and
-Rondinelli, 2021), as ASE's `ContourExploration` does.
+Rondinelli, 2021), as ASE's `ContourExploration` does. TurboMACE starts with a quarter of
+`maxstep`. Set `initialization_step_scale=0.01` to match ASE 3.29's initial step.
 
 ## Initial velocities
 
