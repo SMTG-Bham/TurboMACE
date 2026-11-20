@@ -35,7 +35,7 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve
 from .._evaluation import make_evaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -1645,15 +1645,7 @@ def _sync_interval(kind):
     """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and on the Metal state
     (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
     return and a sync costs nothing."""
-    import os
-
-    v = os.environ.get("TM_MD_SYNC", "")
-    if v.strip():
-        n = int(v)
-        if n < 1:
-            raise ValueError("TM_MD_SYNC must be a positive integer")
-        return n
-    return SYNC_DEFAULT.get(kind, 1)
+    return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):
