@@ -525,6 +525,33 @@ def _lbfgs_core(lay, state, x, f, live, p):
     return hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr
 
 
+def _two_loop(lay, s, y, rho, valid, head, g, h0):
+    """``H g`` by the L-BFGS two-loop recursion (Nocedal and Wright, Algorithm 7.4) over per-system ring buffers:
+    ``s``, ``y`` ``[m, R, 3]`` and ``rho``, ``valid`` ``[m, S]`` hold the pairs of every system, its newest in slot
+    ``head - 1`` (mod ``m``); invalid slots are skipped. ``h0(q)`` applies the initial inverse Hessian.
+
+    Used by :class:`~turbomace.relax.LBFGSLineSearch` and :class:`~turbomace.relax.PreconLBFGS`; :func:`_lbfgs_core`
+    (shifted history, graph-captured) and GPMin keep their own recursions."""
+    m = s.shape[0]
+    rows = torch.arange(g.shape[0], device=g.device)
+    sysi = torch.arange(head.shape[0], device=g.device)
+    q = g.clone()
+    slots = []
+    for i in range(m):  # newest first
+        j = (head - 1 - i) % m
+        jr = j[lay.row_sys]
+        sj, yj = s[jr, rows], y[jr, rows]
+        vj, rj = valid[j, sysi], rho[j, sysi]
+        aj = torch.where(vj, rj * lay.sdot(sj, q), torch.zeros_like(rj))
+        q = q - lay.rows(aj) * yj
+        slots.append((sj, yj, vj, rj, aj))
+    r = h0(q)
+    for sj, yj, vj, rj, aj in reversed(slots):  # oldest first
+        b = torch.where(vj, rj * lay.sdot(yj, r), torch.zeros_like(rj))
+        r = r + lay.rows(aj - b) * sj
+    return r
+
+
 def _scaled_eye(scale, n_sys, max_rows, like):
     """``scale * I`` ``[n_sys, 3 max_rows, 3 max_rows]``: the initial dense matrix of every system (the inverse
     Hessian ``1/alpha I`` of :class:`BFGS`, the Hessian ``alpha I`` of :mod:`turbomace.relax.hessian`)."""
