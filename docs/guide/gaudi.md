@@ -107,8 +107,9 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
 - **Pipelined workers** (#405, opt-in). With `pool.pipeline_atoms = n`, each worker runs its share of a `compute`
   in chunks of about n atoms through `GaudiModel.compute_pipelined`: one chunk's host work (neighbour list, graph
   arrays) overlaps the card's work on the previous one. Results keep the batch layout; they are bitwise those of one
-  call per share unless a chunk holds a single structure (rounding level, about 2e-6 eV). It needs CPUs: the two
-  threads of a worker both do host work. Measured (gaudi008, job 2094305, MP-0 medium, fresh rattles per call):
+  call per share unless a chunk holds a single structure (rounding level, about 2e-6 eV). The second copy of the
+  model has its own buffers, so a worker needs about twice the device workspace of one chunk: keep n well below
+  the share that fits one card. It needs CPUs: the two threads of a worker both do host work. Measured (gaudi008, job 2094305, MP-0 medium, fresh rattles per call):
 
   | Batch | Cards, CPUs per worker | `pipeline_atoms=0` | 3456 | 1728 |
   |---|---|---|---|---|
