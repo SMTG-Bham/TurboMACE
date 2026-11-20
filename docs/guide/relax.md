@@ -237,3 +237,25 @@ Pass the sum to `MD`, `Relaxation` or call its `compute` method directly. Each m
 uses its own cutoff, element indices, embeddings and dispersion settings. The driver
 adds energies, forces and strain derivatives before taking a step. Atomic energies
 are additive as well. Domain decomposition requires a single native engine.
+
+A fixed-charge potential can be used alone or added to an MLIP. For example,
+
+```python
+atoms.set_initial_charges(charges)  # one value per atom, in elementary charges
+coulomb = tm.Electrostatics("pme", cutoff=10.0, alpha=0.35, grid=(32, 32, 32))
+potential = tm.SumModel(tm.load("short_range.tmace"), coulomb)
+result = potential.compute(atoms, node_energy=True)
+```
+
+Choose a short-range model trained for this energy decomposition. Direct Ewald
+(`"ewald"`) and smooth particle mesh Ewald (`"pme"`) use fully periodic
+three-dimensional cells, conducting boundaries and a uniform background for a
+charged cell. The grid sets the largest Fourier index on each axis for direct
+Ewald and the mesh dimensions for PME. Converge both the real-space cutoff (Å)
+and reciprocal grid for the cell sizes of the simulation. Both methods take
+the splitting parameter `alpha` in Å⁻¹. PME uses cubic B-spline assignment
+and differentiates the mesh energy for forces and stress. [Essmann et al.](https://doi.org/10.1063/1.470117)
+
+Damped shifted-force Coulomb (`"dsf"`) also accepts molecules and slabs. It
+uses zero pair energy and zero force at the cutoff, with no constant self-energy
+offset. [Fennell and Gezelter](https://doi.org/10.1063/1.2206581)

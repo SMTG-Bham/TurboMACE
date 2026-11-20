@@ -44,12 +44,15 @@ def _drain_nvrtc():
 _atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
-           "SumModel", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
+           "SumModel", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
 
 
 def __getattr__(name):
     # Preserve optional ASE/torch dependencies for ordinary native inference.
+    if name == "Electrostatics":
+        from .electrostatics import Electrostatics
+        return Electrostatics
     if name == "SumModel":
         from .composition import SumModel
         return SumModel

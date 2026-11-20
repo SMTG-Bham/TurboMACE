@@ -34,4 +34,4 @@ def test_sum_cpu(variant_cases):
 
 @pytest.mark.cuda
 def test_sum_cuda(variant_cases, cuda_device):
-    _check_drivers(cuda_device, variant_cases()[0][0])
+    _check_drivers("cuda:0", variant_cases()[0][0])
