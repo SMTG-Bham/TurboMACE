@@ -9,8 +9,8 @@ previous step ``dr_old``, every structure (all its atoms as one ``3n`` vector) t
    ``N`` removed (the initial velocities on the first step);
 2. the curvature ``kappa = |dN/ds|`` with ``dN/ds = (N - N_old)/|dr_old|`` (and ``dT/ds`` the same way);
 3. the step length ``s = min(sqrt(2 - 2 cos phi) / kappa, s_max)`` (eq. 6: the step over which the normal turns by
-   the angle limit ``phi``); on the first step, with no curvature known, ``s = s_max / 4`` (our choice: the paper does
-   not say how the walk starts);
+   the angle limit ``phi``); on the first step, the default is ``s = s_max / 4`` and
+   ``initialization_step_scale`` sets the fraction;
 4. the potentiostat (eq. 1 with the step scale ``alpha``): ``s_perp = alpha (U - U_target)/|F|`` along ``N_new``, which
    takes priority;
 5. the rest ``s_remain^2 = s^2 - s_perp^2`` (zero if negative) split into ``s_par = sqrt(1 - beta^2) s_remain`` along
@@ -64,19 +64,26 @@ class ContourExploration(Component):
         Fraction ``beta`` of the free step that goes into the random drift (default 0.1; the paper uses 0.1-0.2).
     potentiostat_step_scale : float or None
         Scale ``alpha`` of the potentiostat step (default ``None``: the paper's heuristic ``1.1 + 0.6 beta``).
+    initialization_step_scale : float
+        Fraction of maxstep used on the first step, in (0, 1]. The default is 0.25. ASE 3.29 uses 0.01.
     """
 
     kind = "contour"
     FIRST_STEP = 0.25  # the first step (no curvature yet) is this fraction of maxstep; the paper does not say
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
-    params = ("energy_target", "maxstep", "angle_limit", "parallel_drift", "potentiostat_step_scale")
+    params = ("energy_target", "maxstep", "angle_limit", "parallel_drift", "potentiostat_step_scale",
+              "initialization_step_scale")
     state_tags = {"dir": "atom", "n_old": "atom", "t_old": "atom", "ds_old": "sys", "started": "sys",
                   "target": "sys", "dr": "step"}
 
     def __init__(self, energy_target: Optional[float] = None, maxstep: float = 0.5, angle_limit: float = 20.0,
-                 parallel_drift: float = 0.1, potentiostat_step_scale: Optional[float] = None):
+                 parallel_drift: float = 0.1, potentiostat_step_scale: Optional[float] = None,
+                 initialization_step_scale: float = FIRST_STEP):
         self.energy_target = None if energy_target is None else finite("energy_target", energy_target)
         self.maxstep = positive("maxstep", maxstep)
+        self.initialization_step_scale = positive("initialization_step_scale", initialization_step_scale)
+        if self.initialization_step_scale > 1:
+            raise ValueError("initialization_step_scale must be at most 1")
         self.angle_limit = positive("angle_limit", angle_limit)
         if not self.angle_limit < 180:
             raise ValueError(f"angle_limit must be below 180 degrees, got {angle_limit!r}")
@@ -86,6 +93,12 @@ class ContourExploration(Component):
         self.parallel_drift = beta
         self.potentiostat_step_scale = (None if potentiostat_step_scale is None
                                         else positive("potentiostat_step_scale", potentiostat_step_scale))
+
+    def to_dict(self):
+        cfg = super().to_dict()
+        if self.initialization_step_scale == self.FIRST_STEP:
+            del cfg["initialization_step_scale"]  # preserve the existing checkpoint representation
+        return cfg
 
     @property
     def alpha(self) -> float:
@@ -124,7 +137,7 @@ class ContourExploration(Component):
             st.vel.copy_(cs["dr"] / st.dt)
             return
         if getattr(st, "energy", None) is None:
-            raise NotImplementedError("ContourExploration runs on one device (not with domains=)")
+            raise NotImplementedError("ContourExploration needs the potential energy in the MD state")
         h = st.dt
         u = st.energy.to(st.vel.dtype)
         first = ~cs["started"]
@@ -142,7 +155,7 @@ class ContourExploration(Component):
         chord = math.sqrt(2 - 2 * math.cos(math.radians(self.angle_limit)))
         s = torch.where(kappa > 0, chord / kappa.clamp_min(1e-300), torch.full_like(kappa, self.maxstep))
         s = s.clamp(max=self.maxstep)
-        s = torch.where(first, torch.full_like(s, self.FIRST_STEP * self.maxstep), s)  # no curvature known yet
+        s = torch.where(first, torch.full_like(s, self.initialization_step_scale * self.maxstep), s)  # no curvature known yet
         s_perp = self.alpha * (u - cs["target"]) / fnorm.clamp_min(1e-300)
         s_perp = s_perp.clamp(-s, s)  # the potentiostat takes priority, within the step
         s_rem = (s * s - s_perp * s_perp).clamp_min(0).sqrt()

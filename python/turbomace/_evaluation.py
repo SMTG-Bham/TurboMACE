@@ -7,6 +7,13 @@ from ._driver_graph import build_graph, graph_inputs
 from .embedding import driver_features, select_features
 
 
+def make_evaluator(model, structures, r_list, stats, *, fixed_cell=False):
+    factory = getattr(model, "_batched_evaluator", None)
+    if factory is not None:
+        return factory(structures, r_list, stats, fixed_cell=fixed_cell)
+    return BatchedEvaluator(model, structures, r_list, stats, fixed_cell=fixed_cell)
+
+
 class BatchedEvaluator:
     """Evaluate one packed batch, with its graph invalidated by refill or replay.
 
@@ -23,6 +30,13 @@ class BatchedEvaluator:
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
         # joint-embedding features (charge, spin) of every structure, read as compute() reads them (#355)
         self.features = driver_features(model, structures)
+
+    def model_inputs(self, batch, cell):
+        kw = _dispersion_inputs(self.model, self.charges, cell, batch.pbc, batch.items, self.polar)
+        feats = select_features(self.features, [it.index for it in batch.items])
+        if feats is not None:
+            kw["features"] = feats
+        return kw
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True, node_energy=False):
@@ -43,13 +57,10 @@ class BatchedEvaluator:
             )
             self.stats.rebuilds += 1
         graph = batch.nl
-        kw = _dispersion_inputs(tm, self.charges, cell, batch.pbc, batch.items, self.polar)
+        kw = self.model_inputs(batch, cell)
         edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),
                                      positions=positions)
         kw.update(extra)
-        feats = select_features(self.features, [it.index for it in batch.items])
-        if feats is not None:  # only models with a joint embedding (stand-ins may not take the argument)
-            kw["features"] = feats
         if out is not None:
             kw["out"] = (out[0], out[1], out[2] if virial else None)
         if node_energy:  # per-atom energies (the float32 Metal state sums its log rows from them in float64)

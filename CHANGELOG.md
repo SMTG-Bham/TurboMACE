@@ -1,5 +1,234 @@
 # Changelog
 
+Unreleased (#136, #367, #368): fixed-cell PIMD logs the Takahashi–Imada action correction. For unbiased full-bead
+runs, `result.mean(field, reweight="ti")` estimates potential, primitive or virial kinetic energy, primitive total
+energy, and the radius of the finite-bead paths, with correlation-aware errors. The A100 water, dispersion, i-PI and
+polar benchmarks are archived in `bench/baselines/pimd-a100-80gb-2026-11-16/`.
+
+Unreleased (#384): a `PolarMACE` trained with pair repulsion now leaves the ZBL term out of its energy by default,
+as mace-torch through 0.3.17 does (ACEsuit/mace#1776: `PolarMACE.forward` computes `pair_node_energy` and never adds
+it), so the model gives the energies it was fitted to. Before, the export always added the term, scaled with the
+interaction energy as in `ScaleShiftMACE` and the merged upstream fix (ACEsuit/mace#1799); the two differed by
+6.2 eV on a compressed water molecule.
+
+- `export_model(..., polar_pair_repulsion=True)` and `turbomace-export --polar-pair-repulsion include` keep the
+  term, for a model trained with the upstream fix; `False` / `omit` is the default. Both warn
+  (`TurboMACEWarning`), and the program records the choice in `meta["polar"]["pair_repulsion"]`. A `PolarMACE`
+  without pair repulsion is unchanged and does not warn; `MACE` and `ScaleShiftMACE` keep their ZBL term and
+  refuse the argument (`ValueError`).
+- `tests/parity/test_polar_pair_repulsion.py`: an open water molecule and a periodic crystal, both compressed into
+  the ZBL range, on the reference executor and the CPU and CUDA engines (fp64, exact radial), against mace-torch
+  without the pair term and against that plus mace-torch's own ZBL module times the interaction scale (forces and
+  stress by autograd). The installed mace-torch must match one convention for all three observables in both
+  systems. `make_polar_model(pair_repulsion=True)` builds the synthetic model.
+- Docs: `docs/guide/polar.md` (which convention to choose), the known limits in `docs/accuracy.md`, the table
+  in `docs/guide/export.md`.
+
+Unreleased (#45): `SumModel` and fixed-charge Ewald, PME and DSF potentials work with native MD and relaxation.
+`SwapMonteCarlo` runs batched fixed-composition swaps and alternating Langevin MD sweeps.
+
+Unreleased (#200): fixed a missing shared symbol that prevented freshly built HIP wheels from importing.
+
+Unreleased (#137): fixed-cell PIMD can evaluate a dispersion correction on contracted beads. The run records the full model and correction in its checkpoint.
+
+Unreleased (#23): `MultiGPU` validates the model backends at construction for both single-structure and batched calls.
+
+Unreleased (#386): `tests/parity/test_polar_rotation.py` (slow) measures the rotation error of open-boundary
+MACE-POLAR-1-S/M/L models. It rotates SO2, water and an ethanol cation four ways and requires TurboMACE's energy
+change and rotated-force residual to equal mace-torch's, on the CPU and on CUDA. It also checks that a NaCl crystal
+rotated with its cell is invariant. If a mace-torch release changes graph_longrange's finite-offset l = 1 real-space
+evaluation, the test fails. `docs/accuracy.md` gives the measured sizes: up to 4.3 meV and 12 meV/Å with -M, 3.2 meV
+and 9.3 meV/Å with -L, and 3e-8 eV with -S. The checkpoints are read from `$TM_POLAR1{S,M,L}_MODEL`.
+
+Unreleased (#372, follow-up of #318): `bench/baselines/emerald-rapids-cpu-controlled-2026-11-15/` adds the Emerald
+Rapids 8570 controlled set (the #283 procedure on main 30d33575, the commit of the Ice Lake and Sapphire Rapids sets:
+the SrTiO3 matrix on MACE-OMAT-0 medium under `v4`, `v3` and `base`, job 61849856, 19 November).
+`python -m bench.report` picks it up, so the CPU types, time-per-call and ISA-module tables of `docs/_generated/cpu.md`
+and the README CPU table cover all three CPU types the account reaches, and no generated page says a CPU set follows.
+
+Unreleased (#431): per-atom embedding features and partial constraints in finite displacements.
+
+- A joint embedding's per-atom features are read from `atoms.arrays[name]` (then its aliases; a missing array
+  takes the feature's default on every atom, or raises naming `atoms.arrays`) by `compute(Atoms)`, the ASE
+  calculator, MD, relaxation, PIMD (`BeadForces` tiles the atom rows over the beads and slices microbatches by atom),
+  `bead_energies`, `Vibrations` and `Phonons`; they all refused such models. The rows travel with the atoms, so
+  batches, refills, displaced copies and `atoms.repeat` supercells keep them. `driver_features` keeps them per
+  structure (`PerAtom`) and `select_features` concatenates the selected structures' rows. `domains=` refuses them
+  (`NotImplementedError`): the rows would have to migrate with the atoms.
+- `Vibrations` accepts `FixCartesian`, `FixedPlane` and `FixedLine` (it raised for anything but `FixAtoms`). A
+  partly constrained atom is displaced only along an orthonormal basis of its free directions (the free axes for
+  `FixCartesian`; several constraints on one atom intersect), the Hessian in those directions is assembled with
+  ASE's formulas (`nfree` 2 or 4, the Frederiksen correction, symmetrised) and diagonalised mass weighted: one mode
+  per free direction. `to_ase()` returns ASE `VibrationsData` with the Hessian in Cartesian coordinates (one extra
+  zero mode per constrained direction). Structures with whole-atom constraints only keep ASE's `Vibrations`. Other
+  constraints and constrained `Phonons` stay refused, recorded in the capability matrix.
+
+Tests: `tests/interfaces/test_per_atom_features.py` (uniform per-atom spins equal the per-system model; every
+frontend against `compute()`; Vibrations and Phonons against ASE's own classes through `TurboMACECalculator`),
+`tests/vibrations/test_constrained_vibrations.py` (five constraint sets, both stencils and conventions, against the
+whole-atom path's Hessian projected on the free directions and the analytic Hessian).
+
+Unreleased (#429, LAMMPS): polar models run in `pair_style turbomace` on CUDA; the library refused them. New keywords
+`charge` and `spin` give the whole structure's total charge and spin multiplicity; the box is passed every step
+(NPT). As under `domains=` (#427), each rank's long-range sums over its owned atoms are all-reduced over the ranks,
+now through `MPI_Allreduce` (host-staged, or on the device with `gpu_aware yes`), and the per-k-vector strain terms
+count on rank 0. The LAMMPS C table is version 8: `set_polar` (cell, periodic flags, charge, spin, the all-reduce
+callback) and `tm_model_info.long_range`. Polar models need a box periodic in all three directions (open and slab
+boxes sum in real space over pairs of atoms, which would need every atom on every rank), and refuse an external
+field, the CPU and Metal engines, the KOKKOS style and per-atom virials. The native `.tmace` reader now records the
+model's harmonics frame (`Lowered::sh_yzx`, from `meta.sh_frame`) and `add_ops` sets it: a PolarMACE loaded by the
+LAMMPS library computed its harmonics in (x, y, z) before (no polar model could load there). Tests:
+`test_lammps.py::test_lammps_polar_model_matches_turbomace` (CUDA and host-staged exchange, one and two ranks),
+`test_lammps_polar_model_needs_cuda_and_a_periodic_box`, and `tests/export/test_tmace_reader.py` (the frame).
+
+Unreleased (#429, LAMMPS): per-atom virials (`compute stress/atom`) with `pair_style turbomace` on the CPU and
+CUDA; the pair style raised for them. Each edge's vector times dE/dvec, symmetrised, goes half to its sender and
+half to its receiver (mace-torch's `atomic_virials` convention), ghosts included: LAMMPS sums them back to their
+owners. The engines compute them when asked (`set_atom_virial_output`, also bound in Python), from their own edge
+lists in a fixed order, and scatter them to the caller's atom order: the CPU engine after its forces, the CUDA
+engine after `k_dvec` with graph-sized geometry and per tile (both halves) with per-tile geometry. Polar models
+refuse (their long-range strain terms belong to no atom), and a call that asks for them does not replay a CUDA
+graph. The LAMMPS C table is version 7: `compute` takes an `atom_virial` output ([rows][6]). The KOKKOS style and
+the Metal engine still raise for per-atom virials. D4 stays unavailable in LAMMPS (its EEQ charges are a global
+solve), recorded in the capability matrix. Tests: `tests/interfaces/test_atom_virials.py` (engines against
+mace-torch, CUDA receiver tiles with and without per-tile geometry, polar refusal) and
+`test_lammps.py::test_lammps_per_atom_virials_match_mace` (CUDA, staged and CPU pair styles on one and two ranks).
+
+Unreleased (#445): polar models compute their edge geometry and harmonics per receiver tile on CUDA
+(`tile_geometry`), like other models; they kept them graph-sized. The wrong energies that per-tile geometry gave
+were not a long-range problem: PolarMACE's harmonics are of (y, z, x) (`set_sh_frame`), which `k_geom` honoured, but
+the per-tile harmonics kernel (`k_sph_edges`) and the per-tile dE/dY folds (`k_tile_dvec`, `k_dvec_add`) used
+(x, y, z). They now take the frame too, through one helper shared with `k_dvec`. The long-range dE/dpos and strain
+terms are added after a call with per-tile geometry again (`k_sub_perm3`, `k_add_sym9`). Non-polar models run the
+same arithmetic as before. Test: `tests/backends/cuda/test_cuda_polar_tiling.py` asserts `geometry_tiled` again.
+
+Unreleased (#440): the CPU variant of the LAMMPS tests compares with the CPU engine
+(`tests/support/lammps_helpers.reference_device(variant)`); on a GPU node it compared with the CUDA engine, whose fp64
+forces differ by about 5e-10 eV/Å through summation order, above the 1e-10 tolerance. Against the CPU engine, the
+attention model's fp64 pressure (7e9 bar for the synthetic model) differed by 1.4e-12 relative, above the old bound
+of 1e-12 relative; the fp64 pressure bound is now 1e-11 relative (with the 1e-6 bar floor), still ten times tighter
+than the forces'. `test_lammps_cpu_profile_bit_identical` called a helper the test trim removed (`_model`) and failed
+with `NameError`; it uses the `model_path` fixture.
+
+Unreleased (#427, step 4): polar models run with `domains=` (one structure over several GPUs); the engine raised for
+owned rows before. Every global sum over the structure's atoms (the structure factors of `lr_feat` and `lr_energy`,
+the Fukui totals, and in the backward pass `lr_feat`'s gradient sums and the Fukui gradient sums) is each rank's
+owned atoms, ghosts masked out (`SysDev::ghost`), all-reduced over the ranks through a new engine callback,
+`set_halo_allreduce`, that `DomainSystem` provides; a ghost takes no gradient from the long-range ops (its owner's
+rank adds it); the per-k-vector and per-system strain terms, which every rank computes alike, count on the first rank
+only; and `lr_energy`'s energy-gradient scale is read at the first owned atom. Polar models compute their ghosts'
+layer outputs (no ghost skipping). The total charge and spin come from the `ase.Atoms` input; an external field is
+refused (`NotImplementedError`), as its energy depends on how each rank wraps its atoms. The capability-matrix row of
+#427 is removed. Test: `tests/domain_decomposition/test_polar_domains.py` (two ranks sharing one GPU against one GPU; single points,
+as the random-weight test model blows up in MD on one GPU too).
+
+Unreleased (#427, step 3): polar models replay CUDA graphs on small systems (`TM_GRAPH`, below 1280 atoms by
+default), as other models do; they ran eagerly before. The long-range ops' host geometry (k-vectors and per-system
+data, rebuilt and uploaded only when the graph, cells, periodicity or cutoff change, and the field upload) moved into
+`geometry_host`, which `lr_prepare` runs before every pipeline, so a capture never contains those synchronous uploads;
+the per-call power tables stay in the pipeline. The per-system inputs (cells, periodicity, total charge, spin, field)
+are tracked as `lr_epoch`, a ninth entry of the graph key: a change runs directly once, uploading the new values, and
+the next call captures again. Under NPT the cell changes every step, so those runs keep running directly. Non-polar
+models have the same key values as before (the epoch stays 0). Test: `tests/backends/cuda/test_cuda_polar_graphs.py`.
+
+Unreleased (#427, step 2): polar models run with receiver tiles on CUDA, set with `engine.tile_rows` or chosen
+automatically when the untiled plan does not fit; both raised or were skipped before. For a polar model only, a tiled
+layer ends before its first long-range op (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`): the
+conv and the row-local ops before it run tile by tile, the long-range stage runs on the whole system after the
+tiles. So every conv can be tiled. The edge geometry and harmonics stay graph-sized for polar models: with
+per-tile geometry the long-range stage gave wrong energies, a cause not yet found (#427). The tile and checkpoint
+choosers count the long-range buffers a call still has to allocate (`lr_need_new`).
+Non-polar models run unchanged code and plans. `domains=` and graph replay stay unavailable for polar models (#427,
+steps 3 and 4). Test: `tests/backends/cuda/test_cuda_polar_tiling.py`.
+
+Unreleased (#427, step 1): polar models run with layer checkpointing on CUDA. `engine.checkpointing = True` raised for
+them, and the automatic choice (an untiled call whose plan does not fit) skipped them, so a polar system had to fit
+untiled with every layer's internals kept. A replayed layer runs its ops' forward again; the polar ops are pure
+functions of their inputs and of the call's cached k-space geometry, so the results are those of the plain call to
+rounding (fp64 within 1e-13 relative), and automatic checkpointing gives the forced results bit for bit. The
+checkpoint chooser's estimate now includes the long-range buffers a polar call allocates. Tiling, owned rows
+(`domains=`) and graph replay stay unavailable for polar models (#427, later steps). Non-polar models run unchanged
+code. Test: `tests/backends/cuda/test_cuda_polar_checkpoint.py`.
+
+Unreleased (#431): `Vibrations` and `Phonons` run beyond one rank and one device, and on charged supercells.
+
+- A `MultiGPU` model splits each batch of displaced structures over its devices (`max_atoms` per device).
+- Under several ASE MPI ranks, rank `r` evaluates displacements `r, r + size, ...` and every rank gathers all the
+  forces (in-place sums of 256 displacements at a time), so each returns the full result. `checkpoint_dir` with
+  several ranks raises `NotImplementedError`.
+- Replicated phonons of a joint-embedding model or a charged D4 model give the N-cell supercell the total charge
+  N q and the spin multiplicity N (M - 1) + 1 (every cell's unpaired spins aligned); a neutral closed-shell cell is
+  unchanged. They raised `ValueError` before.
+
+Constraints keep ASE's rules (Phonons: none; Vibrations: `FixAtoms`) and stay open in #431. Tests
+(`tests/vibrations/test_displacement_scaling.py`): the supercell scaling, two and three thread-backed ranks against
+one rank for Vibrations and Phonons (including a failure on one rank), and a `MultiGPU` model against one device
+(CUDA).
+
+Unreleased (#429, LAMMPS): models with a total-charge and spin embedding run in `pair_style turbomace` once the
+charge and spin are fixed at export: `turbomace-export ... --total-charge Q --total-spin S`, or
+`turbomace.embedding.fix_features(program, total_charge=..., total_spin=...)`. The embedding's constant row is
+folded into the element table (the first layer is a table lookup by element), so the copy has no per-atom input
+and gives the original model's results with `atoms.info` set to those values. The pair style's error for such a
+model says so. `docs/guide/lammps.md` describes D3 through LAMMPS's own `pair_style dispersion/d3` with
+`hybrid/overlay` (untested here); per-atom virials, D4 and polar models in LAMMPS stay open in #429.
+
+Unreleased (#428): D4 dispersion runs on slabs and wires (partially periodic cells), on every backend; it raised
+`ValueError` before. The coordination-number, pair and three-body sums run only along the periodic directions, so
+no images interact across the vacuum (as D3 already did). The EEQ charge model keeps its 3D Ewald sum for any
+periodic cell, as dftd4/multicharge does. dftd4 4.2.0 treats a partially periodic cell as fully periodic in every
+sum; with vacuum longer than the cutoffs (31.75 A for the pair sum) the two agree, and the existing reference rows
+(fully periodic, nonperiodic) are unchanged. Host (`host_context.cpp`) and CUDA (`d4_context.cu`) change the same
+two lines: the neighbour lattice and cache take the input's periodicity. Tests
+(`tests/dispersion/test_dispersion_partial_pbc.py`): nonpolar slabs and wires do not depend on their vacuum and
+equal the periodic (dftd4) result beyond the cutoffs, a polar hBN slab equals the periodic result at long vacuum,
+forces are the central-difference derivative of the energy, and CUDA matches the host.
+
+Unreleased (#430): three options that `domains=` rejected now run over the ranks.
+
+- `Relaxation(..., domains=...)` takes the linear cell variables `UnitCell` and `StrainCell`, through the filters'
+  own `gradients` and `advance` on the one system (`NoCell`, `ExpCell` and `FrechetCell` run as before).
+- `MD(..., domains=...)` runs `Contour(ContourExploration(...))` (the domain state now carries the potential
+  energy it reads) and checkpoints ensembles with per-atom state, such as its directions: the state is written with
+  each rank's atoms (`DistributedAtoms.extra`, `x_*.npy` in the rank's part), moves with them at migrations and
+  load balancing, and is restored on resume, also on a different grid.
+- Constraints with a `DistributedAtoms` input bind to the structure gathered from the ranks once at the start
+  (numbers, masses, unwrapped positions, cell); the constraint calls gather the full arrays anyway.
+
+The capability-matrix row of #430 is removed. Tested with two ranks sharing one A100
+(`tests/domain_decomposition/test_domains_options.py`).
+
+Unreleased: MACE-POLAR-1 (S and M) runs with forces in fp64 on CUDA. The first call that asked for forces raised
+`NVRTC receiver kernel launch failed`: fp64 receiver kernels take one channel per thread, so a block has C threads
+(rounded up to a power of two), and polar's 257-512-channel first layer needed 512 threads x 134 registers, more than
+the 64K registers of a block (`TM_RECV_CPT=2` was the workaround). A layer whose compiled receiver kernels cannot launch
+that many threads is now compiled again with two channels per thread; layers that fit keep one, so other models run
+the same code and give the same bits (MACE-OFF24 medium and MACE-MH-1 unchanged). Benzene crystal and molecule against
+mace-torch fp64: energy within 9e-8 meV/atom, forces 1.5e-4 meV/A, stress 5e-6 meV/A^3. The launch error now names the
+CUDA error, the channel count, threads per block, registers and shared memory, and receiver launches above 48 KB of
+shared memory opt in to the larger limit as the forward kernels do. New test: `test_cuda_conv_recv_wide.py`.
+
+Unreleased (#355): path-integral runs reject a HIP model with `NotImplementedError` (`BeadForces`, so `pimd` and the
+isotope free-energy runs alike). Before, nothing rejected one: it took the CPU-tensor path, which has never been run or
+qualified on AMD (#269). The capability matrix cell is now **no**, and the matrix lists no known gaps.
+
+Unreleased (#355): `MD(..., domains=...)` and `Relaxation(..., domains=...)` evaluate a joint-embedding model with the
+structure's total charge and spin multiplicity, read from the `ase.Atoms` input's `info` as `compute` reads them
+(they raised `NotImplementedError` for anything other than charge 0 and spin 1). The embedding is a per-atom input to
+the first layer, so every rank passes the structure's row for its owned atoms and ghosts and no exchange changes. A
+`DistributedAtoms` input carries no `info` and gets the defaults. Tested with two ranks sharing one A100 against one
+GPU (`tests/domain_decomposition/test_embedding_domains.py`). New CUDA tests also run the other #355 frontend fixes on
+the GPU (`tests/backends/cuda/test_cuda_frontend_inputs.py`): charge and spin through MD, relaxation, PIMD and
+`torch_op.energy` in fp64/fp32, and torch-sim polar evaluation at a nonzero external field.
+
+Unreleased (#355, docs): the capability matrix gains rows for the limits found by the #355 audit that it did not
+list: polar models with tiling, checkpointing, `domains=` or graph replay on CUDA (#427), D4 with partial periodicity
+(#428), the exporter's model set, `torch_op` gradients other than positions, finite displacements over several ranks
+or GPUs and replicated phonons of embedding or charged D4 models (#431), LAMMPS with embedding models, per-atom
+virials or dispersion (#429), and `domains=` with UnitCell/StrainCell, per-atom ensemble checkpoints or constraints
+without the `ase.Atoms` (#430). Each "no" cell names its guard in the code; the exporter and gradient limits are
+listed as intentional boundaries.
+
 Unreleased (removal): the global search package `turbomace.search` is removed, as outside the scope of an inference
 engine with batched relaxation and MD drivers. Gone are `search`, `BasinHopping`, `MinimaHopping`, `GlobalSearch` and
 `SearchResult`, their re-exports from `turbomace.relax` (`from turbomace.relax import BasinHopping, search` now raises
@@ -378,7 +607,7 @@ Rapids 8480CL controlled set (the #283 procedure on main 30d33575, the SrTiO3 ma
 with the arguments of the earlier CPU run, 16 threads on one socket, job 61849857). `python -m bench.report` picks
 both up: the CPU types, time-per-call and ISA-module tables of `docs/_generated/cpu.md`, the README CPU table, and the
 8480CL rows of `docs/_generated/benchmarks.md`. The cost text of the exact-radial fallback notice (`kExactCostCpu`,
-text only) now says "about 1.8-2.3x", the range of the Ice Lake controlled set; the Emerald Rapids set follows.
+text only) now says "about 1.8-2.3x", the range of the Ice Lake controlled set. The Emerald Rapids set came later (entry above).
 
 Unreleased (#318): every CPU figure in the README and `docs/` comes from a run of the present engine (main 30d33575;
 main at e8e33df8 has the same CPU engine sources) archived under `bench/baselines/`, or is gone.
@@ -447,6 +676,18 @@ Unreleased, MI210-qualified (#215): permit explicit host D3(BJ)/D4 corrections w
 Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLAUDE.md`.
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
+
+### Gaudi2: `main` merged again; per-atom embedding features refused on the card (#151, #431)
+
+- **Merge.** `origin/main` (3709d177, 113 commits: PIMD, polar CUDA tiling and domains, LAMMPS per-atom virials,
+  per-atom features from `atoms.arrays` #431, `SumModel`, fixed-charge electrostatics) merged into `gaudi_dev`.
+  Conflicts: `domain_decomposition/driver.py` (the Gaudi host halo next to main's polar all-reduce and `features=`;
+  both kept), the README feature rows and the capability matrix.
+- **Capability matrix.** Gaudi2 cells for main's new rows: `SumModel` and fixed-charge Ewald/PME/DSF are refused
+  (`device="hpu"` is neither CPU nor CUDA), LAMMPS inputs are n/a, and joint embeddings are now **partial**.
+- **Per-atom features.** A program with per-atom embedding features is now refused by `check_program` (so
+  `GaudiModel` raises `NotImplementedError` at load). Before, such a model would have run with the feature rows in
+  input order against the card's element-sorted nodes. Test: `test_per_atom_features_rejected`.
 
 ### Gaudi2: `MultiHPU` workers can pipeline their share (#405, opt-in)
 

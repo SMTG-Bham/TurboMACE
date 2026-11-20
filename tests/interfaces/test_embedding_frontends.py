@@ -178,7 +178,11 @@ def test_invalid_feature_fails_before_the_run(model):
         MD(model, ensemble=NVE()).run(a, steps=0, temperature=0)
 
 
-def test_per_atom_features_are_rejected_by_the_drivers():
+def test_per_atom_features_come_from_atoms_arrays():
+    """The drivers read a per-atom feature from atoms.arrays (#431; tests/interfaces/test_per_atom_features.py runs
+    them): one array per structure, selected in batch order; a missing one fails by name before the run."""
+    from turbomace.embedding import PerAtom, select_features
+
     identity = {"fn": "identity", "cst": 1.0}
 
     class Stand:
@@ -187,22 +191,37 @@ def test_per_atom_features_are_rejected_by_the_drivers():
                           "act": identity}],
             "proj": "w", "proj_act": identity}}, ops=[], tensors={"w": np.eye(1)})
 
-    with pytest.raises(ValueError, match="per-atom"):
-        driver_features(Stand(), sample_structures()[:1])
+    structures = sample_structures()[:2]
+    with pytest.raises(ValueError, match="per-atom feature 'site'"):
+        driver_features(Stand(), structures)
+    for i, a in enumerate(structures):
+        a.arrays["site"] = np.arange(len(a), dtype=float) + 100 * i
+    feats = driver_features(Stand(), structures)
+    assert isinstance(feats["site"], PerAtom) and len(feats["site"]) == 2
+    np.testing.assert_array_equal(select_features(feats, [1, 0])["site"].ravel(),
+                                  np.concatenate([structures[1].arrays["site"], structures[0].arrays["site"]]))
     assert driver_features(object(), sample_structures()[:1]) == {}  # no joint embedding: nothing to pass
 
 
-def test_domain_decomposition_rejects_nondefault_charge_and_spin(model):
-    from turbomace.domain_decomposition.execution import _reject_embedding_features
+def test_domain_decomposition_reads_charge_and_spin(model):
+    """domains= hands every rank the structure's charge and spin (the CUDA ranks run in
+    tests/domain_decomposition/test_embedding_domains.py)."""
+    from turbomace.domain_decomposition.execution import _embedding_features
 
     a = sample_structures()[0]
-    _reject_embedding_features(model, a)  # no info: the defaults, which the domains do evaluate
-    _reject_embedding_features(model, _neutral(a))
-    for info in ({"total_charge": 1.0}, {"spin": 3.0}):
+    assert _embedding_features(model, None) is None  # DistributedAtoms input: no info, the defaults
+    got = _embedding_features(model, a)  # no info: the defaults, as compute(a) reads them
+    assert got["total_charge"].tolist() == [0.0] and got["total_spin"].tolist() == [1.0]
+    for info, key, value in (({"total_charge": 1.0}, "total_charge", 1.0), ({"spin": 3.0}, "total_spin", 3.0)):
         b = a.copy()
         b.info.update(info)
-        with pytest.raises(NotImplementedError, match="domains="):
-            _reject_embedding_features(model, b)
+        assert _embedding_features(model, b)[key].tolist() == [value]
+    b = a.copy()
+    b.info.update(total_charge=9.0)  # outside the categorical table: fails at setup, before the first evaluation
+    with pytest.raises(ValueError, match="total_charge"):
+        _embedding_features(model, b)
+    plain = load(export_model(make_model()), radial="exact")
+    assert _embedding_features(plain, a) is None  # no joint embedding
 
 
 metal = pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")
@@ -220,3 +239,30 @@ def test_metal_md_and_pimd_keep_features(exported):
     _check(tm, a, res.energy, res.atoms.get_forces(), e_tol=1e-6, f_tol=1e-5)
     pi = pimd(a, tm, beads=2, steps=0, init="classical")
     assert abs(float(np.asarray(pi.log["potential"])[0]) - ref["energy"]) <= 1e-6 * len(a)
+
+
+def test_fixed_features_fold_into_the_element_table(exported, model):
+    """fix_features (#429): a copy with the charge and spin folded into the element table has no per-atom input
+    and gives the original model's results for those values, on structures without charge or spin."""
+    from turbomace.embedding import fix_features
+
+    fixed_prog = fix_features(exported, total_charge=1.0, total_spin=3.0)
+    assert not any(o.op == "node_input" for o in fixed_prog.ops) and "embedding" not in fixed_prog.meta
+    assert fixed_prog.meta["fixed_features"] == {"total_charge": 1.0, "total_spin": 3.0}
+    assert any(o.op == "node_input" for o in exported.ops)  # the original is unchanged
+    fixed = load(fixed_prog, radial="exact")
+    for a in sample_structures():
+        charged = a.copy()
+        charged.info.update(total_charge=1.0, total_spin=3.0)
+        ref, got = model.compute(charged), fixed.compute(a)
+        assert abs(got["energy"] - ref["energy"]) <= E_ATOM * len(a)
+        np.testing.assert_allclose(got["forces"], ref["forces"], atol=F_TOL, rtol=0)
+    neutral = fix_features(exported)  # every feature at its default
+    a = sample_structures()[2]
+    assert abs(load(neutral, radial="exact").compute(a)["energy"] - model.compute(a)["energy"]) <= E_ATOM * len(a)
+    with pytest.raises(ValueError, match="unknown features"):
+        fix_features(exported, charge=1.0)
+    with pytest.raises(ValueError, match="total_charge"):
+        fix_features(exported, total_charge=9.0)  # outside the categorical table
+    with pytest.raises(ValueError, match="no joint embedding"):
+        fix_features(export_model(make_model()))

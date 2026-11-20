@@ -162,9 +162,8 @@ def probe_multigpu_rejects_model(models, backend, program, atoms):
     from turbomace.multi_gpu import MultiGPU
 
     tm = _model(models, backend)
-    # There is no check of its own: the call fails inside torch, which the page says
-    with pytest.raises(Exception):
-        MultiGPU([tm]).compute([atoms])
+    with pytest.raises(ValueError, match="MultiGPU requires CUDA or HIP models"):
+        MultiGPU([tm])
 
 
 def _gaudi_source():

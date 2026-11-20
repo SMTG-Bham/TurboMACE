@@ -995,6 +995,11 @@ def check_program(program) -> List[str]:
     for op in program.ops:
         if op.op == "node_input" and op.attrs.get("slot") != "joint_embedding":
             why.append(f"{op.output}: node_input slot {op.attrs.get('slot')}")
+    from ..embedding import per_atom_names
+
+    if per_atom_names(program):  # rows come in input order, the card's nodes are sorted by element (#431)
+        why.append("per-atom embedding features (" + ", ".join(sorted(per_atom_names(program))) + "); per-system "
+                   "features only")
     if int(program.meta.get("sh_lmax", 0)) > 3:
         why.append(f"harmonics above l = 3 (sh_lmax {program.meta['sh_lmax']})")
     kinds = sorted({op.op for op in program.ops} - SUPPORTED_OPS)

@@ -298,8 +298,8 @@ struct CudaEngineImpl {
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
   cudaEvent_t ev_in = nullptr, ev_out = nullptr;
-  int64_t gkey[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-  int64_t gwarm[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
   int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
@@ -368,6 +368,9 @@ struct CudaEngineImpl {
   int64_t ckpt_key[3] = {-1, -1, -1};
   bool ckpt_chosen = false;
   bool choose_checkpoint(int64_t N, int64_t Ne, bool grads);
+  // device bytes a polar (long-range) call still has to allocate for its float64 position, dE/dpos [N, 3] and strain
+  // gradient [S, 9] buffers (allocated ones are not in free memory); 0 without long-range ops (#427)
+  int64_t lr_need_new(int64_t N) const;
 
   // Receiver tiling of interaction layers (#25). A layer (segment starting at a conv whose other ops are
   // all row-local) runs tile by tile over contiguous receiver ranges of tile_rows nodes. Values that live
@@ -471,6 +474,10 @@ struct CudaEngineImpl {
     fp* recvbuf = nullptr;
     int64_t cap = 0;                          // elements of each buffer
     std::function<void(int, int64_t)> cb;     // (0 forward, 1 reverse; row width)
+    // polar models (#427): sums over the ranks of device doubles (pointer, count), in place, and whether this rank
+    // adds the terms every rank computes alike (the per-k-vector strain terms) to its strain derivatives
+    std::function<void(uintptr_t, int64_t)> allreduce;
+    bool lr_first = true;
   } halo;
   void halo_exchange(int v, bool reverse);
   // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
@@ -884,12 +891,21 @@ struct CudaEngineImpl {
   // checkpointing or CUDA-graph replay. sh_yzx: edge harmonics of (y, z, x) (PolarMACE's frame).
   bool lr = false;
   bool sh_yzx = false;
+  double* atom_vir_out = nullptr;  // set_atom_virial_output: [N][9], caller order (#429)
+  DBuf<double> atom_w;             // its internal-order sums when tiles add them (geo_tiled)
   struct SysIn {
     std::vector<double> cells, pbc, charge, spin, field;
   } sysin;
   DBuf<double> lr_pos, g_pos, g_strain;
   int64_t call_id = 0;
   std::shared_ptr<void> lr_geom;  // LrGeomC (cuda_polar.cu)
+  // graph replay of polar models (#427): the long-range ops' k-space cutoff and periodic handling (set when they are
+  // declared), the per-system inputs of the last call and their epoch, which is part of the graph key, so that a change
+  // runs directly once (uploading the new values outside any capture) before the next capture
+  double lr_kc = 0;
+  int lr_handling = 0;
+  SysIn lr_seen;
+  int64_t lr_epoch = 0;
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -1048,6 +1064,7 @@ std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& 
 std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
 // cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
 // bytes of the shared long-range geometry
+void lr_prepare(CudaEngineImpl& E);
 void lr_begin(CudaEngineImpl& E, const double* pos);
 void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);

@@ -406,6 +406,7 @@ struct CConv : COp {
   CUfunction jit_recv_wm = nullptr, jit_fwd_wm = nullptr, jit_send_wm = nullptr;
   bool jit_wm_tried = false;
   bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
+  bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
@@ -538,16 +539,25 @@ struct CConv : COp {
   // auto (TM_CONV_SPLIT unset, W3 follow-up): fp64 receivers take one channel per thread where the default is two
   // (C a multiple of 64): fewer live registers (OMAT-0 medium layer 2: 255 + spills -> 254, layer 1 214 -> 128) and
   // faster at every size measured (MPA-0, OMAT-0, OFF23 medium, OMAT-0 exact radial; 135 atoms to 1M); three per thread
-  // (C = 96, OFF23 small) stays, one was 35% slower there
-  int recv_cpt() const {
+  // (C = 96, OFF23 small) stays, one was 35% slower there. One channel per thread is C threads (rounded up to a power
+  // of two) per block: where the compiled receiver then needs more registers than a block has (MACE-POLAR-1, 257-512
+  // channels: 512 threads x 134 registers), the program is compiled again with two (recv_wide, wm: its program)
+  static int recv_cpt_env() {
     static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
-    if (env > 0) return pick_cpt(env);
-    const int k = pick_cpt(2);
-    return k == 2 && split_env() == 2 && std::is_same_v<fp, double> ? 1 : k;
+    return env;
+  }
+  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes)
+  bool recv_narrowed(bool wm) const {
+    return recv_cpt_env() <= 0 && !recv_wide[wm ? 1 : 0] && pick_cpt(2) == 2 && split_env() == 2 &&
+           std::is_same_v<fp, double>;
+  }
+  int recv_cpt(bool wm) const {
+    if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
+    return recv_narrowed(wm) ? 1 : pick_cpt(2);
   }
   // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
-  int recv_threads() const {
-    const int k = recv_cpt();
+  int recv_threads(bool wm) const {
+    const int k = recv_cpt(wm);
     if (k == 3) return int((host.C / 3 + 31) / 32 * 32);
     return std::max(32, threads / k);
   }  // receiver-pass edges per barrier (JIT kernel)
@@ -582,7 +592,7 @@ struct CConv : COp {
     o << "typedef " << (std::is_same_v<fp, float> ? "float2" : "double2") << " fp2;\n";
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
-    o << "#define RB " << kRecvBatch << "\n#define CPT " << recv_cpt() << "\n";
+    o << "#define RB " << kRecvBatch << "\n#define CPT " << recv_cpt(wm) << "\n";
     o << R"SRC(
 #include "cuda_math.cuh"
 using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
@@ -1187,6 +1197,25 @@ using turbomace::cuda_detail::csr_row;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
+    // receiver kernels that cannot launch recv_threads() threads (registers per block): two channels per thread
+    auto recv_fits = [&] {
+      const int need = recv_threads(wm);
+      auto fits = [need](CUfunction f) {
+        int m = 0;
+        return !f || (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m >= need);
+      };
+      bool ok = fits(f_recv) && fits(f_gh) && (wm || fits(jit_recv_fused));
+      for (CUfunction f : gkw[1]) ok = ok && fits(f);
+      return ok;
+    };
+    if (built && !recv_fits() && recv_narrowed(wm)) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: two channels per thread\n",
+                recv_threads(wm));
+      recv_wide[wm ? 1 : 0] = true;
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
     if (!built) {
       if (load_failed)
         fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
@@ -1543,24 +1572,35 @@ using turbomace::cuda_detail::csr_row;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
                       &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
-      const int rthreads = recv_threads();
+      const int rthreads = recv_threads(!spline_w(E));
       const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
+      auto launch = [&](CUfunction f, unsigned grid, void** a) {
+        if (sh > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(sh));
+        const CUresult rc = cuLaunchKernel(f, grid, 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, a, nullptr);
+        if (rc == CUDA_SUCCESS) return;
+        const char* name = nullptr;
+        cuGetErrorName(rc, &name);
+        int regs = 0, maxt = 0;
+        cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
+        cuFuncGetAttribute(&maxt, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f);
+        throw cuda_detail::RuntimeError(
+            "NVRTC receiver kernel launch failed: " + std::string(name ? name : "unknown error") + " (C " +
+            std::to_string(c.C) + ", " + std::to_string(recv_cpt(!spline_w(E))) + " channels per thread, " +
+            std::to_string(rthreads) + " threads per block, kernel max " + std::to_string(maxt) + ", " +
+            std::to_string(regs) + " registers, " + std::to_string(sh) + " bytes of shared memory, NY " +
+            std::to_string(nY) + ", " + (std::is_same_v<fp, double> ? "fp64" : "fp32") + ")");
+      };
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
         for (const auto& b : ghb) {
           a_GE = E.gh_edge.p - b.e0 * ghW;
           a_gn0 = b.n0;
-          if (b.n1 > b.n0 && cuLaunchKernel(kr, unsigned((b.n1 - b.n0) * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream,
-                                            args_gh, nullptr) != CUDA_SUCCESS)
-            throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
+          if (b.n1 > b.n0) launch(kr, unsigned((b.n1 - b.n0) * J), args_gh);
           if (ghb.size() > 1) gh_sum(b);  // the next block reuses the rows
         }
       } else
-      for (CUfunction f : fz ? std::vector<CUfunction>{kr} : pass_kernels(E, 'r', kr))
-        if (cuLaunchKernel(f, unsigned(E.gv.N * J), 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, args, nullptr) !=
-            CUDA_SUCCESS)
-          throw cuda_detail::RuntimeError("NVRTC receiver kernel launch failed");
+      for (CUfunction f : fz ? std::vector<CUfunction>{kr} : pass_kernels(E, 'r', kr)) launch(f, unsigned(E.gv.N * J), args);
       if (fz && J > 1) {
         const int64_t nn = E.gv.N * c.in_dim;
         k_add_parts<<<nblocks(nn, 256), 256, 0, E.stream>>>(nn, J, ghp.p, Hv.grad.p, symf.p);

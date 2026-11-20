@@ -23,6 +23,30 @@ Irreps Irreps::from(const std::vector<int64_t>& flat) {
   return ir;
 }
 
+void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
+                  std::vector<int64_t>& base, std::vector<int64_t>& stride) {
+  base.clear();
+  stride.clear();
+  const size_t nc = cols.empty() ? size_t(width) : cols.size();
+  for (size_t c = 0; c < nc; ++c) {
+    const int64_t k = cols.empty() ? int64_t(c) : cols[c];
+    if (k < 0 || k >= width) throw std::invalid_argument("node_output: column " + std::to_string(k) + " out of range");
+    if (!ir) {  // [N, width] rows
+      base.push_back(k);
+      stride.push_back(width);
+      continue;
+    }
+    for (const auto& B : ir->b) {  // block-major: block B is [N, mul (2l+1)] at N * B.off
+      const int64_t bw = int64_t(2 * B.l + 1) * B.mul;
+      if (k >= B.off && k < B.off + bw) {
+        base.push_back(N * B.off + (k - B.off));
+        stride.push_back(bw);
+        break;
+      }
+    }
+  }
+}
+
 const std::vector<int64_t>& Params::ints(const std::string& k) const {
   auto it = I.find(k);
   if (it == I.end()) throw std::runtime_error("missing int param '" + k + "'");

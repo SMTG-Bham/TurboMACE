@@ -39,12 +39,25 @@ class DomainSystem:
     halo_buffer_mb : float, optional
         Size of each of the two per-layer exchange buffers. A layer whose rows do not fit is exchanged in
         column chunks (one message round per chunk); ``0`` sizes them for whole rows.
+    features : dict of str to array_like, optional
+        Joint-embedding features of the structure (e.g. ``total_charge``, ``total_spin``), one row each, as
+        :func:`turbomace.embedding.driver_features` returns them for it. Every rank passes the same row, so owned
+        atoms and ghosts get the structure's values (#355). ``None``: the defaults (charge 0, spin multiplicity 1).
+    polar : dict, optional
+        A polar model's ``total_charge`` and ``total_spin`` of the structure (#427): every rank evaluates its atoms with
+        them, and the long-range sums over the structure's atoms are all-reduced over the ranks. ``None``: not a polar
+        model.
     """
 
-    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0):
+    def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
+                 polar=None):
+        if not getattr(model, "supports_domains", True):
+            raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
         if getattr(model, "is_hip", False):
             raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
+        self.features = features or None
+        self.polar = polar
         self.grid: Grid = atoms.grid
         self.skin = float(skin)
         self.halo_buffer_mb = float(halo_buffer_mb)
@@ -281,6 +294,17 @@ class DomainSystem:
         return cuts if extra is None else (cuts, moved)
 
     # ---------------------------------------------------------------- evaluation
+    def _allreduce(self, ptr, n):
+        """Sum ``n`` float64 values at device address ``ptr`` over the ranks in place: the engine's long-range sums of
+        a polar model (#427), called with its stream synchronised."""
+        import torch
+
+        t = torch.as_tensor(_DeviceDoubles(int(ptr), int(n)), device=self.pos.device)
+        w0 = time.perf_counter()
+        self.comm.allreduce(t)
+        torch.cuda.synchronize(self.pos.device)
+        self._wait += time.perf_counter() - w0  # (waiting for the other ranks, as in the halo exchange)
+
     def compute(self, forces: bool = True, stress: bool = True):
         """Energy (all ranks), forces on this rank's owned atoms (rows of ``atoms.ids``) and stress."""
         import torch
@@ -297,6 +321,11 @@ class DomainSystem:
             tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
                                self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(),
                                int(sendbuf.numel()), self._exchange)
+        polar = {}
+        if self.polar is not None:  # the long-range sums over the ranks (#427)
+            tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
+            polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
+                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]])
         dev = self.pos.device
         cuda = dev.type == "cuda"
         if cuda:
@@ -304,7 +333,8 @@ class DomainSystem:
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
-                                   forces=forces, virial=stress, node_energy=True, cells=self.cell_t)
+                                   forces=forces, virial=stress, features=self.features, node_energy=True,
+                                   cells=self.cell_t, **polar)
             if cuda:
                 torch.cuda.synchronize(dev)
         finally:
@@ -380,6 +410,8 @@ def _migrate(dom, extra=None):
     tensors = {name: getattr(at, name) for name in fields}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+        tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():
         sends = [v[r] for r in rows]
@@ -388,6 +420,7 @@ def _migrate(dom, extra=None):
         got[name] = torch.cat([v[~leave]] + recvs)
     for name in fields:
         setattr(at, name, got[name])
+    at.extra = {k: got[("atom_extra", k)] for k in getattr(at, "extra", {})}
     return {k: got[("extra", k)] for k in (extra or {})}
 
 
@@ -411,6 +444,8 @@ def _redistribute(dom, extra=None):
                if getattr(at, name) is not None}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+        tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():
         sends = list(torch.split(v[order], split))
@@ -420,6 +455,7 @@ def _redistribute(dom, extra=None):
     for name, v in got.items():
         if not isinstance(name, tuple):
             setattr(at, name, v)
+    at.extra = {k: got[("atom_extra", k)] for k in getattr(at, "extra", {})}
     return {k: got[("extra", k)] for k in (extra or {})}
 
 
@@ -464,3 +500,11 @@ def restart(directory: str, grid, rank: int, device):
         with open(latest) as f:
             directory = os.path.join(directory, f.read().strip())
     return DistributedAtoms.load(directory, grid, rank, device)
+
+
+class _DeviceDoubles:
+    """``n`` float64 values at a device address, for ``torch.as_tensor`` without a copy (__cuda_array_interface__)."""
+
+    def __init__(self, ptr: int, n: int):
+        self.__cuda_array_interface__ = {"shape": (n,), "typestr": "<f8", "data": (ptr, False), "version": 3,
+                                         "strides": None}

@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 6
+#define TM_LAMMPS_API_VERSION 8
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -43,6 +43,10 @@ extern "C" {
 #define TM_LOAD_METAL (-2)
 
 typedef void (*tm_exchange_fn)(void* user, int reverse, int64_t width, int elem_size, const void* send, void* recv);
+
+/* Sums n float64 values in place over the MPI ranks (v8, polar models): buf is host memory, or device memory
+   (on_device 1) with TM_DEVICE_EXCHANGE. */
+typedef void (*tm_allreduce_fn)(void* user, double* buf, int64_t n, int on_device);
 
 typedef struct tm_halo_spec {
   int64_t n_peers;
@@ -61,6 +65,7 @@ typedef struct tm_model_info {
   int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
   int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
+  int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar, CUDA only */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
@@ -77,13 +82,17 @@ typedef struct tm_lammps_api {
   /* Energy per owned atom (node_energy[nlocal]), forces on every row (forces[(nlocal+nghost)*3], written, not
      added; ghosts included: the caller sums them back to their owners) and, when virial is not NULL, this
      rank's edges' dE/dstrain (virial[9], host, row-major: the sum over edges of vec (x) dE/dvec, symmetrised;
-     the global value is the sum over ranks). graph_version: change it whenever the edges, the halo or the
+     the global value is the sum over ranks). When atom_virial is not NULL (v7; host memory, CPU and CUDA
+     engines), each row's share of it: atom_virial[(nlocal+nghost)*6], xx yy zz xy xz yz, each edge's symmetrised
+     vec (x) dE/dvec split half to its sender and half to its receiver, ghosts included (the caller sums them back
+     to their owners); the rows' sum is `virial`. graph_version: change it whenever the edges, the halo or the
      species change (the engine rebuilds its graph only then; positions may change on every call). The halo
      arrays are host memory. Returns 0, or nonzero with a message in err. */
   int (*compute)(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
                  const int32_t* species, const int32_t* sender, const int32_t* receiver,
                  const tm_halo_spec* halo, int64_t graph_version, int64_t chunk_width, tm_exchange_fn exchange,
-                 void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
+                 void* user, double* node_energy, double* forces, double* virial, double* atom_virial, char* err,
+                 int errlen);
   /* CUDA devices visible to this process (0 without CUDA or without a device) */
   int (*cuda_devices)(void);
   /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets
@@ -93,6 +102,15 @@ typedef struct tm_lammps_api {
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
   /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
   int (*metal_devices)(void);
+  /* Polar (long-range electrostatic) models (v8; CUDA engine only): the structure's inputs for the next compute
+     calls. cell[9]: the box's row vectors (Angstrom); pbc[3] must all be nonzero (the long-range sums over a rank's
+     atoms are all-reduced in k-space; the real-space sums of open and slab boxes would need every atom on every
+     rank); total charge (e) and spin multiplicity of the whole structure; no external field. allreduce sums the
+     long-range ops' per-structure partial sums over the ranks; first: this rank counts the per-k-vector strain
+     terms (exactly one rank, e.g. rank 0). Call it before every compute whose box changed. Returns 0, or nonzero
+     with a message in err. */
+  int (*set_polar)(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
+                   tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

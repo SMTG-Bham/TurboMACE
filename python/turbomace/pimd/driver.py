@@ -33,7 +33,7 @@ from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
 from .bias import CentroidBias
-from .forces import BeadForces
+from .forces import BeadForces, ContractedForces, Contraction
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
                     normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
@@ -43,6 +43,9 @@ from .thermostats import PILE, check_thermostat, mode_frequencies
 
 __all__ = ["LOG_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log", "read_trajectory"]
 
+#: Below this effective sample fraction of the Takahashi-Imada weights, ``PIMDResult.mean(..., reweight="ti")``
+#: warns (#136; 32 waters at P = 8 and 300 K give 0.003, at P = 16 0.17).
+TI_MIN_SAMPLE_FRACTION = 0.1
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 _LOG_NAME = "log.csv"
@@ -95,6 +98,8 @@ class PIMDResult:
         from a checkpoint returns the same result for it.
     config : dict
         The run's configuration record.
+    structure_id : int or None
+        This walker's identifier in the configuration record.
     """
 
     atoms: object
@@ -111,13 +116,62 @@ class PIMDResult:
     steps: int
     failed: bool
     config: dict
+    structure_id: Optional[int] = None
 
-    def mean(self, name: str, discard: float = 0.0):
+    def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
+             temperature: Optional[float] = None):
         """``(mean, standard error, statistical inefficiency)`` of a log field over the rows at times of at least
-        ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`)."""
-        from .statistics import mean_and_error
+        ``discard`` fs (the equilibration left out, as in :func:`~turbomace.pimd.umbrella_pmf`).
 
-        return mean_and_error(self.log[name][self.log["time"] >= discard])
+        ``reweight="ti"`` gives the Takahashi-Imada potential, kinetic (``kinetic_cv`` or ``kinetic_prim``)
+        and primitive total energy, or the mean radius of gyration of the finite-P TI paths (``rgyr``).
+        ``temperature`` (K) defaults to the walker's sampling temperature. Applies to unbiased, unconstrained
+        runs with full-bead forces. Warns
+        (:class:`~turbomace.TurboMACEWarning`) when the weights' effective sample fraction is below
+        :data:`TI_MIN_SAMPLE_FRACTION`."""
+        from .statistics import mean_and_error, reweighted_mean
+
+        rows = self.log[self.log["time"] >= discard]
+        if reweight is None:
+            return mean_and_error(rows[name])
+        if reweight != "ti":
+            raise ValueError(f"reweight is None or 'ti', not {reweight!r}")
+        if self.config.get("bias") is not None:
+            raise ValueError("Takahashi-Imada reweighting needs an unbiased run")
+        if self.config.get("freeze_centroid") is not None or self.config.get("constrain_centroid") is not None:
+            raise ValueError("Takahashi-Imada reweighting needs unconstrained centroids")
+        correction = self.config.get("contraction")
+        if correction and correction["beads"] != self.config["beads"]:
+            raise ValueError("Takahashi-Imada reweighting needs full-bead forces")
+        temps = self.config["temperature"]
+        if self.structure_id is not None:
+            temps = [temps[self.config["structure_ids"].index(self.structure_id)]]
+        if temperature is None:
+            if len(set(temps)) != 1:
+                raise ValueError("pass the sampling temperature of this walker")
+            temperature = temps[0]
+        if temperature not in temps:
+            raise ValueError("temperature must match the walker's sampling temperature")
+        from .estimators import takahashi_imada
+        from .statistics import effective_sample_fraction
+
+        # Eq. 22 of doi:10.1021/ct400911m adds the primitive TI correction to the ordinary virial mean.
+        offset = None
+        if name == "kinetic_cv":
+            name = "kinetic_prim"
+            offset = rows["kinetic_cv"] - rows["kinetic_prim"]
+        values, log_w = takahashi_imada(rows, name, temperature)
+        frac = effective_sample_fraction(log_w)
+        if frac < TI_MIN_SAMPLE_FRACTION:
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            warnings.warn(f"Takahashi-Imada weights are uneven (effective sample fraction {frac:.3g} < "
+                          f"{TI_MIN_SAMPLE_FRACTION}): few samples carry the average, so the reweighted mean and its "
+                          f"error are unreliable; use more beads or fewer atoms per walker", TurboMACEWarning,
+                          stacklevel=2)
+        return reweighted_mean(values, log_w, offset=offset)
 
 
 @dataclass
@@ -269,7 +323,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
-         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo"):
+         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
+         contraction=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -307,6 +362,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     skin : float
         Verlet skin (Angstrom). The default is twice :class:`turbomace.md.MD`'s: bead momenta have variance ``m P kB T``,
         so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
+    contraction : Contraction, optional
+        Evaluate the difference between the full model and the supplied model on fewer beads
+        (see :class:`~turbomace.pimd.forces.Contraction`).
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
@@ -391,7 +449,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     """
     import torch
 
-    from ..model import as_model
+    from ..model import as_model, load
 
     items, single = _structure_list(structures)
     if not items:
@@ -446,6 +504,17 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if constrain_centroid is not None:
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
+    full_tm = None
+    if contraction is not None:
+        if not isinstance(contraction, Contraction):
+            raise TypeError(f"contraction must be a turbomace.pimd.forces.Contraction, got {contraction!r}")
+        if contraction.beads > beads:
+            raise ValueError(f"contraction beads ({contraction.beads}) must not exceed beads ({int(beads)})")
+        full_tm = (contraction.full if hasattr(contraction.full, "compute_torch")
+                   else load(contraction.full, device=tm.device, precision=getattr(tm, "precision", "fp64"),
+                             radial=getattr(tm, "radial", "spline"), spline_tol=getattr(tm, "spline_tol", 1e-7)))
+        if str(full_tm.device) != str(tm.device):
+            raise ValueError("the contraction's full model must be on the run's device")
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
@@ -459,10 +528,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
-        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))})
+        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
+        contraction=None if contraction is None else contraction.describe(tm, full_tm, items))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze, callback=callback, constraint=cons)
+               freeze=freeze, callback=callback, constraint=cons,
+               contraction=None if contraction is None else (full_tm, contraction.beads))
     try:
         results = run.execute()
     finally:
@@ -560,11 +631,12 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None, callback=None, constraint=None):
+                 bias=None, freeze=None, callback=None, constraint=None, contraction=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
         self.constraint = constraint  # (cv, walker id -> value), or None
+        self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
@@ -577,6 +649,10 @@ class _Run:
         self.C = torch.as_tensor(transform(self.P), device=state.device)
         self.charges = _dispersion_charges(tm, items)
         self.features = driver_features(tm, items)  # joint-embedding charge/spin per structure (#355)
+        if contraction is not None:
+            full, _ = contraction
+            self.full_charges = _dispersion_charges(full, items)
+            self.full_features = driver_features(full, items)
         self.all_ids = [int(i) for i in state.walker_ids]
         self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
         self.logs = {i: [] for i in self.all_ids}
@@ -604,11 +680,21 @@ class _Run:
         import torch
 
         st = self.state
-        self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms,
-                                 charges=None if self.charges is None else
-                                 [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids],
-                                 features=select_features(self.features,
-                                                          [self.all_ids.index(int(i)) for i in st.walker_ids]))
+        indices = [self.all_ids.index(int(i)) for i in st.walker_ids]
+        options = dict(skin=self.skin, max_atoms=self.max_atoms)
+        base_inputs = dict(charges=None if self.charges is None else [self.charges[i] for i in indices],
+                           features=select_features(self.features, indices))
+        if self.contraction is None:
+            self.forces = BeadForces(self.tm, st, **options, **base_inputs)
+        else:
+            full, count = self.contraction
+            full_inputs = dict(charges=None if self.full_charges is None else [self.full_charges[i] for i in indices],
+                               features=select_features(self.full_features, indices))
+            if count == st.P or full is self.tm:
+                self.forces = BeadForces(full, st, **options, **full_inputs)
+            else:
+                self.forces = ContractedForces(self.tm, full, st, count, **options,
+                                               base_inputs=base_inputs, full_inputs=full_inputs)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
@@ -1249,7 +1335,7 @@ class _Run:
                 trajectory=fr["positions"], trajectory_steps=fr["steps"], rgyr=fr["rgyr"],
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"],
-                steps=int(step), failed=failed, config=self.config.to_dict()))
+                steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 
 
@@ -1266,8 +1352,9 @@ def read_log(checkpoint_dir, structure_id) -> np.ndarray:
     path = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _LOG_NAME
     rows = [line.split() for line in path.read_text().splitlines() if line and not line.startswith("#")]
     out = np.zeros(len(rows), dtype=LOG_DTYPE)
-    for j, r in enumerate(rows):
-        out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) for k in range(len(LOG_DTYPE.names)))
+    for j, r in enumerate(rows):  # fields added since a row was written (at the end) read as NaN
+        out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) if k < len(r) else float("nan")
+                       for k in range(len(LOG_DTYPE.names)))
     return out
 
 

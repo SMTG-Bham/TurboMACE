@@ -45,6 +45,7 @@ struct Lowered {
   std::vector<int> atomic_numbers;  // per model species
   bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
   bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
+  bool sh_yzx = false;              // edge harmonics of (y, z, x) (meta sh_frame "yzx", PolarMACE); add_ops sets it
   std::vector<std::pair<std::string, int>> value_ids;  // names in first-appearance order, including aliases
   std::vector<OpCall> ops;
 };
@@ -72,6 +73,7 @@ Lowered read(const std::string& path);
 
 template <class Engine>
 void add_ops(Engine& e, const Lowered& L) {
+  if (L.sh_yzx) e.set_sh_frame(true);  // before the ops: PolarMACE's harmonics frame (#429)
   for (const auto& op : L.ops) e.add_op(op.kind, op.in, op.out, op.params);
 }
 

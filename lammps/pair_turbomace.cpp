@@ -3,6 +3,7 @@
 
 #include "atom.h"
 #include "comm.h"
+#include "domain.h"
 #include "error.h"
 #include "force.h"
 #include "memory.h"
@@ -51,6 +52,11 @@ void exchange_trampoline(void *user, int reverse, int64_t width, int elem_size, 
   static_cast<PairTurboMACE *>(user)->exchange(reverse, width, elem_size, send, recv);
 }
 
+void allreduce_trampoline(void *user, double *buf, int64_t n, int)
+{
+  static_cast<PairTurboMACE *>(user)->allreduce(buf, n);
+}
+
 }    // namespace
 
 PairTurboMACE::PairTurboMACE(LAMMPS *lmp) : Pair(lmp)
@@ -87,7 +93,8 @@ void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
     error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
-                      "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto]");
+                      "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
+                      "[charge Q] [spin S]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
@@ -109,6 +116,13 @@ void PairTurboMACE::settings(int narg, char **arg)
     } else if (std::strcmp(arg[i], "chunk") == 0) {
       chunk = utils::inumeric(FLERR, arg[i + 1], false, lmp);
       if (chunk < 1) error->all(FLERR, "pair_style turbomace: chunk must be positive");
+    } else if (std::strcmp(arg[i], "charge") == 0) {  // a polar model's total charge (e), default 0 (#429)
+      total_charge = utils::numeric(FLERR, arg[i + 1], false, lmp);
+      charge_given = true;
+    } else if (std::strcmp(arg[i], "spin") == 0) {  // its spin multiplicity, default 1 (#429)
+      total_spin = utils::numeric(FLERR, arg[i + 1], false, lmp);
+      if (total_spin < 1.0) error->all(FLERR, "pair_style turbomace: spin is a multiplicity, at least 1");
+      charge_given = true;
     } else {
       error->all(FLERR, "pair_style turbomace: unknown keyword {}", arg[i]);
     }
@@ -174,7 +188,16 @@ void PairTurboMACE::load_model()
   tm_model_info info{};
   api->info(state, &info);
   if (info.node_inputs)
-    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide",
+    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide; for a "
+               "total charge and spin, fix them at export (turbomace-export --total-charge Q --total-spin S, or "
+               "turbomace.embedding.fix_features)", model_path);
+  long_range = info.long_range != 0;
+  if (long_range && kokkos_variant)
+    error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
+                      "pair_style turbomace");
+  if (charge_given && !long_range)
+    error->all(FLERR, "pair_style turbomace: charge and spin apply to polar models; {} is not one (fix a joint "
+                      "embedding's charge and spin at export: turbomace-export --total-charge Q --total-spin S)",
                model_path);
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
@@ -274,13 +297,26 @@ void PairTurboMACE::compute(int eflag, int vflag)
   node_e.resize(size_t(std::max(nlocal, 1)));
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
+  if (long_range) {  // a polar model (#429): this step's box, the charge and spin; the long-range sums over the ranks
+    if (!(domain->xperiodic && domain->yperiodic && domain->zperiodic))
+      error->all(FLERR, "pair_style turbomace: polar models need a box periodic in all three directions (boundary "
+                        "p p p): the long-range sums of open and slab boxes would need every atom on every rank");
+    const double *h = domain->h;  // xprd yprd zprd yz xz xy: rows a = (xprd 0 0), b = (xy yprd 0), c = (xz yz zprd)
+    const double cell[9] = {h[0], 0.0, 0.0, h[5], h[1], 0.0, h[4], h[3], h[2]};
+    const int pbc[3] = {1, 1, 1};
+    if (api->set_polar(state, cell, pbc, total_charge, total_spin, &allreduce_trampoline, this, comm->me == 0, err,
+                       sizeof(err)) != 0)
+      error->all(FLERR, "pair_style turbomace: {}", err);
+  }
   double vir[9] = {0};
+  if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
   const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
                               sender.data(), receiver.data(), &halo, version, chunk_width(),
                               &exchange_trampoline, this,
-                              node_e.data(), frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
+                              node_e.data(), frc.data(), vflag_global ? vir : nullptr,
+                              vflag_atom ? avir.data() : nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace: {}", err);
 
   for (int64_t i = 0; i < N; ++i)
@@ -289,7 +325,9 @@ void PairTurboMACE::compute(int eflag, int vflag)
     for (int i = 0; i < nlocal; ++i) eng_vdwl += node_e[size_t(i)];
   if (eflag_atom)
     for (int i = 0; i < nlocal; ++i) eatom[i] += node_e[size_t(i)];
-  if (vflag_atom) error->all(FLERR, "pair_style turbomace does not compute per-atom virials");
+  if (vflag_atom)  // each edge's half at its sender and its receiver, ghosts too: newton pair sums them back (#429)
+    for (int64_t i = 0; i < N; ++i)
+      for (int k = 0; k < 6; ++k) vatom[i][k] -= avir[size_t(6 * i + k)];
   if (vflag_global) {  // this rank's edges (LAMMPS sums the ranks): W = -dE/dstrain, xx yy zz xy xz yz
     virial[0] -= vir[0];
     virial[1] -= vir[4];
@@ -424,6 +462,13 @@ void PairTurboMACE::exchange(int reverse, int64_t w, int elem_size, const void *
     }
   }
   MPI_Waitall(int(req.size()), req.data(), MPI_STATUSES_IGNORE);
+}
+
+// A polar model's long-range partial sums (structure factors, Fukui totals and their gradients), summed in place
+// over all ranks (#429). The engine passes host memory, or device memory when the exchange is GPU-aware.
+void PairTurboMACE::allreduce(double *buf, int64_t n)
+{
+  MPI_Allreduce(MPI_IN_PLACE, buf, int(n), MPI_DOUBLE, MPI_SUM, world);
 }
 
 int PairTurboMACE::pack_forward_comm(int n, int *list, double *buf, int, int *)

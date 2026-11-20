@@ -89,19 +89,39 @@ def _resume(directory, comm, tm, skin, dev):
     return restart(directory, grid, comm.rank, dev)
 
 
-def _reject_embedding_features(tm, at):
-    """Domain-decomposed runs do not forward joint-embedding features (charge, spin) to the engine (#355): the
-    model would see the defaults (:data:`turbomace.embedding.DEFAULTS`), so a structure asking for anything else
-    is rejected before evaluation instead of silently evaluated as neutral."""
-    from ..embedding import DEFAULTS, driver_features
-
+def _polar_inputs(tm, at):
+    """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
+    them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
+    and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
+    barycentre, which the ranks see wrapped differently."""
+    if not getattr(tm, "is_polar", False):
+        return None
     if at is None:
-        return
-    for name, value in driver_features(tm, [at]).items():
-        if name not in DEFAULTS or not np.all(np.asarray(value) == DEFAULTS[name]):
-            raise NotImplementedError(
-                f"domains= does not pass the joint embedding's '{name}' to the model (only the default charge 0 "
-                "and spin multiplicity 1); run without domains= (single GPU or MultiGPU) for this structure")
+        return {"total_charge": 0.0, "total_spin": 1.0}
+    from ..polar import inputs_from_atoms
+
+    p = inputs_from_atoms([at])
+    if np.any(np.asarray(p["external_field"]) != 0):
+        raise NotImplementedError("domains= runs polar models without an external field: its energy depends on the "
+                                  "positions relative to the barycentre, which the ranks wrap differently")
+    return {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+
+
+def _embedding_features(tm, at):
+    """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
+    ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
+    embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
+    without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
+    multiplicity 1)."""
+    from ..embedding import driver_features, per_atom_names
+
+    per_atom = per_atom_names(getattr(tm, "program", None))
+    if per_atom:  # their rows would have to migrate with the atoms between the ranks (#431)
+        raise NotImplementedError(f"domains= does not support per-atom embedding features ({sorted(per_atom)}); run "
+                                  "without domains=")
+    if at is None:
+        return None
+    return driver_features(tm, [at]) or None
 
 
 def setup(
@@ -192,8 +212,8 @@ def setup(
         da.velocities = _hash_normal(da.ids, 2 * int(seed) + 1) * torch.sqrt(kt / da.masses)[:, None]
         if fix_com:
             _remove_com(da, comm)
-    _reject_embedding_features(tm, at)
-    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb)
+    dom = DomainSystem(tm, da, comm, skin=skin, halo_buffer_mb=halo_buffer_mb,
+                       features=_embedding_features(tm, at), polar=_polar_inputs(tm, at))
     return tm, dev, comm, dom, at, n_total, single, step0
 
 

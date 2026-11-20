@@ -367,7 +367,8 @@ class VECLangevin(Thermostat):
 
     :class:`Langevin` (BAOAB) samples configurations more accurately at large time steps; this scheme is here for
     parity with ASE's ``Langevin``, which is also a second-order non-splitting scheme: compared as a black box at
-    0 K, its positions differ from these by ``(gamma h)^2 h v/8`` per step, a term beyond the order of either.
+    0 K, its first position differs by ``-gamma h^3 (f/m - gamma v)/8``. At finite temperature the
+    two coefficient pairs also agree to leading order in the step (see the MD guide).
 
     Parameters
     ----------

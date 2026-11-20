@@ -145,9 +145,19 @@ def _element_groups(tm, dev, items):
     return parts
 
 
+def _set_present_elements(tm, elements):
+    if hasattr(tm, "models"):
+        for model in tm.models:
+            _set_present_elements(model, model.species_of(elements).tolist())
+    elif hasattr(tm, "engine"):
+        tm.engine.set_present_elements(elements)
+
+
 def _tables_fit(tm, dev, elements):
     """Whether the engine can build spline tables for ``elements`` (an engine that raises over the budget)."""
-    if not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False):
+    if hasattr(tm, "models"):
+        return all(_tables_fit(model, dev, model.species_of(elements).tolist()) for model in tm.models)
+    if not hasattr(tm, "engine") or (not getattr(tm, "is_cuda", False) and not getattr(tm, "is_metal", False)):
         return True
     import torch
 

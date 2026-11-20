@@ -185,7 +185,7 @@ def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
 
     models = [LJModel(), LJModel()]
     for index, model in enumerate(models):
-        model.device = f"cpu:{index}"
+        model.device = f"cuda:{index}"
     multi = MultiGPU(models)
 
     def sequential(self, fn, items, work):
@@ -207,7 +207,7 @@ def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
     convenience = multi.md(
         atoms, ensemble=NVE(), seed=3, temperature=temperatures, structure_ids=ids, steps=3
     )
-    assert set(stats) == {"cpu:0", "cpu:1"}
+    assert set(stats) == {"cuda:0", "cuda:1"}
     for reference, result, other in zip(expected, actual, convenience):
         np.testing.assert_array_equal(reference.atoms.positions, result.atoms.positions)
         np.testing.assert_array_equal(result.atoms.positions, other.atoms.positions)

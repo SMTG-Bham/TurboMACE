@@ -136,6 +136,7 @@ def adapt(name: str, source: str) -> str:
                       "std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu\n"
                       "// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),\n"
                       "// bytes of the shared long-range geometry\n"
+                      "void lr_prepare(CudaEngineImpl& E);\n"
                       "void lr_begin(CudaEngineImpl& E, const double* pos);\n"
                       "void lr_backward_begin(CudaEngineImpl& E);\n"
                       "size_t lr_geom_bytes(const CudaEngineImpl& E);\n",

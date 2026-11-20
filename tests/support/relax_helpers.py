@@ -140,7 +140,7 @@ class LJModel:
 class LJCalculator(Calculator):
     """The same potential as an ASE calculator (energy, forces, stress)."""
 
-    implemented_properties = ["energy", "forces", "stress"]
+    implemented_properties = ["energy", "free_energy", "forces", "stress"]
 
     def __init__(self):
         super().__init__()
@@ -155,7 +155,7 @@ class LJCalculator(Calculator):
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, RC, sysi, 1)
         shifts = sh @ cell[0]
         res = self.model.compute_torch(pos, None, sysi.to(torch.int32), snd, rcv, shifts, 1)
-        self.results["energy"] = float(res["energy"][0])
+        self.results["energy"] = self.results["free_energy"] = float(res["energy"][0])
         self.results["forces"] = res["forces"].numpy()
         if atoms.pbc.all():
             st = (res["dE_dstrain"][0] / abs(np.linalg.det(atoms.cell.array))).numpy()

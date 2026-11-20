@@ -479,8 +479,6 @@ def test_hip_host_dispersion_capability_and_geometry_errors(hip_factory, graph, 
     model = hip_factory[0](dispersion=config)
     with pytest.raises(ValueError, match="requires cells and pbc"):
         model.compute_graph(graph)
-    with pytest.raises(ValueError, match="partial PBC"):
-        model.compute_graph(graph, cells=np.eye(3), pbc=[True, False, False])
     assert not host_correction_recorder
     monkeypatch.setattr(_core, "has_host_dispersion", False)
     with pytest.raises(RuntimeError, match="without dispersion support"):

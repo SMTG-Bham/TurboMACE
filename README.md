@@ -54,6 +54,7 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32); experimental: AMD GPUs through HIP (inference only), Intel Gaudi2 (fp32, in development: `device="hpu"`, see the [Gaudi2 guide](docs/guide/gaudi.md)) |
 | Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS; Metal on one MPI rank) |
 | Simulation | On CPU, CUDA and Metal (relaxation and MD also on Gaudi2): batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
+| Sampling and composition | Fixed-composition swaps and hybrid Langevin MD. On CPU and CUDA, sum independent potentials or add fixed-charge Ewald, PME or DSF electrostatics. |
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
 | Extras | D3(BJ) and D4 dispersion (CUDA on the GPU, Gaudi2 D3(BJ) on the card; CPU, Metal, HIP and Gaudi2 D4 on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference) or Gaudi2 cards (`turbomace.gaudi.MultiHPU`); one structure over many GPUs with domain decomposition (CUDA; Gaudi2 cards in development); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
@@ -93,12 +94,12 @@ Batched drivers on one A100-80GB, MACE-OMAT-0 medium, rattled MgO supercells (fp
 
 CPU engine on one socket, 16 threads, default module, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt graph (main `30d33575`, 2026-11-15, three interleaved rounds on an exclusive node per CPU type):
 
-| Atoms | Ice Lake (ms, fp64 / fp32) | Sapphire Rapids (ms, fp64 / fp32) |
-|---|---|---|
-| 135 | 9.03 / 5.99 | 9.20 / 5.37 |
-| 320 | 20.0 / 11.7 | 19.2 / 11.8 |
-| 1080 | 64.6 / 37.8 | 61.9 / 36.9 |
-| 10985 | 664 / 378 | 643 / 352 |
+| Atoms | Ice Lake (ms, fp64 / fp32) | Sapphire Rapids (ms, fp64 / fp32) | Emerald Rapids (ms, fp64 / fp32) |
+|---|---|---|---|
+| 135 | 9.03 / 5.99 | 9.20 / 5.37 | 8.33 / 5.15 |
+| 320 | 20.0 / 11.7 | 19.2 / 11.8 | 17.5 / 10.8 |
+| 1080 | 64.6 / 37.8 | 61.9 / 36.9 | 55.1 / 33.3 |
+| 10985 | 664 / 378 | 643 / 352 | 567 / 311 |
 <!-- benchmarks:end -->
 
 See [performance](docs/performance.md) for the full tables, the comparison with other codes on the CPU and for

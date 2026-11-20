@@ -148,7 +148,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
                     recv_off.data(), recv_rows.data()};
   const int rc = api->compute(state, flags, nlocal, nghost, n_edges, x.data(), d_species.data(), d_sender.data(),
                               d_receiver.data(), &halo, version, chunk_width(), &exchange_trampoline_kk, this,
-                              d_ne.data(), d_frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
+                              d_ne.data(), d_frc.data(), vflag_global ? vir : nullptr, nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace/kk: {}", err);
 
   auto frc = d_frc;

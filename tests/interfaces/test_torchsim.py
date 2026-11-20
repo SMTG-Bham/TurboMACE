@@ -285,3 +285,39 @@ def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
         assert seen["external_fields"] is None
     finally:
         del tm.compute_torch, tm.is_polar
+
+
+def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
+    from ase.units import kB
+    from turbomace.md import Langevin, MD, NVT
+
+    _, tm = models
+    box = Atoms("CHOH", positions=[[0, 0, 0], [1, 0.2, 0], [-0.3, 1.5, 0.3], [0.2, -0.1, 1.7]],
+                cell=[9, 9, 9], pbc=True)
+    second = box.copy()
+    second.rattle(0.05, seed=8)
+    state = torch_sim.io.atoms_to_state([box, second], device=torch.device("cpu"), dtype=torch.float64)
+    model = TorchSimModel(tm, compute_forces=False, compute_stress=False, skin=0.5)
+    mc = torch_sim.swap_mc_init(state, model)
+    initial = mc.positions.clone()
+    rng = torch.Generator().manual_seed(7)
+    moved = False
+    for cycle in range(2):
+        for _ in range(6):
+            mc = torch_sim.swap_mc_step(mc, model, kT=0.1, rng=rng)
+            moved |= not torch.equal(mc.positions, initial)
+            structures = mc.to_atoms()
+            for atoms in structures:
+                np.testing.assert_array_equal(np.sort(atoms.numbers), np.sort(box.numbers))
+            energies = tm.compute(structures, forces=False, stress=False)["energy"]
+            np.testing.assert_allclose(mc.energy.numpy(), energies, rtol=0, atol=1e-9)
+        # A hybrid sweep continues from the accepted sites with newly sampled Maxwell momenta.
+        for atoms in structures:
+            atoms.set_momenta(None)
+        md = MD(tm, ensemble=NVT(Langevin(friction=0.02)), timestep=0.25, fix_com=False, seed=cycle)
+        runs = md.run(structures, steps=2, temperature=0.1 / kB)
+        assert all(not r.failed for r in runs)
+        state = torch_sim.io.atoms_to_state([r.atoms for r in runs], device=torch.device("cpu"), dtype=torch.float64)
+        mc = torch_sim.swap_mc_init(state, model)
+        np.testing.assert_allclose(mc.energy.numpy(), [r.atoms.get_potential_energy() for r in runs], atol=1e-9, rtol=0)
+    assert moved

@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -67,9 +68,14 @@ struct State {
   std::vector<int> atomic_numbers;
   double r_max = 0.0;
   bool node_inputs = false;
+  // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
+  bool long_range = false, polar_set = false, polar_first = false;
+  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0;
+  tm_allreduce_fn allreduce = nullptr;
+  void* allreduce_user = nullptr;
 #ifdef TURBOMACE_CUDA
-  Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells;
-  Pinned hsend, hrecv;
+  Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells, atom_vir;
+  Pinned hsend, hrecv, hred;  // hred: the polar all-reduce staged through the host (#429)
 #endif
   int64_t version = -1, n_rows = -1, n_edges = -1;
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
@@ -78,6 +84,7 @@ struct State {
   // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
   std::vector<int32_t> owner, m_sender, m_system;
   std::vector<double> m_shifts;
+  std::vector<double> atom_vir9;  // the per-atom virials of a call that asks for them, [rows][9] (#429)
 };
 
 #ifdef TURBOMACE_CUDA
@@ -85,7 +92,8 @@ struct State {
 template <class Eng>
 void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
-         tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial) {
+         tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
+         double* atom_virial9) {
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
@@ -187,16 +195,46 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
     };
     e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
   }
-  struct Clear {
+  struct Clear {  // the halo and the per-atom virial output (#429) only for this call
     Eng& e;
-    ~Clear() { e.clear_halo(); }
+    ~Clear() {
+      e.clear_halo();
+      e.set_atom_virial_output(0);
+    }
   } clear{e};
   s.energy.ensure(sizeof(double));
   s.forces.ensure(size_t(N) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
   s.node_e.ensure(size_t(N) * sizeof(double));
+  if (atom_virial9) {
+    s.atom_vir.ensure(size_t(N) * 9 * sizeof(double));
+    e.set_atom_virial_output(s.atom_vir.u());
+  }
+  if (s.long_range) {  // a polar model (#429): the structure's inputs, and its long-range sums over the ranks
+    if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+    const double field[3] = {0.0, 0.0, 0.0};
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, field);
+    e.set_halo_allreduce(  // after set_halo, which resets it; the engine has synchronised its stream
+        [&s, dex](uintptr_t p, int64_t n) {
+          if (dex) {  // a GPU-aware MPI sums the device buffer in place
+            s.allreduce(s.allreduce_user, reinterpret_cast<double*>(p), n, 1);
+            return;
+          }
+          const size_t b = size_t(n) * sizeof(double);
+          s.hred.ensure(b);
+          ck(cudaMemcpy(s.hred.p, reinterpret_cast<void*>(p), b, cudaMemcpyDeviceToHost), "polar sums out");
+          s.allreduce(s.allreduce_user, static_cast<double*>(s.hred.p), n, 0);
+          ck(cudaMemcpy(reinterpret_cast<void*>(p), s.hred.p, b, cudaMemcpyHostToDevice), "polar sums in");
+        },
+        s.polar_first);
+  }
   e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
+  if (atom_virial9) {
+    ck(cudaDeviceSynchronize(), "compute");
+    ck(cudaMemcpy(atom_virial9, s.atom_vir.p, size_t(N) * 9 * sizeof(double), cudaMemcpyDeviceToHost),
+       "per-atom virials");
+  }
   ck(cudaDeviceSynchronize(), "compute");
   if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), out_kind), "energies");
   ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), out_kind), "forces");
@@ -292,13 +330,17 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
     const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
-    if (L.long_range)  // the pair style has no per-system cells, charge, spin or field for the electrostatics
-      throw std::invalid_argument("polar (long-range electrostatic) models are not supported by pair_style turbomace");
+    // polar models (#429): the CUDA engine all-reduces the long-range sums over the ranks; the CPU and Metal engines
+    // do not run them with a halo
+    if (L.long_range && device < 0)
+      throw std::invalid_argument("polar (long-range electrostatic) models run on CUDA only in pair_style turbomace "
+                                  "(device cuda)");
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
+    s->long_range = L.long_range;
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -363,19 +405,27 @@ void tm_destroy(void* state) {
 }
 int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
                const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
-               tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial, char* err,
-               int errlen) {
+               tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
+               double* atom_virial, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
+    const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
+    double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below (#429)
+    if (atom_virial) {
+      if (s.kind == kMetal)
+        throw std::invalid_argument("per-atom virials are not available on the Metal engine (use device cpu or cuda)");
+      s.atom_vir9.assign(size_t(std::max<int64_t>(rows, 1)) * 9, 0.0);
+      av9 = s.atom_vir9.data();
+    }
     switch (s.kind) {
 #ifdef TURBOMACE_CUDA
       case kCuda64:
         run<turbomace::CudaEngine>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
-                                   exchange, user, node_energy, forces, virial);
+                                   exchange, user, node_energy, forces, virial, av9);
         break;
       case kCuda32:
         run<turbomace::CudaEngineF32>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk,
-                                      exchange, user, node_energy, forces, virial);
+                                      exchange, user, node_energy, forces, virial, av9);
         break;
 #endif
       case kCpu64:
@@ -384,7 +434,7 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
           throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
         (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
-                                                           node_energy, forces, virial);
+                                                           node_energy, forces, virial, av9);
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
@@ -394,6 +444,17 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
 #endif
       default: throw std::logic_error("bad engine kind");
     }
+    if (atom_virial)  // xx yy zz xy xz yz of the symmetric [3][3]
+      for (int64_t i = 0; i < rows; ++i) {
+        const double* w = av9 + 9 * i;
+        double* o = atom_virial + 6 * i;
+        o[0] = w[0];
+        o[1] = w[4];
+        o[2] = w[8];
+        o[3] = w[1];
+        o[4] = w[2];
+        o[5] = w[5];
+      }
     return 0;
   } catch (const std::exception& ex) {
     s.version = -1;  // rebuild everything next time
@@ -418,6 +479,35 @@ void tm_info(void* state, tm_model_info* out) {
   out->node_inputs = s.node_inputs ? 1 : 0;
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
   out->on_metal = s.kind == kMetal;
+  out->long_range = s.long_range ? 1 : 0;
+}
+
+int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
+                 tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!s.long_range) throw std::invalid_argument("set_polar: not a polar model");
+    if (!cell || !pbc || !allreduce) throw std::invalid_argument("set_polar needs the cell, pbc and allreduce");
+    if (!(pbc[0] && pbc[1] && pbc[2]))
+      throw std::invalid_argument("polar models need a box periodic in all three directions in pair_style turbomace: "
+                                  "the long-range sums of open and slab boxes need every atom on every rank");
+    if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
+      throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
+    for (int k = 0; k < 9; ++k)
+      if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
+    std::copy(cell, cell + 9, s.cell);
+    for (int k = 0; k < 3; ++k) s.pbc[k] = 1.0;
+    s.total_charge = total_charge;
+    s.total_spin = total_spin;
+    s.allreduce = allreduce;
+    s.allreduce_user = user;
+    s.polar_first = first != 0;
+    s.polar_set = true;
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
 }
 
 int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
@@ -469,7 +559,7 @@ int tm_metal_devices(void) {
 }
 
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices};
+                         tm_set_option, tm_metal_devices, tm_set_polar};
 
 }  // namespace
 

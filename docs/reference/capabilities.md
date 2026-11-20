@@ -27,9 +27,12 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | fp32 network values | **yes** | **yes**: optional TF32 | **yes** | **yes**: the only precision | **yes**: the only precision |
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** | **yes**: the default spline options |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` | **no**: `ValueError` |
-| Polar models (long-range electrostatics) | **yes** | **yes**: untiled; no checkpointing or graph replay | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each | **no**: `NotImplementedError` at load: unsupported op kinds (#190) |
+| Polar models (long-range electrostatics) | **yes** | **yes**: tiled up to the long-range stage | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each | **no**: `NotImplementedError` at load: unsupported op kinds (#190) |
+| Sum of independent potentials (compute, MD, relaxation) | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
+| Fixed-charge Ewald, PME and DSF potentials | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors | **yes**: D3(BJ) on the card; D4 and ATM on the host in fp64 |
-| Joint embeddings (charge, spin) | **yes** | **yes** | **yes** | **yes**: per-atom rows | **yes** |
+| Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
+| Joint embeddings (charge, spin) | **yes**: per-atom features from `atoms.arrays` (#431) | **yes**: per-atom features from `atoms.arrays` (#431), not with `domains=` | **yes** | **yes**: per-atom rows | **partial**: per-system features; a model with per-atom features raises `NotImplementedError` at load (#431) |
 | NonLinear (fused `nl_gate`) and attention blocks, ZBL | **yes** | **yes** | **yes** | **yes** | **partial**: NonLinear (gate) blocks and ZBL; attention blocks raise `NotImplementedError` at load |
 | `num_threads` (OpenMP threads per model) | **yes** | **no**: `ValueError` | **no**: `ValueError` | **no**: `ValueError` | **gap**: `load(device='hpu', num_threads=...)` ignores it; host threads follow `OMP_NUM_THREADS` |
 
@@ -51,20 +54,23 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | --- | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** | **yes**: skin lists, device geometry below 2^17 edges |
 | Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) | **yes**: state on the host; `GaudiModel.md_nve` keeps NVE on the card |
-| Path-integral MD | **yes** | **yes** | **gap**: not offered and not tested; a HIP model is not rejected and would take the CPU-tensor path | **yes**: state on the host; polar models rejected on every backend | **yes**: state on the host (CPU tensors); checked against the CPU engine on H2O, 4 beads |
+| Path-integral MD | **yes** | **yes** | **no**: `NotImplementedError`: not qualified on AMD (#269) | **yes**: state on the host; polar models rejected on every backend | **yes**: state on the host (CPU tensors); checked against the CPU engine on H2O, 4 beads |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** | **yes** |
+| Vibrations with constraints other than FixAtoms, FixCartesian, FixedPlane and FixedLine; constrained Phonons | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 | **yes**: CPU tensors |
 | Second derivatives (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
-| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **partial**: `domains=` does not forward them and raises `NotImplementedError` for a charge or spin other than 0 and 1 (#355) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** | **partial**: `compute`, `compute_graph` and `compute_torch` take `features`; `md_nve` raises `ValueError`; not checked through MD, relaxation or PIMD |
+| `torch_op` gradients with respect to shifts, cells, total charges or external fields | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters |
+| Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **yes**: also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and gets the defaults (charge 0, spin 1) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** | **partial**: `compute`, `compute_graph` and `compute_torch` take `features`; `md_nve` raises `ValueError`; not checked through MD, relaxation or PIMD |
 | torch-sim model | **yes** | **yes** | **no**: `NotImplementedError` | **yes**: `mps` tensors in fp32; the neighbour list is built on the host | **yes**: state on `device='cpu'` |
-| LAMMPS `pair_style turbomace` | **yes** | **yes**: also KOKKOS | **no**: `device` takes cuda, metal, cpu or auto | **partial**: one MPI rank, fp32; polar models are not supported by the pair style on any backend | **no**: `device` takes cuda, metal, cpu or auto |
+| LAMMPS `pair_style turbomace` | **yes**: polar models need CUDA | **yes**: also KOKKOS; polar models with `pair_style turbomace` in a box periodic in all three directions, with `charge` and `spin` keywords and no field (#429) | **no**: `device` takes cuda, metal, cpu or auto | **partial**: one MPI rank, fp32; polar models need CUDA | **no**: `device` takes cuda, metal, cpu or auto |
+| LAMMPS with per-atom virials, dispersion or per-atom input features | **partial**: per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a charge and spin at export); D3 through LAMMPS's own pair style; no D4, whose EEQ charges are a global solve (#429) | **partial**: as on the CPU; `pair_style turbomace/kk` raises for per-atom virials | **n/a**: no HIP device in LAMMPS | **no**: per-atom virials and per-atom features raise; no D4 (#429); fix a charge and spin at export | **n/a**: no Gaudi device in LAMMPS |
 
 ## Several devices
 
 | Feature | CPU | CUDA | HIP (experimental) | Metal | Gaudi2 (in development) |
 | --- | --- | --- | --- | --- | --- |
 | Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA | **partial**: host-staged halo exchange (gloo), `pin_rank` per rank; fully periodic, no dispersion |
-| `MultiGPU` (batches over devices) | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: CUDA and HIP devices only; `compute` fails inside torch, with no message of its own | **yes**: through `turbomace.gaudi.MultiHPU`: one worker process per card |
+| `MultiGPU` (batches over devices) | **no**: `MultiGPU` raises `ValueError` at construction | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: `MultiGPU` raises `ValueError` at construction | **yes**: through `turbomace.gaudi.MultiHPU`: one worker process per card |
 <!-- capability-matrix:end -->
 
 ## Intentional boundaries
@@ -75,9 +81,8 @@ These are limits of the hardware or of the design, not work waiting to be done.
   `ValueError`. Positions, cells and the host-side long-range and dispersion sums stay in float64; the network values
   and the engine's outputs on the GPU are float32.
 - **Domain decomposition and `MultiGPU` are CUDA features** (`MultiGPU` also runs HIP inference). One structure over
-  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` does not reject a CPU
-  or Metal model when you build it: `compute` then fails inside PyTorch (`torch.cuda.device`) with a message about the
-  device type, not about `MultiGPU`.
+  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` raises `ValueError` at construction
+  for CPU and Metal models.
 - **Metal has no tiling, checkpointing, counts-only graphs or graph replay.** Tiling and checkpointing exist for the
   memory of very large systems on CUDA and HIP; counts-only graphs exist so that a fully tiled CUDA plan can
   regenerate every tile's edges. Metal's engine is not tiled, so `prepare_graph_counts` and `set_cell_list` raise
@@ -88,17 +93,22 @@ These are limits of the hardware or of the design, not work waiting to be done.
 - **LAMMPS on Metal runs on one MPI rank**, because the Metal engine has no exchange of layer features between ranks
   ({doc}`../guide/lammps`).
 - **Second derivatives are not provided on any backend.** `torch_op.energy` has a hand-written first-order VJP;
-  `create_graph=True` and Hessians raise `RuntimeError` ({doc}`../guide/compute`).
+  `create_graph=True` and Hessians raise `RuntimeError` ({doc}`../guide/compute`). The VJP is with respect to the
+  positions only: shifts, cells, total charges and external fields that require gradients raise `ValueError`, and the
+  exported weights are fixed (inference only, not training).
+- **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE and PolarMACE, spherical harmonics up to
+  l = 6 (the generated native kernels), polar multipoles and field features up to l = 1, and analytic GTO radial
+  integrals. Anything else raises at export ({doc}`../guide/export`).
 - **HIP runs inference from the host or from ROCm tensors.** It has no MD or relaxation drivers, torch-sim model,
-  LAMMPS device, domain decomposition or device neighbour list.
+  LAMMPS device, domain decomposition or device neighbour list, and the path-integral driver rejects a HIP model
+  until it is qualified on AMD (#269).
 
 ## Known gaps
 
 Rows marked **gap** are not boundaries. Nothing rejects the request, so it is easy to run it and get a wrong or
 unqualified result.
 
-- **PIMD with a HIP model.** The path-integral driver does not reject a HIP model and has not been run with one; it
-  is not offered.
+None at present. The last one, PIMD with a HIP model, now raises `NotImplementedError` (#355).
 
 ## Simulation state on Metal
 

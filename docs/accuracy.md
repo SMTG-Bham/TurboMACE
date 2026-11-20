@@ -230,6 +230,35 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
   rounding of the total energy, which is the same size on both paths.
 
+## Native simulation drivers
+
+`tests/md/test_md_npt.py` compares mean pressure with a 2 GPa target using MACE-OMAT-0
+medium in fp64 on SrTiO₃ at 300 K. Four independently initialized 40-atom walkers ran
+6,000 steps of 1 fs on an RTX 4080 SUPER. The table uses steps after 1,500 and gives the
+standard error across the four trajectory means. For masked MTK only the z axis fluctuates.
+
+| Barostat | Mean pressure (GPa) | Standard error (GPa) |
+| --- | ---: | ---: |
+| Isotropic MTK | 1.999 | 0.001 |
+| Full-cell MTK | 1.999 | 0.002 |
+| Masked MTK (z pressure) | 1.992 | 0.004 |
+| Langevin piston with GJF | 1.962 | 0.059 |
+| Melchionna | 2.079 | 0.018 |
+| Berendsen | 2.018 | 0.005 |
+
+The isotropic and anisotropic stochastic cell-rescaling tests also passed on the same GPU
+with four 135-atom runs per method. The charged-potential tests compare Ewald and PME
+with the rocksalt Madelung energy, and check forces and triclinic strain derivatives by
+finite differences. The two-site swap test checks uphill acceptance against exp(−ΔE/kBT).
+
+The original distributed ensemble and optimiser matrix passed with eight ranks on two
+A100 GPUs. Later tests cover linear cell filters and contour checkpoints on two ranks.
+[Distributed ensemble results](https://github.com/SMTG-Bham/TurboMACE/pull/50) ·
+[Filter and contour results](https://github.com/SMTG-Bham/TurboMACE/pull/436)
+
+On the RTX 4080 SUPER, two ranks sharing the GPU reproduced single-device constrained NVT,
+NPT and fixed-atom relaxation. The test constructs only the bond-distance rows it uses.
+
 ## Path-integral MD
 
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
@@ -280,37 +309,88 @@ series is within 10% of `(1 + phi)/(1 - phi)`.
 `examples/pimd/liquid_water.py` (#146) runs 32 water molecules at 1 g/cm^3 and 300 K (box 9.856 A, built and relaxed
 for 2 ps by classical Langevin MD with the same model) with MACE-OFF23 small in fp64 (exported with
 `turbomace-export`, mace-torch 0.3.16), PILE (centroid tau 100 fs), `init="classical"`, 8 walkers of 5 ps each,
-the first ps discarded; errors are correlation-aware standard errors over the walkers. A100-PCIE-40GB, 11 November
-2026; the raw results, with the RDFs, are in `bench/baselines/pimd-water-2026-11/`.
+the first ps discarded; errors are correlation-aware standard errors over the walkers. Main 71bf968 on an A100 80 GB
+PCIe (ASU Phoenix), 16 November 2026 (#368); the raw results, with the RDFs, are in
+`bench/baselines/pimd-a100-80gb-2026-11-16/`. Bead-steps/s is the whole run (8 walkers, P beads, steps over wall
+time, including the model's warm-up and the frames), with the GPU 98-100% busy. The first run, on an A100 40 GB with
+the code of 11 November (`bench/baselines/pimd-water-2026-11/`), gave the same kinetic energies and peaks within
+0.2 meV and 0.05.
 
 | Run | K_cv per H (D) atom (meV) | K_cv per O atom (meV) | g_OO first peak (A, height) | g_OH intermolecular (A, height) | g_HH (A, height) | bead-steps/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.77 | 1.84, 1.27 | 2.38, 1.43 |  |
-| P = 32, 0.25 fs | 155.0 +- 0.1 | 54.8 +- 0.1 | 2.82, 2.61 | 1.86, 1.13 | 2.40, 1.31 |  |
-| P = 64, 0.25 fs | 157.8 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.65 | 1.86, 1.15 | 2.40, 1.31 |  |
-| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.61 | 1.86, 1.13 | 2.40, 1.32 |  |
-| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.66 | 1.84, 1.20 | 2.35, 1.36 |  |
+| Classical (P = 1), 0.25 fs | 38.8 (`3 kB T / 2`) | 38.8 | 2.77, 2.76 | 1.88, 1.27 | 2.38, 1.42 | 4,596 |
+| P = 32, 0.25 fs | 154.8 +- 0.1 | 54.7 +- 0.1 | 2.82, 2.61 | 1.86, 1.12 | 2.40, 1.31 | 9,893 |
+| P = 64, 0.25 fs | 157.9 +- 0.1 | 55.2 +- 0.1 | 2.80, 2.66 | 1.86, 1.14 | 2.40, 1.32 | 10,200 |
+| P = 32, 0.5 fs | 157.4 +- 0.1 | 55.1 +- 0.1 | 2.80, 2.66 | 1.84, 1.15 | 2.38, 1.32 | 9,789 |
+| D2O, P = 32, 0.25 fs | 114.6 +- 0.1 | 58.8 +- 0.1 | 2.80, 2.67 | 1.86, 1.20 | 2.35, 1.35 | 9,787 |
 
 - **Kinetic energies.** Deep inelastic neutron scattering gives 143 +- 3 meV per proton at 300 K and 1 bar (Pantalei
   et al., Phys. Rev. Lett. 100, 177801 (2008), Table I). PIMD with q-TIP4P/F gives 14.28 kJ/mol (148 meV) per H and
   5.04 kJ/mol (52 meV) per O at 270 K (Ramirez and Herrero, arXiv:1108.2145, Table 1). MACE-OFF23 small gives
-  155.0 meV at P = 32 and 157.8 meV at P = 64; extrapolated as `1/P^2`, about 159 meV, 11% above experiment and 7%
+  154.8 meV at P = 32 and 157.9 meV at P = 64; extrapolated as `1/P^2`, about 159 meV, 11% above experiment and 7%
   above q-TIP4P/F (at 270 K). The O value, 55 meV, is close to q-TIP4P/F's.
-- **Convergence.** P = 32 is 1.8% below P = 64 for H (0.5% for O); 0.5 fs raises K_H by 1.5% against 0.25 fs; five
+- **Convergence.** P = 32 is 2.0% below P = 64 for H (0.8% for O); 0.5 fs raises K_H by 1.7% against 0.25 fs; five
   ps per walker give 0.1 meV errors (the run length is not the limit).
-- **Structure.** Quantum nuclei soften the liquid: the first O-O peak falls from 2.77 to 2.61-2.65 and moves out by
-  0.03-0.05 A, and the H-bond (intermolecular O-H) peak falls from 1.27 to 1.13. The quantum RDFs are from the beads
+- **Structure.** Quantum nuclei soften the liquid: the first O-O peak falls from 2.76 to 2.61-2.66 and moves out by
+  0.03-0.05 A, and the H-bond (intermolecular O-H) peak falls from 1.27 to 1.12-1.15. The quantum RDFs are from the beads
   (each imaginary-time slice with itself); the 32-molecule box limits them to r < 4.9 A.
-- **Isotope effect.** D2O is more structured than H2O (O-O peak 2.66 against 2.61, H-bond peak 1.20 against 1.13), D
+- **Isotope effect.** D2O is more structured than H2O (O-O peak 2.67 against 2.61, H-bond peak 1.20 against 1.12), D
   has 26% less kinetic energy than H, and O gains 4 meV in D2O (a heavier partner gives O a larger share of the
   stretch and bend zero-point motion).
-- **Cost and i-PI.** The throughput of these runs (bead-steps/s, and the i-PI rates with `turbomace-ipi` clients,
-  #145) was measured on a cluster that cannot be reached for the other figures of these pages; it is left out until
-  it is measured again (#368). The raw records stay in `bench/baselines/pimd-water-2026-11/`.
+- **Cost and i-PI.** P = 32 runs 9,893 bead-steps/s (0.95 M atom-steps/s, fp64), so K_H to 0.1 meV takes about 9
+  GPU-minutes (8 walkers of 5 ps in 518 s). `python -m bench.pimd_ipi` (#368) runs i-PI 3.3.1 served by
+  `turbomace-ipi` clients and `turbomace.pimd` in the same job on 32 waters (`--system box`: on a grid, not the
+  relaxed box), P = 32, fp64. i-PI reaches 394 bead evaluations/s with one GPU client, 439 with four and 224 with four
+  CPU clients (two threads each). `turbomace.pimd` reaches 6,364 with one walker and 8,563 with eight, about 20 times
+  the best i-PI rate (`ipi-box.json` in the same set). The 11 November figures (92, 160 and 85 bead evaluations/s,
+  "55 times") had no archived record and are replaced.
 
 The i-PI comparison is `tests/pimd/test_pimd_ipi.py` (slow, `TM_IPI`). i-PI is a black box: its XML input, its
 executable and ASE's socket client with an ASE calculator of the same potential (for water, `turbomace-ipi`). Averages are compared with
 correlation-aware errors.
+
+### Takahashi-Imada reweighting
+
+`examples/pimd/water_ti.py` (#136) runs the liquid-water box above (32 molecules, MACE-OFF23 small fp64, 300 K, PILE,
+0.25 fs, 8 walkers of 2 ps, the first 0.5 ps discarded) at P = 8, 16 and 64. It compares the Takahashi-Imada (TI)
+estimators (`mean(..., reweight="ti")`) with the plain ones. Same machine and session as the table above; raw
+results in `bench/baselines/pimd-a100-80gb-2026-11-16/water_ti.json`. Differences from plain P = 64 are in meV per
+molecule (plain P = 64: potential -2,081,265.3 +- 1.1, centroid-virial kinetic 371.1 +- 0.1, total -2,080,894.2 +-
+1.1):
+
+| Estimator | P = 8, plain | P = 8, TI | P = 16, plain | P = 16, TI |
+| --- | --- | --- | --- | --- |
+| Potential | -67.6 +- 1.8 | +6.1 +- 1.4 | -23.4 +- 1.5 | +3.5 +- 1.3 |
+| Kinetic (plain: centroid virial; TI: primitive) | -75.9 +- 0.2 | -15.5 +- 2.7 | -27.0 +- 0.1 | -4.2 +- 0.9 |
+| Total | -143.4 +- 1.7 | -9.3 +- 2.8 | -50.4 +- 1.4 | -0.7 +- 1.4 |
+| Effective sample fraction of the weights | | 0.001-0.011 | | 0.11-0.20 |
+
+- **P = 16:** against the `1/P^2` extrapolation of plain P = 16 and 64 (potential -2,081,263.7, kinetic 372.9,
+  total -2,080,890.8), plain P = 16 is 25, 29 and 54 meV per molecule off, and TI is:
+  - +1.9 +- 1.3 for the potential, so it agrees;
+  - -6.0 for the kinetic energy and -4.1 for the total. 4.4 meV of that is the primitive estimator's own timestep
+    bias at 0.25 fs, which enters the TI primitive kinetic and total energies shown in the table. The plain primitive estimator falls below the
+    centroid-virial one by 1.0, 4.4 and 18.6 meV at P = 8, 16 and 64.
+  The fourth-order virial kinetic estimate reconstructed from these archived means is 371.28 meV per
+  molecule at P = 16, compared with 371.08 for the plain P = 64 reference. The archive lacks the
+  row-level covariance needed for an error bar on that difference. The P = 16 TI potential lies
+  3.52 ± 1.25 meV per molecule above the P = 64 reference (one standard error).
+  TI's total at P = 16 matches plain P = 64 within errors, but partly by coincidence: plain P = 64 is still 3.4 meV
+  below the limit.
+- **P = 8:** the weights collapse. A few frames carry each walker's average (effective sample fraction 0.001-0.011),
+  so the TI numbers and their errors are not reliable, and `mean` warns (below 0.1).
+- **System size:** the spread of `beta dV` grows with the number of molecules. Effective sample fraction (mean over 8
+  walkers of 0.5 ps; with about 500 rows per walker, it cannot fall below 0.002):
+
+  | Molecules | 1 | 8 | 32 | 64 |
+  | --- | --- | --- | --- | --- |
+  | P = 8 | 0.62 | 0.049 | 0.008 | 0.006 |
+  | P = 16 | 0.94 | 0.61 | 0.13 | 0.062 |
+
+  `dV` is 65-69 meV per molecule at P = 8 and 21-23 at P = 16; its standard deviation per molecule falls as
+  `1/sqrt(molecules)`, while `beta` times its spread over the whole walker grows as `sqrt(molecules)`.
+  For liquid water, TI reweighting pays at P = 16 up to a few tens of molecules per walker. At P = 8, or for larger
+  boxes, more beads cost less than the lost samples, as Ceriotti et al. (Proc. R. Soc. A 468, 2 (2012)) found.
 
 ## Known limits
 
@@ -330,8 +410,18 @@ correlation-aware errors.
   that finite offset depends on the molecule's orientation. TurboMACE copies this formulation from
   graph_longrange, so it matches mace-torch and inherits the same error. Upstream (ACEsuit/mace#1719)
   measures 2.2 meV in energy and up to 2.5 meV/Å in forces for SO2 rotated by 157 degrees with MACE-POLAR-1-M,
-  and 1.1 meV with -L. MACE-POLAR-1-S and periodic systems are unaffected: the k-space path treats l = 1
-  analytically. TurboMACE will follow when upstream switches to an analytic l = 1 real-space evaluation.
+  and 1.1 meV with -L. `tests/parity/test_polar_rotation.py` rotates SO2, water and an ethanol cation four
+  ways with all three checkpoints (job 62225220, fp64, CPU and A100). The largest changes are 4.3 meV in energy
+  and 12 meV/Å in forces with -M (ethanol cation), 3.2 meV and 9.3 meV/Å with -L, and 3e-8 eV and 1e-7 eV/Å
+  with -S. All three have l = 1 multipoles, but -S's error is negligible. TurboMACE's errors equal mace-torch's
+  to 3e-11 eV, and the test fails if mace-torch's errors change. A NaCl crystal rotated together with its cell is
+  invariant to 1e-10 eV/Å, because the k-space path treats l = 1 analytically. TurboMACE will follow when
+  upstream switches to an analytic l = 1 real-space evaluation.
+- **Polar models trained with pair repulsion** (#384). Mace-torch through 0.3.17 omits ZBL from the
+  `PolarMACE` energy (ACEsuit/mace#1776). TurboMACE matches that convention by default. For checkpoints
+  trained with ACEsuit/mace#1799, use `export_model(..., polar_pair_repulsion=True)` to include scaled ZBL.
+  The export warns in both cases ({doc}`guide/polar`). With two atoms inside the ZBL cutoff, the choice can
+  shift the energy by several eV. The released MACE-POLAR-1-S, -M and -L checkpoints have no pair repulsion.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are
@@ -357,7 +447,8 @@ errors you can meet:
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
 | A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box) | `ValueError` |
-| A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
+| A polar model with an external field under `domains=` | `NotImplementedError` |
+| A polar model in `pair_style turbomace` | LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it

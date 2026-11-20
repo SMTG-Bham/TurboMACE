@@ -329,7 +329,9 @@ atom-steps/s).
   `check_program()` lists what a program needs that is missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, polar models, harmonics above l = 3. Element-pair radials run on
+- Not yet: attention blocks, polar models, harmonics above l = 3, per-atom embedding features (`per: node`, read
+  from `atoms.arrays` on the CPU and CUDA engines since #431; `check_program` lists them and loading raises
+  `NotImplementedError`, because the rows come in input order and the card's nodes are sorted by element). Element-pair radials run on
   the R0 path only (no factorised hidden layers).
 - D3(BJ)/D4 dispersion: `tm.load(path, device="hpu", precision="fp32", dispersion=tm.Dispersion(model="d3",
   method="pbe"))` (or `GaudiModel(program, dispersion=...)`) adds it to the card's results in `compute`, the ASE

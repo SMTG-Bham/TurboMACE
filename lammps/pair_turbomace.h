@@ -43,6 +43,8 @@ class PairTurboMACE : public Pair {
 
   // called by the engine through the C table: move one column chunk of layer features or gradients
   void exchange(int reverse, int64_t width, int elem_size, const void *send, void *recv);
+  // a polar model's long-range sums over the ranks (#429): MPI_Allreduce in place (host, or device with gpu_aware)
+  void allreduce(double *buf, int64_t n);
 
  protected:
   void allocate();
@@ -52,6 +54,9 @@ class PairTurboMACE : public Pair {
   std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
   bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
+  bool long_range = false;      // a polar model (#429): set_polar every step, CUDA, periodic box
+  double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
+  bool charge_given = false;
   int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)
   double r_max = 0.0;
   int64_t halo_cols = 1;   // widest exchanged layer input
@@ -63,7 +68,7 @@ class PairTurboMACE : public Pair {
   std::vector<int> model_z;          // atomic numbers of the model, in species order
 
   // per step
-  std::vector<double> pos, node_e, frc;
+  std::vector<double> pos, node_e, frc, avir;  // avir: per-atom virials, [rows][6] (#429)
   std::vector<int32_t> species, sender, receiver;
   int64_t version = 0, last_rows = -1;
   // owner discovery at rebuild: (rank, row) per atom, LAMMPS order

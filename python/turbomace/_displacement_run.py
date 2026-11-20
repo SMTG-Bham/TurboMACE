@@ -7,7 +7,8 @@ import math
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
-from ._displacement_evaluation import DisplacementJob, _check_model_features, evaluate_displacements
+from ._displacement_evaluation import DisplacementJob, evaluate_displacements
+from .embedding import features_from_atoms
 from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
@@ -30,11 +31,14 @@ def validate_settings(delta, max_atoms, max_batch, method):
 
 
 def _inputs(structures, kind, indices):
+    """Copies of the inputs, the atoms each one vibrates, whether each is a single structure, and per input the free
+    directions of its atoms when a selected atom is only partly constrained (else None: ASE's Vibrations)."""
     from ase import Atoms
-    from ase.constraints import FixAtoms
+
+    from ._constrained_vibrations import free_bases, partial
 
     items, single = _structure_list(structures)
-    copied, selections = [], []
+    copied, selections, plans = [], [], []
     for source in items:
         if not isinstance(source, Atoms):
             raise TypeError("structures must contain ASE Atoms objects")
@@ -52,15 +56,14 @@ def _inputs(structures, kind, indices):
         if kind == "phonons":
             if not periodic.all():
                 raise ValueError("Phonons requires a fully periodic cell")
-            if atoms.constraints:
-                raise ValueError("Phonons does not support constrained structures")
-            selected = None
+            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence (#431)
+                raise ValueError("Phonons does not support constrained structures: phonons are the periodic "
+                                 "crystal's modes, with every atom free")
+            selected = bases = None
         else:
-            fixed = set()
-            for constraint in atoms.constraints:
-                if not isinstance(constraint, FixAtoms):
-                    raise ValueError("Vibrations supports only FixAtoms constraints")
-                fixed.update(int(i) for i in constraint.get_indices())
+            # FixAtoms, FixCartesian, FixedPlane, FixedLine (#431): each atom's free directions; none = fixed
+            bases = free_bases(atoms)
+            fixed = {i for i, b in enumerate(bases) if b.shape[1] == 0}
             if indices is None:
                 selected = np.asarray([i for i in range(len(atoms)) if i not in fixed], dtype=int)
             else:
@@ -72,15 +75,18 @@ def _inputs(structures, kind, indices):
                 if len(set(selected.tolist())) != len(selected):
                     raise ValueError("indices must not contain duplicates")
                 if fixed.intersection(selected.tolist()):
-                    raise ValueError("indices overlaps FixAtoms constraints")
+                    raise ValueError("indices overlaps atoms fixed by constraints")
                 selected = selected.astype(int, copy=True)
             if not len(selected):
                 raise ValueError("Vibrations requires at least one active atom in indices")
+            if not partial(bases, selected):
+                bases = None  # whole atoms only: ASE's Vibrations, as before
         # Validate metadata before starting expensive force evaluation.
         geometry_key(atoms)
         copied.append(atoms)
         selections.append(selected)
-    return copied, selections, single
+        plans.append(bases)
+    return copied, selections, single, plans
 
 
 def _phonon_kwargs(config):
@@ -93,25 +99,29 @@ def _phonon_kwargs(config):
     return dict(use_mean_minimum_images=config.use_mean_minimum_images) if supported else {}
 
 
-def _validate_supercell_features(model, structures, repeats):
-    if np.prod(repeats) == 1:
-        return
-    program = getattr(model, "program", None)
-    if getattr(program, "meta", {}).get("embedding"):
-        raise ValueError("replicated phonons with embedding features require defined supercell "
-                         "feature scaling and are not supported yet")
-    dispersion = getattr(model, "dispersion", None)
-    if dispersion is not None and dispersion.model == "d4":
-        charges = dispersion.charges_from_atoms(structures)
-        if np.any(charges != 0):
-            raise ValueError("replicated phonons with a nonzero D4 charge require explicit "
-                             "supercell charge semantics and are not supported yet")
+def _supercell_info(info, repeats):
+    """The ``info`` of an N-cell supercell (#431): the total charge is extensive (N q) and the spin multiplicity
+    that of every cell's unpaired spins aligned (N (M - 1) + 1), so a neutral closed-shell cell (q = 0, M = 1) is
+    unchanged. Read by the joint embedding and by D4 (``total_charge`` or ``charge``, ``total_spin`` or ``spin``)."""
+    from .embedding import ALIASES
+
+    out = deepcopy(info)
+    n = int(np.prod(repeats))
+    if n == 1:
+        return out
+    for key in ("total_charge",) + tuple(ALIASES["total_charge"]):
+        if out.get(key) is not None:
+            out[key] = n * float(out[key])
+    for key in ("total_spin",) + tuple(ALIASES["total_spin"]):
+        if out.get(key) is not None:
+            out[key] = n * (float(out[key]) - 1.0) + 1.0
+    return out
 
 
 def _phonon_geometries(atoms, repeats, delta):
     """ASE's two-point, first-reference-cell recipe, without its private cache API."""
     supercell = atoms.repeat(repeats)
-    supercell.info = deepcopy(atoms.info)
+    supercell.info = _supercell_info(atoms.info, repeats)
     yield "eq", supercell
     for atom in range(len(atoms)):
         for axis in range(3):
@@ -121,42 +131,65 @@ def _phonon_geometries(atoms, repeats, delta):
                 yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
 
 
-def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None):
+GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks (#431)
+
+
+def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None,
+                      _comm=None):
+    """Run the displacements of ``structures`` and assemble the ASE analyses.
+
+    Under several ASE MPI ranks (``ase.parallel.world``, or ``_comm`` with ``rank``, ``size`` and an in-place
+    ``sum``) rank ``r`` evaluates displacements ``r, r + size, ...`` and every rank gathers all of them (#431),
+    so each returns the same results."""
     import ase
     from ase.calculators.singlepoint import SinglePointCalculator
     from ase.parallel import DummyMPI, world
 
-    if world.size != 1:
-        raise NotImplementedError("finite-displacement classes currently require a single ASE MPI rank")
-    atoms_list, selections, single = _inputs(structures, kind, indices)
+    comm = _comm if _comm is not None else (world if world.size > 1 else None)
+    if comm is not None and comm.size > 1 and checkpoint_dir is not None:
+        raise NotImplementedError("checkpoint_dir with several MPI ranks is not supported: every rank would "
+                                  "write the same store")
+    if comm is not None and comm.size == 1:
+        comm = None
+    atoms_list, selections, single, plans = _inputs(structures, kind, indices)
     stats = config._stats_type()
     if not atoms_list:
         return ([], stats) if return_stats else []
     extra = _phonon_kwargs(config) if kind == "phonons" else {}
     from .multi_gpu import MultiGPU
-    if isinstance(config.model, MultiGPU):
-        raise NotImplementedError("finite-displacement classes currently take one model/device, not MultiGPU")
-    model = config._resolve_model()
-    _check_model_features(model)
-    if kind == "phonons":
-        _validate_supercell_features(model, atoms_list, config.supercell)
+    if isinstance(config.model, MultiGPU):  # batches split over its devices (#431)
+        model = config.model
+        reference_model = model.models[0]
+    else:
+        model = config._resolve_model()
+        reference_model = model
+    # embedding features of every input read up front (a missing one fails before any evaluation): per-system ones
+    # from atoms.info, per-atom ones from atoms.arrays (#431), which displaced copies and atoms.repeat supercells
+    # carry along
+    program = getattr(reference_model, "program", None)
+    if (getattr(program, "meta", None) or {}).get("embedding"):
+        features_from_atoms(program, atoms_list)
 
     physical_options = {k: v for k, v in config._options.items()
                         if k not in ("max_atoms", "max_batch", "domains")}
     manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
                     structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
     if checkpoint_dir is not None:
-        manifest["model"] = model_identity(model)
+        manifest["model"] = model_identity(reference_model)
 
     with checkpoint_store(checkpoint_dir, manifest) as store:
         analyses, records = [], []
-        for i, (atoms, selected) in enumerate(zip(atoms_list, selections)):
+        for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
             # ASE uses this name for its cache identity; the read-only adapter
             # below supplies force records without creating an ASE cache tree.
             name = str(store.directory / "analysis" / str(i))
-            if kind == "vibrations":
+            if bases is not None:  # partly constrained atoms: displaced along their free directions only (#431)
+                from ._constrained_vibrations import ConstrainedPlan
+
+                analysis = ConstrainedPlan(working, selected, bases, config.delta, config.nfree)
+            elif kind == "vibrations":
                 from ase.vibrations import Vibrations as ASEVibrations
 
                 analysis = ASEVibrations(working, indices=selected, name=name,
@@ -175,7 +208,9 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
 
         def jobs():
             for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
-                if kind == "vibrations":
+                if hasattr(analysis, "geometries"):  # ConstrainedPlan
+                    geometries = analysis.geometries()
+                elif kind == "vibrations":
                     geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
                 else:
                     from itertools import chain
@@ -196,13 +231,42 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         continue
                     yield DisplacementJob(parent, label, image)
 
-        for job, energy, forces in evaluate_displacements(
-                model, jobs(), max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats):
+        def finish(parent, label, natoms, energy, forces):
             if not np.isfinite(energy) or not np.isfinite(forces).all():
-                failed[job.parent] = ("nonfinite energy/forces or insufficient device memory for "
-                                      f"displacement {job.key}")
-                continue
-            store.put(job.atoms, energy, forces, key=records[job.parent][job.key][0])
+                failed[parent] = ("nonfinite energy/forces or insufficient device memory for "
+                                  f"displacement {label}")
+                return
+            store.put_by_key(records[parent][label][0], natoms, energy, forces)
+
+        limits = dict(max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats)
+        if comm is None:
+            for job, energy, forces in evaluate_displacements(model, jobs(), **limits):
+                finish(job.parent, job.key, len(job.atoms), energy, forces)
+        else:  # several ranks: this rank's share, then every result on every rank
+            order, local, index_of = [], {}, {}
+
+            def share():
+                for g, job in enumerate(jobs()):
+                    order.append((job.parent, job.key, len(job.atoms)))
+                    if g % comm.size == comm.rank:
+                        index_of[id(job)] = g
+                        yield job
+
+            for job, energy, forces in evaluate_displacements(model, share(), **limits):
+                local[index_of.pop(id(job))] = (energy, forces)
+            for start in range(0, len(order), GATHER_JOBS):
+                chunk = order[start:start + GATHER_JOBS]
+                offsets = np.concatenate([[0], np.cumsum([n for _, _, n in chunk])]).astype(int)
+                energies, forces = np.zeros(len(chunk)), np.zeros((int(offsets[-1]), 3))
+                for j in range(len(chunk)):
+                    got = local.pop(start + j, None)
+                    if got is not None:  # NaN results stay NaN through the sum
+                        energies[j] = got[0]
+                        forces[offsets[j]:offsets[j + 1]] = got[1]
+                comm.sum(energies)
+                comm.sum(forces)
+                for j, (parent, label, natoms) in enumerate(chunk):
+                    finish(parent, label, natoms, float(energies[j]), forces[offsets[j]:offsets[j + 1]])
 
         results = []
         for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
@@ -221,7 +285,14 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
-                if kind == "vibrations":
+                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian (#431)
+                    def forces_of(label, records=records[parent]):
+                        got = store.get_by_key(*records[label]) if label in records else None
+                        return None if got is None else got[1]
+
+                    data = analysis.assemble(forces_of, config.method)
+                    result = config._result_type(atoms=atoms, energy=energy, _data=data)
+                elif kind == "vibrations":
                     data = analysis.get_vibrations(method=config.method, direction="central")
                     result = config._result_type(atoms=atoms, energy=energy, _data=data)
                 else:

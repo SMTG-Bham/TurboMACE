@@ -6,6 +6,7 @@
 
 #include <omp.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -169,6 +170,11 @@ Case halo_case(Case c) {
 }  // namespace
 
 int main() {
+  // The HIP extension links the shared layout metadata without linking a CPU engine.
+  const auto ir = turbomace::Irreps::from({2, 0, 1, 1, 1, -1});
+  std::vector<int64_t> column_base, stride;
+  turbomace::node_columns(&ir, ir.dim, 5, {2, 4, 1}, column_base, stride);
+  check(column_base == std::vector<int64_t>{10, 12, 1} && stride == std::vector<int64_t>{3, 3, 2}, "node columns");
   std::vector<Case> cases;
   cases.push_back(random_case("random", 5, 3000, 2, 50, 0, 1));
   cases.push_back(random_case("by-receiver", 3, 4000, 1, 40, 1, 2));

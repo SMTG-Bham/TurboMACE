@@ -342,6 +342,25 @@ def test_ase_calculator_passes_charge_and_spin():
         assert abs(x.get_potential_energy() - float(ref.compute(a)["energy"])) < 1e-5 * len(a), i
 
 
+def test_per_atom_features_rejected():
+    """A model with per-atom embedding features (#431, read from atoms.arrays) is refused before it touches the card:
+    their rows come in input order, and the card's nodes are sorted by element, so they would reach the wrong atoms."""
+    from copy import deepcopy
+
+    from turbomace.gaudi.model import GaudiModel, check_program
+
+    prog = _program("embedding", 64)
+    assert not check_program(prog)
+    atom = deepcopy(prog)
+    for f in atom.meta["embedding"]["features"]:
+        if f["name"] == "total_spin":
+            f["per"] = "node"
+    why = check_program(atom)
+    assert any("per-atom embedding features (total_spin)" in w for w in why), why
+    with pytest.raises(NotImplementedError, match="per-atom embedding features"):
+        GaudiModel(atom)
+
+
 def test_density_host_data_follows_the_replayed_plan():
     """Density normalisation (node_div) keeps host data per call; a replayed launch plan must use its own recording's,
     not the last forward's (#167): a padded batch, then a skin-list call of another size, raised a shape error."""

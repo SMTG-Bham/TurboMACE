@@ -173,6 +173,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
@@ -186,6 +188,18 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
                          cb(kind, width);
                        });
           })
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            nb::object cb = callback;  // called with the GIL released (compute_ptr): take it for the Python call
+            e.set_halo_allreduce(
+                [cb](uintptr_t ptr, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(ptr, n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
@@ -328,6 +342,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
     meta["long_range"] = L.long_range;
+    meta["sh_yzx"] = L.sh_yzx;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;

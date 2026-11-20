@@ -80,14 +80,49 @@ host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds
 
 ```bash
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
-    --molecules 32 64 --beads 8 32 --steps 200 --output bench/results/pimd-cuda-fp32.json
+    --molecules 32 64 --beads 8 32 --steps 200 --skin 1.0 --output bench/results/pimd-cuda-fp32.json
+```
+
+The table in `docs/performance.md` uses `--skin 1.0` (the driver's default) and a second run with `--plumed`
+(`--molecules 32`).
+
+`bench/pimd_ipi.py` measures the same path integral driven by i-PI, with `turbomace-ipi` clients on the GPU or
+the CPU, against `turbomace.pimd` with 1 to `W` walkers, on the same machine and in the same job (#368). i-PI is a
+black box (`--ipi` or `TM_IPI`, its executable). The client rate counts from each client's first request, so model
+loading is left out:
+
+```bash
+TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/MACE-OFF23_small.tmace \
+    --system box --molecules 32 --beads 32 --steps 400 --clients cuda:1 cuda:4 cpu:4 --walkers 1 8 \
+    --output bench/results/pimd-ipi-box.json
+```
+
+`bench/pimd_dispersion.py` times the same `pimd` run with the model alone, with D3(BJ) and with D4, and reports the
+share of a step spent in the dispersion correction (#137: whether ring-polymer contraction of the dispersion
+would pay). Systems: `water:N` (waters on a grid) and `benzene:K`, a columnar benzene crystal of `(2K)^3` molecules:
+
+```bash
+python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --beads 32 \
+    --systems water:32 water:64 benzene:2 --output bench/results/pimd-dispersion.json
+```
+
+For the fixed-cell D3 comparison, use the `contraction` subcommand. It times the bare model, D3 on all
+32 beads, D3 on four beads, and D3 at the centroid. Each walker contributes one mean potential and
+centroid-virial kinetic energy per molecule, and intermolecular O–O, O–H and H–H distributions calculated
+from equal-time beads after equilibration. Match walkers by index when comparing the runs.
+
+```bash
+python -m bench.pimd contraction --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda \
+    --steps 4000 --walkers 4 --output bench/results/water-contraction.json
 ```
 
 ## Polar models (MACE-POLAR)
 
 `bench/polar.py` times a polar checkpoint against mace-torch through the ASE calculators on rattled NaCl
 cells (k-space electrostatics, with stress) and water clusters (real space). mace-torch needs graph_longrange
-and mace-torch >= 0.3.17 (`PYTHONPATH=$PWD/.conda/oracle` on the workstation):
+and mace-torch >= 0.3.17: `pip install --no-deps --target .conda/oracle mace-torch==0.3.17 graph_longrange==0.4.4`,
+then `PYTHONPATH=$PWD/.conda/oracle` (it shadows the pinned mace-torch). The checkpoint is MACE-POLAR-1-S from the
+mace-foundations releases (`~/.cache/mace/MACE-POLAR-1-S.model`):
 
 ```bash
 python -m bench.polar --model ~/.cache/mace/MACE-POLAR-1-S.model --device cuda --precision fp32 \
@@ -442,6 +477,9 @@ statistical-significance test. Do not select only the fastest repetition or comb
 results from different hardware into one apparent speedup.
 
 ## Controlled CPU timing gate
+
+The [issue 45 driver comparison](baselines/issue-45-cpu-2026-11-20/README.md)
+records 1,000- and 100,000-atom MD and relaxation timings, atom-steps/s and process peaks.
 
 The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
 job, on an idle node, with the threads pinned, interleaved so that drift hits both alike. One command does that

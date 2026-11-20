@@ -11,6 +11,26 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+from xml.etree import ElementTree
+
+
+def qualification_results(path: Path, pytest_status: int) -> dict:
+    """Read pytest's JUnit results. Every variant in both radial modes must pass in both precisions."""
+    counts = dict(passed=0, skipped=0, failure=0, error=0)
+    required = {f"test_all_variants_against_cpu_and_oracle[{radial}-{precision}]": "missing"
+                for precision in ("fp64", "fp32") for radial in ("exact", "spline")}
+    try:
+        report = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError) as exc:
+        return {"report_error": f"Could not read pytest JUnit report: {exc}", "exit_code": pytest_status or 1}
+    for case in report.iter("testcase"):
+        outcome = next((tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None), "passed")
+        counts[outcome] += 1
+        if (case.get("classname", "").split(".")[-1] == "test_hip_inference"
+                and case.get("name") in required):
+            required[case.get("name")] = outcome
+    complete = all(outcome == "passed" for outcome in required.values())
+    return {"counts": counts, "required_cases": required, "exit_code": pytest_status or int(not complete)}
 
 
 def main() -> int:
@@ -41,7 +61,10 @@ def main() -> int:
         "git_status": subprocess.check_output(["git", "status", "--short"], text=True),
     }
     print(json.dumps(record, indent=2), flush=True)
-    command = [sys.executable, "-m", "pytest", "-q", "-ra", "tests/backends/hip", "-m", "hip"]
+    junit = args.output / "pytest.xml"
+    junit.write_text("")  # A failed or interrupted pytest invocation must never reuse a previous report.
+    command = [sys.executable, "-m", "pytest", "-q", "-ra", "tests/backends/hip", "-m", "hip",
+               f"--junitxml={junit}"]
     record["command"] = command
     report = args.output / "environment.json"
     report.write_text(json.dumps(record, indent=2) + "\n")
@@ -54,10 +77,16 @@ def main() -> int:
             print(line, end="", flush=True)
             output.write(line)
         status = process.wait()
-    record["exit_code"] = status
+    record["pytest_exit_code"] = status
+    record.update(qualification_results(junit, status))
+    if "report_error" in record:
+        print(record["report_error"], file=sys.stderr)
+    for case, outcome in record.get("required_cases", {}).items():
+        if outcome != "passed":
+            print(f"Required HIP qualification {outcome}: {case}", file=sys.stderr)
     record["finished"] = datetime.now(timezone.utc).isoformat()
     report.write_text(json.dumps(record, indent=2) + "\n")
-    return status
+    return record["exit_code"]
 
 
 if __name__ == "__main__":

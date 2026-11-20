@@ -93,6 +93,8 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
+| `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
+| `spin` | number | `1` | Polar models: its spin multiplicity |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
@@ -117,9 +119,43 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 
 ### What is computed
 
-Energy, forces, per-atom energies (`compute pe/atom`) and the global virial (so `press` and NPT
-barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error.
-Models that need per-atom input features (charge or spin embeddings) are rejected.
+Energy, forces, per-atom energies (`compute pe/atom`), the global virial (so `press` and NPT barostats work) and
+per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU and CUDA. Each bond's
+contribution, its vector times the energy's gradient with respect to it (symmetrised), goes half to each of its
+two atoms, the convention of mace-torch's atomic stresses; the atoms' values sum to the global virial. The
+KOKKOS style (`turbomace/kk`) and the Metal engine raise an error for per-atom virials, and polar models have none
+(their long-range strain terms belong to no atom).
+
+A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
+cannot supply. Fix them when you export the model, and the pair style takes it (#429):
+
+```bash
+turbomace-export model.model -o model-q1-s3.tmace --total-charge 1 --total-spin 3
+```
+
+or, from an exported program, `turbomace.embedding.fix_features(program, total_charge=1.0, total_spin=3.0)`.
+The embedding's row for those values is folded into the element table, so the results equal the original
+model's with `atoms.info` set to them. A model that reads per-atom features is still rejected.
+
+The pair style has no dispersion option: `Dispersion(...)` is a `turbomace.load` setting, not part of the
+`.tmace` file. For D3, LAMMPS's own `pair_style dispersion/d3` (EXTRA-PAIR package) can be added with
+`pair_style hybrid/overlay`, with the damping and functional the model needs; TurboMACE does not test that
+combination. There is no D4 for LAMMPS (#429).
+
+### Polar models
+
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429). Give the whole
+structure's total charge and spin multiplicity as keywords; the box is read from LAMMPS every step, so NPT works:
+
+```
+pair_style turbomace polar.tmace precision fp64 charge 0 spin 1
+```
+
+Each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own atoms, and
+MPI adds them up over all ranks, as under `domains=` in Python (#427). This needs a box periodic in all three
+directions (`boundary p p p`): the sums of open and slab boxes run in real space over pairs of atoms and would need
+every atom on every rank. An external field, the CPU and Metal engines and the KOKKOS style are not available for
+polar models, and they have no per-atom virials.
 
 ## macOS and Metal
 
@@ -202,6 +238,7 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine on more than one rank, per-atom virials, polar (long-range electrostatic) models,
+the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
+electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
 and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.
