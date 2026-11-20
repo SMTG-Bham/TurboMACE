@@ -677,6 +677,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### ASE calculator: cheaper state check when nothing changed (#167)
+
+- **What.** `TurboMACECalculator.check_state` first tests whether the structure is bitwise equal to the last one
+  in everything ASE compares (cell, pbc, positions, numbers, initial charges and magnetic moments); if so it reports
+  no change without ASE's `compare_atoms`, which runs `allclose` on each. Anything not exactly equal still goes to
+  ASE's check, so the reported changes are the same (`test_same_state_fast_path_agrees_with_ase`). All backends.
+- **Why.** An ASE MD step checks the state three times, twice with nothing changed. At 864 atoms an unchanged check
+  took 77 µs and now takes 12 µs; the Gaudi MD step (MP-0 medium, device geometry) went 5.76 → 5.66 ms in an A/B in
+  one process.
+- **Profile of that step** (gaudi008, cProfile over 200 steps): about 4.15 ms waiting for the card (the replayed
+  plan), about 1.5 ms of host work before the launch. #167's 4.5 ms target needs the host work overlapped or gone.
+
 ### Gaudi2: `MultiHPU.compute` caller time measured; split and reassembly vectorised (#406, step 3)
 
 - **Measured** (gaudi008, job 2094305, MP-0 medium, `build/gaudi/s1121/t_caller406.py`, medians of 20 calls). The

@@ -17,6 +17,22 @@ from .model import as_model
 from .neighbors import SkinGraphBuilder
 
 
+_CHECKED_ARRAYS = frozenset(all_changes) - {"cell", "pbc"}
+
+
+def _same_state(a, b) -> bool:
+    """Whether two structures are bitwise equal in everything ASE's state check compares: cell, pbc and the per-atom
+    arrays named in ``all_changes`` (positions, numbers, initial charges and magnetic moments; others, such as MD
+    momenta, are not compared). ASE's own check (``compare_atoms``) runs ``allclose`` on each; an MD step checks the
+    state three times, twice with nothing changed (#167). Anything not exactly equal goes to ASE's check."""
+    ka, kb = _CHECKED_ARRAYS & a.arrays.keys(), _CHECKED_ARRAYS & b.arrays.keys()
+    if ka != kb:
+        return False
+    if not (np.array_equal(a.cell.array, b.cell.array) and np.array_equal(a.pbc, b.pbc)):
+        return False
+    return all(np.array_equal(a.arrays[k], b.arrays[k]) for k in ka)
+
+
 def _refresh_atoms(target, atoms) -> bool:
     """Make ``target`` (an earlier ``Atoms.copy()``) equal to ``atoms.copy()`` in place; ``False`` if it cannot be.
 
@@ -165,7 +181,10 @@ class TurboMACECalculator(Calculator):
         list of str
             ASE change names, plus ``"features"`` if the input features changed.
         """
-        changes = super().check_state(atoms, tol=tol)
+        if self.atoms is not None and _same_state(self.atoms, atoms):
+            changes = []  # exactly equal, so within any tolerance: skips ASE's allclose on every array (#167)
+        else:
+            changes = super().check_state(atoms, tol=tol)
         if self.atoms is not None and self.model.program.meta.get("embedding"):
             features = features_from_atoms(self.model.program, [atoms])
             if (self._feature_state is None

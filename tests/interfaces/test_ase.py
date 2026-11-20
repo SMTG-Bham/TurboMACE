@@ -140,3 +140,41 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
     atoms.positions[0, 0] += 0.01
     fast.calculate(atoms, ["energy"])
     assert fast.atoms is not theirs and theirs.positions[0, 0] != atoms.positions[0, 0]
+
+
+def test_same_state_fast_path_agrees_with_ase():
+    """The calculator's exact-equality shortcut (#167) reports 'unchanged' only where ASE's compare_atoms finds no
+    change; MD momenta, which ASE does not compare, do not defeat it."""
+    from ase.build import bulk
+    from ase.calculators.calculator import compare_atoms
+
+    from turbomace.ase import _same_state
+
+    base = bulk("Cu", "fcc", a=3.6, cubic=True) * (2, 2, 2)
+    variants = {"same": lambda a: None}
+
+    def moved(a):
+        a.positions[3, 1] += 1e-9
+
+    def momenta(a):
+        a.set_momenta(np.ones((len(a), 3)))
+
+    def cell(a):
+        a.set_cell(a.cell.array * 1.001, scale_atoms=False)
+
+    def pbc(a):
+        a.pbc = [True, True, False]
+
+    def charges(a):
+        a.set_initial_charges(np.zeros(len(a)))
+
+    def numbers(a):
+        a.numbers[0] = 28
+
+    for name, f in dict(variants, moved=moved, momenta=momenta, cell=cell, pbc=pbc, charges=charges,
+                        numbers=numbers).items():
+        b = base.copy()
+        f(b)
+        unchanged = not compare_atoms(base, b, tol=1e-15)
+        assert _same_state(base, b) == unchanged, name
+        assert _same_state(base, b) == (name in ("same", "momenta")), name
