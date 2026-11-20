@@ -329,18 +329,14 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
 
     if not getattr(_core, "has_cuda", False):
         raise RuntimeError("turbomace was built without CUDA support (no nvcc at build time)")
-    if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
-        raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
+    _check_cutoff(cutoff)
     dev = pos.device
     if ws is not None:
         ws["tab_out"] = None  # set below once this search has its table
     N, S = int(pos.shape[0]), int(cell_np.shape[0])
     empty = (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
              torch.empty((0, 3), dtype=torch.int32, device=dev))
-    if S == 0 and N:
-        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
-    if not np.isfinite(cell_np).all():
-        raise RuntimeError("neighbour list: cell must contain only finite values")
+    _check_cells(cell_np, N)
     all_periodic = bool(pbc_np.all())
     key = (float(cutoff), N, S, bool(self_interaction))
     # a caller that repeats the search of the same cells (prep: fixed-cell MD rebuilds) keeps the host-side preparation
@@ -350,41 +346,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     if cached is None:
         # frames: the cell itself where something is periodic (it must be invertible), else the identity
         # (stacked LAPACK calls: the same per-matrix results as one call per system, without a Python loop that cost
-        # about 1 ms per rebuild of a relaxation batch of ~100 systems)
-        per = pbc_np.any(axis=1)
-        frame, cinv = cell_np.copy(), np.empty_like(cell_np)
-        if env_off("TM_NL_PREP"):  # TM_NL_PREP=0: one LAPACK call per system (A/B)
-            for s in range(S):
-                if per[s]:
-                    with np.errstate(over="ignore", invalid="ignore"):
-                        det = np.linalg.det(cell_np[s])
-                    if not np.isfinite(det):
-                        raise RuntimeError("neighbour list: nonfinite cell determinant")
-                    if not abs(det) > 1e-12:
-                        raise RuntimeError("neighbour list: singular cell")
-                    cinv[s] = np.linalg.inv(cell_np[s])
-                else:
-                    frame[s], cinv[s] = np.eye(3), np.eye(3)
-            per = per[:0]
-        else:
-            frame[~per] = np.eye(3)
-            cinv[~per] = np.eye(3)
-        if per.any():
-            cp = cell_np[per]
-            if lin is not None:  # the caller's stacked LAPACK results of every cell (the same per-matrix values)
-                det = lin[0][per]
-            else:
-                with np.errstate(over="ignore", invalid="ignore"):
-                    det = np.linalg.det(cp)
-            nonfinite = ~np.isfinite(det)
-            bad = nonfinite | ~(np.abs(det) > 1e-12)
-            if bad.any():
-                if nonfinite[int(np.argmax(bad))]:
-                    raise RuntimeError("neighbour list: nonfinite cell determinant")
-                raise RuntimeError("neighbour list: singular cell")
-            cinv[per] = lin[1][per] if lin is not None else np.linalg.inv(cp)
-        if not np.isfinite(cinv).all():
-            raise RuntimeError("neighbour list: nonfinite inverse cell")
+        # about 1 ms per rebuild of a relaxation batch of ~100 systems; TM_NL_PREP=0: one call per system, A/B)
+        frame, cinv = _search_frames(cell_np, pbc_np, lin=lin, per_system=env_off("TM_NL_PREP"))
         if N == 0:
             return empty
     with torch.cuda.device(dev):
@@ -602,18 +565,7 @@ def _cuda_nl_args(positions, cell, pbc, system_idx):
         raise ValueError("positions must have shape (N, 3)")
     dev = positions.device
     pos = positions.detach().to(torch.float64).contiguous()
-    cell_np = np.ascontiguousarray(cell.detach().to(torch.float64).cpu().numpy() if torch.is_tensor(cell)
-                                   else np.asarray(cell, dtype=np.float64))
-    if cell_np.shape == (3, 3):
-        cell_np = cell_np[None]
-    if cell_np.ndim != 3 or cell_np.shape[1:] != (3, 3):
-        raise ValueError("cell must have shape (3, 3) or (n_systems, 3, 3)")
-    S = cell_np.shape[0]
-    pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
-    if pbc_arr.shape == (3,):
-        pbc_arr = np.tile(pbc_arr, (S, 1))
-    if pbc_arr.shape != (S, 3):
-        raise ValueError("pbc must have shape (3,) or (n_systems, 3)")
+    cell_np, pbc_arr = _nl_cell_pbc(cell, pbc, cpu_first=False)  # float64 on the device, then the host copy
     sysidx = system_idx.detach().to(device=dev, dtype=torch.int64).contiguous()
     if sysidx.shape != (pos.shape[0],):
         raise ValueError("system_idx must have shape (N,)")
