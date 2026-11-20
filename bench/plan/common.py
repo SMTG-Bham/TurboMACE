@@ -50,7 +50,7 @@ OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or ROOT / "bench" / "baselines" / 
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
 ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
-TM = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE")
+TM = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE")  # the cluster project root (scripts/cluster/envs/_caches.sh: TM_PROJECT)
 FID_MAX_ATOMS = 3000
 TOL = {"fp32": (1e-3, 5e-3, 5e-4), "fp64": (1e-6, 1e-6, 1e-6)}
 

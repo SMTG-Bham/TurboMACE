@@ -19,9 +19,10 @@ import time
 
 import numpy as np
 
+from bench.plan.common import TM
 from bench.suite import _peak_rss_bytes, perovskite as _perovskite
 
-ROOT = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE"
+ROOT = str(TM)
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 MODELS = {
     "omat0": dict(mace=f"{ROOT}/models/mace-omat-0-medium.model", tmace=f"{ROOT}/omat.tmace",

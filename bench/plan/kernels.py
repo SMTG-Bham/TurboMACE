@@ -38,12 +38,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench.plan.common import (CACHE, ENV, ENVS, ROOT, Unsupported, append, gpu_mem_mb, is_oom, n_samples,
+from bench.plan.common import (CACHE, ENV, ENVS, ROOT, TM, Unsupported, append, gpu_mem_mb, is_oom, n_samples,
                                provenance as common_provenance, run_worker_process)
 
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 HERE = Path(__file__).resolve().parent
-TILING = Path("/rds/projects/s/scanlodo-sse-workflows/TurboMACE/tiling")
+TILING = TM / "tiling"
 PEAK = {"fp32": 19.5e12, "fp64": 9.7e12}
 BW = 2039e9
 Z3 = (8, 22, 38)
