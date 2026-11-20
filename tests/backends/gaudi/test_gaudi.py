@@ -583,6 +583,43 @@ def test_plan_key_separates_geometry_paths(model):
     assert abs(energy(moved, -1) - dev) > 1e-3
 
 
+def test_plan_key_audit_mixed_call_modes(model):
+    """Every way of calling one model at the same sizes, interleaved on new geometries, against a model without
+    launch plans (#167): before the geometry path was in the plan key, 33 of 63 such calls returned an earlier
+    call's results."""
+    import torch
+
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi import GaudiModel
+    from turbomace.neighbors import build_graph
+
+    base, _ = atoms_of("mp0_864")
+    ref = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"), plans=False)
+    calc = TurboMACECalculator(model, skin=0.3)
+    rng = np.random.default_rng(0)
+    t = lambda a, d: torch.from_numpy(np.array(a, dtype=d))  # noqa: E731
+    version = [6000]
+
+    def skin_list(a):
+        version[0] += 1
+        g, _, _ = build_graph([a], model.r_max, model.species_of)
+        return float(model.compute_torch(t(g.positions, np.float64), t(g.species, np.int32), t(g.system, np.int32),
+                                         t(g.sender, np.int32), t(g.receiver, np.int32), t(g.shifts, np.float64), 1,
+                                         version=version[0])["energy"][0])
+
+    def ase(a):
+        a = a.copy()
+        a.calc = calc
+        return float(a.get_potential_energy())
+
+    modes = [lambda a: float(model.compute(a)["energy"]), lambda a: float(model.compute([a, a.copy()])["energy"][0]),
+             skin_list, ase]
+    for k in [0, 2, 1, 3, 3, 0, 2, 1, 2, 3, 0, 1]:
+        a = base.copy()
+        a.positions += rng.normal(0, 0.02, a.positions.shape)
+        assert abs(modes[k](a) - float(ref.compute(a)["energy"])) / len(a) < 1e-6, k
+
+
 def test_md_driver_nve_follows_cpu_engine(model):
     """turbomace.md (NVE) with the Gaudi model follows the fp64 CPU engine's trajectory."""
     import turbomace as tm
