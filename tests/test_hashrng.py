@@ -1,0 +1,103 @@
+"""Pins of the counter-based hash generators (F03): MD and DD normals (``_hash_normal``), PIMD normals
+(``_normals6``) and the replica-exchange uniforms (``hash_uniform``).
+
+Checkpoints and restarts replay these counters, so their bits must not change. The normals are compared with a
+frozen copy of the generator (log and cos may differ in the last bit between platforms, so no float goldens); the
+uniforms and the integer mixing use only integer operations and power-of-two scaling, so they are pinned by their
+bit patterns.
+"""
+
+import numpy as np
+import pytest
+import torch
+
+from turbomace.domain_decomposition.system import _hash_normal
+from turbomace.md.exchange import hash_uniform
+from turbomace.md.integrators import hashed_normals
+from turbomace.pimd.noise import _normals6, counter_tag, hashed_keys, seed_tag, stage_seed
+
+
+def _frozen_hash_normal(ids, seed, dim=3):
+    """Verbatim copy of ``_hash_normal`` as it was before the generators shared a core."""
+    real = torch.float32 if ids.device.type == "mps" else torch.float64
+    out = []
+    for k in range(2 * dim):
+        x = ids.to(torch.int64) * 0x2545F491 + (seed * 2 * dim + k) * 0x632BE5AB + 0x9E3779B9
+        for _ in range(3):
+            x = x ^ (x >> 29)
+            x = (x * 0x5851F42D4C957F2D) & 0x7FFFFFFFFFFFFFFF
+            x = x ^ (x >> 31)
+        out.append(((x >> 11).to(real) + 0.5) / float(1 << 52))
+    u = torch.stack(out, dim=1)
+    r = torch.sqrt(-2.0 * torch.log(u[:, :dim]))
+    return r * torch.cos(2.0 * np.pi * u[:, dim:])
+
+
+def _ids(device="cpu"):
+    gen = torch.Generator().manual_seed(7)
+    ids = torch.randint(0, 1 << 62, (4096,), generator=gen, dtype=torch.int64)
+    ids = torch.cat([ids, torch.tensor([0, 1, 2, 3, (1 << 40) + 5, (1 << 63) - 1], dtype=torch.int64)])
+    return ids.to(device)
+
+
+KEYS = [0, 1, 2, 7, 12345, -3, (1 << 40) + 5, (1 << 62) - 1]
+
+
+@pytest.mark.parametrize("stream", [0, 1, 5, (1 << 22), (1 << 22) + 2, 123456])
+def test_pimd_normals_equal_the_dd_generator_bit_for_bit(stream):
+    ids = _ids()
+    assert torch.equal(_normals6(ids, stream), _hash_normal(ids, stream, dim=3))
+    assert torch.equal(_normals6(ids, stream), _frozen_hash_normal(ids, stream, dim=3))
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("seed", [0, 1, 2 * 11 + 1, (1 << 20) + 3, (1 << 23) + 9])
+def test_hash_normal_matches_the_frozen_generator(dim, seed):
+    ids = _ids()
+    assert torch.equal(_hash_normal(ids, seed, dim), _frozen_hash_normal(ids, seed, dim))
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch with the MPS backend")
+@pytest.mark.parametrize("seed", [0, 3, (1 << 21) + 4])
+def test_hash_normal_on_mps_matches_the_frozen_generator(seed):
+    ids = _ids("mps")
+    got = _hash_normal(ids, seed)
+    assert got.dtype == torch.float32
+    assert torch.equal(got.cpu(), _frozen_hash_normal(ids, seed).cpu())
+
+
+def test_hashed_normals_take_a_device_step_counter():
+    keys = _ids()[:256]
+    for step in (0, 1, 999):
+        assert torch.equal(hashed_normals(keys, torch.tensor(step), 41), hashed_normals(keys, step, 41))
+        assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
+
+
+# bit patterns (float64 viewed as int64) of hash_uniform(KEYS, step, stream), captured before F03
+UNIFORM_GOLDEN = {
+    (0, 0): [4606786116850414149, 4603458039481306975, 4599387703022343786, 4590032402033504680,
+             4605022724037693163, 4605898086571784281, 4603210582495181357, 4605264616159424317],
+    (17, (1 << 23) + 4): [4606510101280354177, 4576403629125702464, 4595409626549840396, 4594228537890222884,
+                          4602817491990867033, 4599953558622282626, 4602449949480610474, 4605145449341607709],
+    (1000, 123456789): [4605100444321203387, 4597852651815489460, 4599672672832885978, 4594835811404362388,
+                        4599061145757878306, 4602940896830699379, 4603837549458312579, 4598386538043455974],
+}
+
+
+@pytest.mark.parametrize("step_stream", list(UNIFORM_GOLDEN))
+def test_exchange_uniforms_are_pinned(step_stream):
+    step, stream = step_stream
+    u = hash_uniform(torch.tensor(KEYS, dtype=torch.int64), step, stream)
+    assert u.dtype == torch.float64
+    assert u.view(torch.int64).tolist() == UNIFORM_GOLDEN[step_stream]
+
+
+def test_pimd_key_mixing_is_pinned():
+    assert [seed_tag(s) for s in (0, 1, 42, 2**40)] == [0, 4638492657455338183, 7520350252061745846,
+                                                         1961748312491342770]
+    assert [stage_seed(s, k) for s, k in ((0, 0), (5, 1), (5, 2), (123, 7))] == [
+        0, 1822145782993319538, 3311074036835616275, 3904298805876552377]
+    assert hashed_keys(torch.tensor(KEYS, dtype=torch.int64)).tolist() == [
+        0, 4638492657455338183, 6741216715318752284, 2315982097350512167, 4008602489343238574,
+        6741216715318752284, 8194109727456061010, 2976097721879460894]
+    assert counter_tag(seed_tag(42), torch.tensor(9)).item() == 8607016947626192905
