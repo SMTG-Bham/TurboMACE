@@ -36,6 +36,7 @@ from .._driver_graph import EngineReserve
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
+from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -1466,7 +1467,7 @@ class _BatchedMDRun:
             stress = None
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
-                stress = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                stress = voigt6(s)
             self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress)
 
     def requeue(self, b, budget_now):

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
+from .._stress import voigt6
 from ..relax.cell import VOLUME_RANGE
 from ..relax.filters import _LinearCell
 from ..relax.linesearch import BFGSLineSearch, LBFGSLineSearch
@@ -369,9 +370,7 @@ class _DomainRelaxRun:
                 }
                 if self.relax_cell and stress is not None:
                     st3 = stress.cpu().numpy()
-                    props["stress"] = np.array(
-                        [st3[0, 0], st3[1, 1], st3[2, 2], st3[1, 2], st3[0, 2], st3[0, 1]]
-                    )
+                    props["stress"] = voigt6(st3)
                 atoms.calc = SinglePointCalculator(atoms, **props)
         result = RelaxResult(atoms, energy_out, converged, failed, n_steps, self.dom)
         if constrained and atoms is not None:

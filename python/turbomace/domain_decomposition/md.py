@@ -30,6 +30,7 @@ from .driver import _migrate, checkpoint
 from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _device, _grid, _model, _remove_com,
                         _require_dist, _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
 from .._evaluation import DistributedEvaluator
+from .._stress import voigt6
 
 
 def _refresh(dom, st, rule, balance):
@@ -538,7 +539,7 @@ def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_ste
                 props = {"energy": energy, "forces": gather_rows(at, n_total, comm, out["forces"]).cpu().numpy()}
                 if "stress" in out:
                     s = out["stress"].cpu().numpy()
-                    props["stress"] = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                    props["stress"] = voigt6(s)
                 atoms.calc = SinglePointCalculator(atoms, **props)
     log_arr = np.array([tuple(r) for r in log], dtype=log_dtype)
     traj = np.stack(frames) if frames else None
