@@ -8,6 +8,7 @@ from typing import Dict, List
 import numpy as np
 import torch
 
+from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_image, _number
 
 
@@ -61,9 +62,7 @@ class FixBondLengths(Constraint):
                 raise ValueError("bondlengths must be one positive length per pair")
             self.bondlengths = tuple(float(x) for x in bl)
         self.tolerance = _number("tolerance", tolerance, positive=True)
-        if isinstance(maxiter, bool) or not isinstance(maxiter, (int, np.integer)) or maxiter < 1:
-            raise ValueError(f"maxiter must be a positive integer, got {maxiter!r}")
-        self.maxiter = int(maxiter)
+        self.maxiter = count("maxiter", maxiter)
 
     def bind(self, atoms):
         p = np.asarray(self.pairs, dtype=np.int64)
