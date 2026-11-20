@@ -62,13 +62,27 @@ def number(name, value, positive=True, integer=False, minimum=None, maximum=None
     return v
 
 
-def count(name, value, allowed=None):
-    """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given)."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
+def count(name, value, allowed=None, types=numbers.Integral):
+    """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given).
+
+    ``types``: the integer types accepted (``isinstance``; booleans are always rejected). The default takes any
+    integral scalar, NumPy's included; modules that accept Python ``int`` only pass ``types=int``.
+    """
+    if isinstance(value, bool) or not isinstance(value, types) or value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     if allowed is not None and value not in allowed:
         raise ValueError(f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}")
     return int(value)
+
+
+def real(v) -> bool:
+    """A real scalar (Python or NumPy), not a bool."""
+    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_))
+
+
+def integral(v) -> bool:
+    """An integral scalar (Python or NumPy int, or an integral float), not a bool."""
+    return real(v) and math.isfinite(float(v)) and float(v).is_integer()
 
 
 def plain(v):

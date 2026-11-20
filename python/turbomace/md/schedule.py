@@ -20,22 +20,13 @@ same ``Ramp`` and the same total ``steps`` (the checkpoint does not store the sc
 from __future__ import annotations
 
 import math
-import numbers
 import warnings
 from typing import Optional
 
 import numpy as np
 import torch
 
-
-def _real(v) -> bool:
-    """A real scalar (Python or NumPy), not a bool."""
-    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_))
-
-
-def _integer(v) -> bool:
-    """An integral scalar (Python or NumPy int, or an integral float), not a bool."""
-    return _real(v) and math.isfinite(float(v)) and float(v).is_integer()
+from .._validation import integral, real
 
 
 class Ramp:
@@ -56,11 +47,11 @@ class Ramp:
 
     def __init__(self, start: float, end: float, steps: Optional[int] = None, hold: int = 0):
         for name, v in (("start", start), ("end", end)):
-            if not _real(v) or not math.isfinite(float(v)) or float(v) < 0:
+            if not real(v) or not math.isfinite(float(v)) or float(v) < 0:
                 raise ValueError(f"Ramp {name} must be a finite, non-negative temperature in K")
-        if steps is not None and (not _integer(steps) or int(steps) < 1):
+        if steps is not None and (not integral(steps) or int(steps) < 1):
             raise ValueError("Ramp steps must be a positive integer or None (the whole run)")
-        if not _integer(hold) or int(hold) < 0:
+        if not integral(hold) or int(hold) < 0:
             raise ValueError("Ramp hold must be a non-negative integer")
         self.start, self.end = float(start), float(end)
         self.steps = None if steps is None else int(steps)

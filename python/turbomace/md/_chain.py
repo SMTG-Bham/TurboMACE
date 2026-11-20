@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import torch
 
+from .._validation import count
+
 _W3 = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
 _W5 = 1.0 / (4.0 - 4.0 ** (1.0 / 3.0))
 _Y1, _Y2, _Y3 = 0.784513610477560, 0.235573213359357, -1.17767998417887
@@ -93,8 +95,7 @@ def energy(xi, pxi, q, ndof, kt):
 def check(chain_length, chain_steps, order):
     """Validate the chain's integer settings (``ValueError``)."""
     for name, v in (("chain_length", chain_length), ("chain_steps", chain_steps)):
-        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-            raise ValueError(f"{name} must be a positive integer, got {v!r}")
+        count(name, v, types=int)
     if order not in SUZUKI_YOSHIDA:
         raise ValueError(f"chain_order must be one of {sorted(SUZUKI_YOSHIDA)}, got {order!r}")
 

@@ -118,10 +118,7 @@ class _DomainRelaxRun:
             raise NotImplementedError(f"domains= does not run the cell filter {self.cellf!r}")
         self.linear = isinstance(self.cellf, _LinearCell)
         self.relax_cell, pressure = self.cellf.variable_cell, self.cellf.pressure
-        if not math.isfinite(self.fmax) or self.fmax <= 0:
-            raise ValueError("fmax must be positive and finite")
-        if not math.isfinite(self.steps) or self.steps <= 0 or int(self.steps) != self.steps:
-            raise ValueError("steps must be a positive integer")
+        # fmax and steps were checked by Relaxation.run (the only caller)
         if not math.isfinite(self.skin) or self.skin <= 0:
             raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
         t_start = time.perf_counter()

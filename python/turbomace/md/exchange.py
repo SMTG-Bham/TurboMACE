@@ -37,6 +37,7 @@ from typing import Optional, Sequence
 import numpy as np
 import torch
 
+from .._validation import count
 from .component import Component, Stage
 
 __all__ = ["ReplicaExchange"]
@@ -79,9 +80,7 @@ class ReplicaExchange:
     """
 
     def __init__(self, interval: int = 100, groups: Optional[Sequence[Sequence[int]]] = None):
-        if isinstance(interval, bool) or not isinstance(interval, (int, np.integer)) or interval < 1:
-            raise ValueError(f"interval must be a positive integer, got {interval!r}")
-        self.interval = int(interval)
+        self.interval = count("interval", interval, types=(int, np.integer))
         if groups is not None:
             out, seen = [], set()
             for g in groups:

@@ -181,24 +181,15 @@ class _DomainMDRun:
                 "domains= draws counter-based thermostat noise (noise='hash'); a per-batch torch "
                 "generator cannot be split over ranks"
             )
-        if not (math.isfinite(self.timestep) and self.timestep > 0):
-            raise ValueError("timestep must be positive and finite")
-        if not math.isfinite(self.steps) or int(self.steps) != self.steps or self.steps < 0:
-            raise ValueError("steps must be a nonnegative integer")
+        # timestep, steps, log_interval and trajectory_interval were checked by MD (the only caller)
         if not math.isfinite(self.skin) or self.skin <= 0:
             raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
         if (
-            not math.isfinite(self.log_interval)
-            or int(self.log_interval) != self.log_interval
-            or self.log_interval < 1
+            not math.isfinite(self.checkpoint_interval)
+            or int(self.checkpoint_interval) != self.checkpoint_interval
+            or self.checkpoint_interval < 0
         ):
-            raise ValueError("log_interval must be a positive integer")
-        for name, value in (
-            ("trajectory_interval", self.trajectory_interval),
-            ("checkpoint_interval", self.checkpoint_interval),
-        ):
-            if not math.isfinite(value) or int(value) != value or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
+            raise ValueError("checkpoint_interval must be a nonnegative integer")
         if self.max_atoms is not None or self.max_systems is not None:
             raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
         if self.balance is not None and not (math.isfinite(self.balance) and self.balance >= 1):
