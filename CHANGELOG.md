@@ -1,5 +1,10 @@
 # Changelog
 
+Unreleased (#457): loading the HIP backend imports an installed PyTorch before `turbomace._hip`. With the
+native extension loaded first, ROCm PyTorch's bundled HIP runtime and the system ROCm runtime were both in
+the process, and whichever opened the device first left the other with no GPU (`torch.cuda.init()`: "No HIP
+GPUs are available"). `tests/backends/hip/test_hip_runtime.py` no longer breaks later tests in the same process.
+
 Unreleased (#136, #367, #368): fixed-cell PIMD logs the Takahashi–Imada action correction. For unbiased full-bead
 runs, `result.mean(field, reweight="ti")` estimates potential, primitive or virial kinetic energy, primitive total
 energy, and the radius of the finite-bead paths, with correlation-aware errors. The A100 water, dispersion, i-PI and
