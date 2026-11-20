@@ -150,7 +150,20 @@ def work_estimate(items, r_max: float) -> np.ndarray:
     fcc 76.9 against 78 edges per atom, a periodic gas 12.2 against 12.1); atom counts alone treat them alike."""
     sphere = 4.0 / 3.0 * np.pi * float(r_max) ** 3
     out = np.zeros(len(items))
-    for i, a in enumerate(items):
+    if not len(items):
+        return out
+    # fully periodic structures in one pass (the caller does this serially for every batch, #406): stacked
+    # determinants, then the same arithmetic per structure as the loop below
+    ns = np.array([len(a) for a in items], np.float64)
+    full = np.array([bool(np.all(a.pbc)) for a in items])
+    vols = np.zeros(len(items))
+    if full.any():
+        cells = np.array([a.cell.array for a, f in zip(items, full) if f], np.float64).reshape(-1, 3, 3)
+        vols[full] = np.abs(np.linalg.det(cells))
+    fast = full & (vols > 1e-10) & (ns > 0)
+    out[fast] = ns[fast] + EDGE_COST * (ns[fast] * ns[fast] / vols[fast] * sphere)
+    for i in np.flatnonzero(~fast):
+        a = items[i]
         n = len(a)
         if n == 0:
             continue
@@ -491,15 +504,18 @@ class MultiHPU(MultiGPU):
         B, starts = len(items), np.concatenate([[0], np.cumsum(counts)])
         out = {}
         for d, res in parts.items():
-            sub_counts = counts[groups[d]]
-            sub_starts = np.concatenate([[0], np.cumsum(sub_counts)])
+            g = np.asarray(groups[d], np.int64)
+            sub_counts = counts[g]
+            # destination row of each of the share's atoms, in one array (a slice per structure cost ~1 ms per call
+            # at 256 structures, serial on the caller, #406)
+            rows = np.repeat(starts[g] - np.concatenate([[0], np.cumsum(sub_counts)[:-1]]), sub_counts) + \
+                np.arange(int(sub_counts.sum()))
             for key, val in res.items():
                 val = np.asarray(val)  # a share is a list, so even one structure comes back in batch layout
-                if key in ("forces", "node_energy"):  # per atom: back structure by structure
+                if key in ("forces", "node_energy"):  # per atom
                     if key not in out:
                         out[key] = np.empty((int(starts[-1]),) + val.shape[1:], dtype=val.dtype)
-                    for j, i in enumerate(groups[d]):
-                        out[key][starts[i]:starts[i + 1]] = val[sub_starts[j]:sub_starts[j + 1]]
+                    out[key][rows] = val
                 else:  # per structure
                     if key not in out:
                         out[key] = np.empty((B,) + val.shape[1:], dtype=val.dtype)

@@ -677,6 +677,18 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU.compute` caller time measured; split and reassembly vectorised (#406, step 3)
+
+- **Measured** (gaudi008, job 2094305, MP-0 medium, `build/gaudi/s1121/t_caller406.py`, medians of 20 calls). The
+  caller's serial work per `compute`: packing the shares 0.06–0.6 ms, sending 0.1–0.9 ms, unpickling the replies
+  ≤ 0.05 ms (0.1–0.7 MB), and the work estimate plus reassembly outside the send/receive loop 0.4–2.9 ms. That is
+  about 3% of a call on 2 cards (2 cards: 32 × 108 atoms 16.3 ms, 256 × 108 106 ms, 32 × 864 113 ms).
+- **Changed.** `work_estimate` computes the fully periodic structures' volumes in one stacked determinant (256 × 108
+  atoms: 1.5 → 0.7 ms, identical values), and the per-atom results go back through one index array instead of a
+  slice per structure.
+- **Step 2** (workers keep their structures and receive only positions) would save at most the packing, 0.06–0.6
+  ms per call, so it is not built.
+
 ### Gaudi2: `main` merged again; per-atom embedding features refused on the card (#151, #431)
 
 - **Merge.** `origin/main` (3709d177, 113 commits: PIMD, polar CUDA tiling and domains, LAMMPS per-atom virials,
