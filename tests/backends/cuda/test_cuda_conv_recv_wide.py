@@ -1,0 +1,75 @@
+"""fp64 receiver kernels that do not fit one channel per thread (recv_cpt, recv_wide).
+
+The fp64 auto rule gives the NVRTC receiver pass one channel per thread, so a block has C threads (rounded up to a
+power of two). With 257-512 channels and more than 128 registers per thread that exceeds the 64K registers of a block
+and the launch failed (MACE-POLAR-1: 512 threads x 134 registers, CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES). Such a layer is
+now compiled again with two channels per thread, giving results that agree with TM_RECV_CPT=2 and with the CPU engine.
+Spline and materialised (exact radial) weights. Each run is a fresh process (the switches are read once).
+"""
+
+import numpy as np
+import pytest
+
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = pytest.mark.cuda
+
+SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+device = sys.argv[2]
+model = make_model(hidden="512x0e+512x1o", max_ell=3, correlation=2, num_interactions=2, seed=4)
+prog = export_model(model)
+out = {}
+for radial in ("", "exact"):
+    kw = dict(radial="exact") if radial else {}
+    tm = load(prog, device=device, precision="fp64", **kw)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    for k, v in tm.compute_graph(g).items():
+        out[f"{radial or 'spline'}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+
+def _cuda():
+    pytest.importorskip("torch")
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+
+
+def _run(tmp_path, device, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"{device}_{tag}.npz"
+    env = python_env()
+    for k in list(env):
+        if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG")):
+            env.pop(k)
+    env.update(env_extra)
+    result = run_python(SCRIPT, path, device, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path)), result.stderr
+
+
+def test_fp64_receiver_falls_back_to_two_channels(tmp_path):
+    _cuda()
+    got, err = _run(tmp_path, "cuda", {"TM_DEBUG": "1"})
+    assert "receiver kernels do not fit" in err
+    # TM_RECV_CPT=2 widens every layer; the fallback only the ones that do not fit (here the exact-radial layer 1
+    # receiver fits one channel per thread), so the summation order, and the last bit, can differ
+    ref, _ = _run(tmp_path, "cuda", {"TM_RECV_CPT": "2"})
+    assert got.keys() == ref.keys()
+    for k in got:
+        scale = max(1.0, float(np.abs(ref[k]).max()))
+        assert np.abs(got[k] - ref[k]).max() <= 1e-12 * scale, k
+    cpu, _ = _run(tmp_path, "cpu", {})
+    for radial in ("spline", "exact"):
+        for k in ("energy", "forces", "dE_dstrain"):
+            a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+            scale = max(1.0, float(np.abs(b).max()))
+            assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)

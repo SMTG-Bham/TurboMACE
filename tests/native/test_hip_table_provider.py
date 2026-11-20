@@ -38,7 +38,10 @@ def test_hip_table_provider_detection(tmp_path, provider):
         run([compiler, "-shared", "-fPIC", str(stub), "-o", str(library)])
         link = [str(library), f"-Wl,-rpath,{tmp_path}"]
     binary = tmp_path / "probe"
-    run([compiler, "-std=c++20", "-O2", "-ffunction-sections", "-fdata-sections",
+    # a position-independent executable, as the library the engine ships in: in a non-PIE executable (the default
+    # of compilers built without --enable-default-pie, such as EasyBuild's GCC) &cblas_dgemm is the executable's
+    # own PLT entry, so dladdr names the executable rather than the provider
+    run([compiler, "-std=c++20", "-O2", "-fPIE", "-pie", "-ffunction-sections", "-fdata-sections",
          "-DTM_HIP_HOST_TABLES", f"-I{tmp_path}", f"-I{ROOT / 'cpp/include'}",
          str(probe), "-Wl,--gc-sections", *link, "-ldl", "-pthread", "-o", str(binary)])
     run([str(binary)])

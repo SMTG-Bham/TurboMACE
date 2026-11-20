@@ -1,7 +1,7 @@
 # LAMMPS
 
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
-GPUs (one GPU per MPI rank) or on CPUs. LAMMPS does what it always does (domain decomposition,
+GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
 TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
 
@@ -18,8 +18,9 @@ with `plugin load`, without rebuilding LAMMPS.
 
 You need:
 
-- a TurboMACE build directory containing `libturbomace_lammps.so` (Linux; built by default, with the
-  CUDA engine when TurboMACE was built with CUDA);
+- a TurboMACE build directory containing `libturbomace_lammps.so` (`libturbomace_lammps.dylib` on
+  macOS; built by default, with the CUDA engine when TurboMACE was built with CUDA and the Metal engine
+  on macOS);
 - the LAMMPS `src` headers of exactly the LAMMPS release you run (`lmp -h` prints it), with the
   PLUGIN package installed in that LAMMPS;
 - the MPI that LAMMPS was built with.
@@ -37,6 +38,9 @@ cmake -S lammps -B build/lammps -DLAMMPS_HEADER_DIR=../lammps_src/src \
       -DTURBOMACE_LAMMPS_LIBRARY=$PWD/build/release/libturbomace_lammps.so
 cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 ```
+
+On macOS the steps are the same with `libturbomace_lammps.dylib` in step 3; see
+[macOS and Metal](#macos-and-metal) for building LAMMPS itself there.
 
 For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
 `x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon a step with the portable default took 1.6-1.9 times
@@ -85,10 +89,12 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | Keyword | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `cpu` | `auto` | `auto` uses a GPU if the process sees one, otherwise the CPU |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
+| `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
+| `spin` | number | `1` | Polar models: its spin multiplicity |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
@@ -113,9 +119,80 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 
 ### What is computed
 
-Energy, forces, per-atom energies (`compute pe/atom`) and the global virial (so `press` and NPT
-barostats work). Per-atom virials (`compute stress/atom`) are not available and raise an error.
-Models that need per-atom input features (charge or spin embeddings) are rejected.
+Energy, forces, per-atom energies (`compute pe/atom`), the global virial (so `press` and NPT barostats work) and
+per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU and CUDA. Each bond's
+contribution, its vector times the energy's gradient with respect to it (symmetrised), goes half to each of its
+two atoms, the convention of mace-torch's atomic stresses; the atoms' values sum to the global virial. The
+KOKKOS style (`turbomace/kk`) and the Metal engine raise an error for per-atom virials, and polar models have none
+(their long-range strain terms belong to no atom).
+
+A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
+cannot supply. Fix them when you export the model, and the pair style takes it (#429):
+
+```bash
+turbomace-export model.model -o model-q1-s3.tmace --total-charge 1 --total-spin 3
+```
+
+or, from an exported program, `turbomace.embedding.fix_features(program, total_charge=1.0, total_spin=3.0)`.
+The embedding's row for those values is folded into the element table, so the results equal the original
+model's with `atoms.info` set to them. A model that reads per-atom features is still rejected.
+
+The pair style has no dispersion option: `Dispersion(...)` is a `turbomace.load` setting, not part of the
+`.tmace` file. For D3, LAMMPS's own `pair_style dispersion/d3` (EXTRA-PAIR package) can be added with
+`pair_style hybrid/overlay`, with the damping and functional the model needs; TurboMACE does not test that
+combination. There is no D4 for LAMMPS (#429).
+
+### Polar models
+
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429). Give the whole
+structure's total charge and spin multiplicity as keywords; the box is read from LAMMPS every step, so NPT works:
+
+```
+pair_style turbomace polar.tmace precision fp64 charge 0 spin 1
+```
+
+Each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own atoms, and
+MPI adds them up over all ranks, as under `domains=` in Python (#427). This needs a box periodic in all three
+directions (`boundary p p p`): the sums of open and slab boxes run in real space over pairs of atoms and would need
+every atom on every rank. An external field, the CPU and Metal engines and the KOKKOS style are not available for
+polar models, and they have no per-atom virials.
+
+## macOS and Metal
+
+On a Mac, `device metal` (or `auto`, the default) runs the model on the Apple GPU with the same
+Metal engine as `turbomace.load(..., device="metal")`: float32 on the GPU, with geometry, energy sums,
+forces and the virial in float64 on the host. Two limits follow from the engine:
+
+- **One MPI rank.** The Metal engine has no exchange of layer features between ranks, so the pair
+  style folds each ghost atom onto the atom it is an image of and runs the whole periodic system on
+  the rank. `device metal` on more than one rank is an error; `auto` on several ranks runs on the CPU.
+- **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
+  `auto` with `fp64` runs on the CPU.
+
+```bash
+mpirun -np 1 lmp -in in.water -var ...     # with "pair_style turbomace model.tmace device metal"
+```
+
+Energies, forces, per-atom energies and the virial agree with `turbomace.compute` on the Metal GPU to
+float32 rounding: on a 216-atom H/C/O box (synthetic model, M1 Max), 9e-9 eV/atom, 3e-7 eV/Å and
+8e-4 bar of a 7.7e4 bar pressure. Over 300 NVE or NPT steps the potential energies stay within 4e-6
+eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU
+(`tests/interfaces/test_lammps_metal.py`).
+
+To build LAMMPS on macOS (Apple clang, CMake and an MPI; tested with LAMMPS `stable_30Sep2026_update1`
+and MPICH 5.0 from conda-forge):
+
+```bash
+cmake -S lammps/cmake -B build-lammps -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_MPI=ON -DBUILD_OMP=OFF \
+      -DPKG_PLUGIN=ON -DMPI_CXX_COMPILER=$CONDA_PREFIX/bin/mpicxx -DMPI_C_COMPILER=$CONDA_PREFIX/bin/mpicc
+cmake --build build-lammps -j 8                 # writes build-lammps/lmp
+```
+
+Build the plugin with the same `mpicxx` (`-DMPI_CXX_COMPILER=...`). A single rank needs no launcher
+(`lmp -in ...`). On the test Mac, conda-forge's MPICH needed `FI_PROVIDER=tcp` in the environment (else
+`mpirun` hung at exit) and launched reliably with `mpirun -launcher fork -hosts localhost -np N`;
+OpenMPI 5 from conda-forge hung in `MPI_Init` under `mpirun` (its PMIx server listened on the campus
+network interface).
 
 ## Several GPUs and MPI
 
@@ -161,5 +238,7 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine, per-atom virials, and models with per-atom input features. For speed, see
+the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
+electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
+and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

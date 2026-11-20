@@ -76,3 +76,38 @@ def test_npt_mean_pressure_on_a_real_model(barostat):
     m = np.array(means)
     err = m.std(ddof=1) / np.sqrt(len(m))
     assert abs(m.mean() - 2.0) < 4 * err + 0.1, (m, err)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("method", ["mtk_iso", "mtk_full", "mtk_mask", "piston", "melchionna", "berendsen"])
+def test_additional_barostats_omat_pressure(method, cuda_device):
+    """Four 40-atom SrTiO3 walkers, one MLIP batch. Only the active stress is targeted by masked MTK."""
+    path = os.environ.get("TM_OMAT_TMACE", "")
+    if not os.path.isfile(path):
+        pytest.skip("set TM_OMAT_TMACE to the MACE-OMAT-0 medium .tmace")
+    from bench.structures import perovskite
+    from turbomace import load
+    from turbomace.md import (GJF, MD, MTK, NPT, BerendsenBarostat, Bussi, IsotropicMTK, LangevinPiston,
+                              MaskedMTK, Melchionna, MelchionnaThermostat, NoseHooverChain)
+
+    p = dict(pressure=2.0, tau=300.0)
+    elastic = dict(p, compressibility=0.006)
+    ensembles = {
+        "mtk_iso": NPT(NoseHooverChain(), IsotropicMTK(**p)),
+        "mtk_full": NPT(NoseHooverChain(), MTK(**p)),
+        "mtk_mask": NPT(NoseHooverChain(), MaskedMTK(mask=(False, False, True), **p)),
+        "piston": NPT(GJF(friction=0.01), LangevinPiston(**elastic, friction=0.01)),
+        "melchionna": NPT(MelchionnaThermostat(tau=100.0), Melchionna(**elastic)),
+        "berendsen": NPT(Bussi(), BerendsenBarostat(**elastic)),
+    }
+    model = load(path, device="cuda", precision="fp64")
+    md = MD(model, ensemble=ensembles[method], timestep=1.0, log_interval=10, log_stress=True, seed=75, noise="hash")
+    means = []
+    for result in md.run([perovskite(2, seed=i) for i in range(4)], temperature=300.0, steps=6000):
+        assert not result.failed and result.steps == 6000
+        rows = result.log[result.log["step"] > 1500]
+        pressure = -rows["stress"][:, 2, 2] if method == "mtk_mask" else rows["pressure"]
+        means.append(float(pressure.mean()))
+    error = np.std(means, ddof=1) / np.sqrt(len(means))
+    print(f"{method}: four mean pressures (GPa) {means}")
+    assert abs(np.mean(means) - 2.0) < 4 * error + 0.1, (means, error)

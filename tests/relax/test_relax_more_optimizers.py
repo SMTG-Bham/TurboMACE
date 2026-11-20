@@ -20,7 +20,7 @@ from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import (LJCalculator, LJModel, argon_cluster as cluster, expanded_cluster, rosenbrock_rows,
                                   strained_argon as argon)
-from turbomace.relax import (RFO, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
+from turbomace.relax import (RFO, BFGSLineSearch, ConjugateGradient, ExpCell, GPMin, GradientDescent, NoCell, Optimizer,
                              TrustRegionQuasiNewton, Relaxation)
 from turbomace.relax.linesearch import BRACKET, IDLE
 from turbomace.relax.optimizers import Layout
@@ -346,6 +346,25 @@ def test_gpmin_failed_factorisation_is_never_chosen(monkeypatch):
     assert torch.equal(st["scale"], torch.full_like(st["scale"], 0.4)) and torch.isfinite(x).all()
 
 
+def test_gpmin_posterior_matches_ase_with_scaled_energy_noise_and_maximum_prior():
+    from ase import Atoms
+    from ase.optimize import GPMin as ASEGPMin
+
+    opt = GPMin(scale=0.4, weight=1.3, noise=0.075)
+    ase = ASEGPMin(Atoms("Ar"), logfile=None, scale=opt.scale, weight=opt.weight, noise=opt.noise)
+    x = torch.tensor([[[0.3, 0.1, 0.2], [-0.2, 0.1, 0.0], [0.0, 0.1, 0.15]]])
+    g = torch.tensor([[[0.3, 0.5, 0.1], [0.6, 0.4, 0.1], [0.9, -0.16, 0.2]]])
+    e = torch.tensor([[2.0, 4.0, 3.0]])
+    for pos, energy, grad in zip(x[0], e[0], g[0]):
+        ase.update(pos.numpy(), energy.item(), -grad.numpy())
+    coeffs = opt._fit(x, g, e, torch.ones_like(e, dtype=torch.bool))
+    # The distant point isolates the prior. The nearby point is sensitive to noise on both energies and forces.
+    points = torch.tensor([[[0.11, 0.18, 0.09], [4.0, 4.0, 4.0]]])
+    val, grad = opt._surrogate(points, x, *coeffs)
+    np.testing.assert_allclose(torch.cat([val[0, :, None], grad[0]], dim=1).numpy(),
+                               [ase.predict(p.numpy()) for p in points[0]], rtol=0, atol=1e-10)
+
+
 def test_gpmin_with_updates_reaches_the_ase_minimum():
     """With the length-scale update GPMin reaches ASE BFGS's minima at fixed cell (its batch dependence is that of the
     padded likelihood: test_gpmin_likelihood_ignores_padding_rows)."""
@@ -360,7 +379,8 @@ def test_gpmin_with_updates_reaches_the_ase_minimum():
 
 # ---------------------------------------------------------------- minima against ASE (black box)
 
-FIXED_REF = {ConjugateGradient: "SciPyFminCG", TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS"}
+FIXED_REF = {ConjugateGradient: "SciPyFminCG", BFGSLineSearch: "SciPyFminBFGS",
+             TrustRegionQuasiNewton: "GoodOldQuasiNewton", RFO: "BFGS", GPMin: "GPMin"}
 
 
 @pytest.mark.parametrize("cls", list(FIXED_REF))

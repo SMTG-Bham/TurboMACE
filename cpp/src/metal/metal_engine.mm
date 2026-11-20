@@ -104,43 +104,104 @@ double MetalEngine::spline_error() const { return impl->spline_err; }
 std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
 void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
 
+// long-range (polar) models (metal_polar.mm)
+void MetalEngine::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+                                    const double* spin, const double* field) {
+  polar_set_system_inputs(*impl, S, cells, pbc, charge, spin, field);
+}
+void MetalEngine::set_sh_frame(bool yzx) { impl->sh_yzx = yzx; }
+void MetalEngine::add_output(int id) {
+  if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
+}
+int64_t MetalEngine::value_width(int id) const { return impl->val(id).width(); }
+int64_t MetalEngine::n_nodes() const { return impl->g.N; }
+bool MetalEngine::outputs_ready() const { return impl->outputs_ready; }
+void MetalEngine::node_output(int id, double* out, const std::vector<int>& cols) const {
+  const auto& o = impl->out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end())
+    throw std::invalid_argument("node_output: value " + std::to_string(id) + " is not an output (add_output)");
+  const MValue& v = impl->val(id);
+  const int64_t N = impl->g.N, w = v.width();
+  if (!impl->outputs_ready || v.data.n < size_t(N * w))
+    throw std::runtime_error("node_output: no values (no completed call)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, cols, base, stride);
+  const int64_t nc = int64_t(base.size());
+  const float* d = v.data.p();
+  const int64_t* nperm = impl->node_perm.data();
+  for (int64_t j = 0; j < N; ++j)
+    for (int64_t c = 0; c < nc; ++c) out[nperm[j] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+}
+
 // graph (host sort on neighbour-list change), op preparation and value buffers
 namespace metal_impl {
 
-void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
+// the host-sorted graph of these arrays becomes the engine's (stage_graph on a rebuild, prepare_graph)
+void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                      const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
+  build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
+                   receiver);
+  g.owned = false;
+  g.host_edges = true;
+  g.device_built = false;
+  g.N = N;
+  g.E = Ne;
+  g.S = S;
+  g.sender.upload(hg.sender);
+  g.receiver.upload(hg.receiver);
+  g.row_ptr.upload(hg.row_ptr);
+  g.send_ptr.upload(hg.send_ptr);
+  g.send_edges.upload(hg.send_edges);
+  adopt_nodes(E, nl_version);
+}
+
+// node arrays of the new graph (hg.species, hg.elem_ptr, hg.system), its version, and the elements it adds
+void adopt_nodes(MetalEngineImpl& E, int64_t nl_version) {
+  MGraph& g = E.g;
+  const Graph& hg = E.hg;
+  g.elem_ptr_h = hg.elem_ptr;
+  g.species.upload(hg.species);
+  g.dev_ready = false;
+  ++E.epoch;
+  E.version = nl_version;
+  // elements present in this graph extend the prepared set
+  std::vector<int32_t> need = E.present;
+  for (int el = 0; el < E.n_elements; ++el)
+    if (hg.elem_ptr[size_t(el) + 1] > hg.elem_ptr[size_t(el)] &&
+        !std::binary_search(E.present.begin(), E.present.end(), el))
+      need.push_back(el);
+  if (need.size() != E.present.size()) {
+    std::sort(need.begin(), need.end());
+    E.present = need;
+    E.prepared = false;
+  }
+}
+
+bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int64_t nl_version) {
+  const MGraph& g = E.g;
+  return g.owned && nl_version >= 0 && nl_version == E.version && N == g.N && Ne == g.E && S == g.S;
+}
+
+void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
+                 const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version,
+                 bool owned) {
+  MGraph& g = E.g;
   {
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
-    const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S;
-    if (rebuild) {
-      build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
-                       receiver);
-      g.N = N;
-      g.E = Ne;
-      g.S = S;
-      g.elem_ptr_h = hg.elem_ptr;
-      g.species.upload(hg.species);
-      g.sender.upload(hg.sender);
-      g.receiver.upload(hg.receiver);
-      g.row_ptr.upload(hg.row_ptr);
-      g.send_ptr.upload(hg.send_ptr);
-      g.send_edges.upload(hg.send_edges);
-      g.dev_ready = false;
-      ++E.epoch;
-      E.version = nl_version;
-      // elements present in this graph extend the prepared set
-      std::vector<int32_t> need = E.present;
-      for (int el = 0; el < E.n_elements; ++el)
-        if (hg.elem_ptr[size_t(el) + 1] > hg.elem_ptr[size_t(el)] &&
-            !std::binary_search(E.present.begin(), E.present.end(), el))
-          need.push_back(el);
-      if (need.size() != E.present.size()) {
-        std::sort(need.begin(), need.end());
-        E.present = need;
-        E.prepared = false;
-      }
+    if (owned) {  // no edge arrays: the graph prepare_graph / prepare_graph_search built for this version
+      if (!stage_owned(E, N, Ne, S, nl_version))
+        fail("no edge arrays: pass sender, receiver and shifts, or prepare the graph of this version, atom count "
+             "and system count first (prepare_graph)");
+      if (E.cells_S != S) fail("an engine-owned graph needs the cells of the call (set_cells, [n_systems, 3, 3])");
+    } else {
+      g.owned = false;  // explicit edges replace the graph the engine owned
+      const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
+                           g.device_built;
+      if (rebuild) adopt_host_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
     }
     if (!E.prepared) {
       E.spline_err = 0.0;
@@ -188,13 +249,29 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     const auto t_host0 = now();
 
-    stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
+    E.outputs_ready = false;
+    // no edge arrays: the engine-owned graph of this version (prepare_graph*), its shifts from the image indices
+    const bool owned = sender == nullptr && receiver == nullptr && shifts == nullptr && Ne > 0;
+    stage_graph(E, N, Ne, S, species, system, sender, receiver, nl_version, owned);
+    if (owned) {  // the float64 shifts of the owned graph from its image indices and the cells, in the caller's
+      ensure_host_edges(E);  // edge order (edge_perm), as an explicit call passes them; kept while graph and cells
+      if (E.owned_shifts_epoch != E.epoch || E.owned_shifts_cells != E.cells64) {  // repeat (fixed-cell runs)
+        E.owned_shifts.resize(size_t(3 * Ne));
+        double* sh = E.owned_shifts.data();
+        const int64_t* ep = E.edge_perm.data();
+        par_for(Ne, [&](int64_t e) { owned_shift(E, e, sh + 3 * ep[e]); });
+        E.owned_shifts_epoch = E.epoch;
+        E.owned_shifts_cells = E.cells64;
+      }
+      shifts = E.owned_shifts.data();
+    }
 
     // Forces and the virial are float64 sums on the host by default. TM_GPU_FORCES=1 computes them on the GPU in
     // float32 instead (as the zero-copy path does): no measurable gain up to 14k atoms (host post-processing is
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
-    const bool gpu_post = (need_forces || need_virial) && gpu_forces;
+    // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
+    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx;
     validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
 
@@ -208,7 +285,8 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       const int64_t* nperm = E.node_perm.data();
       const int64_t* eperm = E.edge_perm.data();
       const int L_ = E.sh_lmax;
-      par_for(Ne, [&](int64_t e) {
+      const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;
+      auto edge = [&](int64_t e, double* a) {  // a: the harmonics' arguments
         const int64_t ue = eperm[e];
         const int64_t s = nperm[hg.sender[size_t(e)]], t = nperm[hg.receiver[size_t(e)]];
         double v[3];
@@ -225,14 +303,47 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
             dvecp[3 * e + k] = float(v[k]);
             dunitp[3 * e + k] = float(v[k] * inv);
           }
-        double Yl[kMaxY];
-        sph::eval<double>(L_, v[0] * inv, v[1] * inv, v[2] * inv, Yl);
-        for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
+        a[0] = v[c0] * inv;  // (y, z, x) in the PolarMACE frame
+        a[1] = v[c1] * inv;
+        a[2] = v[c2] * inv;
         rp[e] = float(len);
-      });
+      };
+      auto edge_y = [&](int64_t e) {
+        double a[3], Yl[kMaxY];
+        edge(e, a);
+        sph::eval<double>(L_, a[0], a[1], a[2], Yl);
+        for (int k = 0; k < nY; ++k) Yp[e * nY + k] = float(Yl[k]);
+      };
+      if (!env_off("TM_METAL_HOST_POST") && nY == (L_ + 1) * (L_ + 1)) {
+        // the harmonics four edges at a time in 4-lane float64 vectors (the same operations lane by lane)
+        typedef double d4 __attribute__((ext_vector_type(4)));
+        const int64_t nq = Ne / 4;
+        const int64_t nch = Ne < 2048 ? 1 : std::min<int64_t>(64, (Ne + 1023) / 1024);
+        par_chunks(nch, [&](int64_t c) {
+          for (int64_t q = nq * c / nch; q < nq * (c + 1) / nch; ++q) {
+            const int64_t e = 4 * q;
+            d4 x, y, z;
+            for (int l = 0; l < 4; ++l) {
+              double a[3];
+              edge(e + l, a);
+              x[l] = a[0];
+              y[l] = a[1];
+              z[l] = a[2];
+            }
+            d4 Yl[kMaxY];
+            sph::eval<d4>(L_, x, y, z, Yl);
+            for (int l = 0; l < 4; ++l)
+              for (int k = 0; k < nY; ++k) Yp[(e + l) * nY + k] = float(Yl[k][l]);
+          }
+        });
+        for (int64_t e = 4 * nq; e < Ne; ++e) edge_y(e);
+      } else {
+        par_for(Ne, edge_y);
+      }
     }
     for (auto& op : E.ops)
-      if (auto* r = dynamic_cast<MRadialOp*>(op.get())) r->R.locate_edges(hg, Ne);
+      if (auto* r = dynamic_cast<MRadialOp*>(op.get()); r && !r->R.exact) r->R.locate_edges(hg, Ne);
+    polar_begin_call(E, positions);
     const double host_ms = prof ? ms(t_host0, now()) : 0.0;
 
     // ------------------------------------------------ forward (+ backward) on the GPU
@@ -253,6 +364,8 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     }
     const auto t_gpu0 = now();
     E.flush();
+    E.outputs_ready = true;
+    polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
     if (timing) {
@@ -298,23 +411,104 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       }
     } else {
     // ------------------------------------------------ dE/dvec, forces, virial (float64)
+    // Default: dE/dvec four edges at a time (the harmonics' gradient in 4-lane vectors, the model's lmax a
+    // constant), forces in parallel from 512 atoms, the virial chunks in parallel with each system's sums in
+    // registers. The same float64 operations in the same order per edge, atom and chunk as the scalar loops, so the
+    // forces and the virial are bitwise the same (0.84 -> 0.42 ms dE/dvec, 0.37 -> 0.1 ms virial at 77k edges on an
+    // M1 Max). TM_METAL_HOST_POST=0: the scalar loops (read at every call; for A/B).
+    const bool fast_post = !env_off("TM_METAL_HOST_POST");
     E.g_vec.resize(size_t(3 * Ne));
-    {
+    if (fast_post) {
+      typedef double d4 __attribute__((ext_vector_type(4)));
+      const float* gY = E.values[0].grad.p();
+      const float* gr = E.values[1].grad.p();
+      const double* u = hg.unit.data();
+      const double* rr = hg.r.data();
+      double* gvo = E.g_vec.data();
+      const int Lsh = E.sh_lmax;
+      const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;  // as in the forward
+      auto one = [&](int64_t e) {  // one edge, scalar (zero-length edges and the tail)
+        const double r = rr[e];
+        double o[3] = {0, 0, 0};
+        if (r > 0) {
+          double Yb[kMaxY], G[3 * kMaxY];
+          sph::eval_grad<double>(Lsh, u[3 * e + c0], u[3 * e + c1], u[3 * e + c2], 1.0 / r, Yb, G);
+          for (int k = 0; k < nY; ++k) {
+            const double w = gY[e * nY + k];
+            o[c0] += w * G[3 * k];
+            o[c1] += w * G[3 * k + 1];
+            o[c2] += w * G[3 * k + 2];
+          }
+          for (int k = 0; k < 3; ++k) o[k] += double(gr[e]) * u[3 * e + k];
+        }
+        for (int k = 0; k < 3; ++k) gvo[3 * e + k] = o[k];
+      };
+      auto quads = [&](auto Lc) {
+        constexpr int LC = decltype(Lc)::value;  // -1: lmax at run time
+        const int ny = LC < 0 ? nY : (LC + 1) * (LC + 1);
+        auto quad = [&](int64_t e) {  // edges e .. e+3
+          for (int l = 0; l < 4; ++l)
+            if (!(rr[e + l] > 0)) {
+              for (int m = 0; m < 4; ++m) one(e + m);
+              return;
+            }
+          d4 x, y, z, rv, g;
+          for (int l = 0; l < 4; ++l) {
+            x[l] = u[3 * (e + l) + c0];
+            y[l] = u[3 * (e + l) + c1];
+            z[l] = u[3 * (e + l) + c2];
+            rv[l] = rr[e + l];
+            g[l] = double(gr[e + l]);
+          }
+          const d4 inv = 1.0 / rv;
+          d4 Yb[kMaxY], G[3 * kMaxY];
+          sph::eval_grad<d4>(LC < 0 ? Lsh : LC, x, y, z, inv, Yb, G);
+          d4 o[3] = {0, 0, 0};
+          for (int k = 0; k < ny; ++k) {
+            d4 w;
+            for (int l = 0; l < 4; ++l) w[l] = double(gY[(e + l) * nY + k]);
+            o[c0] += w * G[3 * k];
+            o[c1] += w * G[3 * k + 1];
+            o[c2] += w * G[3 * k + 2];
+          }
+          for (int k = 0; k < 3; ++k) {
+            d4 uk;
+            for (int l = 0; l < 4; ++l) uk[l] = u[3 * (e + l) + k];
+            o[k] += g * uk;
+            for (int l = 0; l < 4; ++l) gvo[3 * (e + l) + k] = o[k][l];
+          }
+        };
+        // edge ranges aligned to 4, in parallel from 2048 edges (as par_for)
+        const int64_t nq = Ne / 4;
+        const int64_t nch = Ne < 2048 ? 1 : std::min<int64_t>(64, (Ne + 1023) / 1024);
+        par_chunks(nch, [&](int64_t c) {
+          for (int64_t q = nq * c / nch; q < nq * (c + 1) / nch; ++q) quad(4 * q);
+        });
+        for (int64_t e = 4 * nq; e < Ne; ++e) one(e);
+      };
+      switch (nY == (Lsh + 1) * (Lsh + 1) ? Lsh : -1) {
+        case 1: quads(std::integral_constant<int, 1>{}); break;
+        case 2: quads(std::integral_constant<int, 2>{}); break;
+        case 3: quads(std::integral_constant<int, 3>{}); break;
+        default: quads(std::integral_constant<int, -1>{}); break;
+      }
+    } else {
       const float* gY = E.values[0].grad.p();
       const float* gr = E.values[1].grad.p();
       const int L_ = E.sh_lmax;
+      const int c0 = E.sh_yzx ? 1 : 0, c1 = E.sh_yzx ? 2 : 1, c2 = E.sh_yzx ? 0 : 2;  // as in the forward
       par_for(Ne, [&](int64_t e) {
         double Yb[kMaxY], G[3 * kMaxY];
         const double r = hg.r[size_t(e)];
         double o[3] = {0, 0, 0};
         if (r > 0) {
-          sph::eval_grad<double>(L_, hg.unit[size_t(3 * e)], hg.unit[size_t(3 * e + 1)], hg.unit[size_t(3 * e + 2)],
-                                 1.0 / r, Yb, G);
-          for (int k = 0; k < nY; ++k) {
+          sph::eval_grad<double>(L_, hg.unit[size_t(3 * e + c0)], hg.unit[size_t(3 * e + c1)],
+                                 hg.unit[size_t(3 * e + c2)], 1.0 / r, Yb, G);
+          for (int k = 0; k < nY; ++k) {  // gradient in the harmonics' frame, mapped back to (x, y, z)
             const double w = gY[e * nY + k];
-            o[0] += w * G[3 * k];
-            o[1] += w * G[3 * k + 1];
-            o[2] += w * G[3 * k + 2];
+            o[c0] += w * G[3 * k];
+            o[c1] += w * G[3 * k + 1];
+            o[c2] += w * G[3 * k + 2];
           }
           for (int k = 0; k < 3; ++k) o[k] += double(gr[e]) * hg.unit[size_t(3 * e + k)];
         }
@@ -323,7 +517,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     }
     const double* gv = E.g_vec.data();
     if (need_forces && forces) {
-      par_for(N, [&](int64_t j) {
+      auto atom = [&](int64_t j) {
         double f[3] = {0, 0, 0};
         for (int64_t e = hg.row_ptr[size_t(j)]; e < hg.row_ptr[size_t(j) + 1]; ++e)
           for (int k = 0; k < 3; ++k) f[k] -= gv[3 * e + k];
@@ -333,21 +527,49 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
         }
         const int64_t u = E.node_perm[size_t(j)];
         for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
-      });
+      };
+      if (fast_post) {  // parallel from 512 atoms (par_for: 2048), about 45 edges per atom
+        const int64_t nch = N < 512 ? 1 : std::min<int64_t>(64, (N + 63) / 64);
+        par_chunks(nch, [&](int64_t c) {
+          for (int64_t j = N * c / nch; j < N * (c + 1) / nch; ++j) atom(j);
+        });
+      } else {
+        par_for(N, atom);
+      }
     }
     if (need_virial && virial) {
       // deterministic: fixed static chunks, partials summed in chunk order
       const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, Ne / 4096));
       std::vector<double> part(size_t(nchunk * S * 9), 0.0);
-      par_for(nchunk, [&](int64_t c) {
-        const int64_t e0 = Ne * c / nchunk, e1 = Ne * (c + 1) / nchunk;
-        double* P = part.data() + c * S * 9;
-        for (int64_t e = e0; e < e1; ++e) {
-          double* W = P + 9 * hg.system[size_t(hg.receiver[size_t(e)])];
-          for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) W[3 * a + b] += hg.vec[size_t(3 * e + a)] * gv[3 * e + b];
-        }
-      });
+      if (fast_post) {  // the chunks in parallel; a system's running sums in registers while its edges run
+        const int32_t* sys = hg.system.data();  // (edges are sorted by receiver): the same additions in the same
+        const int32_t* rcv = hg.receiver.data();  // order as accumulating in the partials directly
+        const double* vv = hg.vec.data();
+        par_chunks(nchunk, [&](int64_t c) {
+          const int64_t e1 = Ne * (c + 1) / nchunk;
+          double* P = part.data() + c * S * 9;
+          for (int64_t e = Ne * c / nchunk; e < e1;) {
+            const int32_t s0 = sys[rcv[e]];
+            double* W = P + 9 * s0;
+            double w[9];
+            for (int k = 0; k < 9; ++k) w[k] = W[k];
+            for (; e < e1 && sys[rcv[e]] == s0; ++e)
+              for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) w[3 * a + b] += vv[3 * e + a] * gv[3 * e + b];
+            for (int k = 0; k < 9; ++k) W[k] = w[k];
+          }
+        });
+      } else {
+        par_for(nchunk, [&](int64_t c) {
+          const int64_t e0 = Ne * c / nchunk, e1 = Ne * (c + 1) / nchunk;
+          double* P = part.data() + c * S * 9;
+          for (int64_t e = e0; e < e1; ++e) {
+            double* W = P + 9 * hg.system[size_t(hg.receiver[size_t(e)])];
+            for (int a = 0; a < 3; ++a)
+              for (int b = 0; b < 3; ++b) W[3 * a + b] += hg.vec[size_t(3 * e + a)] * gv[3 * e + b];
+          }
+        });
+      }
       std::fill(virial, virial + 9 * S, 0.0);
       for (int64_t c = 0; c < nchunk; ++c)
         for (int64_t s = 0; s < S; ++s)
@@ -357,6 +579,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
               virial[9 * s + 3 * a + b] += 0.5 * (W[3 * a + b] + W[3 * b + a]);
             }
     }
+    polar_end_call(E, need_forces ? forces : nullptr, need_virial ? virial : nullptr);
     if (timing) fprintf(stderr, "host-post %.2f ms\n", ms(t_post0, now()));
     }
     if (prof) {

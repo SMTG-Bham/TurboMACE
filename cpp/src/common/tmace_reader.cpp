@@ -589,6 +589,11 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
   L.n_elements = int(L.atomic_numbers.size());
   L.sh_lmax = int(meta.at("sh_lmax").i());
   L.r_max = meta.at("r_max").d();
+  if (meta.has("sh_frame")) {  // edge harmonics frame (turbomace.lowering: "xyz" or PolarMACE's "yzx")
+    const std::string f = meta.at("sh_frame").s();
+    if (f != "xyz" && f != "yzx") throw std::runtime_error("tmace: edge harmonics frame " + f + " is not supported");
+    L.sh_yzx = f == "yzx";
+  }
 
   std::map<std::string, int> ids = {{"Y", 0}, {"r", 1}, {"E", 2}};  // turbomace.lowering.RESERVED
   const J& ops = prog.at("ops");

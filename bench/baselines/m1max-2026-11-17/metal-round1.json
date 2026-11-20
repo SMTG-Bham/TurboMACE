@@ -1,0 +1,3676 @@
+{
+  "config_sha256": "3dbccaf358b7f41dd8e92f4bb6d2457ba993f47d298ada1eb7801fbfda894aec",
+  "controlled": true,
+  "expected_case_ids": [
+    "metal-64-0a80c3546bc5",
+    "metal-216-97b9af2d7bd1",
+    "metal-512-9ddf97d2f34e",
+    "metal-1000-0f6a8a732a98",
+    "metal-very-wide-1728-0aa14281d2bc",
+    "metal-64-batch8-e29e58e7e5fb",
+    "metal-64-energy-01634d0a8cff",
+    "metal-64-forces-788ec34c6e31",
+    "metal-64-rebuild-56432c1303ce",
+    "metal-density-64-3356b6154aee",
+    "metal-att-64-4c3d4938df89",
+    "metal-three-layers-216-7bce53326d5d",
+    "metal-wide-512-b2c15d8b54d3",
+    "metal-very-wide-216-e3a0b87e96fd",
+    "metal-very-wide-512-b5fadfdf2d0d",
+    "metal-very-wide-1000-945440701922",
+    "metal-mps-216-5501c30c6ac3",
+    "metal-mps-very-wide-512-c8b2914b3403",
+    "metal-e2e-64-d1bb39bf9b1e",
+    "metal-ase-64-d5e87f6754ba",
+    "metal-torchsim-64-74c2067b5e77"
+  ],
+  "finished_utc": "2026-11-17T17:26:22Z",
+  "metadata": {
+    "commit": "0ea829c5c4aeb49b08d983abca30683369d51723",
+    "config_environment": {
+      "CUDA_VISIBLE_DEVICES": null,
+      "HIP_VISIBLE_DEVICES": null,
+      "HSA_OVERRIDE_GFX_VERSION": null,
+      "MKL_NUM_THREADS": null,
+      "NUMEXPR_NUM_THREADS": null,
+      "OMP_NUM_THREADS": null,
+      "OMP_PLACES": null,
+      "OMP_PROC_BIND": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "ROCR_VISIBLE_DEVICES": null,
+      "TM_DEBUG": null,
+      "TM_FASTMATH": null,
+      "TM_FUSE": null,
+      "TM_GPU_FORCES": null,
+      "TM_GRAPH": null,
+      "TM_ISA": null,
+      "TM_JIT": null,
+      "TM_PLAN": null,
+      "TM_PROFILE": null,
+      "TM_RECV_J": null,
+      "TURBOMACE_CUDA": null,
+      "TURBOMACE_HIP": null,
+      "TURBOMACE_NATIVE": null,
+      "TURBOMACE_OPENMP": null,
+      "VECLIB_MAXIMUM_THREADS": null
+    },
+    "dirty": true,
+    "runner_sha256": "da46869fa4b5029c4bf572523e0ad6c02ec9d53949e6c52daf493dc043c03162",
+    "status": "?? bench/baselines/m1max-2026-11-17/\n?? docs/_static/logo/"
+  },
+  "name": "metal",
+  "results": [
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08,
+          "forces": 1.5521335621285215e-07,
+          "stress": 1.1321920141867114e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-64-0a80c3546bc5",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 733429760,
+        "process_peak_rss_bytes": 756318208,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 36911.36750157104,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.09375491600000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 7.700200000000093e-06,
+        "median_seconds": 0.0017338832000000002,
+        "min_seconds": 0.00171855,
+        "p95_seconds": 0.0023053066,
+        "sample_elapsed_ns": [
+          12370958,
+          8707917,
+          8653292,
+          8646708,
+          9556208,
+          8669416,
+          8592750
+        ],
+        "samples_seconds": [
+          0.0024741916000000004,
+          0.0017415834000000002,
+          0.0017306584,
+          0.0017293416000000003,
+          0.0019112416,
+          0.0017338832000000002,
+          0.00171855
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.6187974579515867,
+        "systems_per_second": 576.7401172120475,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.1192727337553757e-08,
+          "forces": 1.712408155274403e-07,
+          "stress": 1.04919011152671e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 216,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-216",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-216-97b9af2d7bd1",
+      "edges_at_cutoff": 4694,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 715882496,
+        "process_peak_rss_bytes": 862240768,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "d5947b0b43f928457008678068213353d3855451c9ba75966119e0b5e330d8b2",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 103490.82208892774,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.08786337500000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 5.274160000000002e-05,
+        "median_seconds": 0.0020871416,
+        "min_seconds": 0.0020048166,
+        "p95_seconds": 0.00235626412,
+        "sample_elapsed_ns": [
+          12316958,
+          10468583,
+          10435708,
+          10172000,
+          10159708,
+          10531500,
+          10024083
+        ],
+        "samples_seconds": [
+          0.0024633916000000003,
+          0.0020937166,
+          0.0020871416,
+          0.0020344,
+          0.0020319416,
+          0.0021063,
+          0.0020048166
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.5924709170358256,
+        "systems_per_second": 479.12417633762846,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.4945249093845092e-08,
+          "forces": 1.992991548356582e-07,
+          "stress": 1.3035845914007027e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-512",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-512-9ddf97d2f34e",
+      "edges_at_cutoff": 11166,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 705789952,
+        "process_peak_rss_bytes": 1118388224,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "fd1684b631ed9e5f376e9950daabe029f69d59648a7e1296116c425430a3f3de",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 196813.31565088697,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.090810625,
+        "iterations_per_sample": 5,
+        "mad_seconds": 8.503320000000049e-05,
+        "median_seconds": 0.0026014500000000004,
+        "min_seconds": 0.0025164168,
+        "p95_seconds": 0.0028174282200000003,
+        "sample_elapsed_ns": [
+          13686375,
+          12923792,
+          14162541,
+          13007250,
+          13911208,
+          12791459,
+          12582084
+        ],
+        "samples_seconds": [
+          0.002737275,
+          0.0025847584000000005,
+          0.0028325082,
+          0.0026014500000000004,
+          0.0027822416,
+          0.0025582918,
+          0.0025164168
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.563721791957505,
+        "systems_per_second": 384.4010071306386,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.4067382267057837e-08,
+          "forces": 2.0597782164621936e-07,
+          "stress": 1.1110697573568293e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 1000,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-1000",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 5,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-1000-0f6a8a732a98",
+      "edges_at_cutoff": 21780,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 733478912,
+        "process_peak_rss_bytes": 1589592064,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "5cc57a2af3a75832061f695e68cb22afb9d9d9d53eacb63db091b3bbaab94434",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 293761.2455476811,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.09471362500000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 2.140819999999974e-05,
+        "median_seconds": 0.003404125,
+        "min_seconds": 0.003322075,
+        "p95_seconds": 0.00349251572,
+        "sample_elapsed_ns": [
+          17020625,
+          17062625,
+          16610375,
+          16913584,
+          17163708,
+          16937667,
+          17590666
+        ],
+        "samples_seconds": [
+          0.003404125,
+          0.0034125250000000005,
+          0.003322075,
+          0.0033827168000000003,
+          0.0034327415999999998,
+          0.0033875334,
+          0.0035181332
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.5633603329770267,
+        "systems_per_second": 293.76124554768114,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.376582896273754e-08,
+          "forces": 1.09583103813371e-07,
+          "stress": 3.398464938283996e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 1728,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "very_wide"
+        },
+        "name": "metal-very-wide-1728",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 6,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-very-wide-1728-0aa14281d2bc",
+      "edges_at_cutoff": 37628,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1813446656,
+        "process_peak_rss_bytes": 9530310656,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "fea4374673fb591954bdafa97ffb327e817bc93922a9404dbfa944c8f785e834",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "very_wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "a9db508b51bd3777448893d97702c17ecec6dae6fd56c883942217c5700115e1",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.1140947491880697e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 111857.63133542397,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.19222095800000003,
+        "iterations_per_sample": 5,
+        "mad_seconds": 7.484160000000017e-05,
+        "median_seconds": 0.015448208400000002,
+        "min_seconds": 0.015373366800000001,
+        "p95_seconds": 0.015634595,
+        "sample_elapsed_ns": [
+          77799875,
+          78332875,
+          77241042,
+          77224500,
+          77780875,
+          77072375,
+          76866834
+        ],
+        "samples_seconds": [
+          0.015559975,
+          0.015666575000000002,
+          0.015448208400000002,
+          0.015444900000000001,
+          0.015556175,
+          0.015414475,
+          0.015373366800000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.8744777090032585,
+        "systems_per_second": 64.73242554133331,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.4527687880748772e-08,
+          "forces": 1.993997427174321e-07,
+          "stress": 2.2032813967384768e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 8,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-64-batch8",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-64-batch8-e29e58e7e5fb",
+      "edges_at_cutoff": 11110,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 735592448,
+        "process_peak_rss_bytes": 1168228352,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "52ecc229a589d453b2a74d7669fe55eafff83711eeab8c8d14e94ec8cb5afc3c",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 8,
+      "timing": {
+        "atoms_per_second": 188502.67684846203,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.088435333,
+        "iterations_per_sample": 5,
+        "mad_seconds": 8.340020000000004e-05,
+        "median_seconds": 0.0027161418000000003,
+        "min_seconds": 0.0025729916000000004,
+        "p95_seconds": 0.0028270675,
+        "sample_elapsed_ns": [
+          13816750,
+          13580709,
+          13163708,
+          12864958,
+          14116875,
+          13383166,
+          14143250
+        ],
+        "samples_seconds": [
+          0.0027633500000000004,
+          0.0027161418000000003,
+          0.0026327416000000003,
+          0.0025729916000000004,
+          0.0028233750000000004,
+          0.0026766332,
+          0.0028286500000000003
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.806012583023403,
+        "systems_per_second": 2945.354325757219,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-64-energy",
+        "neighbor_backend": "native",
+        "outputs": "e",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-64-energy-01634d0a8cff",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 719503360,
+        "process_peak_rss_bytes": 741605376,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 64122.897946203695,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.07680845800000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 3.7533200000000036e-05,
+        "median_seconds": 0.0009980834,
+        "min_seconds": 0.0009538416000000001,
+        "p95_seconds": 0.0016043732799999996,
+        "sample_elapsed_ns": [
+          9091916,
+          5525084,
+          4815125,
+          5178083,
+          4990417,
+          4837834,
+          4769208
+        ],
+        "samples_seconds": [
+          0.0018183832,
+          0.0011050168000000002,
+          0.000963025,
+          0.0010356166,
+          0.0009980834,
+          0.0009675668000000001,
+          0.0009538416000000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.568496249965392,
+        "systems_per_second": 1001.9202804094327,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08,
+          "forces": 1.5521335621285215e-07
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-64-forces",
+        "neighbor_backend": "native",
+        "outputs": "ef",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-64-forces-788ec34c6e31",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 791052288,
+        "process_peak_rss_bytes": 821723136,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 37239.07193250418,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.092593459,
+        "iterations_per_sample": 5,
+        "mad_seconds": 1.5582000000000963e-06,
+        "median_seconds": 0.001718625,
+        "min_seconds": 0.0017170668,
+        "p95_seconds": 0.0018535725000000001,
+        "sample_elapsed_ns": [
+          9223500,
+          8585334,
+          8708625,
+          8593125,
+          9286875,
+          8592792,
+          8588667
+        ],
+        "samples_seconds": [
+          0.0018447000000000001,
+          0.0017170668,
+          0.0017417250000000002,
+          0.001718625,
+          0.001857375,
+          0.0017185584,
+          0.0017177334000000003
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.5503755410318263,
+        "systems_per_second": 581.8604989453778,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08,
+          "forces": 1.5521335621285215e-07,
+          "stress": 1.1321920141867114e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": false,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-64-rebuild",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-64-rebuild-56432c1303ce",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 762740736,
+        "process_peak_rss_bytes": 797917184,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 35131.69940922754,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.09154279200000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 6.60668000000001e-05,
+        "median_seconds": 0.0018217166,
+        "min_seconds": 0.0016719584000000002,
+        "p95_seconds": 0.00224021912,
+        "sample_elapsed_ns": [
+          11423083,
+          10683125,
+          9108583,
+          9438917,
+          9076417,
+          8359792,
+          8840250
+        ],
+        "samples_seconds": [
+          0.0022846166,
+          0.002136625,
+          0.0018217166,
+          0.0018877834,
+          0.0018152834,
+          0.0016719584000000002,
+          0.0017680500000000002
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata rebuilt per call",
+        "setup_seconds": 2.5843264579889365,
+        "systems_per_second": 548.9328032691803,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.5278279048153154e-08,
+          "forces": 1.0509728332053214e-06,
+          "stress": 9.682982297920528e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "density"
+        },
+        "name": "metal-density-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-10,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-density-64-3356b6154aee",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 885342208,
+        "process_peak_rss_bytes": 932364288,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "density"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "c569e4874859ffc4ecc1c9810e2e2f9fb9d6d443c62e6eff834efa04d06c5330",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 6.673640055342993e-08,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 6.67e-08 exceeds spline_tol 1e-10 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 32906.57617358219,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.165392583,
+        "iterations_per_sample": 5,
+        "mad_seconds": 2.3050000000000154e-05,
+        "median_seconds": 0.0019449,
+        "min_seconds": 0.00192185,
+        "p95_seconds": 0.0031088249999999995,
+        "sample_elapsed_ns": [
+          17784750,
+          9609250,
+          10316000,
+          9707875,
+          9724500,
+          9712333,
+          10220042
+        ],
+        "samples_seconds": [
+          0.0035569500000000006,
+          0.00192185,
+          0.0020632000000000003,
+          0.0019415750000000003,
+          0.0019449,
+          0.0019424666,
+          0.0020440084
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.6255759579944424,
+        "systems_per_second": 514.1652527122217,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.768265911778922e-07,
+          "forces": 7.60471078935232e-07,
+          "stress": 2.6769201480047328e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "att"
+        },
+        "name": "metal-att-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-att-64-4c3d4938df89",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 718389248,
+        "process_peak_rss_bytes": 760053760,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "att"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "d5d4679d646d789720a0189bbe69dc2845f830cd08264bf22fb053817fa2df20",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.515410539662837e-08,
+      "status": "success",
+      "stderr_tail": "rch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 18624.639082140533,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.393362708,
+        "iterations_per_sample": 5,
+        "mad_seconds": 7.675019999999963e-05,
+        "median_seconds": 0.0034363082000000004,
+        "min_seconds": 0.003247925,
+        "p95_seconds": 0.0035008484,
+        "sample_elapsed_ns": [
+          17344125,
+          16581000,
+          17565292,
+          16239625,
+          17361792,
+          16607459,
+          17181541
+        ],
+        "samples_seconds": [
+          0.0034688250000000005,
+          0.0033162000000000005,
+          0.0035130584,
+          0.003247925,
+          0.0034723584,
+          0.0033214918000000005,
+          0.0034363082000000004
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.579418832960073,
+        "systems_per_second": 291.0099856584458,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 4.043969172697728e-08,
+          "forces": 1.6296764915324502e-07,
+          "stress": 8.20504197896442e-11
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 216,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "three_layers"
+        },
+        "name": "metal-three-layers-216",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-three-layers-216-7bce53326d5d",
+      "edges_at_cutoff": 4694,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 834191360,
+        "process_peak_rss_bytes": 995196928,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "d5947b0b43f928457008678068213353d3855451c9ba75966119e0b5e330d8b2",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "three_layers"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "e1a364570eb2a9e2feec0775ce395832bf209f2aeeee63851410736b29b294f5",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0230408659369093e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.02e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 69604.82376896456,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.10108675,
+        "iterations_per_sample": 5,
+        "mad_seconds": 4.693319999999994e-05,
+        "median_seconds": 0.0031032332000000004,
+        "min_seconds": 0.002983475,
+        "p95_seconds": 0.00315186502,
+        "sample_elapsed_ns": [
+          15281500,
+          15203958,
+          15789125,
+          15516166,
+          15640375,
+          14917375,
+          15689792
+        ],
+        "samples_seconds": [
+          0.0030563000000000005,
+          0.0030407916000000004,
+          0.0031578250000000004,
+          0.0031032332000000004,
+          0.003128075,
+          0.002983475,
+          0.0031379584000000003
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.9576606249902397,
+        "systems_per_second": 322.24455448594705,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.1556925910992675e-08,
+          "forces": 1.9183842828174313e-07,
+          "stress": 2.0790402645992634e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "wide"
+        },
+        "name": "metal-wide-512",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-wide-512-b2c15d8b54d3",
+      "edges_at_cutoff": 11166,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 751779840,
+        "process_peak_rss_bytes": 1669578752,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "fd1684b631ed9e5f376e9950daabe029f69d59648a7e1296116c425430a3f3de",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "c9be665f71167b9ba3c532ce7cede41e0f9bd3e5529f48533bd13c3c629ef21d",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 9.304677524536282e-08,
+      "status": "success",
+      "stderr_tail": "rch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 179489.57232192266,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.10119454200000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 6.550819999999978e-05,
+        "median_seconds": 0.0028525334,
+        "min_seconds": 0.0027675666,
+        "p95_seconds": 0.00300317924,
+        "sample_elapsed_ns": [
+          14427625,
+          13838416,
+          14590208,
+          14262667,
+          13837833,
+          14144125,
+          15198334
+        ],
+        "samples_seconds": [
+          0.0028855250000000003,
+          0.0027676832,
+          0.0029180416,
+          0.0028525334,
+          0.0027675666,
+          0.002828825,
+          0.0030396668
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.61558037501527,
+        "systems_per_second": 350.5655709412552,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 7.13648922014811e-08,
+          "forces": 1.0240034870045989e-07,
+          "stress": 4.029589483270368e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 216,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "very_wide"
+        },
+        "name": "metal-very-wide-216",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-very-wide-216-e3a0b87e96fd",
+      "edges_at_cutoff": 4694,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1820491776,
+        "process_peak_rss_bytes": 2613182464,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "d5947b0b43f928457008678068213353d3855451c9ba75966119e0b5e330d8b2",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "very_wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "a9db508b51bd3777448893d97702c17ecec6dae6fd56c883942217c5700115e1",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.1140947491880697e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 53946.50394935861,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.17282175000000002,
+        "iterations_per_sample": 5,
+        "mad_seconds": 4.026680000000001e-05,
+        "median_seconds": 0.0040039666000000005,
+        "min_seconds": 0.0039393668,
+        "p95_seconds": 0.00411273414,
+        "sample_elapsed_ns": [
+          20710458,
+          19981125,
+          19810458,
+          20207791,
+          20221167,
+          19696834,
+          20019833
+        ],
+        "samples_seconds": [
+          0.0041420916,
+          0.003996225000000001,
+          0.0039620916,
+          0.004041558200000001,
+          0.0040442334000000005,
+          0.0039393668,
+          0.0040039666000000005
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.905894666968379,
+        "systems_per_second": 249.75233309888247,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.256486634326208e-08,
+          "forces": 9.646645099392614e-08,
+          "stress": 3.1730037651153675e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "very_wide"
+        },
+        "name": "metal-very-wide-512",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-very-wide-512-b5fadfdf2d0d",
+      "edges_at_cutoff": 11166,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1743863808,
+        "process_peak_rss_bytes": 4881465344,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "fd1684b631ed9e5f376e9950daabe029f69d59648a7e1296116c425430a3f3de",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "very_wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "a9db508b51bd3777448893d97702c17ecec6dae6fd56c883942217c5700115e1",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.1140947491880697e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 80634.36567369854,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.18242787500000002,
+        "iterations_per_sample": 5,
+        "mad_seconds": 0.00010931659999999926,
+        "median_seconds": 0.00634965,
+        "min_seconds": 0.0062145834,
+        "p95_seconds": 0.00658501252,
+        "sample_elapsed_ns": [
+          32777917,
+          31490292,
+          31748250,
+          31201667,
+          31072917,
+          32015250,
+          32988125
+        ],
+        "samples_seconds": [
+          0.0065555834,
+          0.006298058400000001,
+          0.00634965,
+          0.006240333400000001,
+          0.0062145834,
+          0.00640305,
+          0.006597625
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.882352582993917,
+        "systems_per_second": 157.48899545644247,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.415520664404539e-08,
+          "forces": 1.1934387733614216e-07,
+          "stress": 4.0507603087797106e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 1000,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "very_wide"
+        },
+        "name": "metal-very-wide-1000",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "graph",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 5,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-very-wide-1000-945440701922",
+      "edges_at_cutoff": 21780,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1774944256,
+        "process_peak_rss_bytes": 7068286976,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "5cc57a2af3a75832061f695e68cb22afb9d9d9d53eacb63db091b3bbaab94434",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "very_wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "a9db508b51bd3777448893d97702c17ecec6dae6fd56c883942217c5700115e1",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.1140947491880697e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 99676.38466895069,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.188528834,
+        "iterations_per_sample": 5,
+        "mad_seconds": 5.4200199999999976e-05,
+        "median_seconds": 0.010032466600000001,
+        "min_seconds": 0.009907975000000001,
+        "p95_seconds": 0.010093806660000001,
+        "sample_elapsed_ns": [
+          50413125,
+          49916000,
+          50484333,
+          49805542,
+          50162333,
+          49539875,
+          50433334
+        ],
+        "samples_seconds": [
+          0.010082625000000001,
+          0.009983200000000001,
+          0.0100968666,
+          0.0099611084,
+          0.010032466600000001,
+          0.009907975000000001,
+          0.010086666800000001
+        ],
+        "scope_description": "prebuilt NumPy graph; output allocation included; neighbor construction excluded; graph metadata cached",
+        "setup_seconds": 2.8873950830311514,
+        "systems_per_second": 99.67638466895069,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.2043828683332508e-08,
+          "forces": 1.1797208311348228e-06,
+          "stress": 1.0842869990540169e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 216,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-mps-216",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "mps",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 3,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-mps-216-5501c30c6ac3",
+      "edges_at_cutoff": 4694,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 741621760,
+        "process_peak_rss_bytes": 886816768,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "d5947b0b43f928457008678068213353d3855451c9ba75966119e0b5e330d8b2",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 117082.1565492506,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.086868792,
+        "iterations_per_sample": 5,
+        "mad_seconds": 2.860020000000022e-05,
+        "median_seconds": 0.0018448584000000001,
+        "min_seconds": 0.0018162582,
+        "p95_seconds": 0.00206076166,
+        "sample_elapsed_ns": [
+          10492958,
+          9081291,
+          9081958,
+          9604250,
+          9180875,
+          9224292,
+          9862459
+        ],
+        "samples_seconds": [
+          0.0020985916,
+          0.0018162582,
+          0.0018163916000000003,
+          0.00192085,
+          0.001836175,
+          0.0018448584000000001,
+          0.0019724918
+        ],
+        "scope_description": "resident float32 MPS tensors used in place by the Metal engine; output allocation and the torch.mps.synchronize before each call included; graph construction excluded; graph metadata cached",
+        "setup_seconds": 2.5828906249953434,
+        "systems_per_second": 542.0470210613454,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 6.054667145427572e-08,
+          "forces": 7.376235588163471e-07,
+          "stress": 4.860143380141287e-10
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 512,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "very_wide"
+        },
+        "name": "metal-mps-very-wide-512",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "mps",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 4,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-mps-very-wide-512-c8b2914b3403",
+      "edges_at_cutoff": 11166,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 1787428864,
+        "process_peak_rss_bytes": 4881973248,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "fd1684b631ed9e5f376e9950daabe029f69d59648a7e1296116c425430a3f3de",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "very_wide"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "a9db508b51bd3777448893d97702c17ecec6dae6fd56c883942217c5700115e1",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.1140947491880697e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.11e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 84682.4527108044,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.18892883300000002,
+        "iterations_per_sample": 5,
+        "mad_seconds": 4.128320000000053e-05,
+        "median_seconds": 0.0060461168,
+        "min_seconds": 0.0058622,
+        "p95_seconds": 0.00608024248,
+        "sample_elapsed_ns": [
+          30437000,
+          30230584,
+          29943958,
+          29311000,
+          29708375,
+          30317708,
+          30294541
+        ],
+        "samples_seconds": [
+          0.006087400000000001,
+          0.0060461168,
+          0.0059887916000000005,
+          0.0058622,
+          0.005941675,
+          0.006063541600000001,
+          0.0060589082
+        ],
+        "scope_description": "resident float32 MPS tensors used in place by the Metal engine; output allocation and the torch.mps.synchronize before each call included; graph construction excluded; graph metadata cached",
+        "setup_seconds": 2.907206000003498,
+        "systems_per_second": 165.39541545078984,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08,
+          "forces": 1.5521335621285215e-07,
+          "stress": 1.1321920141867114e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-e2e-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "e2e",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-e2e-64-d1bb39bf9b1e",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 750551040,
+        "process_peak_rss_bytes": 774127616,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 33570.2483673844,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.09070183400000001,
+        "iterations_per_sample": 5,
+        "mad_seconds": 3.000000000000008e-05,
+        "median_seconds": 0.00190645,
+        "min_seconds": 0.0018716,
+        "p95_seconds": 0.0025721850399999997,
+        "sample_elapsed_ns": [
+          14093750,
+          9532250,
+          9668166,
+          9358000,
+          9984334,
+          9382250,
+          9426208
+        ],
+        "samples_seconds": [
+          0.00281875,
+          0.00190645,
+          0.0019336332000000002,
+          0.0018716,
+          0.0019968668,
+          0.00187645,
+          0.0018852416
+        ],
+        "scope_description": "compute(atoms): neighbor construction, engine and host transfers included",
+        "setup_seconds": 2.5810686249751598,
+        "systems_per_second": 524.5351307403813,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 1.7190672607636515e-08,
+          "forces": 1.5521335621285215e-07,
+          "stress": 1.1321920141867114e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-ase-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "ase",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-ase-64-d5e87f6754ba",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 725221376,
+        "process_peak_rss_bytes": 748945408,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 34164.76491705702,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.090077417,
+        "iterations_per_sample": 5,
+        "mad_seconds": 6.939999999999984e-05,
+        "median_seconds": 0.0018732750000000002,
+        "min_seconds": 0.0018005918000000003,
+        "p95_seconds": 0.00222816824,
+        "sample_elapsed_ns": [
+          11720041,
+          9175875,
+          9366375,
+          9789375,
+          9002959,
+          9019375,
+          9417708
+        ],
+        "samples_seconds": [
+          0.0023440082,
+          0.001835175,
+          0.0018732750000000002,
+          0.0019578750000000004,
+          0.0018005918000000003,
+          0.0018038750000000004,
+          0.0018835416
+        ],
+        "scope_description": "ASE calculate with explicit properties and reset every call; batch is sequential systems",
+        "setup_seconds": 2.5802830000175163,
+        "systems_per_second": 533.824451829016,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    },
+    {
+      "accuracy": {
+        "absolute_tolerances": {
+          "energy_per_atom": 2e-05,
+          "forces": 0.0002,
+          "stress": 2e-05
+        },
+        "max_absolute_error": {
+          "energy_per_atom": 2.8580652067233814e-08,
+          "forces": 7.332146560075359e-07,
+          "stress": 2.9564611214900893e-09
+        },
+        "oracle": "mace-torch fp64 public model API (independent graph; validation only)",
+        "passed": true,
+        "repeat_bitwise_equal": true,
+        "units": {
+          "energy_per_atom": "eV/atom",
+          "forces": "eV/angstrom",
+          "stress": "eV/angstrom^3"
+        }
+      },
+      "atoms": 64,
+      "case": {
+        "batch": 1,
+        "cache": true,
+        "device": "metal",
+        "iterations": 5,
+        "model": {
+          "kind": "synthetic",
+          "seed": 0,
+          "variant": "residual"
+        },
+        "name": "metal-torchsim-64",
+        "neighbor_backend": "native",
+        "outputs": "efs",
+        "precision": "fp32",
+        "radial": "spline",
+        "samples": 7,
+        "scope": "torchsim",
+        "spline_tol": 1e-07,
+        "structure": {
+          "kind": "bulk",
+          "repeat": 2,
+          "seed": 1
+        },
+        "threads": 1,
+        "warmup": 3
+      },
+      "case_id": "metal-torchsim-64-74c2067b5e77",
+      "edges_at_cutoff": 1412,
+      "environment_check": null,
+      "error": null,
+      "memory": {
+        "process_peak_rss_before_validation_bytes": 966852608,
+        "process_peak_rss_bytes": 990117888,
+        "rss_scope": "isolated worker lifetime including imports and setup; before_validation excludes the accuracy oracle; final peak includes it"
+      },
+      "profile": null,
+      "provenance": {
+        "fixture_sha256": "47c5bfb0768a461f3f74d05aeea9afaed3a35593d7410fcbc957a7d498e26aa8",
+        "model_source": {
+          "spec": {
+            "kind": "synthetic",
+            "seed": 0,
+            "variant": "residual"
+          },
+          "synthetic_factory_version": 1
+        },
+        "program_sha256": "90502a137ff7c75ca2865bcf2e6ce65c8fb6a29e4244d3cad2047af65428ca36",
+        "runtime": {
+          "build_provenance": {
+            "status": "unrecorded"
+          },
+          "cpu_affinity": null,
+          "cpu_count": 10,
+          "cpu_model": "arm",
+          "cuda_build": false,
+          "engine_threads": 1,
+          "environment": {
+            "CUDA_VISIBLE_DEVICES": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null,
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "OMP_PLACES": null,
+            "OMP_PROC_BIND": null,
+            "OPENBLAS_NUM_THREADS": "1",
+            "ROCR_VISIBLE_DEVICES": null,
+            "TM_DEBUG": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_JIT": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_HIP": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "VECLIB_MAXIMUM_THREADS": "1"
+          },
+          "extension_sha256": "8fabd4cb52230b095a5c9833373f70860f995b3b308c9ad2851d1e1db6130506",
+          "gpu": {
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "name": "Apple M1 Max",
+            "unified_memory": true
+          },
+          "machine": "arm64",
+          "metal_build": true,
+          "packages": {
+            "ase": "3.29.0",
+            "e3nn": "0.4.4",
+            "mace-torch": "0.3.16",
+            "numpy": "2.5.4",
+            "safetensors": "0.8.0",
+            "torch": "2.14.1",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0",
+            "vesin": "0.6.2"
+          },
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "python": "3.12.16",
+          "torch_cuda": null,
+          "torch_threads": 1
+        }
+      },
+      "spline_error": 1.0685915529648053e-07,
+      "status": "success",
+      "stderr_tail": "wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/ast.py:407: UserWarning: The TorchScript type system doesn't support instance-level annotations on empty non-base types in `__init__`. Instead, either 1) use a type annotation in the class body, or 2) wrap the type in `torch.jit.Attribute`.\n  return visitor(node)\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<env>/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n<worktree>/python/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.07e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.\n  return method(model, *args, **kwargs)\n",
+      "stdout_tail": "cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.\n",
+      "systems": 1,
+      "timing": {
+        "atoms_per_second": 13043.146156849212,
+        "clock": "perf_counter_ns; each Metal call waits for its command buffer",
+        "first_call_seconds": 0.095929833,
+        "iterations_per_sample": 5,
+        "mad_seconds": 0.00029549999999999976,
+        "median_seconds": 0.0049067916,
+        "min_seconds": 0.0043001916,
+        "p95_seconds": 0.0061745575199999994,
+        "sample_elapsed_ns": [
+          23056458,
+          21500958,
+          22469334,
+          24533958,
+          32988000,
+          25744083,
+          25937292
+        ],
+        "samples_seconds": [
+          0.0046112916,
+          0.0043001916,
+          0.0044938668,
+          0.0049067916,
+          0.0065976,
+          0.0051488166,
+          0.0051874584
+        ],
+        "scope_description": "torch-sim fixed-state forward; Verlet skin reused; excludes MD integration",
+        "setup_seconds": 3.6774728749878705,
+        "systems_per_second": 203.79915870076894,
+        "warmup_calls": 3
+      },
+      "worker_returncode": 0
+    }
+  ],
+  "schema_version": 1,
+  "started_utc": "2026-11-17T17:24:24Z",
+  "status": "pass"
+}

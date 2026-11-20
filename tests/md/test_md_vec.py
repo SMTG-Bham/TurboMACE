@@ -80,7 +80,7 @@ def _ase_langevin(at, dt_fs, gamma_fs, steps):
 
 def test_zero_temperature_agrees_with_ase_langevin_to_third_order():
     """At 0 K both schemes are deterministic. ASE's ``Langevin`` (black box) and this one differ per step by a term
-    of third order in the time step (measured: ``(gamma h)^2 h v / 8`` in the positions), beyond the order of either
+    of third order in the time step (``-gamma h^3 (f/m - gamma v)/8`` in the positions), beyond the order of either
     scheme, so one-step differences fall 8x per halving of the step and a 40-step trajectory agrees to 1e-4 A."""
     at = argon(seed=3, temperature=120.0)
     gamma_fs = 0.02
@@ -124,3 +124,33 @@ def test_trajectory_does_not_depend_on_batching():
     both = MD._run_with_options([argon(seed=2, cells=(3, 2, 2)), argon(seed=1)], LJModel(), structure_ids=[1, 0], **kw)[1]
     assert np.abs(alone.atoms.positions - both.atoms.positions).max() < 1e-10
     assert np.abs(alone.atoms.get_velocities() - both.atoms.get_velocities()).max() < 1e-10
+
+
+def test_ase_first_step_with_prescribed_noise():
+    """Probe ASE's public RNG input to separate the two position increments and the drift."""
+    from ase.md.langevin import Langevin as AseLangevin
+
+    at = argon(seed=4, temperature=60.0)
+    h, gamma = 3 * units.fs, 0.04 / units.fs
+    temp = 60.0
+    mass = at.get_masses()[:, None]
+    sigma = np.sqrt(2 * gamma * units.kB * temp / mass)
+    values = np.random.default_rng(7).standard_normal((2, len(at), 3))
+    for xi, eta in ((0*values[0], 0*values[1]), (values[0], 0*values[1]), (0*values[0], values[1])):
+        class RecordedNormals:
+            def __init__(self):
+                self.draws = iter((xi, eta))
+
+            def standard_normal(self, size):
+                z = next(self.draws)
+                assert z.shape == size
+                return z.copy()
+
+        ref = at.copy()
+        ref.calc = LJCalculator()
+        drift = _lj_forces(at) / mass - gamma * at.get_velocities()
+        AseLangevin(ref, timestep=h, temperature_K=temp, friction=gamma, fixcm=False, rng=RecordedNormals()).run(1)
+        published = at.positions + h*at.get_velocities() + 0.5*h**2*drift
+        published += sigma*h**1.5*(xi/2 + eta/(2*math.sqrt(3)))
+        difference = -gamma*h**3*drift/8 - sigma*gamma*h**2.5*(xi/8 + eta/(4*math.sqrt(3)))
+        np.testing.assert_allclose(ref.positions, published + difference, atol=2e-12, rtol=0)

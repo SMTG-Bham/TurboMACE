@@ -62,11 +62,6 @@ def number(name, value, positive=True, integer=False, minimum=None, maximum=None
     return v
 
 
-def optional(name, value, **kw):
-    """``None``, or :func:`number` of ``value`` with the keywords ``kw``."""
-    return None if value is None else number(name, value, **kw)
-
-
 def count(name, value, allowed=None):
     """``value`` as an int, or ``ValueError`` unless it is a positive integer (in ``allowed`` when given)."""
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:

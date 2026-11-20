@@ -226,6 +226,10 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
       .def_prop_ro("profiling", &Engine::profiling)
       .def("reset_profile", &Engine::reset_profile)
+      // per-atom virials (#429): [N][9] float64 at host address ptr (0: off), written by the calls while set
+      .def(
+          "set_atom_virial_output",
+          [](Engine& e, uintptr_t ptr) { e.set_atom_virial_output(reinterpret_cast<double*>(ptr)); }, nb::arg("ptr"))
       .def("profile",
            [](const Engine& e) {
              const ProfileRecord& P = e.profile();

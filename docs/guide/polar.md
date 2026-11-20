@@ -4,13 +4,13 @@ mace-torch's `PolarMACE` (the MACE-POLAR-1 foundation models) adds long-range el
 energy. Each atom carries spin-resolved charges and dipoles, set first from the local features. They are
 equilibrated to the structure's total charge and spin and then updated in one or more steps in the electrostatic
 potential of all the other atoms. The energy adds their Coulomb energy, a local "electron" energy and the
-coupling to a uniform external field. TurboMACE runs all of it natively, forward and backward, on the CPU and on
-CUDA.
+coupling to a uniform external field. TurboMACE runs all of it natively, forward and backward, on the CPU, on
+CUDA and on Metal.
 
 | | |
 | --- | --- |
 | Models | `PolarMACE` with `AgnosticEmbeddedOneBodyVariableUpdate` field updates and the `OneBodyMLPFieldReadout`, charges and dipoles (l <= 1), field features l <= 1, any number of field steps (MACE-POLAR-1-S/M/L) |
-| Devices | CPU (fp64 and fp32) and CUDA (fp64 and fp32). Not Metal (`ValueError`) and not the LAMMPS pair style |
+| Devices | CPU (fp64 and fp32), CUDA (fp64 and fp32) and Metal (fp32; the polar ops run on the host, see Limits). The LAMMPS pair style on CUDA, in periodic boxes ({doc}`lammps`) |
 | Precision | The electrostatics are computed in float64 in both precisions; CPU polar readout/field linear maps, MLP internals and tensor-product sums also use float64, with fp32 feature buffers when requested |
 | Inputs | Per structure: cell and periodic flags, total charge, spin multiplicity, external field |
 
@@ -50,10 +50,12 @@ print(ion.get_potential_energy(), ion.get_forces())
 ```
 
 The calculator recomputes when any of the three inputs changes. The batched drivers ({doc}`relax`, {doc}`md`,
-{doc}`search`, `MultiGPU`) read them from `atoms.info` of each structure. The torch-sim model reads
+`MultiGPU`) read them from `atoms.info` of each structure. The torch-sim model reads
 `state.charge` and `state.spin` (or `total_charge`, `total_spin`) as mace-torch's torch-sim model does: the spin
-is the multiplicity, used as given. torch-sim's `atoms_to_state` sets it to 0 when `atoms.info` has no `spin`, so
-both warn when every system has 0; set `state.spin = torch.ones(...)` for singlets. With prebuilt graphs pass the
+is the multiplicity, used as given; a state without them takes charge 0 and multiplicity 1. torch-sim 0.6 and later
+read `atoms.info` into the state only when asked (`atoms_to_state(..., system_extras_map={"charge": "charge",
+"spin": "spin"})`); older releases always read them and set the spin to 0 when `atoms.info` has no `spin`. Both
+models warn when every system has spin 0; set `state.spin = torch.ones(...)` for singlets. With prebuilt graphs pass the
 inputs explicitly:
 
 ```python
@@ -120,9 +122,23 @@ the same bits.
 
 ## Limits
 
-- The CUDA engine runs polar models untiled and without checkpointing or CUDA-graph replay (asking for tiling or
-  checkpointing raises), so the largest system is what fits untiled.
-- Not on Metal, in `pair_style turbomace`, or with a domain halo (`domains=`).
+- On CUDA, small polar systems replay CUDA graphs like other models; a change of cells, periodicity, total charge,
+  spin or field is a new graph key, so the call after it runs directly and the next one captures again (#427). Under
+  NPT the cell changes every step, so those runs do not replay. Receiver tiles (`engine.tile_rows`, or chosen
+  automatically when the untiled plan does not fit) cover each layer's conv and the ops before the long-range stage;
+  the long-range stage itself (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) runs on the
+  whole system after the tiles. The edge geometry and harmonics can be computed per tile (`tile_geometry`), as for
+  other models (#445). Layer checkpointing works too (#427).
+- On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
+  CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
+  too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
+  backward pass (15 polar ops in a two-step model with the local electron energy: 15 synchronisations per
+  energy call, up to 30 with forces), and the k-space and real-space
+  sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
+  `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
+  outputs back.
+- Not in `pair_style turbomace`. With `domains=` (CUDA, fully periodic) they run without an external field (#427;
+  see {doc}`large-systems`).
 - Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
   there too).
 

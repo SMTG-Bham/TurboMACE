@@ -50,6 +50,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
+| `contraction` | `None` | Evaluate a smooth correction on fewer beads with `Contraction(full, beads=P2)` (below) |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -70,10 +71,56 @@ Structures must be isolated (no periodic direction) or fully periodic. The cell 
 are not supported: a constrained structure raises `NotImplementedError` (remove them with
 `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
-the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models must run on
-the CPU or CUDA (`pimd` raises `NotImplementedError` for Metal), and polar models (long-range electrostatics) are
-not supported. Dispersion-corrected models (D3, D4 with `atoms.info["total_charge"]`) work: every bead gets its
+the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
+the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported, and a HIP model
+raises `NotImplementedError` until path-integral runs are qualified on AMD (#269). Dispersion-corrected
+models (D3, D4 with `atoms.info["total_charge"]`) work where the backend supports dispersion: every bead gets its
 walker's cell, periodicity and charge.
+
+### Metal models
+
+A model loaded with `device="metal", precision="fp32"` evaluates the bead forces in float32 on the Apple GPU,
+while the ring-polymer state, the integrator, the thermostat and the biases stay in float64 on the CPU (the
+model reads and writes the host arrays through unified memory). `pimd`, `bead_energies` and the drivers built
+on them (`rpmd`, `isotope_fep`, `rpmd_rate`, `umbrella`) accept such a model. Microbatches, shared centroid lists (`TM_PIMD_CENTROID=1`),
+biases and checkpoints work as on the CPU, and Metal runs are deterministic: a rerun or a restart gives the same
+trajectory bit for bit. Over 20 steps of a crystal and a molecule (P = 4), Metal beads stay within 3e-9 Å and the
+potential within 2e-7 eV of the CPU fp64 run. Limits:
+
+- the Metal model's own limits apply: fp32 and spline radial functions only, no polar models, and dispersion as
+  {doc}`dispersion` documents it;
+- an out-of-memory error is not retried with smaller microbatches (only CUDA does that): set `max_atoms` for
+  calls that do not fit;
+- the half steps run eagerly, without CUDA graphs or speculative chunks (`TM_PIMD_SYNC` defaults to 1, as on the CPU);
+- a checkpoint records the model's device and precision, so a run started on the CPU or CUDA cannot be continued
+  with a Metal model (or the reverse): the restart raises `ValueError`. Start a new `checkpoint_dir`, with
+  `initial_beads` from the last frame if needed.
+
+### Ring-polymer contraction of dispersion
+
+Evaluate a short-range model on all beads and a slowly varying correction on fewer beads.
+Load the full potential on the same device. For example, the following evaluates D3 at the centroid.
+
+```python
+from turbomace.pimd.forces import Contraction
+
+base = tm.load("model.tmace", device="cuda")
+full = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe", skin=2.0))
+result = pimd(atoms, base, beads=32, contraction=Contraction(full, beads=1))
+```
+
+The lowest normal modes give the contracted coordinates. TurboMACE evaluates the difference between the full and
+base potentials there and distributes its forces over the original beads using the gradient of the contracted
+energy. Choosing as many contracted beads as original beads runs the full model directly. This implementation
+supports fixed-cell dynamics.
+
+For 32 water molecules with 32 beads, the archived A100 run took 66.8 ms/step with D3 on every bead, 19.6 ms
+with four contracted beads and 12.5 ms with one. The separately averaged potential and centroid-virial kinetic energies agreed within
+the reported sampling uncertainties. A paired RTX 4080 SUPER comparison on four 1 ps walkers resolved
+increases of 0.246 ± 0.024 and 0.308 ± 0.063 meV per molecule in centroid-virial kinetic energy with
+four and one D3 beads respectively (95% intervals). The corresponding potentials agreed within the
+paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
+`--model`, `--device` and `--steps`.
 
 ### Shared centroid neighbour lists
 
@@ -685,5 +732,8 @@ The tests check the following (see {doc}`../accuracy`):
 - **Classical limit:** `P = 1` without a thermostat follows ASE's velocity Verlet to 1e-10, and `P = 1` with PILE
   gives the classical kinetic energy.
 - **Timestep:** without a thermostat the fluctuation of `H_P` scales with `dt^2`.
+- **Metal:** bead energies, forces and strain derivatives of a crystal, a molecule and a lone atom match the CPU
+  engine within the spline targets (1e-6 eV/atom, 1e-5 eV/A), in one call or one call per system, with per-bead
+  or centroid lists; a 20-step run follows the CPU trajectory and restarts exactly (`tests/pimd/test_pimd_metal.py`).
 - **i-PI:** statistical agreement for the same potential (harmonic trap, and a water molecule with MACE-OFF23
   small); i-PI is used as a black-box reference.

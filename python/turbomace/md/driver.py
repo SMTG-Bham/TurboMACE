@@ -31,12 +31,12 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
-                         _is_cuda_oom, _structure_list, _validate_batch_limits)
+                         _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
-from .._evaluation import BatchedEvaluator
+from .._evaluation import make_evaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints
-from ..neighbors import skin_bound
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device
+from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
@@ -52,8 +52,17 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress):
-    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more)."""
+def _log_array(rows, stress, hma=False):
+    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more, then with ``hma`` the
+    three HMA fields)."""
+    if hma:
+        from .hma import HMA_FIELDS
+
+        dtype = np.dtype((LOG_STRESS_DTYPE if stress else LOG_DTYPE).descr + list(HMA_FIELDS))
+        if stress:
+            return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
+                             + tuple(r[17:20]) for r in rows], dtype=dtype)
+        return np.array([tuple(r) for r in rows], dtype=dtype)
     if not stress:
         return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
     return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
@@ -73,8 +82,9 @@ class MDResult:
     energy : float
         Final potential energy in eV (NaN if ``failed``).
     failed : bool
-        A non-finite energy or force stopped the structure, or it alone did not fit in device
-        memory.
+        The structure blew up: a non-finite energy or force, positions non-finite or beyond 1e7 Angstrom,
+        or an atom moving more than 10 Angstrom in one step (``|v| dt``; finite energies do not save such
+        a run). Also set when it alone did not fit in device memory. A warning names the reason.
     steps : int
         Steps completed.
     log : numpy.ndarray
@@ -86,7 +96,9 @@ class MDResult:
         Nose-Hoover chains, and simply ``energy + kinetic`` for the stochastic methods), every ``log_interval``
         steps and at the last step (and step 0 of a fresh start). With ``MD(model, log_stress=True).run(...)`` also
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
-        under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is).
+        under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
+        also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
+        estimators for crystals (:class:`turbomace.md.HMA`).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -100,6 +112,11 @@ class MDResult:
     space_group_start, space_group_end : tuple or None
         Only with ``FixSymmetry`` and moyopy installed: ``(number, symbol)`` of the start and the final structure
         (:func:`turbomace.constraints.space_group`).
+    exchange : dict or None
+        Only for a member of a replica-exchange group (``run(..., exchange=ReplicaExchange(...))``): ``group`` (its
+        index in the groups), ``members`` (structure indices), ``temperatures`` (the ladder in K, ascending) and,
+        per neighbouring pair of the ladder, ``attempts``, ``accepted`` and ``acceptance``; the same dict for every
+        member of the group.
     """
 
     atoms: object
@@ -113,6 +130,7 @@ class MDResult:
     symmetry_kept: Optional[bool] = None
     space_group_start: Optional[tuple] = None
     space_group_end: Optional[tuple] = None
+    exchange: Optional[dict] = None  # replica exchange (#362): the structure's group, ladder and acceptances
 
 
 @dataclass
@@ -122,6 +140,7 @@ class MDStats:
     steps: int = 0
     atom_steps: int = 0
     rebuilds: int = 0
+    skin: float = 0.0  # the Verlet skin of the last batch in Angstrom: the one given, or what "auto" chose
     host_syncs: int = 0
     oom_retries: int = 0
     replays: int = 0  # speculative chunks undone and taken again one sync per step (TM_MD_SYNC)
@@ -171,6 +190,7 @@ class _Item:
     schedule: Optional[tuple] = None  # (start kt, end kt (eV), hold, length) of a moving target temperature (#127)
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
+    hma_ref: Optional[np.ndarray] = None  # lattice sites (n, 3) with hma=HMA(...) (#363)
     log: list = field(default_factory=list)
     frames: list = field(default_factory=list)
     frame_steps: list = field(default_factory=list)
@@ -185,16 +205,21 @@ class _Batch(MDState):
 
     def __init__(self, items, dev, species_of, cfg):
         fix_com = cfg["fix_com"]
-        geometry = BatchGeometry(items, dev, species_of)
+        real = self.real = cfg.get("real", torch.float64)  # float32 on mps (Metal, #391)
+        geometry = BatchGeometry(items, dev, species_of, real)
         self.items, self.counts = geometry.items, geometry.counts
         self.S = S = geometry.S
         self.n_atoms = geometry.n_atoms
         self.species, self.pos = geometry.species, geometry.pos
         cat = np.concatenate
-        t = lambda a, dt=torch.float64: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
+        t = lambda a, dt=real: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
         counts = np.asarray(self.counts, dtype=np.int64)
         self.offsets = np.concatenate([[0], np.cumsum(counts)])
         self.system, self.system32 = geometry.system_indices(counts, dev)
+        if real != torch.float64:  # float32 positions carry their rounding (stepper.compensated_drift)
+            host = cat([it.positions for it in items])
+            self.pos_lo = t(host - self.pos.cpu().numpy().astype(np.float64))
+            self.pos_ver = self.pos._version
         self.vel = t(cat([it.velocities for it in items]))
         self.mass = t(cat([it.masses for it in items]))
         self.inv_mass = 1.0 / self.mass
@@ -212,7 +237,7 @@ class _Batch(MDState):
         self.kt = t([it.kt for it in items])
         if any(it.schedule is not None for it in items):  # a moving target temperature (#127)
             sch = [it.schedule if it.schedule is not None else (it.kt, it.kt, 0, 1) for it in items]
-            self.kt_schedule = KtSchedule(*([s[q] for s in sch] for q in range(4)), dev)
+            self.kt_schedule = KtSchedule(*([s[q] for s in sch] for q in range(4)), dev, real)
         self.dof = t([it.dof for it in items])
         self.chi_mask = t(integ.chi_square_mask(self.counts, [it.dof for it in items]))
         self.fix_com = fix_com
@@ -228,16 +253,22 @@ class _Batch(MDState):
         self.dof_per_atom = t(np.repeat([it.dof for it in items], counts), torch.int64)
         self.sys_keys = t([it.sid for it in items], torch.int64)
         self.step = items[0].steps_done
-        self.energy = torch.full((S,), float("nan"), dtype=torch.float64, device=dev)
+        self.energy = torch.full((S,), float("nan"), dtype=real, device=dev)
+        self.node_energy = None  # float32 state: the per-atom energies of a log step (summed on the host, record)
         self.forces = torch.zeros_like(self.pos)
         self.W = None
         self.bad = torch.zeros(S, dtype=torch.bool, device=dev)
         self.x0, self.v0 = torch.empty_like(self.pos), torch.empty_like(self.vel)
+        self.x0_lo = None if self.pos_lo is None else torch.zeros_like(self.pos_lo)
         self.nl = None
         self.logs: list = []    # (step, host tensor (S, 4)) valid after the next sync
         self.frames: list = []  # (step, host tensor (N, 3))
         if any(not it.com for it in items):
             self.com_mask = t([1.0 if it.com else 0.0 for it in items])
+        if cfg.get("hma") is not None:  # harmonically mapped averaging (#363): lattice sites, N and 3 (N - 1)
+            self.hma_ref = t(cat([it.hma_ref for it in items]))
+            self.hma_n = t(counts)
+            self.hma_dims = t(3.0 * np.maximum(counts - 1, 0))
         from ..constraints import BatchConstraints
 
         self.constraints = BatchConstraints.build([it.cons for it in items], self.offsets, S, dev, self.inv_mass,
@@ -256,11 +287,15 @@ class _Batch(MDState):
                         continue
                     rows = self.offsets[j], self.offsets[j + 1]
                     dst = self.comp_state[k][name]
-                    src = torch.as_tensor(it.comp_state[k][name], device=dev)
+                    src = torch.as_tensor(it.comp_state[k][name], device=dev, dtype=dst.dtype)
                     if tag == "sys":
                         dst[j] = src
                     else:
                         dst[rows[0]:rows[1]] = src
+        if cfg.get("exchange_index") is not None:  # replica exchange (#362): targets from the exchanger's state
+            from .exchange import _ExchangeTargets
+
+            self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
@@ -321,8 +356,12 @@ class MD(_SimulationConfig):
         gives each its own. The temperature and the thermostats count ``3n`` minus the constrained degrees of
         freedom (with ``fix_com``, minus the translations the constraints leave free). Position and bond
         constraints work with supported barostats and ``domains``; see the constraints guide for exclusions.
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5).
+    skin : float or "auto", optional
+        Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
+        has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
+        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
+        saves most rebuilds; ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -332,6 +371,11 @@ class MD(_SimulationConfig):
         Log every this many steps (default 10); see :class:`MDResult`.
     log_stress : bool, optional
         Include the kinetic-plus-virial stress tensor in GPa in ``result.log["stress"]`` (default False).
+    hma : turbomace.md.HMA, optional
+        Also log the harmonically mapped averaging estimators of the potential energy and pressure of a crystal
+        (``energy_hma``, ``pressure_hma``, ``hma_fdr``; :class:`turbomace.md.HMA`). Fixed-cell ``NVT`` at a constant
+        temperature only, without constraints or ``domains``; not for liquids, diffusing atoms or a crystal near
+        melting. Default ``None``: the log and its cost are unchanged.
     trajectory_interval : int, optional
         Keep the positions every this many steps (default 0: none).
     noise : str, optional
@@ -367,7 +411,7 @@ class MD(_SimulationConfig):
         timestep=1.0,
         seed=0,
         fix_com=True,
-        skin=0.5,
+        skin="auto",
         max_atoms=None,
         max_systems=None,
         log_interval=10,
@@ -379,14 +423,19 @@ class MD(_SimulationConfig):
         balance=None,
         constraints="auto",
         log_stress=False,
+        hma=None,
     ):
         ensemble = as_ensemble(ensemble)
+        if hma is not None:
+            from .hma import HMA
+
+            if not isinstance(hma, HMA):
+                raise TypeError("hma must be a turbomace.md.HMA or None")
         if noise not in ("auto", "torch", "hash"):
             raise ValueError("noise must be 'auto', 'torch' or 'hash'")
         if not (math.isfinite(timestep) and timestep > 0):
             raise ValueError("timestep must be positive and finite")
-        if not math.isfinite(skin) or skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        check_skin(skin)
         if not math.isfinite(log_interval) or int(log_interval) != log_interval or log_interval < 1:
             raise ValueError("log_interval must be a positive integer")
         if (
@@ -413,6 +462,7 @@ class MD(_SimulationConfig):
             balance=balance,
             constraints=constraints,
             log_stress=bool(log_stress),
+            hma=hma,
         )
         self._configure(model, options)
 
@@ -426,6 +476,7 @@ class MD(_SimulationConfig):
             "checkpoint_dir",
             "checkpoint_interval",
             "trajectory_dir",
+            "exchange",
         )
     )
 
@@ -441,6 +492,7 @@ class MD(_SimulationConfig):
         checkpoint_dir=None,
         checkpoint_interval=0,
         trajectory_dir=None,
+        exchange=None,
     ):
         """Run dynamics on fresh inputs using this configuration.
 
@@ -484,6 +536,13 @@ class MD(_SimulationConfig):
         trajectory_dir : str, optional
             With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
             (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
+        exchange : turbomace.md.ReplicaExchange, optional
+            Temperature replica exchange between the structures (#362): ``ReplicaExchange(interval, groups)``. Each
+            group's ladder is its members' ``temperature`` values (constant and positive); a group always runs in
+            one batch (and on one device of a ``MultiGPU``), even beyond ``max_atoms`` or ``max_systems``. The log's
+            ``target_temperature`` records the temperature each structure holds, ``result.exchange`` the attempts
+            and acceptances per ladder pair. Needs a thermostat; under NpT only with ``CRescale`` or
+            ``BerendsenBarostat``; not with ``domains``. See the MD guide.
 
         Returns
         -------
@@ -503,6 +562,14 @@ class MD(_SimulationConfig):
         """
         if not math.isfinite(steps) or int(steps) != steps or steps < 0:
             raise ValueError("steps must be a nonnegative integer")
+        if exchange is not None:
+            from .exchange import ReplicaExchange
+
+            if not isinstance(exchange, ReplicaExchange):
+                raise ValueError(f"exchange must be a turbomace.md.ReplicaExchange, got {exchange!r}")
+        if self.hma is not None and self.hma.per_structure and type(self.model).__name__ == "MultiGPU":
+            raise NotImplementedError("HMA with one reference per structure is not implemented with MultiGPU; "
+                                      "use reference=None (the starting positions) or one reference for all")
         dispatched, result = self._multi_gpu(
             structures,
             dict(
@@ -514,10 +581,15 @@ class MD(_SimulationConfig):
                 checkpoint_dir=checkpoint_dir,
                 checkpoint_interval=checkpoint_interval,
                 trajectory_dir=trajectory_dir,
+                exchange=exchange,
             ),
         )
         if dispatched:
             return result
+        if exchange is not None:
+            if self.domains is not None:
+                raise NotImplementedError("replica exchange with domains= is not implemented (one structure over "
+                                          "many GPUs); run the replicas as a batch")
         ensemble = self.ensemble
         timestep = self.timestep
         seed = self.seed
@@ -538,6 +610,8 @@ class MD(_SimulationConfig):
 
         from .. import constraints as cons_mod
 
+        if domains is not None and self.hma is not None:
+            raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
             from ..domain_decomposition.md import _DomainMDRun
 
@@ -550,7 +624,7 @@ class MD(_SimulationConfig):
                 steps=steps,
                 seed=seed,
                 fix_com=fix_com,
-                skin=skin,
+                skin=resolve_skin(skin, AUTO_SKIN_ATOMS, False),  # many atoms per rank: "auto" is 0.5
                 log_interval=log_interval,
                 trajectory_interval=trajectory_interval,
                 callback=callback,
@@ -583,6 +657,12 @@ class MD(_SimulationConfig):
             raise ValueError("structure_ids needs one id per structure")
         bound = cons_mod.bind_all(cons_mod.per_structure(constraints, structures), structures, "md")
         check_npt_constraints(ensemble, bound)
+        hma_refs = [None] * len(structures)
+        if self.hma is not None:
+            from .hma import check_hma
+
+            check_hma(self.hma, ensemble, ramps, bound, domains)
+            hma_refs = self.hma.references(structures)
         tm = self._resolve_model()
         items = []
         for i, at in enumerate(structures):
@@ -624,18 +704,35 @@ class MD(_SimulationConfig):
                     cons=bound[i],
                     com=com,
                     schedule=schedule,
+                    hma_ref=hma_refs[i],
                 )
             )
-        dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
-        kind = "cuda" if dev.type == "cuda" else "cpu"
+        rex = None
+        if exchange is not None:  # replica exchange (#362): groups in one batch, the exchanger in the ensemble
+            from . import exchange as rex_mod
+
+            members = exchange.plan(structures, sched, ids, ensemble)
+            exchanger = exchange.component(members, ids, ensemble)
+            ensemble, rex_index = rex_mod.with_exchange(ensemble, exchanger)
+            rex_units = exchange._units(len(items))
+            unit_of = {k: q for q, u in enumerate(rex_units) if len(u) > 1 for k in u}
+            items = [items[k] for u in rex_units for k in u]  # each group contiguous in the queue
+            rex = (members, rex_index, exchange._groups_of(len(items)), unit_of)
+        n_call = max([call_atoms((it.n for it in items), _atom_budget(max_atoms, None, "cpu", tm), max_systems),
+                      *(it.n for it in items)])  # (a structure beyond the budget is one call of its own)
+        dev, real = state_device(tm, _mps_unsupported(tm, ensemble, bound, self.hma, rex), n_call, MPS_STATE_ATOMS)
+        kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
         cfg = dict(
+            real=real,
+            exchange_index=None if rex is None else rex[1],
+            units=None if rex is None else rex[3],
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
             steps=int(steps),
             seed=int(seed),
             fix_com=fix_com,
-            skin=float(skin),
+            skin=skin,  # (a number, or "auto": settled per batch in _BatchedMDRun.run)
             log_interval=int(log_interval),
             traj_interval=int(trajectory_interval),
             callback=callback,
@@ -643,33 +740,74 @@ class MD(_SimulationConfig):
             GPa=units.GPa,
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
+            hma=self.hma,
         )
         stats = MDStats()
         results: list = [None] * len(items)
         t0 = time.perf_counter()
         try:
             for elements, part in _element_groups(tm, dev, items):
-                tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+                _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:
             EngineReserve(tm, dev).close()
         stats.wall = time.perf_counter() - t0
         cons_mod.annotate_symmetry(results, structures, bound)
+        if rex is not None:
+            for k, info in rex_mod.summary(items, rex[0], rex[1], rex[2], temps).items():
+                results[k].exchange = info
         out = results[0] if single else results
         return (out, stats) if return_stats else out
 
 
-def _admit(queue, budget, max_systems):
+# Metal (#391): from this many atoms per engine call the float32 state on mps is faster than the host state
+# (MACE-MP-0 medium, M1 Max, Langevin NVT ms/step host vs mps: 512 atoms 8.17 vs 8.35, 1728 21.9 vs 20.7, 4096 47.7
+# vs 44.8, 8000 99.3 vs 93.2); TM_METAL_STATE=mps uses it at any size
+MPS_STATE_ATOMS = 1024
+
+
+def _mps_unsupported(tm, ensemble, bound, hma, exchange):
+    """Why a Metal run keeps its state on the CPU instead of ``mps`` (:func:`turbomace._simulation.state_device`),
+    or ``None``. The float32 device state covers the components marked ``mps_state`` (NVE; the Langevin, Bussi,
+    Berendsen, Andersen, GJF and VEC thermostats; the CRescale and Berendsen barostats); components with extended
+    coordinates whose integrals enter the conserved energy (Nose-Hoover chains, MTK, the Langevin piston,
+    Melchionna), trial evaluations (MonteCarloBarostat), constraints, replica exchange, HMA and polar models keep
+    the float64 host state."""
+    bad = [type(c).__name__ for c in ensemble.components if not getattr(c, "mps_state", False)]
+    if bad:
+        return ", ".join(dict.fromkeys(bad))
+    if any(bound):
+        return "constraints"
+    if exchange is not None:
+        return "replica exchange"
+    if hma is not None:
+        return "hma"
+    if getattr(tm, "is_polar", False):
+        return "polar models"
+    return None
+
+
+def _admit(queue, budget, max_systems, units=None):
     """Pop the next batch: queued items in order with the same completed step count, up to the atom
-    budget and ``max_systems`` (always at least one)."""
+    budget and ``max_systems`` (always at least one). ``units`` (``{index: unit}``, replica groups, #362): the
+    consecutive queued items of one unit are taken together or not at all (a unit alone is taken whatever its
+    size)."""
     taken, atoms = [], 0
     while queue:
         it = queue[0]
-        if taken and (it.steps_done != taken[0].steps_done or atoms + it.n > budget
-                      or (max_systems is not None and len(taken) >= max_systems)):
+        k = 1
+        if units is not None and it.index in units:
+            u = units[it.index]
+            while k < len(queue) and units.get(queue[k].index) == u:
+                k += 1
+        block = [queue[q] for q in range(k)]
+        n = sum(b.n for b in block)
+        if taken and (it.steps_done != taken[0].steps_done or atoms + n > budget
+                      or (max_systems is not None and len(taken) + k > max_systems)):
             break
-        taken.append(queue.popleft())
-        atoms += it.n
+        for _ in range(k):
+            taken.append(queue.popleft())
+        atoms += n
     return taken
 
 
@@ -689,9 +827,21 @@ class _BatchedMDRun:
     stats: MDStats
 
     def run(self):
+        self.sync_kind = "mps" if self.dev.type == "mps" else self.kind  # the Metal state speculates too (#391)
         self.queue = deque(self.items)
         self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
         self.stats.max_atoms = self.budget
+        # skin="auto" (#118): by the atoms of an engine call of this run (all of them, or a batch within the limits)
+        n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
+        units = self.cfg.get("units")
+        if units:  # a replica group is one call whatever the limits (#362)
+            group = {}
+            for it in self.items:
+                if it.index in units:
+                    group[units[it.index]] = group.get(units[it.index], 0) + it.n
+            n_call = max([n_call, *group.values()])
+        self.cfg = dict(self.cfg, skin=resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda"))
+        self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
         self.varies_cell = self.stepper.varies_cell
@@ -701,14 +851,14 @@ class _BatchedMDRun:
         # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
         self.evaluates = any(getattr(c, "evaluates", False) for c in self.cfg["ensemble"].components)
         self.traj_every = self.cfg["traj_interval"]
-        sync_max = _sync_interval(self.kind)
+        sync_max = _sync_interval(self.sync_kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
         # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
         # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
         # Monte-Carlo barostat only computes stress for logging and the final result.
         self.virial_always = self.kind == "cuda" and not self.evaluates
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
-        self.evaluator = BatchedEvaluator(
+        self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
         )
 
@@ -716,7 +866,7 @@ class _BatchedMDRun:
         self.res_steps = _reserve_steps(sync_max)
         self.oom_at = {}
         while self.queue:
-            if self.run_batch(_admit(self.queue, self.budget, self.max_systems)):
+            if self.run_batch(_admit(self.queue, self.budget, self.max_systems, self.cfg.get("units"))):
                 # Release cached blocks after the failed batch and its graphs leave the stack.
                 torch.cuda.empty_cache()
 
@@ -739,8 +889,7 @@ class _BatchedMDRun:
     def run_batch(self, items):
         steps = self.cfg["steps"]
         log_every = self.cfg["log_interval"]
-        f64 = torch.float64
-        sync_max = _sync_interval(self.kind)
+        sync_max = _sync_interval(self.sync_kind)
         needs_virial = self.stepper.needs_virial
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
@@ -757,11 +906,12 @@ class _BatchedMDRun:
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
         self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
+        _keep_lo(b)
         b.v0.copy_(b.vel)
         b.c0 = b.cell.clone()
         b.cs0 = _clone_state(b.comp_state) if self.stateful else None
         try:
-            self.evaluate(b, True, b.any_periodic)
+            self.evaluate(b, True, b.any_periodic, log=True)
         except _Runaway:  # a structure came in already blown up: it finishes as failed, the rest start again
             self.drop_bad(b)
             return False
@@ -773,6 +923,9 @@ class _BatchedMDRun:
                 it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
                 if not self.retry_alone(it0, rng_before_step):
                     self.finish(it0, True)
+                return True
+            if self.one_unit(b):
+                self.fail_unit(b)
                 return True
             self.requeue(b, _halved_budget(b.n_atoms))
             return True
@@ -804,9 +957,14 @@ class _BatchedMDRun:
         sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
+        # #382: an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
+        # last step shows one goes back to its start and takes single steps to its end, so the failing step is found
+        # as with one sync per step.
+        dt = self.cfg["dt"]
+        replay_to = 0
         while b.step < steps:
             k = 1
-            if speculate and not single:
+            if speculate and not single and b.step >= replay_to:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
                 if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
@@ -835,7 +993,7 @@ class _BatchedMDRun:
                 vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
                 status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
                 self.stats.host_syncs += 1
-                if math.isfinite(status[1]):
+                if math.isfinite(status[1]) and not _too_fast(float(status[2]), dt):
                     rebuild = not status[0] < self.cfg["skin"]
                     try:
                         self.evaluate(b, rebuild, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
@@ -867,8 +1025,8 @@ class _BatchedMDRun:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
                                                     float(status[2]), self.cfg)
                     continue
-                # the evaluation before this step was not finite: back to before it, the eager step below drops
-                # the structures that went bad
+                # the evaluation before this step was not finite, or an atom moves too fast: back to before it, the
+                # eager step below drops the structures that went bad
                 sg.restore(b, 0)
                 if gst0 is not None:
                     b.gen.set_state(gst0)
@@ -877,6 +1035,7 @@ class _BatchedMDRun:
                 rng_before_step = b.gen.get_state()
                 eval_before_step = (b.energy, b.forces, b.W, b.volume) if self.varies_cell else None
                 b.x0.copy_(b.pos)
+                _keep_lo(b)
                 b.v0.copy_(b.vel)
                 b.c0.copy_(b.cell)
                 if self.stateful:
@@ -890,18 +1049,25 @@ class _BatchedMDRun:
                     flag = torch.ones((), dtype=torch.bool, device=self.dev)
                 if b.bad is None:
                     b.bad = _bad_of(b)
-                parts = [flag.to(f64), b.bad.sum().to(f64)]
+                parts = [flag.to(b.real), b.bad.sum().to(b.real)]
                 if speculate:
-                    parts += [bound, torch.linalg.vector_norm(b.vel, dim=1).amax()]
+                    parts.append(bound)
+                parts.append(_vmax(b))
                 status = torch.stack(parts).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
+                self.settle(b)
                 if status[1] > 0:  # the last evaluation was not finite: drop those structures, go on
+                    outcome = "bad"
+                    break
+                if _too_fast(float(status[-1]), dt):  # an atom outruns any integrator (#382): drop, go on
+                    b.bad = b.bad | _fast_of(b, dt)
+                    b.runaway_error = _fast_reason(float(status[-1]), dt)
                     outcome = "bad"
                     break
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
                 try:
-                    self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial))
+                    self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial), log=log_now)
                     # Include trial moves and their accepted-force evaluations in the same retry boundary. Keep
                     # the pre-step outputs until these finish; a retry must replay the entire step, including RNG.
                     self.after_forces(b, log_now)
@@ -949,6 +1115,8 @@ class _BatchedMDRun:
                             self.stats.host_syncs += 1
                             fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                       and math.isfinite(status[2 * j + 1]))), None)
+                            if fail is None and _too_fast(float(status[2 * k]), dt):
+                                fail, replay_to = 0, step0 + k
                             if fail is not None:
                                 break
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
@@ -995,6 +1163,7 @@ class _BatchedMDRun:
             snaps, checks = [], []
             probe = b.energy.sum() + b.forces.sum()  # the evaluation before the chunk, checked at its first step
             fail = None
+            step0 = b.step
             try:
                 for i in range(k):
                     snaps.append(self.snap_of(b))
@@ -1007,11 +1176,15 @@ class _BatchedMDRun:
                         checks.append(torch.linalg.vector_norm(b.vel, dim=1).amax())
                         status = torch.stack(checks).cpu().numpy()  # the chunk's one sync
                         self.stats.host_syncs += 1
+                        self.settle(b)
                         fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                   and math.isfinite(status[2 * j + 1]))), None)
+                        if fail is None and _too_fast(float(status[2 * k]), dt):
+                            fail, replay_to = 0, step0 + k
                         if fail is not None:
                             break
-                    probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False)
+                    probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False,
+                                          log=log_now)
                     self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
             except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
@@ -1048,16 +1221,35 @@ class _BatchedMDRun:
                 it0 = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)[0]
                 if not self.retry_alone(it0, rng_before_step, eval_before_step):
                     self.finish(it0, True)
+            elif self.one_unit(b):
+                self.fail_unit(b)
             else:
                 self.requeue(b, _halved_budget(b.n_atoms))
         return outcome == "oom"
 
-    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None):
+    def one_unit(self, b):
+        """The batch is one replica group (#362), which cannot be split into smaller batches."""
+        units = self.cfg.get("units")
+        return bool(units) and len({units.get(it.index) for it in b.items}) == 1 and b.items[0].index in units
+
+    def fail_unit(self, b):
+        """A replica group alone did not fit in device memory: its structures finish as failed."""
+        import warnings
+
+        items = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
+        warnings.warn(f"MD: replica group of structures {[it.index for it in items]} does not fit in device memory "
+                      "as one batch; its structures finish as failed")
+        for it in items:
+            self.finish(it, True)
+
+    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False):
         """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
         :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
         or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
-        graphs' static output buffers (energy, forces, virial), which the engine then writes directly."""
+        graphs' static output buffers (energy, forces, virial), which the engine then writes directly. ``log``: a log
+        step; float32 state (Metal) also takes the per-atom energies then, which the log row sums in float64."""
         virial = virial or (self.virial_always and b.any_periodic)
+        node = log and b.pos_lo is not None
         try:
             res = self.evaluator.evaluate(
                 b,
@@ -1069,6 +1261,7 @@ class _BatchedMDRun:
                 out=out,
                 reserve=self.reserve,
                 reserve_bytes=_SNAP_BYTES * b.n_atoms * self.res_steps,
+                node_energy=node,
             )
         except (RuntimeError, ValueError, OverflowError) as exc:
             # A structure that blew up (positions non-finite or astronomically far, e.g. too large a time step) makes
@@ -1080,10 +1273,12 @@ class _BatchedMDRun:
             if not bool(runaway.any()):
                 raise
             b.bad = runaway
-            b.runaway_error = f"{type(exc).__name__}: {exc}"
+            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
+                               f"{type(exc).__name__}: {exc}")
             raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
+        b.node_energy = res.get("node_energy") if node else None
         if b.constraints is not None:
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             self.stepper.constrain_forces(b)
@@ -1110,8 +1305,7 @@ class _BatchedMDRun:
         if reason is not None and failed:
             import warnings
 
-            warnings.warn(f"MD: structure(s) {failed} blew up (positions non-finite or beyond {_RUNAWAY_DIST:g} A) "
-                          f"and finish as failed; the neighbour search raised {reason}")
+            warnings.warn(f"MD: structure(s) {failed} blew up ({reason}) and finish as failed")
         for it in reversed(keep):
             self.queue.appendleft(it)
 
@@ -1119,7 +1313,7 @@ class _BatchedMDRun:
         """The skin rule's bound at the current positions (0-d tensor, no sync); infinite (a rebuild) when the last
         rebuild failed on runaway structures and left no list."""
         if b.nl is None:
-            return torch.full((), float("inf"), dtype=torch.float64, device=b.pos.device)
+            return torch.full((), float("inf"), dtype=b.pos.dtype, device=b.pos.device)
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
 
     def trial(self, b, pos, cell):
@@ -1151,8 +1345,14 @@ class _BatchedMDRun:
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
+        if self.cfg.get("hma") is not None:
+            row = torch.cat([row, self.cfg["hma"].columns(b, self.cfg["kB"], self.cfg["GPa"])], 1)
+        if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
+            ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
+            atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
+            row = (row.clone(), atoms, None if ext is None else ext.clone())  # host row at the next sync (settle)
         if self.cfg["callback"] is not None:
-            host = row.cpu().numpy()
+            host = (_host_row(b, *row, self.cfg["kB"]) if isinstance(row, tuple) else row.cpu()).numpy()
             self.stats.host_syncs += 1
             b.logs.append((b.step, torch.from_numpy(host)))
             self.cfg["callback"](
@@ -1168,27 +1368,45 @@ class _BatchedMDRun:
                     host[:, 6].copy(),
                 )
             )
+        elif isinstance(row, tuple):
+            b.logs.append((b.step, row))
         else:
             b.logs.append((b.step, row.to("cpu", non_blocking=True)))
 
+    def settle(self, b):
+        """Host log rows for the entries the float32 state queued on the device (:meth:`record`). Called right after
+        a sync, when their values are ready: copies, no wait."""
+        if b.pos_lo is None:
+            return
+        done = min(getattr(b, "settled", 0), len(b.logs))  # (an undo may have dropped settled entries)
+        for i in range(done, len(b.logs)):
+            step, row = b.logs[i]
+            if isinstance(row, tuple):
+                b.logs[i] = (step, _host_row(b, *row, self.cfg["kB"]))
+        b.settled = len(b.logs)
+
     def flush(self, b):
         """Move the queued log rows and frames to the items (after a sync)."""
+        self.settle(b)
         for step, row in b.logs:
             row = row.numpy()
             for j, it in enumerate(b.items):
                 it.log.append((step, *row[j]))
         for step, pos in b.frames:
-            pos = pos.numpy()
+            pos = np.asarray(pos.cpu().numpy(), dtype=np.float64)
             for j, it in enumerate(b.items):
                 it.frames.append(pos[b.offsets[j] : b.offsets[j + 1]].copy())
                 it.frame_steps.append(step)
-        b.logs, b.frames = [], []
+        b.logs, b.frames, b.settled = [], [], 0
 
     def to_items(self, b, pos, vel, cell=None, comp_state=None):
         """Host items of the batch at ``pos``/``vel``/``cell`` (its state after ``b.step`` steps)."""
         self.flush(b)
-        pos, vel = pos.cpu().numpy(), vel.cpu().numpy()
-        cells = (b.cell if cell is None else cell).cpu().numpy()
+        lo = None if b.pos_lo is None else (_lo_of(b) if pos is b.pos else b.x0_lo if pos is b.x0 else None)
+        pos, vel = np.asarray(pos.cpu().numpy(), dtype=np.float64), np.asarray(vel.cpu().numpy(), dtype=np.float64)
+        if lo is not None:  # float32 state: the positions are pos + pos_lo
+            pos = pos + lo.cpu().numpy()
+        cells = np.asarray((b.cell if cell is None else cell).cpu().numpy(), dtype=np.float64)
         if comp_state is not None:
             b.comp_state = comp_state
         out = []
@@ -1213,7 +1431,7 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = _log_array(it.log, self.cfg["log_stress"])
+        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None)
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1228,12 +1446,22 @@ class _BatchedMDRun:
     def harvest(self, b):
         if b.bad is None:
             b.bad = _bad_of(b)
-        bad = b.bad.cpu().numpy()  # also completes the queued host copies
+        # the last step's second half kick is after its check: the final velocities too (#382)
+        flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()  # also completes the host copies
         self.stats.host_syncs += 1
+        bad = flags[0] | flags[1]
+        if flags[1].any():
+            import warnings
+
+            warnings.warn(f"MD: structure(s) {[it.index for j, it in enumerate(b.items) if flags[1][j]]} blew up "
+                          f"(an atom moves more than {_RUNAWAY_STEP:g} A per step at the last step, with finite "
+                          "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
-        e, f = b.energy.cpu().numpy(), b.forces.cpu().numpy()
-        W = b.W.cpu().numpy() if b.W is not None else None
-        vol = b.volume.cpu().numpy()
+        e, f = b.energy.cpu().numpy().astype(np.float64), b.forces.cpu().numpy().astype(np.float64)
+        if b.node_energy is not None:  # float32 state: the last (log) step's energies summed in float64
+            e = _system_sums(b, b.node_energy)
+        W = b.W.cpu().numpy().astype(np.float64) if b.W is not None else None
+        vol = b.volume.cpu().numpy().astype(np.float64)
         for j, it in enumerate(items_now):
             stress = None
             if W is not None and np.isfinite(vol[j]):
@@ -1283,24 +1511,74 @@ class _BatchedMDRun:
             b.gen.get_state() if b.gen is not None else None,
             len(b.logs),
             len(b.frames),
+            None if b.pos_lo is None else _lo_of(b).clone(),
         )
 
     def undo(self, b, snap):
         """Back to ``snap`` (:func:`snap_of`), with ``b.x0``... set to it, as at the start of a single step."""
-        step, pos, vel, cell, cs, energy, forces, W, bad, volume, gen_state, n_logs, n_frames = snap
+        step, pos, vel, cell, cs, energy, forces, W, bad, volume, gen_state, n_logs, n_frames, lo = snap
         self.stats.steps -= b.step - step
         self.stats.atom_steps -= (b.step - step) * b.n_atoms
         for dst, src in ((b.pos, pos), (b.vel, vel), (b.cell, cell), (b.x0, pos), (b.v0, vel), (b.c0, cell)):
             dst.copy_(src)
+        if lo is not None:  # float32 state: the carried rounding of those positions too
+            b.pos_lo.copy_(lo)
+            b.x0_lo.copy_(lo)
+            b.pos_ver = b.pos._version
         b.volume = volume
         if self.stateful:
             b.comp_state, b.cs0 = cs, _clone_state(cs)
         b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
+        b.node_energy = None
         if gen_state is not None:
             b.gen.set_state(gen_state)
         b.step = step
         del b.logs[n_logs:]
         del b.frames[n_frames:]
+
+
+def _lo_of(b):
+    """The carried rounding of the float32 positions (:func:`~turbomace.md.stepper.compensated_drift`), zeroed when
+    something else moved ``b.pos`` since the last compensated drift (the drift would drop it then)."""
+    if b.pos._version != b.pos_ver:
+        b.pos_lo.zero_()
+        b.pos_ver = b.pos._version
+    return b.pos_lo
+
+
+def _keep_lo(b):
+    """``b.x0_lo``: the carried rounding of the positions ``b.x0`` was just copied from (float32 state)."""
+    if b.x0_lo is not None:
+        b.x0_lo.copy_(_lo_of(b))
+
+
+def _system_sums(b, values):
+    """Float64 per-system sums of per-atom values (a device tensor or a float64 host array) on the host (float32
+    state: log rows, final energies)."""
+    sys_h = getattr(b, "system_host", None)
+    if sys_h is None:
+        sys_h = b.system_host = np.repeat(np.arange(b.S), np.asarray(b.counts, dtype=np.int64))
+    if torch.is_tensor(values):
+        values = np.asarray(values.cpu().numpy(), dtype=np.float64)
+    return np.bincount(sys_h, weights=values, minlength=b.S)
+
+
+def _host_row(b, row, atoms, ext, kB):
+    """A log row of the float32 state (:meth:`_BatchedMDRun.record`) on the host: the device row, with the kinetic
+    energy (and the potential energy, when the step's per-atom energies were taken) summed in float64 from the atoms,
+    the temperature from that kinetic energy and ``conserved = potential + kinetic + extended`` in float64. The
+    engine's float32 system energy is a correctly rounded compensated sum, but its spacing (1 meV at 9000 eV) would
+    quantise the conserved energy; per-atom values summed in float64 are within about 1e-5 eV of the float64 path."""
+    host = np.asarray(row.cpu().numpy(), dtype=np.float64)
+    a = np.asarray(atoms.cpu().numpy(), dtype=np.float64)
+    k = _system_sums(b, a[0])
+    if a.shape[0] > 1:
+        host[:, 0] = _system_sums(b, a[1])
+    dof = np.array([it.dof for it in b.items], dtype=np.float64)
+    host[:, 1] = k
+    host[:, 2] = np.where(dof > 0, 2 * k / (np.maximum(dof, 1) * kB), 0.0)
+    host[:, 5] = host[:, 0] + k + (0.0 if ext is None else np.asarray(ext.cpu().numpy(), dtype=np.float64))
+    return torch.from_numpy(host)
 
 
 def _clone_state(comp_state):
@@ -1320,21 +1598,53 @@ def _runaway_of(b):
     """Per system: a position is non-finite or beyond ``_RUNAWAY_DIST``."""
     p = b.pos
     far = (~torch.isfinite(p)).any(1) | (p.abs().amax(1) > _RUNAWAY_DIST)
-    return integ.system_sum(far.to(torch.float64), b.segments, b.S) > 0
+    return integ.system_sum(far.to(p.dtype), b.segments, b.S) > 0
+
+
+# An atom that moves farther than this (Angstrom) in one step, |v| dt at a step's check, marks a structure that blew up
+# although its energies and forces stay finite (#382: 216 H2O, MP-0 medium fp32, 3 fs with H at 3.024 amu reached
+# 1e16 K and finished with failed=False; with this test the 8 replicas stop 27-74 steps in). Stable water moved no atom
+# more than 0.16 A per step (1 fs; 2 fs with mass repartitioning; 5000 K at 0.5 fs); a 10 keV hydrogen recoil at
+# 0.01 fs moves 0.14 A, the fastest hydrogen of 1e12 Maxwell draws at 10,000 K 0.7 A in 1 fs. A displacement larger
+# than any MACE cutoff in one step is beyond what an integrator follows.
+_RUNAWAY_STEP = 10.0
+
+
+def _vmax(b):
+    """The largest atom speed of the batch (0-d device tensor; 0 for a batch without atoms)."""
+    v = torch.linalg.vector_norm(b.vel, dim=1)
+    return v.amax() if v.numel() else v.new_zeros(())
+
+
+def _too_fast(vmax, dt):
+    """Host test of a synced ``vmax``: some atom moves farther than ``_RUNAWAY_STEP`` per step (or is not finite)."""
+    return not (vmax * dt <= _RUNAWAY_STEP)
+
+
+def _fast_of(b, dt):
+    """Per system: an atom moves farther than ``_RUNAWAY_STEP`` per step (``|v| dt``) or its velocity is not finite."""
+    fast = ~(torch.linalg.vector_norm(b.vel, dim=1) * dt <= _RUNAWAY_STEP)
+    return integ.system_sum(fast.to(b.vel.dtype), b.segments, b.S) > 0
+
+
+def _fast_reason(vmax, dt):
+    return (f"an atom moved {vmax * dt:.3g} A in one step, more than {_RUNAWAY_STEP:g} A, with finite energies and "
+            "forces: the time step is too large for this system")
 
 
 def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
-    bad_atom = (~torch.isfinite(b.forces)).any(1).to(torch.float64)
+    bad_atom = (~torch.isfinite(b.forces)).any(1).to(b.forces.dtype)
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 
 
-SYNC_DEFAULT = {"cuda": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step
+SYNC_DEFAULT = {"cuda": 16, "mps": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step
 
 
 def _sync_interval(kind):
-    """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and 1 on the CPU,
-    where tensor operations finish before they return and a sync costs nothing."""
+    """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and on the Metal state
+    (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
+    return and a sync costs nothing."""
     import os
 
     v = os.environ.get("TM_MD_SYNC", "")

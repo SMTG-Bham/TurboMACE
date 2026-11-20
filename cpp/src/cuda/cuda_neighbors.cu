@@ -143,6 +143,55 @@ __global__ void __launch_bounds__(kSmallBlock)
   for (int64_t i = tid; i < N; i += bd) order[bin_start[sb[i]] + rk[i]] = i;
 }
 
+// Extent of the atoms of every system in its search frame (#104): f = pos @ cinv per atom, its minimum and maximum
+// per system and axis and the atom count per system, in ONE block, in place of torch's einsum, two scatter
+// reductions and a bincount (about seven launches per search of a batch with a non-periodic axis). ``out``
+// (uint64[7 S + 1]): [0, 3 S) the minima and [3 S, 6 S) the maxima as float64 bit patterns (+inf and -inf where a
+// system has no atom), [6 S, 7 S) the counts, [7 S] non-zero when a coordinate is not finite. Minima and maxima do
+// not depend on the order of the atoms, so the compare-and-swap loops give the same values as any reduction.
+constexpr int64_t kExtentN = int64_t(1) << 18;
+
+__device__ __forceinline__ void atomic_min_f64(unsigned long long* p, double v) {
+  unsigned long long old = *p;
+  while (v < __longlong_as_double(static_cast<long long>(old))) {
+    const unsigned long long seen = atomicCAS(p, old, static_cast<unsigned long long>(__double_as_longlong(v)));
+    if (seen == old) break;
+    old = seen;
+  }
+}
+__device__ __forceinline__ void atomic_max_f64(unsigned long long* p, double v) {
+  unsigned long long old = *p;
+  while (v > __longlong_as_double(static_cast<long long>(old))) {
+    const unsigned long long seen = atomicCAS(p, old, static_cast<unsigned long long>(__double_as_longlong(v)));
+    if (seen == old) break;
+    old = seen;
+  }
+}
+
+__global__ void __launch_bounds__(kSmallBlock)
+    k_nl_extent(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
+                const double* __restrict__ cinv, int64_t S, unsigned long long* __restrict__ out) {
+  const int tid = threadIdx.x, bd = blockDim.x;
+  for (int64_t k = tid; k < 7 * S + 1; k += bd)
+    out[k] = k < 3 * S ? 0x7FF0000000000000ull : k < 6 * S ? 0xFFF0000000000000ull : 0ull;
+  __syncthreads();
+  for (int64_t i = tid; i < N; i += bd) {
+    const int64_t s = sys[i];
+    const double* __restrict__ c = cinv + 9 * s;
+    const double p0 = pos[3 * i], p1 = pos[3 * i + 1], p2 = pos[3 * i + 2];
+    atomicAdd(out + 6 * S + s, 1ull);
+    for (int k = 0; k < 3; ++k) {
+      const double f = p0 * c[k] + p1 * c[3 + k] + p2 * c[6 + k];
+      if (!isfinite(f)) {
+        atomicOr(out + 7 * S, 1ull);
+        continue;
+      }
+      atomic_min_f64(out + 3 * s + k, f);
+      atomic_max_f64(out + 3 * S + 3 * s + k, f);
+    }
+  }
+}
+
 // exclusive scan of the counts (one block) into ``starts`` and the total into status[1]
 __global__ void __launch_bounds__(kSmallBlock) k_nl_scan(int64_t N, const int64_t* __restrict__ counts,
                                                          int64_t* __restrict__ starts, int64_t* __restrict__ status) {
@@ -345,6 +394,16 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
       ptr<int64_t>(bin_id), ptr<int32_t>(wrap), ptr<double>(xw), ptr<int64_t>(order), ptr<int64_t>(bin_start),
       ptr<int64_t>(status));
   check_launch("prep");
+}
+
+void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,
+                    uintptr_t out, uintptr_t stream) {
+  if (n_atoms <= 0 || n_atoms > kExtentN || n_systems <= 0)
+    throw std::runtime_error("neighbour list: the extent kernel needs 1..262144 atoms and at least one system");
+  k_nl_extent<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const double>(cinv), n_systems,
+      ptr<unsigned long long>(out));
+  check_launch("extent");
 }
 
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {

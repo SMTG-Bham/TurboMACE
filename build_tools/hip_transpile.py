@@ -16,6 +16,10 @@ import re
 
 
 STAGES = ("engine", "plan", "graph", "offload", "node_ops", "radial", "conv", "symcon")
+# Op kinds of make_cuda_polar_op (cuda_polar.cu). Polar (long-range) models are not part of the generic HIP port, so
+# cuda_polar.cu is not a stage; the generated factory rejects these kinds by name. generate() checks this list
+# against the canonical factory, so a new polar op cannot fall through to a less clear error.
+POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "node_mlp", "lr_feat", "lr_energy")
 
 
 def once(source: str, old: str, new: str) -> str:
@@ -93,6 +97,19 @@ def adapt(name: str, source: str) -> str:
                         "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
         source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
                       '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
+        # cuda_polar.cu is not compiled for HIP: no reference to its definitions may remain (#355). Polar ops are
+        # rejected when the model is loaded (add_op); E.lr, which only polar ops set, stays false, so the
+        # long-range position/gradient set-up and its geometry bytes are dead code here. The text below passes the
+        # renames that follow, so it does not name the NVIDIA backend.
+        kinds = ", ".join(f'"{kind}"' for kind in POLAR_KINDS)
+        source = once(source, "  if (auto op = make_cuda_polar_op(kind, p)) return op;\n",
+                      f"  for (const char* polar : {{{kinds}}})\n"
+                      "    if (kind == polar)\n"
+                      "      throw std::invalid_argument(\"polar (long-range) models are not supported by the HIP backend (op '\" +\n"
+                      "                                  kind + \"'); use the CPU backend\");\n")
+        source = once(source, "  if (E.lr) lr_begin(E, (const double*)pos_p);  // positions of the long-range ops, internal order\n", "")
+        source = once(source, "  if (E.lr) lr_backward_begin(E);\n", "")
+        source = once(source, " + int64_t(lr_geom_bytes(E));", ";")
     if name == "cuda_radial.cu":
         # Preserve the qualified full-graph exact allocation even when the CUDA
         # A/B variable TM_REX_VIEW is set in the caller's environment.
@@ -113,6 +130,16 @@ def adapt(name: str, source: str) -> str:
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
                       "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)\n"
                       "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
+                      "")
+        # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
+        source = once(source,
+                      "std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu\n"
+                      "// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),\n"
+                      "// bytes of the shared long-range geometry\n"
+                      "void lr_prepare(CudaEngineImpl& E);\n"
+                      "void lr_begin(CudaEngineImpl& E, const double* pos);\n"
+                      "void lr_backward_begin(CudaEngineImpl& E);\n"
+                      "size_t lr_geom_bytes(const CudaEngineImpl& E);\n",
                       "")
         source = region(source, "inline std::string nvrtc_architecture(int device)",
                         "using DSpline =", 'inline std::string nvrtc_architecture(int) { return "disabled"; }\n\n')
@@ -174,6 +201,13 @@ def generate(root: Path, output: Path) -> None:
         target = output / dest
         if not target.exists() or target.read_text(encoding="utf-8") != text:
             target.write_text(text, encoding="utf-8", newline="\n")
+    polar = root / "cpp/src/cuda/cuda_polar.cu"
+    polar_text = polar.read_text(encoding="utf-8")
+    from hip_generic_ops import _function
+    factory = _function(polar_text, "std::unique_ptr<COp> make_cuda_polar_op(")
+    if tuple(re.findall(r'kind\s*==\s*"([a-z_]+)"', factory)) != POLAR_KINDS:
+        raise ValueError("HIP adaptation: make_cuda_polar_op kinds changed; update POLAR_KINDS")
+    inputs[polar.relative_to(root).as_posix()] = hashlib.sha256(polar_text.encode()).hexdigest()
     for stage in STAGES:
         for suffix in ("", "_f32"):
             emit(root / f"cpp/src/cuda/cuda_{stage}{suffix}.cu", f"hip_{stage}{suffix}.hip")

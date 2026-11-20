@@ -114,7 +114,8 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
-  if (on_cpu) error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device cpu)");
+  if (on_cpu || on_metal)
+    error->all(FLERR, "pair_style turbomace/kk needs the model on a CUDA device (not device {})", device_kind);
   if (eflag_atom) {
     memoryKK->destroy_kokkos(k_eatom, eatom);
     memoryKK->create_kokkos(k_eatom, eatom, maxeatom, "pair:eatom");
@@ -147,7 +148,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
                     recv_off.data(), recv_rows.data()};
   const int rc = api->compute(state, flags, nlocal, nghost, n_edges, x.data(), d_species.data(), d_sender.data(),
                               d_receiver.data(), &halo, version, chunk_width(), &exchange_trampoline_kk, this,
-                              d_ne.data(), d_frc.data(), vflag_global ? vir : nullptr, err, sizeof(err));
+                              d_ne.data(), d_frc.data(), vflag_global ? vir : nullptr, nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace/kk: {}", err);
 
   auto frc = d_frc;

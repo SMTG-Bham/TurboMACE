@@ -1,0 +1,65 @@
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/e3nn/o3/_wigner.py:10: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+  _Jd, _W3j_flat, _W3j_indices = torch.load(os.path.join(os.path.dirname(__file__), 'constants.pt'))
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/torch/jit/_serialization.py:176: FutureWarning: `torch.jit.load` is deprecated. Please switch to `torch.export`.
+  warnings.warn(
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/torch/jit/_serialization.py:176: FutureWarning: `torch.jit.load` is deprecated. Please switch to `torch.export`.
+  warnings.warn(
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/torch/jit/_serialization.py:176: FutureWarning: `torch.jit.load` is deprecated. Please switch to `torch.export`.
+  warnings.warn(
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+
+== 64 atoms (3 elements) ==
+  symmetrix:gpu:fp32                  5.8 ms/step  ok
+<symmetrix-xl>/.venv/lib/python3.12/site-packages/turbomace/_hip_backend.py:44: TurboMACEWarning: radial spline stored-table sampled error 1.1e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  return method(model, *args, **kwargs)
+  turbomace:gpu:fp32                  3.0 ms/step  ok
+
+== 216 atoms (3 elements) ==
+  symmetrix:gpu:fp32                 11.1 ms/step  ok
+  turbomace:gpu:fp32                  5.3 ms/step  ok
+
+== 512 atoms (3 elements) ==
+  symmetrix:gpu:fp32                 18.5 ms/step  ok
+  turbomace:gpu:fp32                  8.7 ms/step  ok
+
+== 1000 atoms (3 elements) ==
+  symmetrix:gpu:fp32                 32.1 ms/step  ok
+  turbomace:gpu:fp32                 14.6 ms/step  ok
+
+== 1728 atoms (3 elements) ==
+  symmetrix:gpu:fp32                 51.2 ms/step  ok
+  turbomace:gpu:fp32                 23.3 ms/step  ok
+
+Speedup over serial symmetrix:gpu:fp32 (x; higher is faster)
+atoms  symmetrix:gpu:fp32  turbomace:gpu:fp32
+-----  ------------------  ------------------
+64     1.0x                1.9x              
+216    1.0x                2.1x              
+512    1.0x                2.1x              
+1000   1.0x                2.2x              
+1728   1.0x                2.2x              
+
+Throughput (atom-steps/s; energy + forces + stress)
+atoms  symmetrix:gpu:fp32  turbomace:gpu:fp32
+-----  ------------------  ------------------
+64     10,977              21,223            
+216    19,399              40,965            
+512    27,689              58,626            
+1000   31,185              68,284            
+1728   33,761              74,141            
+
+Agreement with symmetrix:gpu:fp32: max |dF| (eV/A) on the unperturbed structure
+atoms  symmetrix:gpu:fp32  turbomace:gpu:fp32
+-----  ------------------  ------------------
+64     0.0e+00             1.8e-04           
+216    0.0e+00             2.2e-04           
+512    0.0e+00             2.5e-04           
+1000   0.0e+00             2.9e-04           
+1728   0.0e+00             3.1e-04           
+
+baseline: symmetrix:gpu:fp32 (serial, one structure per call); energy + forces + stress per step, median of 20 steps after 3 warm-up steps; sizes [64, 216, 512, 1000, 1728]
+wrote bench/baselines/m1max-2026-11-17/metal-vs-symmetrix-xl-round2.json

@@ -253,6 +253,7 @@ def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
 
     def run(prefetch, offload):
         monkeypatch.setenv("TM_H_PREFETCH", prefetch)  # read when the engine is made
+        monkeypatch.setenv("TM_REGEN_ONCE", "0")  # per-pass regeneration, as at the capacity limit (default: once)
         tm = load(model, device="cuda", precision=precision)
         g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
         e = tm.engine
@@ -305,6 +306,7 @@ def test_capacity_limit_configuration(precision, monkeypatch):
     from turbomace.export.mace_export import export_model
 
     monkeypatch.setenv("TM_REGEN_CHECK", "1")
+    monkeypatch.setenv("TM_REGEN_ONCE", "0")  # the capacity limit has no room to materialise the edges once per call
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     n = sum(len(a) for a in atoms)
@@ -465,6 +467,95 @@ def test_host_keep_budget(precision, monkeypatch):
             assert np.array_equal(out[k], ref[k]), k
 
 
+@pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_device_keep_is_bit_identical(name, precision, monkeypatch):
+    """Device keep (TM_TILE_DEV_KEEP, on by default, #105 round 2): the tiles of a host-keep layer that the pinned
+    budget leaves to replay keep the same values in free device memory instead (written and read in place), and skip
+    the conv chain in their replay. With half the tiles kept on the host and the rest on the device, the results are
+    the same bits as replaying every tile."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    prog = export_model(make_model(**VARIANTS[name]))
+    monkeypatch.setenv("TM_TILE_HOST", "0")  # read when the engine is made
+    monkeypatch.delenv("TM_TILE_DEV_KEEP", raising=False)
+    tm0 = load(prog, device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm0.r_max, tm0.species_of)
+    e0 = tm0.engine
+    e0.tile_geometry = 1
+    e0.keep_tiles = 0
+    monkeypatch.setenv("TM_TILE_HOST", "1")
+    monkeypatch.setenv("TM_TILE_HOST_FRAC", "0.5")
+    for dev in ("0", "1", None):  # None: the default, on
+        if dev is None:
+            monkeypatch.delenv("TM_TILE_DEV_KEEP")
+        else:
+            monkeypatch.setenv("TM_TILE_DEV_KEEP", dev)
+        for rows in (7, 40):
+            e0.tile_rows = rows
+            ref = tm0.compute_graph(g, node_energy=True)
+            tm = load(prog, device="cuda", precision=precision)  # a fresh engine: its first call is not captured
+            e = tm.engine
+            e.tile_geometry = 1
+            e.tile_rows = rows
+            e.keep_tiles = 0
+            outs = [tm.compute_graph(g, node_energy=True)]
+            rep = e.memory_report()
+            assert rep["tile_host_keep_tiles"] > 0, rep
+            if dev != "0":
+                assert rep["tile_device_keep_tiles"] > 0 and rep["tile_device_keep"] > 0, rep
+            else:
+                assert rep["tile_device_keep_tiles"] == 0 and rep["tile_device_keep"] == 0, rep
+            outs += [tm.compute_graph(g, node_energy=True) for _ in range(2)]  # (graph capture: every tile replays)
+            for out in outs:
+                for k in ref:
+                    assert np.array_equal(out[k], ref[k]), (dev, rows, k)
+            e.tile_rows = 0
+            tm.compute_graph(g, node_energy=True)
+            assert e.memory_report()["tile_device_keep"] == 0  # untiled: given back
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_regen_once_is_bit_identical(precision, monkeypatch):
+    """Regenerate once (TM_REGEN_ONCE, #105 round 2): a fully tiled call on a counts-only graph materialises the edges
+    once (1 when they fit, the default; 2 always) instead of regenerating them in every pass (0). The same edges in
+    the same order, so the results are the same bits; later calls reuse the buffers of the materialised edges."""
+    import torch
+    if not (_core.has_cuda and torch.cuda.is_available()):
+        pytest.skip("needs CUDA build and device")
+    from support.helpers import make_model, sample_structures
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    diamond, triclinic, _ = sample_structures()
+    atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
+    model = export_model(make_model(**VARIANTS["three_layers"]))
+    opts = dict(tile_rows=128, keep_tiles=0, tile_geometry=1, node_virial=0, lazy_tile_lists=1)
+    res = {}
+    for mode in ("0", "1", "2", None):  # None: the default, as "1"
+        if mode is None:
+            monkeypatch.delenv("TM_REGEN_ONCE")
+        else:
+            monkeypatch.setenv("TM_REGEN_ONCE", mode)  # read when the engine is made
+        res[mode] = _counts_graph_run(model, atoms, precision, "1", monkeypatch, **opts)
+    ref, ref_e, ref_rep = res["0"]
+    assert ref_rep["regen_active"] == 1 and ref_rep["graph_counts_only"] == 1, ref_rep
+    for mode in ("1", "2", None):
+        out, out_e, rep = res[mode]
+        assert rep["regen_active"] == 0 and rep["graph_counts_only"] == 0 and rep["graph_shifts"] > 0, (mode, rep)
+        for k in ref:
+            assert np.array_equal(np.asarray(out[k]), np.asarray(ref[k])), (mode, k)
+        for k in ref_e:
+            assert np.array_equal(np.asarray(out_e[k]), np.asarray(ref_e[k])), (mode, k)
+
+
 def _counts_graph_run(model, atoms, precision, counts, monkeypatch, **opts):
     """Two compute() calls and a gradient-free one of a model set up as ``opts``; the memory report of the first."""
     from turbomace import load
@@ -505,6 +596,7 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     model = export_model(make_model(**VARIANTS["three_layers"]))
+    monkeypatch.setenv("TM_REGEN_ONCE", "0")  # per-pass regeneration (test_regen_once_is_bit_identical: once per call)
     ref, ref_e, ref_rep = _counts_graph_run(model, atoms, precision, "0", monkeypatch, **opts)
     out, out_e, rep = _counts_graph_run(model, atoms, precision, "1", monkeypatch, **opts)
     for k in ref:
@@ -531,6 +623,7 @@ def test_counts_graph_follows_the_last_call(monkeypatch):
     diamond, triclinic, _ = sample_structures()
     atoms = [diamond * (4, 4, 4), triclinic * (8, 8, 8)]
     model = export_model(make_model())
+    monkeypatch.setenv("TM_REGEN_ONCE", "0")  # (materialised edges would report no counts-only graph)
     flags, outs = {}, {}
     for env in ("", "0"):
         monkeypatch.setenv("TM_COUNTS_GRAPH", env)

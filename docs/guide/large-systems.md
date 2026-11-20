@@ -18,8 +18,16 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
   a small cell raises `ValueError` naming the domain thickness.
-- Constraints are allowed (given as an `ase.Atoms` input); each constraint call gathers the whole structure's
-  field on every rank, see {doc}`constraints`.
+- Constraints are allowed, also with a `DistributedAtoms` input (the structure is gathered once to bind them);
+  each constraint call gathers the whole structure's field on every rank, see {doc}`constraints`.
+- A model with a joint embedding reads the total charge and spin multiplicity from the `ase.Atoms` input's `info`,
+  as `compute` does, and every rank evaluates its atoms with them. A `DistributedAtoms` input has no `info`, so it
+  gets the defaults (charge 0, spin multiplicity 1); when resuming from a checkpoint, pass the `ase.Atoms` again to
+  keep its charge and spin.
+- Polar models (MACE-POLAR) run too (#427): each rank sums the long-range terms over its own atoms and the sums are
+  all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
+  `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
+  each rank wraps its atoms.
 - On newly allocated nodes the first `import torch` and `import turbomace` from a slow shared file system can take
   minutes. `init_from_slurm` waits up to 30 minutes for every rank to start (`TM_DD_CONNECT_TIMEOUT`, in seconds, or
   `init_from_slurm(connect_timeout_s=...)`); collectives later in the run keep torch.distributed's 10 minutes.
@@ -95,8 +103,8 @@ r = Relaxation(model, optimizer=FIRE(), cell=ExpCell(), domains="auto").run(atom
 
 Every rank calls `relax` with the same arguments. The optimisers `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
 `CellAwareBFGS`, `MDMin`, `LBFGSLineSearch` and `BFGSLineSearch` run over domains, with the cell filters
-`NoCell`, `ExpCell` and `FrechetCell`; the others raise. The result is the one-GPU result to rounding. BFGS and
-its line-search variant gather a dense matrix, so they are limited to about 5,000 atoms; use FIRE or L-BFGS
+`NoCell`, `ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell` (every filter); other optimisers raise. The result is the one-GPU result to rounding. BFGS and its line-search
+variant gather a dense matrix, so they are limited to about 5,000 atoms; use FIRE or L-BFGS
 for large systems. `balance=True` balances the domains by neighbour counts before relaxing. The batch limits
 `max_atoms`, `max_systems` and `serial_atoms` do not apply and raise `ValueError`.
 

@@ -430,6 +430,24 @@ When submitting from elsewhere, pass `--chdir=/work/.../TurboMACE` and the absol
 path to `scripts/archer2/hip_test.slurm`; the script preserves Slurm's working
 directory.
 
-The test job records environment/results under `build/hip-validation/<job-id>`.
+The GitHub `HIP qualification` workflow compiles and links a Python 3.12 wheel on Ubuntu 24.04 with
+ROCm 6.3.4 for `gfx90a` and `gfx1100`. Import checks cover both feature precisions. The workflow
+archives the installed extension hashes, linked libraries, generated source manifest, CMake cache,
+build log and wheel checksum. The ordinary CPU suite exercises the host contracts.
+
+To enable automatic hardware checks, register an x64 Linux runner labelled `mi210` with a working AMD
+driver and Docker access to `/dev/kfd` and `/dev/dri`, then set the repository Actions variable
+`TURBOMACE_MI210_CI=true`. A push to `main` or a manual run on `main` then checks the wheel's
+checksum, installs that wheel in the pinned ROCm container, verifies the device is gfx90a and runs
+the numerical matrix. Pull requests use the hosted compile job. Hardware qualification requires
+the `hip-mi210-results` artifact from a completed MI210 job. A local cross-build found a missing
+`node_columns` symbol at import and verified the fix. The
+[local build record](../bench/baselines/hip-rocm634-compile-2026-11-20/build.json) includes both
+precisions' code-object targets and the wheel and runtime library hashes.
+
+The test job records results under `build/hip-validation/<job-id>`. The validator saves pytest's JUnit XML
+beside the log and records outcome counts in `environment.json`. It requires the all-variants numerical
+comparison to pass in fp32 and fp64 with both exact and spline radial evaluation. Skips for optional capabilities,
+such as a second GPU, remain visible in the report.
 It uses a shared development allocation; timing acceptance requires a separate
 exclusive idle allocation and the same-hardware 3% gate after numerical success.

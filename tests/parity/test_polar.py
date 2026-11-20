@@ -20,6 +20,9 @@ import numpy as np
 import pytest
 
 from support.polar_cases import CONFIGS, graph_inputs, oracle, oracle_skip, structures, with_inputs
+from support.polar_cases import check as _check
+from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
+from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
 
 _SKIP = oracle_skip()
 needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -45,21 +48,6 @@ def cases():
     return out
 
 
-def _check(at, ref, res, tol_e, tol_f, tol_s, rel=False):
-    n = len(at)
-    se = max(1.0, abs(float(ref["energy"][0])) / n) if rel else 1.0
-    sf = max(1.0, float(np.abs(ref["forces"]).max())) if rel else 1.0
-    de = abs(float(res["energy"][0]) - float(ref["energy"][0])) / n
-    df = float(np.abs(res["forces"] - ref["forces"]).max())
-    assert de <= tol_e * se, (at.get_chemical_formula(), de)
-    assert df <= tol_f * sf, (at.get_chemical_formula(), df)
-    if all(at.pbc):
-        st = res["dE_dstrain"][0] / abs(np.linalg.det(at.cell.array))
-        ss = max(1.0, float(np.abs(ref["stress"]).max())) if rel else 1.0
-        ds = float(np.abs(st - ref["stress"][0]).max())
-        assert ds <= tol_s * ss, (at.get_chemical_formula(), ds)
-
-
 @needs_oracle
 @pytest.mark.parametrize("name", list(CONFIGS))
 def test_reference_executor_against_mace(cases, name):
@@ -74,37 +62,6 @@ def test_reference_executor_against_mace(cases, name):
                         total_spin=[at.info["total_spin"]], external_field=[at.info["external_field"]])
         r["dE_dstrain"] = r["stress"] * abs(np.linalg.det(at.cell.array))
         _check(at, o, r, 1e-10, 1e-9, 1e-10)
-
-
-def _check_multipoles(o, res, tol):
-    """Charges, Cartesian atomic dipoles and total dipoles against mace-torch, relative to the magnitudes."""
-    dc = o["density_coefficients"]
-    p = dc[:, [3, 1, 2]] if dc.shape[1] == 4 else np.zeros((len(dc), 3))  # [q, p_y, p_z, p_x]
-    assert res["dipoles"].shape == p.shape
-    for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"])):
-        scale = max(1.0, float(np.abs(ref).max()))
-        assert float(np.abs(res[k] - ref).max()) <= tol * scale, (k, float(np.abs(res[k] - ref).max()), scale)
-
-
-def _check_multipoles_alone(tm, g, kw, o, res, precision):
-    """The multipoles of one structure against mace-torch, the same with and without gradients (they are kept to
-    the end of the call either way)."""
-    # fp32: up to 1.2e-5 of the magnitudes from mace-torch (charge equilibration in the field steps)
-    _check_multipoles(o, res, 1e-10 if precision == "fp64" else 5e-5)
-    assert res["dipole"].shape == (1, 3)
-    e_only = tm.compute_graph(g, forces=False, virial=False, **kw)
-    for k in ("charges", "dipoles", "dipole"):
-        assert np.array_equal(e_only[k], res[k]), k
-
-
-def _check_multipoles_batch(res, single, ats, precision):
-    """A batch gives each system the multipoles it gets alone."""
-    sys_of = np.repeat(np.arange(len(ats)), [len(at) for at in ats])
-    rel = 1e-11 if precision == "fp64" else 1e-4  # fp32: the batch sorts the atoms of all systems together
-    for s, r in enumerate(single):
-        for k, got in (("charges", res["charges"][sys_of == s]), ("dipoles", res["dipoles"][sys_of == s]),
-                       ("dipole", res["dipole"][s:s + 1])):
-            assert np.abs(got - r[k]).max() <= rel * max(1.0, float(np.abs(r[k]).max())), (s, k)
 
 
 @needs_oracle
@@ -391,7 +348,9 @@ def test_batched_drivers_pass_inputs(cases):
     tm = load(prog, radial="exact")
     ats = [at for at, _ in singles[:3]]  # crystal, molecule, slab
     ref = [float(tm.compute(at)["energy"]) for at in ats]
-    res = MD(tm, ensemble=NVE(), log_interval=1).run(ats, temperature=50.0, steps=2)
+    # The random-weight model puts ~4500 eV/A on a hydrogen of the slab: at the default 1 fs its first half-kick
+    # moves it ~21 A per step, which the #382 runaway check rightly fails. 0.1 fs keeps every atom below 0.3 A.
+    res = MD(tm, ensemble=NVE(), log_interval=1, timestep=0.1).run(ats, temperature=50.0, steps=2)
     for r, e in zip(res, ref):
         assert not r.failed
         assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
@@ -411,26 +370,44 @@ def test_torchsim_model_matches_mace_torchsim(cases):
     from turbomace import TurboMACEWarning, load
     from turbomace.torchsim import TorchSimModel
 
+    import inspect
+    import warnings
+
+    def to_state(ats):
+        # torch-sim >= 0.6 reads atoms.info into the state only when asked (system_extras_map); older releases
+        # read charge and spin always, 0 when absent
+        kw = {}
+        if "system_extras_map" in inspect.signature(ts.io.atoms_to_state).parameters:
+            kw["system_extras_map"] = {"charge": "charge", "spin": "spin"}
+        return ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64, **kw)
+
+    def matches(state):
+        ours = TorchSimModel(load(prog, radial="exact"))(state)
+        ref = MaceTorchSimModel(model, device=torch.device("cpu"))(state)
+        for k in ("energy", "forces", "stress"):
+            scale = max(1.0, float(ref[k].abs().max()))
+            assert float((ours[k] - ref[k].to(ours[k].dtype)).abs().max()) <= 1e-9 * scale, k
+
     model, prog, singles, _, _ = cases["dipoles"]
     ats = [singles[0][0].copy(), singles[3][0].copy()]  # both periodic (torch-sim needs equal pbc)
     ats[0].info.update(charge=1.0, spin=2.0)
     ats[1].info.update(charge=0.0, spin=1.0)
-    state = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
-    ours = TorchSimModel(load(prog, radial="exact"))(state)
-    ref = MaceTorchSimModel(model, device=torch.device("cpu"))(state)
-    for k in ("energy", "forces", "stress"):
-        scale = max(1.0, float(ref[k].abs().max()))
-        assert float((ours[k] - ref[k].to(ours[k].dtype)).abs().max()) <= 1e-9 * scale, k
+    state = to_state(ats)
+    assert state.spin.tolist() == [2.0, 1.0] and state.charge.tolist() == [1.0, 0.0]  # really on the state
+    matches(state)
     for at in ats:
-        at.info.pop("spin")
-    zero = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)  # torch-sim's spin 0
+        at.info["spin"] = 0.0
     with pytest.warns(TurboMACEWarning, match="total_spin = 0"):
-        TorchSimModel(load(prog, radial="exact"))(zero)
+        TorchSimModel(load(prog, radial="exact"))(to_state(ats))
+    bare = ts.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
+    if getattr(bare, "spin", None) is None:  # torch-sim >= 0.6 without extras: both default to charge 0, spin 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", TurboMACEWarning)
+            matches(bare)
 
 
 @needs_oracle
 def test_contracts(cases):
-    import turbomace._core as core
     from turbomace import load
 
     _, prog, singles, _, _ = cases["dipoles"]
@@ -447,9 +424,6 @@ def test_contracts(cases):
     tm.engine.release_workspace()  # the multipoles of the last call are gone with the arena
     with pytest.raises(RuntimeError, match="node_output"):
         tm.engine.node_output(tm._rho_id, np.empty((len(at), 4)))
-    if getattr(core, "has_metal", False):
-        with pytest.raises(ValueError, match="Metal"):
-            load(prog, device="metal", precision="fp32")
     # molecule-in-box electrostatics are not implemented: an open system under mixed_periodic raises
     import copy
 

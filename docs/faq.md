@@ -206,8 +206,10 @@ Only first derivatives are supported: remove `create_graph=True` and Hessian cal
 ### A structure comes back with `failed=True`
 
 In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, or if it alone does not fit in GPU memory. The
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model.
+leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
+step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
+rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
+MD that the time step is too large.
 
 ### Exporting fails
 
@@ -238,7 +240,8 @@ one core.
 
 ### How often is the neighbour list rebuilt?
 
-The front ends build the list out to the cutoff plus `skin` (default 0.5 Å) and reuse it while no pair can
+The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
+`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
 have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
 the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
 

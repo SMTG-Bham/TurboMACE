@@ -327,6 +327,11 @@ class Engine {
   void set_profiling(bool on) { profiling_ = on; }
   bool profiling() const { return profiling_ || profile_env(); }
   static bool profile_env();
+  // Per-atom virial: [N][9] (row-major, symmetrised) in the caller's atom order, written to `p` by the calls with
+  // forces or the virial while it is set (nullptr: off). Each edge's vec (x) dE/dvec, symmetrised, goes half to its
+  // sender and half to its receiver, so the atoms sum to the virial. For LAMMPS per-atom virials (#429); not for
+  // polar models.
+  void set_atom_virial_output(double* p) { atom_vir_out_ = p; }
   void reset_profile() { profile_ = ProfileRecord{}; }
   const ProfileRecord& profile() const { return profile_; }
   std::vector<std::string> op_names() const;
@@ -427,6 +432,7 @@ class Engine {
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<double> g_vec;                 // dE/dvec per internal edge
+  double* atom_vir_out_ = nullptr;           // set_atom_virial_output
   std::map<int, std::vector<real>> inputs;
   std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;

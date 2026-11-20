@@ -174,6 +174,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
@@ -187,10 +189,23 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
                          cb(kind, width);
                        });
           })
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            nb::object cb = callback;  // called with the GIL released (compute_ptr): take it for the Python call
+            e.set_halo_allreduce(
+                [cb](uintptr_t ptr, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(ptr, n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def("set_cell_list", &Engine::set_cell_list, nb::call_guard<nb::gil_scoped_release>())
       .def("set_image_cells", &Engine::set_image_cells)
+      .def("set_order_positions", &Engine::set_order_positions)
       .def(
           "set_system_inputs",
           [](Engine& e, int64_t S, F64 cells, F64 pbc, F64 charge, F64 spin, F64 field) {
@@ -328,6 +343,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     meta["atomic_numbers"] = zs;
     meta["node_inputs"] = L.node_inputs;
     meta["long_range"] = L.long_range;
+    meta["sh_yzx"] = L.sh_yzx;
     nb::list ops;
     for (const auto& op : L.ops) {
       nb::list in;
@@ -472,6 +488,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);
+  });
+  m.def("nl_extent", [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems, uintptr_t out,
+                        uintptr_t stream) {
+    nb::gil_scoped_release release;
+    cuda_nl_extent(n, pos, system, cinv, n_systems, out, stream);
   });
   // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
   // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no

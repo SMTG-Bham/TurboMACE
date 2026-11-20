@@ -45,7 +45,7 @@ order (one for a single `ase.Atoms`):
 | `log` | Structured array, one row per log step (below) |
 | `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
 | `energy` | Final potential energy (eV) |
-| `failed` | A non-finite energy or force stopped the structure, or its atoms ran away (positions non-finite or beyond 1e7 A, so the neighbour search failed; a warning quotes the error), or it alone did not fit on the GPU |
+| `failed` | The structure blew up and was stopped (see [Failures](#failures)), or it alone did not fit on the GPU |
 | `steps` | Steps completed |
 
 ## Main options
@@ -61,7 +61,8 @@ order (one for a single `ase.Atoms`):
 | `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
 | `fix_com` | `True` | Remove the centre-of-mass motion; the temperature then counts `3N - 3` degrees of freedom |
 | `constraints` | `"auto"` | Constraints from `atoms.constraints`, or your own ({doc}`constraints`) |
-| `skin` | `0.5` | Verlet skin (Å) of the neighbour list |
+| `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
+| `exchange` | `None` | `ReplicaExchange(interval, groups)` of `run`: temperature replica exchange (see [Replica exchange](#replica-exchange)) |
 
 Units follow ASE: Å, eV and amu, with velocities as `Atoms.get_velocities()` returns them.
 
@@ -117,7 +118,18 @@ collect statistics.
 
 **Contour exploration.** `Contour(ContourExploration(energy_target=None, maxstep=0.5))` is not
 dynamics: it walks each structure along a surface of constant potential energy (Waters and
-Rondinelli, 2021), as ASE's `ContourExploration` does.
+Rondinelli, 2021), as ASE's `ContourExploration` does. TurboMACE starts with a quarter of
+`maxstep`. Set `initialization_step_scale=0.01` to match ASE 3.29's initial step.
+
+The contour walk always uses the Frenet expansion and angle limit. Its default
+potentiostat scale is `1.1 + 0.6 * parallel_drift`, and `fix_com=True` removes
+translation from the walk direction.
+
+`VECLangevin` follows the published Vanden-Eijnden–Ciccotti step. With the same
+two unit normals ξ and η, both it and ASE's Langevin use the leading position
+noise σh³ᐟ²(ξ/2 + η/(2√3)). At nonzero friction ASE 3.29 scales these coefficients
+by (1 − γh/4) and (1 − γh/2), respectively. The zero-temperature position
+difference (ASE minus TurboMACE) is −γh³(F/m − γv)/8 on the first step.
 
 ## Initial velocities
 
@@ -162,6 +174,66 @@ Initial velocities are drawn at `start`.
 - `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
   Langevin step on the general torch kernels instead of the fused one.
 
+## Replica exchange
+
+Replica exchange (parallel tempering) runs copies of a structure at a ladder of temperatures and now
+and then swaps the temperatures of neighbours, so the cold replicas cross barriers they could not
+cross alone, while every temperature still samples its own canonical ensemble exactly. The replicas
+are an ordinary batch, so a step costs one engine call for all of them:
+
+```python
+from turbomace.md import MD, NVT, Langevin, ReplicaExchange
+
+ladder = [300 * 1.05 ** r for r in range(8)]                  # K
+replicas = [atoms.copy() for _ in ladder]
+md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, noise="hash", log_interval=100)
+results = md.run(replicas, temperature=ladder, steps=100000, exchange=ReplicaExchange(interval=100))
+
+print(results[0].exchange["acceptance"])                      # per neighbouring pair of the ladder
+cold = [r.log["energy"][r.log["target_temperature"] == ladder[0]] for r in results]
+```
+
+- **Inputs.** `ReplicaExchange(interval, groups=None)`: an attempt every `interval` steps, within
+  each group of structure indices (default: all structures form one group). A group's ladder is its
+  members' `temperature` values, which must be constant and positive; its members must have the same
+  atoms in the same order. Several groups (different structures, or independent repeats) can run in
+  one call; structures outside every group run as usual.
+- **The rule** (Sugita and Okamoto, 1999). Attempt `a` (at step `a * interval`) pairs the ladder's
+  neighbours `(0, 1), (2, 3), ...` when `a` is odd and `(1, 2), (3, 4), ...` when it is even. Two
+  replicas `i`, `j` at inverse temperatures `b_i`, `b_j` with potential energies `U_i`, `U_j`
+  exchange temperatures with probability `min(1, exp((b_i - b_j)(U_i - U_j)))`. The swap moves the
+  targets and the thermostat's own state (a Nose-Hoover chain's variables) between the two
+  structures and scales each one's velocities by `sqrt(T_new / T_old)`.
+- **NpT** (Okabe et al., 2001): with `CRescale` or `BerendsenBarostat` the exponent gets
+  `+ (b_i - b_j) P (V_i - V_j)`. Barostats with their own state (`MTK`, `Melchionna`,
+  `LangevinPiston`, `MonteCarloBarostat`) raise `NotImplementedError`, as do `domains=` runs.
+  `NVE` and `Contour` (no thermostat) and `Ramp` targets raise `ValueError`.
+- **Results.** Each structure keeps its positions and moves along the ladder: its log's
+  `target_temperature` is the temperature it holds at every log step (the replica-to-temperature
+  map; use a `log_interval` that divides `interval` to see every swap), so the samples of one
+  temperature are the log rows (or trajectory frames) where `target_temperature` equals it.
+  `result.exchange` is a dict shared by a group's members: `group`, `members`, `temperatures` (the
+  ladder, ascending), and per neighbouring pair `attempts`, `accepted` and `acceptance`.
+- **Batches and devices.** The decisions are made on the device at the end of the step, with no extra
+  host synchronisation; the random number of each attempt comes from a hash of the seed, the step,
+  the group and the pair. With `noise="hash"` a group's trajectories are the same in any batch, on
+  any device of a `MultiGPU` (which keeps each group on one device), and for any `TM_MD_SYNC`. A group
+  always runs in one batch, even beyond `max_atoms` or `max_systems`; one that alone does not fit in
+  GPU memory finishes as failed (with a warning). A replica that fails (see [Failures](#failures)) leaves its
+  group; the others go on exchanging among themselves.
+- **Continuing.** Pass `[r.atoms for r in results]` and
+  `temperature=[r.log["target_temperature"][-1] for r in results]` with a new `seed` (see
+  [Continuing a run](#continuing-a-run)): every structure continues at the temperature it held. As for
+  any single-device continuation, the thermostat noise and the exchange draws start again from step 1
+  of the new call, so the two calls are not bit for bit one long run, and a chain's variables start
+  from zero.
+- **Cost.** R replicas in one batch take less time than R runs of one structure, most for small
+  structures on a GPU. MACE-OMAT-0 medium, R = 4-8: on an A100 (fp32) 1.7-2.4 times faster at 135-216
+  atoms, 1.6-1.9 at 512 and 1.35-1.46 at 1080 (fp64: 1.5-1.9, 1.4-1.55, 1.15-1.2); on 16 Ice Lake
+  cores 1.2-1.35 at 135-216 atoms and 1.02-1.07 at 1080. Replica exchange keeps per-structure state,
+  so on CUDA the steps do not use the captured step graphs (`TM_MD_GRAPH`), which costs 1-20% against
+  a plain batch of the same replicas; speculative chunks still run.
+
 ## Logs and trajectories
 
 `result.log` has one row per log step with the fields:
@@ -174,7 +246,7 @@ Initial velocities are drawn at `start`.
 | `pressure` | GPa | Pressure including the kinetic term (NaN unless fully periodic) |
 | `volume` | Å³ | Cell volume (NaN unless fully periodic) |
 | `conserved` | eV | Total energy plus the thermostat's and barostat's own energy: constant up to integration error for NVE, Nose-Hoover chains and MTK, a check of the time step |
-| `target_temperature` | K | The thermostat's target at this step: the `temperature` given, or the [ramp](#temperature-ramps)'s value |
+| `target_temperature` | K | The thermostat's target at this step: the `temperature` given, the [ramp](#temperature-ramps)'s value, or under [replica exchange](#replica-exchange) the temperature the structure holds |
 
 To write a trajectory file, keep frames and turn them into `ase.Atoms`:
 
@@ -193,6 +265,72 @@ write("traj.extxyz", frames)
 For NPT runs the cell changes too; the final cell is `r.atoms.cell`. To watch a run as it goes, pass
 `callback=f`: it is called at every log step with an {class}`~turbomace.md.MDFrame` holding the
 step and the energies, temperatures and pressures of the structures in the current batch.
+
+## Faster averages for crystals (HMA)
+
+For a crystal, the potential energy and the pressure fluctuate mostly because of the harmonic vibrations, whose
+contribution is known exactly. Harmonically mapped averaging (HMA; Moustafa, Schultz and Kofke, Phys. Rev. E 92,
+043303 (2015)) removes it using the forces the run computes anyway. The trajectory is unchanged, only extra log
+fields are added, and their means converge with far fewer samples:
+
+```python
+from turbomace.md import MD, NVT, Langevin, HMA
+
+relaxed = ...                                      # the relaxed crystal (positions at the lattice sites)
+sim = MD(model, ensemble=NVT(Langevin()), timestep=2.0, log_interval=5, hma=HMA())
+r = sim.run([relaxed.copy() for _ in range(4)], temperature=600, steps=20000)
+e = r[0].log["energy_hma"]                         # same mean as log["energy"], much smaller error bar
+```
+
+| Field | Unit | Meaning |
+| --- | --- | --- |
+| `energy_hma` | eV | `U + (F . dr + 3 (N - 1) kT) / 2`: the potential energy estimator |
+| `pressure_hma` | GPa | `dof kT / (3V) + P_vir + g (F . dr + 3 (N - 1) kT)`: the pressure estimator (NaN where `pressure` is) |
+| `hma_fdr` | eV | `F . dr`, the sum over atoms of force times displacement from the lattice site; its mean is `-3 (N - 1) kT` |
+
+`dr` is each atom's displacement from its lattice site, less its structure's mass-weighted mean displacement, `kT`
+the thermostat's target, `P_vir = -tr(W) / (3V)` the potential part of the logged pressure and `dof` the degrees of
+freedom of the temperature. Both estimators are the conventional ones plus a term whose mean is exactly zero, so they
+are unbiased whatever the reference and the constant `g`; for a harmonic crystal they have no variance at all.
+
+- **Reference lattice.** `HMA()` takes each structure's starting positions as the lattice sites, so start from the
+  relaxed structure; or pass it, `HMA(reference=relaxed)` (one for all structures) or a list, one per structure.
+  Positions are not wrapped in the single-device driver, so the displacements need no image bookkeeping.
+- **Pressure.** `g = (dP / kT - N / V) / (3 (N - 1))`, with `dP = HMA(pressure_shift=...)` in GPa, the quasi-harmonic
+  minus the lattice pressure. Without it (`None`) `g = 0` and only the kinetic noise is removed. Fit it on a pilot run
+  with `HMA().fit_pressure_shift(results, discard=...)` and pass it to the production run (fitting on the same data
+  biases the mean by about one part in the number of samples).
+- **Ideal-gas term.** The paper writes `N kT / V`; the log uses `dof kT / (3V)`, the mean of the logged kinetic term
+  (`(N - 1) kT / V` with `fix_com`), so `<pressure_hma> = <pressure>` for exact sampling. With a finite time step the
+  logged kinetic temperature is slightly off (Langevin at 2 fs in Si: 0.4-0.6% low), and `pressure` carries that
+  error while `pressure_hma`, which uses the target `kT`, does not.
+
+**What it gains** (Si diamond, 216 atoms, MACE-OMAT-0 medium fp64, `NVT(Langevin(0.01))`, 2 fs, 8 replicas of 50 ps
+per temperature, block-averaged statistical inefficiency; the means agree within one standard error):
+
+| T (K) | Samples saved, energy | Samples saved, pressure (fitted `pressure_shift`) |
+| --- | --- | --- |
+| 300 | 1250x | 1.5x |
+| 600 | 250x | 1.7x |
+| 1200 | 33x | 1.5x |
+
+The energy estimator removes almost all of the harmonic noise. The pressure estimator helps little for silicon: even
+the best constant `g` leaves most of the pressure's variance, which `F . dr` alone cannot describe (likely because silicon's
+modes have very different Grüneisen parameters; not checked). For the Lennard-Jones crystal the paper reports at
+least tenfold gains for both.
+
+Near and past melting the estimator fails as it should: in the same model at 2400 and 3000 K the crystal melts
+(mean-square displacement 240-300 Å² after 20 ps), `hma_fdr` averages only 0.6-0.7 of `-3 (N - 1) kT`,
+`energy_hma` is 100-140 meV/atom off the conventional mean and its standard deviation is 35-45 times larger. At
+1800 K the crystal holds (0.1 Å²) and the two agree.
+
+**Where it must not be used.** The estimators rest on the atoms staying near their lattice sites. With diffusion, a
+melting or melted crystal, a phase change or atoms hopping between sites, `dr` grows without bound: the mean is
+biased and the variance is larger than the conventional one. Check that `hma_fdr` stays near `-3 (N - 1) kT` and
+that the atoms' mean-square displacement levels off. HMA also needs the canonical distribution at a fixed cell and a
+constant target: `MD(..., hma=)` refuses `NVE`, `NPT`, a `Ramp`, constraints and `domains=` (`ValueError` or
+`NotImplementedError`) and warns with `Berendsen`. The path-integral (centroid) variant and the variants for NpT and
+elastic constants are not implemented. The derivation is in the docstring of `turbomace.md.hma`.
 
 ## Continuing a run
 
@@ -226,7 +364,8 @@ memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True`
 `MDStats` with step counts, neighbour-list rebuilds, host syncs and wall time.
 
 On CUDA the steps run ahead of the host: the neighbour-list skin and non-finite values are checked on
-the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16). When a check fails
+the GPU and read back once every few steps (at most `TM_MD_SYNC`, default 16), the largest atom speed
+(see [Failures](#failures)) with the last of them. When a check fails
 inside such a run of steps, the steps from the failing one on are taken again one at a time
 (`MDStats.replays` counts these), so the trajectory is exactly the one of a check after every step
 (`TM_MD_SYNC=1`). A chunk is also kept short when its per-step state copies (72 bytes per atom) would not fit in a quarter of the free device memory (16M atoms: no chunks). A `callback` still sees every log step.
@@ -234,6 +373,63 @@ For `NVE`, `Langevin`, `Bussi` and `Berendsen` at a fixed cell the integrator ha
 graphs (`TM_MD_GRAPH=0` turns it off): same trajectory bit for bit. The single steps
 between chunks (a rebuild is one) replay them too, and a fixed-cell run keeps the host-side preparation of its neighbour
 searches between rebuilds (`TM_MD_GRAPH_SINGLE`, `TM_MD_REBUILD_CACHE`; same trajectories). The two halves are fused CUDA kernels for `NVE`, `Langevin` and the pre-step half of `Bussi`/`Berendsen` (`TM_MD_FUSED=0` keeps the torch kernels; same trajectories). Chunks of batches up to 256 atoms are planned with a smaller safety factor (`TM_MD_PLAN_SAFETY`; fewer host synchronisations, same trajectories bit for bit).
+
+### Metal (Apple GPUs)
+
+From 1024 atoms per engine call, a Metal model keeps the state of the run (positions, velocities, forces, cells and
+the thermostat and barostat state) on the GPU as float32 `mps` tensors, which the engine reads and writes in place;
+smaller batches keep float64 state on the CPU, which is faster there (every small GPU operation of the update costs
+about 15 µs). The steps run ahead of the host as on CUDA (`TM_MD_SYNC`, default 16; no step graphs). MACE-MP-0
+medium on an M1 Max, Langevin NVT, ms per step with the CPU and the GPU state: 1728 atoms 21.9 and 20.7, 4096 atoms
+47.7 and 44.8, 8000 atoms 99.3 and 93.2 (the engine call is about 90% of a step).
+
+- Covered: `NVE`; the `Langevin`, `Bussi`, `Berendsen`, `Andersen`, `GJF` and `VECLangevin` thermostats; the
+  `CRescale` and `BerendsenBarostat` barostats; temperature ramps; dispersion-corrected models. Nose-Hoover chains,
+  `MTK`, `LangevinPiston`, the Melchionna components, `MonteCarloBarostat`, constraints, replica exchange, HMA and
+  polar models keep the CPU state.
+- Precision: float32 positions carry the rounding of each drift (compensated summation), so NVE conserves energy
+  as with the CPU state; the log's energies are summed in float64 from per-atom values, and the returned
+  positions and velocities are float64. Trajectory frames are float32 (about 2e-6 Å at 30 Å). Positions are not
+  wrapped, and float32 forces lose accuracy with the size of the coordinates (1728 Si: 3e-5 eV/Å near the origin,
+  1.5e-4 eV/Å at 100 Å, 1.3e-3 eV/Å at 1000 Å), so very long runs of diffusing atoms are better on the CPU state.
+- Seeded trajectories with the default noise (`noise="torch"`) differ between the CPU and the GPU state (different
+  random streams), so they also change when a batch crosses the size threshold; with `noise="hash"` they agree to
+  float32 rounding. Runs on the GPU state repeat bit for bit.
+- `TM_METAL_STATE=cpu` always keeps the CPU state; `TM_METAL_STATE=mps` uses the GPU state at any size and raises
+  `NotImplementedError` for a run it does not cover.
+
+## Failures
+
+A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a
+warning that names the reason; the other structures of its batch go on from the step before, unchanged.
+A structure fails when
+
+- an evaluation gives a non-finite energy or force;
+- its positions are non-finite or farther than 1e7 Å from the origin, so the neighbour search fails;
+- an atom moves more than 10 Å in one step (`|v| dt`, the velocity read after the first half kick of
+  each step and at the end of the run). This catches runs whose energies and forces stay finite while
+  the atoms outrun the integrator: 216 water molecules with MACE-MP-0 at 3 fs with hydrogen mass
+  repartitioning went from 300 K to 1e13 K in 80 steps with finite energies.
+
+The 10 Å limit is fixed and holds for every ensemble (NVE and `Contour` included, where there is no
+target temperature). No stable run comes near it: over 3000 steps of 8 water boxes (MACE-MP-0) the
+largest displacement in one step was 0.098 Å at 1 fs and 0.154 Å at 2 fs with mass repartitioning,
+and 0.161 Å for water heated to 5000 K at 0.5 fs; a 10 keV hydrogen recoil at a 0.01 fs step moves
+0.14 Å, the fastest hydrogen of 10^12 Maxwell-Boltzmann draws at 10,000 K 0.7 Å in 1 fs. The unstable
+3 fs boxes were stopped 27-74 steps in. An atom that
+moves farther than any MACE cutoff in one step crosses its neighbours without the integrator seeing
+them; the cure is a smaller time step. On CUDA the speed is read with the skin check at each host
+sync; a chunk whose last step is too fast is taken again one step at a time from its start, so the
+failing step is the one of `TM_MD_SYNC=1`.
+
+With `domains=` the same limit applies (the same constant): the ranks combine the largest `|v| dt` with
+the neighbour-list skin check they already reduce every step, so every rank stops at the same step,
+before anything of that step is written (checkpoints and trajectory files stay at the last good step).
+`MD(..., domains=)` returns `failed=True` with a warning naming the step and the reason;
+`turbomace.domain_decomposition.run_md` raises `FloatingPointError`, as it does for non-finite
+values. A non-finite energy, force or position, or a cell move the domains cannot follow, also ends a
+`domains=` run as failed. Before this test, the 3 fs box above ran over one and two domains to
+1e13-1e17 K with `failed=False`.
 
 ## Constraints
 
@@ -256,3 +452,26 @@ r = MD(model, ensemble=NVT(Langevin()), constraints=[FixAtoms(indices=[0, 1])]).
 For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu`). For one
 structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over several GPUs with
 the same ensembles and logs; see {doc}`large-systems`.
+
+## Fixed-composition swap Monte Carlo
+
+`SwapMonteCarlo` proposes one exchange of two unlike atoms' positions per walker
+per attempt. It accepts downhill moves and accepts uphill moves of energy ΔE
+with probability exp(−ΔE/kBT). Uniform selection of two distinct element types
+and one atom of each makes the reverse proposal equally likely. Atom identities,
+masses and fixed charges follow the particles.
+
+```python
+from turbomace.md import SwapMonteCarlo
+
+mc = SwapMonteCarlo(model, seed=7)
+walkers = mc.run(structures, temperature=300, cycles=20, swaps_per_cycle=10)
+hybrid = mc.run(structures, temperature=300, cycles=20, swaps_per_cycle=10,
+                md_steps=5, timestep=0.5)
+```
+
+Each hybrid cycle alternates a swap sweep with fixed-cell Langevin MD. Fresh
+Maxwell velocities start each MD block. Each result contains the final atoms,
+potential energy, attempted moves and accepted moves. Supply stable
+`structure_ids` to reproduce a walker's random stream across different batches.
+The driver accepts unconstrained structures with at least two elements.

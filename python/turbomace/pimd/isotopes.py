@@ -237,6 +237,7 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
     :class:`~turbomace.pimd.forces.BeadForces` (frames are walkers, ``chunk`` at a time)."""
     import torch
 
+    from ..embedding import driver_features, select_features
     from ..model import as_model
     from .forces import BeadForces
     from .state import RingPolymerState
@@ -253,7 +254,9 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
                                     np.repeat(atoms.cell.array[None], W, 0), [bool(atoms.pbc.all())] * W,
                                     np.arange(W), np.full(W, 300.0), P, dev)
         st.q.copy_(torch.as_tensor(beads[f0:f1].transpose(1, 0, 2, 3).reshape(P, W * n, 3), device=dev))
-        energy, _, _ = BeadForces(tm, st, max_atoms=max_atoms)(st, rebuild=True)
+        energy, _, _ = BeadForces(tm, st, max_atoms=max_atoms,
+                                  features=select_features(driver_features(tm, [atoms] * W),
+                                                           list(range(W))))(st, rebuild=True)
         out[f0:f1] = energy.detach().cpu().numpy().T
     return out
 

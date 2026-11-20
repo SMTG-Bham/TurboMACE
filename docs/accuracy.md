@@ -136,7 +136,11 @@ differences of the energy. Per-atom energies of polar models include the electro
 total energy but differ from mace-torch's `node_energy`, which leaves those terms out. The atomic charges, atomic
 dipoles and total dipoles match mace-torch's `charges`, `density_coefficients` and `dipole` to about 1e-13 of
 their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUDA), and on MACE-POLAR-1-S to
-1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32.
+1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32. Metal (fp32, spline radial; its polar ops run on
+the host in float64 like the other engines') agrees with the CPU fp32 engine on the same graph to the fp32
+targets and on the synthetic models with mace-torch to about 9e-6 of the energy per atom, 3e-5 of the largest
+force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6);
+MACE-POLAR-1-S has not been run on Metal.
 
 The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
 including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
@@ -220,6 +224,35 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
   The tensor-core runs used the default kernel choice and `TM_LIN_TC2=1`, which gave the same bits; `k_lin_tc` does
   the same arithmetic as `k_lin_tc2` bit for bit (`test_lin_tc2_bit_identical`). The scans' jitter is the float32
   rounding of the total energy, which is the same size on both paths.
+
+## Native simulation drivers
+
+`tests/md/test_md_npt.py` compares mean pressure with a 2 GPa target using MACE-OMAT-0
+medium in fp64 on SrTiO₃ at 300 K. Four independently initialized 40-atom walkers ran
+6,000 steps of 1 fs on an RTX 4080 SUPER. The table uses steps after 1,500 and gives the
+standard error across the four trajectory means. For masked MTK only the z axis fluctuates.
+
+| Barostat | Mean pressure (GPa) | Standard error (GPa) |
+| --- | ---: | ---: |
+| Isotropic MTK | 1.999 | 0.001 |
+| Full-cell MTK | 1.999 | 0.002 |
+| Masked MTK (z pressure) | 1.992 | 0.004 |
+| Langevin piston with GJF | 1.962 | 0.059 |
+| Melchionna | 2.079 | 0.018 |
+| Berendsen | 2.018 | 0.005 |
+
+The isotropic and anisotropic stochastic cell-rescaling tests also passed on the same GPU
+with four 135-atom runs per method. The charged-potential tests compare Ewald and PME
+with the rocksalt Madelung energy, and check forces and triclinic strain derivatives by
+finite differences. The two-site swap test checks uphill acceptance against exp(−ΔE/kBT).
+
+The original distributed ensemble and optimiser matrix passed with eight ranks on two
+A100 GPUs. Later tests cover linear cell filters and contour checkpoints on two ranks.
+[Distributed ensemble results](https://github.com/SMTG-Bham/TurboMACE/pull/50) ·
+[Filter and contour results](https://github.com/SMTG-Bham/TurboMACE/pull/436)
+
+On the RTX 4080 SUPER, two ranks sharing the GPU reproduced single-device constrained NVT,
+NPT and fixed-atom relaxation. The test constructs only the bond-distance rows it uses.
 
 ## Path-integral MD
 
@@ -315,6 +348,19 @@ correlation-aware errors.
   smaller displacements can amplify them. Converge supercell size and DOS sampling separately.
 - **Models that are discontinuous at the cutoff.** Some architectures (non-linear and attention blocks) can
   already jump at the cutoff in mace-torch; TurboMACE reproduces the model, jumps included.
+- **Open-boundary polar models with l = 1 multipoles are not exactly rotationally invariant** (#386). For
+  `pbc=False`, the real-space electrostatics treat each l = 1 multipole as point charges displaced by a small
+  `delta` along fixed lab-frame axes (`rs_charges` in `cpp/src/polar_common.hpp`). The truncation error of
+  that finite offset depends on the molecule's orientation. TurboMACE copies this formulation from
+  graph_longrange, so it matches mace-torch and inherits the same error. Upstream (ACEsuit/mace#1719)
+  measures 2.2 meV in energy and up to 2.5 meV/Å in forces for SO2 rotated by 157 degrees with MACE-POLAR-1-M,
+  and 1.1 meV with -L. `tests/parity/test_polar_rotation.py` rotates SO2, water and an ethanol cation four
+  ways with all three checkpoints (job 62225220, fp64, CPU and A100). The largest changes are 4.3 meV in energy
+  and 12 meV/Å in forces with -M (ethanol cation), 3.2 meV and 9.3 meV/Å with -L, and 3e-8 eV and 1e-7 eV/Å
+  with -S. All three have l = 1 multipoles, but -S's error is negligible. TurboMACE's errors equal mace-torch's
+  to 3e-11 eV, and the test fails if mace-torch's errors change. A NaCl crystal rotated together with its cell is
+  invariant to 1e-10 eV/Å, because the k-space path treats l = 1 analytically. TurboMACE will follow when
+  upstream switches to an analytic l = 1 real-space evaluation.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are
@@ -328,7 +374,7 @@ errors you can meet:
 
 | Condition | Error |
 | --- | --- |
-| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 or `radial="exact"` on Metal | `ValueError` |
+| Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 on Metal | `ValueError` |
 | An element the model was not trained on, in a structure or in `elements=` | `ValueError` |
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
@@ -336,15 +382,17 @@ errors you can meet:
 | Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
-| Spline tables over the memory budget on Metal | `RuntimeError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
-| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box); a polar model on Metal | `ValueError` |
-| A polar model with CUDA tiling, checkpointing or a domain halo; in `pair_style turbomace` | `ValueError` / LAMMPS error |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` (molecule in box) | `ValueError` |
+| A polar model with an external field under `domains=` | `NotImplementedError` |
+| A polar model in `pair_style turbomace` | LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it
-themselves and retry with smaller batches.
+themselves and retry with smaller batches. The next call chooses its memory plan (receiver tiles, host
+offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
+memory is free again it gives a fresh model's results bit for bit and at its speed.
 
 The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,

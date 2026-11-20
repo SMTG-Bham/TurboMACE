@@ -5,6 +5,7 @@ Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3 (ASE uni
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 import numpy as np
@@ -14,6 +15,29 @@ from ase.stress import full_3x3_to_voigt_6_stress
 from .embedding import features_from_atoms
 from .model import as_model
 from .neighbors import SkinGraphBuilder
+
+
+def _refresh_atoms(target, atoms) -> bool:
+    """Make ``target`` (an earlier ``Atoms.copy()``) equal to ``atoms.copy()`` in place; ``False`` if it cannot be.
+
+    ``Atoms.copy`` builds a new object on every call (about 50 us at any size, mostly the constructor), which is 5% of
+    a 135-atom GPU step. Structures of one layout (same arrays, shapes and types, no constraints) only need their
+    values copied. Everything ``Atoms.copy`` carries is written: every array, the cell, the periodic flags, the cell
+    displacement and a shallow copy of ``info``."""
+    if (type(target) is not type(atoms) or atoms.constraints or target.constraints
+            or target.arrays.keys() != atoms.arrays.keys()):
+        return False
+    for name, a in atoms.arrays.items():
+        t = target.arrays[name]
+        if t.shape != a.shape or t.dtype != a.dtype:
+            return False
+    for name, a in atoms.arrays.items():
+        np.copyto(target.arrays[name], a)
+    target.cell.array[...] = atoms.cell.array
+    target.pbc = atoms.pbc
+    target.set_celldisp(atoms.get_celldisp())
+    target.info = dict(atoms.info)
+    return True
 
 
 class TurboMACECalculator(Calculator):
@@ -34,15 +58,19 @@ class TurboMACECalculator(Calculator):
         configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
         results when it changes.
     device : str, optional
-        Device used when loading a path (dispersion runs on ``"cpu"`` and ``"cuda"`` models).
+        Device used when loading a path (dispersion runs on ``"cpu"``, ``"cuda"`` and ``"hip"``
+        models, and on Metal models loaded with ``turbomace.load(..., precision="fp32")``).
     radial : str, optional
         Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
         (default ``"spline"``). For a loaded model, a value that differs from the one it was
         loaded with raises ``ValueError``.
     spline_tol : float, optional
         Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
-    skin : float, optional
-        Verlet skin in Angstrom (default 0.5). The neighbour list is built out to
+    skin : float or "auto", optional
+        Verlet skin in Angstrom. The default ``"auto"`` is 1.0 for a structure of under 1024
+        atoms on a CUDA model and 0.5 otherwise (larger structures, other devices): a small GPU
+        evaluation is limited by its launches, not by its pairs, so the wider skin costs little
+        there and saves most of the list rebuilds. The neighbour list is built out to
         ``r_max + skin`` and reused across calls while no pair can have entered the cutoff,
         including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
         MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
@@ -86,7 +114,7 @@ class TurboMACECalculator(Calculator):
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 skin: float = 0.5, neighbor_backend: Optional[str] = None,
+                 skin="auto", neighbor_backend: Optional[str] = None,
                  dispersion=None, device: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
         self.model = as_model(model, radial=radial, spline_tol=spline_tol,
@@ -99,10 +127,25 @@ class TurboMACECalculator(Calculator):
             raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
                                       "selects the NVIDIA implementation")
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
+                                          cuda=bool(getattr(self.model, "is_cuda", False)),
                                           backend=neighbor_backend)
         self._feature_state = None
         self._dispersion_charge_state = None
         self._polar_state = None
+
+    def _snapshot(self, atoms):
+        """ASE's ``self.atoms = atoms.copy()`` of :meth:`Calculator.calculate`, without a new object when the copy
+        this calculator made last has the same layout (#104). ASE drops ``self.atoms`` whenever the structure has
+        changed (``reset`` and ``get_property`` set it to ``None``), so the calculator keeps its own reference to
+        that copy and refreshes it. ``self.atoms`` then is the same object from one calculation to the next, holding
+        the new values; :meth:`get_atoms` still returns a copy. Only a copy made here is ever written to: an object
+        someone else assigned to ``self.atoms`` is left alone. ``TM_ASE_SNAPSHOT=0`` copies every time (A/B)."""
+        last = getattr(self, "_last_snapshot", None)
+        target = last if self.atoms is None or self.atoms is last else None
+        if (target is None or target is atoms or os.environ.get("TM_ASE_SNAPSHOT", "") == "0"
+                or not _refresh_atoms(target, atoms)):
+            target = atoms.copy()
+        self.atoms = self._last_snapshot = target
 
     def check_state(self, atoms, tol=1e-15):
         """Return the list of changes that require a new calculation.
@@ -158,7 +201,13 @@ class TurboMACECalculator(Calculator):
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
-        super().calculate(atoms, properties, system_changes)
+        # ASE's Calculator.calculate: keep a copy of the atoms and make sure the directory exists (the directory is
+        # looked at once per value rather than on every step)
+        if atoms is not None:
+            self._snapshot(atoms)
+        if getattr(self, "_directory_seen", None) != self._directory:
+            os.makedirs(self._directory, exist_ok=True)
+            self._directory_seen = self._directory
         want_stress = bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties
         res = None

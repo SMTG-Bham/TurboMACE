@@ -14,11 +14,14 @@ from .grid import _bounds
 
 __all__ = ["DistributedAtoms"]
 
+_EXTRA = "x_"  # file prefix of DistributedAtoms.extra arrays in a saved part
+
 
 def _hash_normal(ids, seed: int, dim: int = 3):
     """Standard normal numbers from a counter-based hash of (id, seed): the same for an atom on any rank."""
     import torch
 
+    real = torch.float32 if ids.device.type == "mps" else torch.float64  # (MPS has no float64: Metal state, #391)
     out = []
     for k in range(2 * dim):
         x = ids.to(torch.int64) * 0x2545F491 + (seed * 2 * dim + k) * 0x632BE5AB + 0x9E3779B9
@@ -26,7 +29,7 @@ def _hash_normal(ids, seed: int, dim: int = 3):
             x = x ^ (x >> 29)
             x = (x * 0x5851F42D4C957F2D) & 0x7FFFFFFFFFFFFFFF
             x = x ^ (x >> 31)
-        out.append(((x >> 11).to(torch.float64) + 0.5) / float(1 << 52))
+        out.append(((x >> 11).to(real) + 0.5) / float(1 << 52))
     u = torch.stack(out, dim=1)
     r = torch.sqrt(-2.0 * torch.log(u[:, :dim]))
     return r * torch.cos(2.0 * np.pi * u[:, dim:])
@@ -43,6 +46,9 @@ class DistributedAtoms:
         self.positions = positions
         self.image = image if image is not None else torch.zeros_like(positions, dtype=torch.int64)
         self.velocities = velocities
+        # other per-atom arrays (first dimension the owned atoms) that move with the atoms at migrations and are
+        # written with them by save, e.g. MD components' per-atom state in a checkpoint (#430)
+        self.extra = {}
         self.wrap()
 
     @property
@@ -116,6 +122,7 @@ class DistributedAtoms:
 
         os.makedirs(directory, exist_ok=True)
         arrays = {k: getattr(self, k).detach().cpu().numpy() for k in self._FIELDS if getattr(self, k) is not None}
+        arrays.update({_EXTRA + k: v.detach().cpu().numpy() for k, v in self.extra.items()})
         final = os.path.join(directory, f"rank{self.rank:06d}")
         _write_part(final, arrays, step)
         if self.rank == 0:
@@ -152,17 +159,20 @@ class DistributedAtoms:
                       if all(_overlap_periodic(a0 - pad[a], a1 + pad[a], lo[a], hi[a])
                              for a, (a0, a1) in enumerate(zip(*_bounds(dims_old, r, cuts_old))))]
         dev = torch.device(device)
-        cat = {k: [] for k in cls._FIELDS}
+        extra = sorted({fn[:-4] for r in wanted for fn in os.listdir(os.path.join(directory, f"rank{r:06d}"))
+                        if fn.startswith(_EXTRA) and fn.endswith(".npy")})
+        fields = cls._FIELDS + tuple(extra)
+        cat = {k: [] for k in fields}
         for r in wanted:
             part = os.path.join(directory, f"rank{r:06d}")
             with open(os.path.join(part, "step")) as f:
                 if int(f.read()) != step:
                     raise ValueError(f"saved parts in {directory} are from different steps")
-            for k in cls._FIELDS:
+            for k in fields:
                 fn = os.path.join(part, f"{k}.npy")
                 if os.path.exists(fn):
                     cat[k].append(np.load(fn, mmap_mode="r"))
-        if any(len(cat[k]) not in (0, len(wanted)) for k in cls._FIELDS):
+        if any(len(cat[k]) not in (0, len(wanted)) for k in fields):
             raise ValueError(f"saved parts in {directory} do not all hold the same arrays")
         cinv = torch.as_tensor(grid.cinv, dtype=torch.float64, device=dev)
         mine = []  # per part, the rows this rank owns
@@ -176,12 +186,13 @@ class DistributedAtoms:
             else:
                 mine.append(grid.owner(torch.remainder(p @ cinv, 1.0)) == rank)
         res = {k: (torch.cat([torch.as_tensor(np.ascontiguousarray(v), device=dev)[m] for v, m in zip(cat[k], mine)])
-                   if cat[k] else None) for k in cls._FIELDS}
+                   if cat[k] else None) for k in fields}
         if res["image"] is None:
             res["image"] = torch.zeros_like(res["positions"], dtype=torch.int64)
         da = cls(grid, rank, res["ids"], res["positions"].to(torch.float64), res["numbers"],
                  res["masses"].to(torch.float64), image=res["image"].to(torch.int64),
                  velocities=None if res["velocities"] is None else res["velocities"].to(torch.float64))
+        da.extra = {k[len(_EXTRA):]: res[k] for k in extra}
         da.restored = True  # the first DomainSystem.build migrates and checks every id is present exactly once
         return da, step
 

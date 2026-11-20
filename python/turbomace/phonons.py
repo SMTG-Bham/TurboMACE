@@ -122,8 +122,8 @@ class Phonons(_SimulationConfig):
         Maximum displaced structures per native compute submission.
 
     Requires ASE and PyTorch. Cells must be fully periodic and unconstrained.
-    Replicated cells with graph embeddings or nonzero D4 charge are rejected until
-    supercell feature semantics are specified. No automatic relaxation is done.
+    The N-cell supercell carries the total charge N q and the spin multiplicity
+    N (M - 1) + 1 of the cell's q and M (#431). No automatic relaxation is done.
     """
 
     _run_options = frozenset(("return_stats", "checkpoint_dir"))

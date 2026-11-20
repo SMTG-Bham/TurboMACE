@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from support.helpers import make_model, sample_structures
-from support.model_cases import FP32_VARIANTS, check, engine_on_oracle_graph
+from support.helpers import assert_spline_tables_used, make_model, sample_structures
+from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 
@@ -15,15 +15,13 @@ pytestmark = [pytest.mark.metal,
               pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(),
                                  reason="needs a Metal device")]
 
-METAL_VARIANTS = FP32_VARIANTS + ["hidden_l2", "bias_readout_multihead"]
-
-
-@pytest.mark.parametrize("name", METAL_VARIANTS)
+@pytest.mark.parametrize("name", sorted(VARIANTS))
 def test_metal_matches_mace(name, variant_cases):
     """Energy/forces/stress within fp32 tolerances of mace-torch (fp64)."""
-    for prog, o in variant_cases(name):
+    for prog, o in variant_cases(name, reference_forces=True):
         tm = load(prog, device="metal", precision="fp32")
         r = engine_on_oracle_graph(tm, o)
+        assert_spline_tables_used(tm)
         check(o, r, 2e-5, 2e-4, 2e-5)
         assert all(r[k].dtype == np.float64 for k in ("energy", "forces", "stress"))
 
@@ -52,8 +50,6 @@ def test_metal_option_contracts(variant_cases):
     (prog, _), = variant_cases()
     with pytest.raises(ValueError, match="float32"):
         load(prog, device="metal")  # default precision is fp64
-    with pytest.raises(ValueError, match="spline"):
-        load(prog, device="metal", precision="fp32", radial="exact")
     with pytest.raises(ValueError, match="device must be"):
         load(prog, device="mps", precision="fp32")  # torch MPS tensors are not supported yet
 
@@ -77,14 +73,16 @@ def engine_on_mps(tm, o, version=-1, **kw):
 
 
 @mps
-@pytest.mark.parametrize("name", ["agnesi_zbl", "embedding"])
+@pytest.mark.parametrize("name", ["agnesi_zbl", "embedding", "embedding_density", "gaussian_basis",
+                                  "soft_transform", "agnostic", "att_mixed", "no_apply_cutoff", "one_layer"])
 def test_metal_mps_tensors_match_mace(name, variant_cases):
-    """Zero-copy float32 path (geometry, forces, virial on the GPU) against mace-torch."""
-    (prog, o), = variant_cases(name)
-    tm = load(prog, device="metal", precision="fp32")
-    res = tm.compute_torch(**mps_graph(o), version=-1, features=o.get("features"))
-    assert all(v.device.type == "mps" and v.dtype == torch.float32 for v in res.values())
-    check(o, engine_on_mps_result(res, o), 5e-5, 5e-4, 5e-5)
+    """Zero-copy float32 positions, forces and virial against the oracle, including every exported head."""
+    for prog, o in variant_cases(name):
+        tm = load(prog, device="metal", precision="fp32")
+        res = tm.compute_torch(**mps_graph(o), version=-1, features=o.get("features"))
+        assert_spline_tables_used(tm)
+        assert all(v.device.type == "mps" and v.dtype == torch.float32 for v in res.values())
+        check(o, engine_on_mps_result(res, o), 5e-5, 5e-4, 5e-5)
 
 
 def engine_on_mps_result(res, o):

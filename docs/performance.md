@@ -50,11 +50,13 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
 | A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
 | One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
-| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms | | |
-| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | | |
+| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
+| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
+| M1 Max GPU (Metal), fp32 | MACE-MP-0 medium | 64-1728 atoms (ASE) | 21k-74k atom-steps/s | 1.9-2.2x Symmetrix-XL `d85c905` on Metal |
 
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows await a new
-archived run (#354) before they carry figures again.
+"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
+`bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
+the versions, threads and accuracy notes are.
 
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
 rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they
@@ -81,7 +83,7 @@ calls waits for that compile (about 9 s) when it exits. The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 6 s for MACE-OMAT-0 medium with three elements (same table).
 
-**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.68 ms and ASE 1.11 ms (0.71), 320 atoms 2.11 and 1.54 ms (1.11), 1080 atoms 3.85 and 3.28 ms (2.76); fp64 1080 atoms 6.17 and 5.64 ms (4.98). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.5 ms at 135 atoms). `turbomace.md` avoids the host layer altogether.
+**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.50 ms and ASE 0.95 ms (0.68), 320 atoms 1.94 and 1.36 ms (1.07), 1080 atoms 3.66 and 3.07 ms (2.73); fp64 1080 atoms 5.75 and 5.21 ms (4.73). An ASE optimiser or MD step (a move, then `get_potential_energy()` and `get_forces()`) adds ASE's own change detection: 1.31 ms at 135 atoms. Under 1024 atoms the calculator's list reaches 1.0 A past the cutoff (`skin="auto"`), which costs 1-2% of such a call and saves most rebuilds of a run: ASE Langevin MD at 600 K takes 1.39 ms per step at 64 atoms (1.55 with `skin=0.5`), 1.76 at 135 (1.94) and 2.33 at 320 (2.48). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.19 ms at 135 atoms). `compute()` builds the list on the GPU from 128 atoms per call; the atoms of a structure with a non-periodic axis (a molecule, a cluster, a slab) count half, so such structures alone switch at 256 atoms, because the host list is faster for them for longer: a 135-atom SrTiO3 cluster takes 1.26 ms and a 320-atom one 1.88 ms. `turbomace.md` avoids the host layer altogether. The records are in `bench/baselines/cuda-md-skin-2026-11-16/` (fp32 cells, ASE MD) and `bench/baselines/cuda-host-calls-2026-11-16/` (fp64, structures without a periodic axis).
 
 ### CPU engine
 
@@ -94,7 +96,9 @@ graph (no neighbour list, no Python front end), measured with the controlled pro
 
 **Not measured:** AMD CPUs (Zen 2-5; `_isa.py` picks `v4` on Zen 4 and later and `v3` on Zen 2/3 without
 timings), x86 CPUs without AVX-512, aarch64 servers (Graviton, Ampere; only the `base` build exists there) and
-Apple Silicon CPUs.
+Apple Silicon CPUs with the procedure above. An M1 Max against symmetrix and mace-torch through the ASE calculators is
+in `bench/baselines/m1max-2026-11-17/`. Apple Clang targets `apple-m1` by default on arm64 macOS, so
+`TURBOMACE_NATIVE` does not change the machine code on an M1 (later Apple chips not measured).
 
 ### Other codes on the CPU
 
@@ -105,6 +109,13 @@ through its public API (generated by `python -m bench.report` from the archived 
 ```
 
 ## Batched relaxation and MD
+
+The single-thread CPU regression check for model composition exercised Nosé–Hoover chain
+MD and gradient-descent relaxation with 1,000 and 100,000 atoms. Median wall times were
+0.3–1.3% lower across the four cases on an i7-14700KF.
+Download the {download}`timing report <../bench/baselines/issue-45-cpu-2026-11-20/README.md>`,
+{download}`raw measurements <../bench/baselines/issue-45-cpu-2026-11-20/measurements.json>` and
+{download}`benchmark script <../bench/baselines/issue-45-cpu-2026-11-20/measure.py>`.
 
 `turbomace.relax` and `turbomace.md` (see {doc}`guide/relax` and {doc}`guide/md`) against the same work done
 through torch-sim (driving TurboMACE or mace-torch) and ASE (one structure at a time), on the same
@@ -252,7 +263,7 @@ that the cluster of the other figures cannot reach; its figures are left out unt
 | `radial` | `"spline"` (default) | `"exact"` on the CPU: the factor in "CPU engine" (exact against splines); on CUDA about 2x |
 | `model.engine.tf32 = True` | CUDA fp32: dense layers 10-15% faster | errors of about 1e-3 relative |
 | Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
-| `skin` (`relax`, `md`, ASE, torch-sim) | default `0.5` Å: the neighbour list is rebuilt only when needed | `0` rebuilds every call |
+| `skin` (`relax`, `md`, ASE, torch-sim) | the neighbour list is rebuilt only when needed. `relax`, `md` and the ASE calculator default to `"auto"`: 1.0 Å for GPU calls of under 1024 atoms, where the wider list costs little and removes most rebuilds (MD of 64-512 atoms 3-22% faster per step than with 0.5 Å), and 0.5 Å otherwise (larger calls, other devices, torch-sim) | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
 | OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and `GOMP_SPINCOUNT=100000000` are within 1% of it (5-200 atoms, 4 and 16 threads, one Ice Lake socket, job 61846959); `passive` and `GOMP_SPINCOUNT=0` are slower: +16 to +81% at 5-40 atoms and +5 to +10% at 135-200 atoms on 16 threads (job 61846959), +13 to +29% at 1080 atoms and +2 to +3% at 10985 atoms on 64-72 threads over two sockets (job 61846960) | `active` keeps idle threads spinning, which slows other work sharing the cores |
@@ -407,25 +418,33 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled). Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
   engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
   SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
-  million 9.8 s with 8k-atom tiles, 10.0 million 26-31 s (see below), 12.0 million 35.1 s with every tile kept;
+  million 9.8 s with 8k-atom tiles, 10.0 million 23-27 s (see below), 12.0 million 35.1 s with every tile kept;
   untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device
   and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
   consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
   identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
   atoms for all of them). By default it uses at most a quarter of the host memory available to the process
-  (`TM_TILE_HOST_MB` sets another budget), keeps as many tiles as that holds and is off below a quarter of the
+  (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
+  more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
   tiles. 10.0 million
-  atoms in a job with 240 GB of host memory: no host keep 31.3 s per call; the default budget (59 GiB, 39% of the
-  tiles) 29.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 25.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 28.2 s, later calls 25.7 s). A job with
+  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`, measured before the device keep and the materialised edges described below, so as with `TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
+  tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
   about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
-  memory to it.
+  memory to it. Such a call also uses the device memory it would leave free (#105 round 2, on by default since the
+  capacity runs of `bench/baselines/cuda-tiled-defaults-2026-11-17/`, same results): it materialises the edges once
+  per call instead of regenerating them in every pass (`TM_REGEN_ONCE=0` turns that off), and keeps the tiles the
+  host-keep budget leaves to replay in device memory (`TM_TILE_DEV_KEEP=0` turns that off). Both leave room for the
+  next neighbour search and 3 GiB, and are off whenever the host offload is in use. 10.0 million atoms: 23.0 s per
+  call (4.35e5 atom-steps/s; 73 GiB of device memory) against 24.5 s (54 GiB) with both off, and 22.5 s (4.45e5) with
+  `TM_TILE_HOST_SHARE=0.5` as well (main `e140c456`, `bench/baselines/cuda-tiled-r2-2026-11-17/`). 12.0 million: 29.9
+  against 30.3 s; from 14 million atoms there is no room and nothing changes.
 - **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
   host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
   medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
   million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
   speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
   first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
-  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
+  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). From the second call `compute()` builds the counts-only graph here too (#105 round 2, `TM_COUNTS_OFFLOAD=0` for the stored list): 25.4 million atoms fp32 91.7 -> 89.8 s per call (2.83e5 atom-steps/s), 13.0 million fp64 96.3 -> 95.2 s, three calls in a row (`bench/baselines/cuda-tiled-r2-2026-11-17/`). At the very limit that graph needs a little more device memory than the stored list: 25.74 million atoms run with it (127 s, then 121-122 s), and at 25.89 million the second call runs out of memory, is repeated with the stored list, and later calls keep to it (128 s, then 124-126 s; `bench/baselines/cuda-tiled-defaults-2026-11-17/`). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
   for that much host memory.
   An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
   guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
@@ -438,8 +457,9 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 - **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
-  elements in one structure grow them. Over budget, CPU and CUDA fall back to `radial="exact"` with a warning
-  (slower), and Metal raises an error. On CUDA, tiled convolutions and density sums compute radial weights
+  elements in one structure grow them. Over budget, every backend falls back to `radial="exact"` with a warning
+  (slower; on Metal the exact radial values and r derivatives take 16 bytes per edge per radial output column,
+  for every edge of the graph). On CUDA, tiled convolutions and density sums compute radial weights
   per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
   for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
   budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before

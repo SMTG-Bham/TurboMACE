@@ -51,11 +51,13 @@ class MultiGPU:
         if not models:
             raise ValueError("MultiGPU needs at least one model")
         self.models = list(models)
-        hip = [bool(getattr(model, "is_hip", False)) for model in self.models]
-        if any(hip) and not all(hip):
-            raise ValueError("MultiGPU cannot mix HIP and other backends")
-        self.is_hip = all(hip)
         devs = [str(m.device) for m in self.models]
+        backends = {device.partition(":")[0] for device in devs}
+        if not backends <= {"cuda", "hip"}:
+            raise ValueError(f"MultiGPU requires CUDA or HIP models, got {devs}")
+        if len(backends) > 1:
+            raise ValueError("MultiGPU cannot mix HIP and other backends")
+        self.is_hip = backends == {"hip"}
         if len(set(devs)) != len(devs):
             raise ValueError(f"MultiGPU needs one model per device, got {devs}")
 
@@ -76,9 +78,14 @@ class MultiGPU:
     def __len__(self) -> int:
         return len(self.models)
 
-    def _run(self, fn, items: list, work: Sequence[float]):
-        """``fn(model, sub_items, indices)`` on every device's share, in parallel; per-device results."""
-        groups = split_by_work(work, len(self.models))
+    def _run(self, fn, items: list, work: Sequence[float], units=None):
+        """``fn(model, sub_items, indices)`` on every device's share, in parallel; per-device results. ``units``
+        (lists of indices, e.g. MD replica groups) are kept on one device."""
+        if units is None:
+            groups = split_by_work(work, len(self.models))
+        else:
+            shares = split_by_work([sum(float(work[i]) for i in u) for u in units], len(self.models))
+            groups = [sorted(i for q in share for i in units[q]) for share in shares]
 
         def task(d):
             model = self.models[d]
@@ -155,6 +162,8 @@ class MultiGPU:
         if is_per_structure(kwargs.get("constraints"), n):  # one constraint list per structure: split with them
             split_kw["constraints"] = list(kwargs["constraints"])
         return_stats = bool(kwargs.get("return_stats", False))
+        exchange = kwargs.get("exchange")  # MD replica groups (#362) stay on one device
+        units = exchange._units(n) if exchange is not None else None
 
         def fn(model, sub, idx):
             kw = dict(kwargs)
@@ -163,9 +172,12 @@ class MultiGPU:
             if global_ids:  # e.g. MD velocity streams follow the structure, not its place in the split
                 ids = kwargs.get("structure_ids")
                 kw["structure_ids"] = [(ids[i] if ids is not None else i) for i in idx]
+            if exchange is not None:  # the groups of this device's structures, renumbered
+                kw["exchange"] = exchange._subset(idx, n)
             return driver(sub, model, **kw)
 
-        groups, parts = self._run(fn, items, [len(a) for a in items])
+        work = [len(a) for a in items]
+        groups, parts = self._run(fn, items, work) if units is None else self._run(fn, items, work, units)
         results = [None] * n
         stats = {}
         for d, res in parts.items():
@@ -173,6 +185,11 @@ class MultiGPU:
             sub = [sub] if not isinstance(sub, list) else sub
             for j, i in enumerate(groups[d]):
                 results[i] = sub[j]
+            if exchange is not None:  # replica-group summaries in the call's numbering
+                full = [list(g) for g in exchange._groups_of(n)]
+                for ex in {id(e): e for e in (getattr(r, "exchange", None) for r in sub) if e is not None}.values():
+                    ex["members"] = [groups[d][k] for k in ex["members"]]
+                    ex["group"] = full.index(ex["members"])
             if return_stats:
                 stats[str(self.models[d].device)] = st
         out = results[0] if single else results

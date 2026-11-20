@@ -240,10 +240,12 @@ kernel void conv_send_jit(constant long& N [[buffer(0)]], constant int& C [[buff
 // Symmetric contraction forward / backward with the monomials, entries and component indices baked in.
 //
 // The coefficient table is the same for every atom of an element, so re-reading it for every atom made the
-// kernel bound by cache bandwidth. A threadgroup now handles a tile of up to 8 atoms of one element (one
+// kernel bound by cache bandwidth. A threadgroup now handles a tile of up to 4 atoms of one element (one
 // simdgroup per atom) for one 32-channel slab, and the coefficients of 64 entries at a time are staged in
-// threadgroup memory (double buffered, one barrier per chunk) and shared by the 8 atoms.
-inline constexpr int kSymTile = 8;    // atoms per threadgroup
+// threadgroup memory (double buffered, one barrier per chunk) and shared by the 4 atoms. Large blocks are
+// register-limited to 384 threads per threadgroup on an M1 Max: 128-thread groups fill that in threes, where
+// 256-thread groups left a third idle (4 atoms instead of 8: layer 0 of MACE-MP-0 medium 1.2x faster).
+inline constexpr int kSymTile = 4;    // atoms per threadgroup
 inline constexpr int kSymChunk = 64;  // staged coefficient entries per chunk
 
 // The monomials of a block form a forest (parent = the monomial with one factor fewer). Both kernels walk it
@@ -422,19 +424,26 @@ inline std::string gen_symcon_src(const SymconOp& host) {
     o << "  }\n";
   };
 
-  o << head("symcon_fwd_jit", false);
-  for (int b = 0; b < nb; ++b) emit_block(b, false);
-  o << "}\n";
-  o << head("symcon_bwd_jit", true);
-  for (int i = 0; i < host.n_comp; ++i) o << "  fp gx" << i << " = 0;\n";
-  for (int b = 0; b < nb; ++b) emit_block(b, true);
-  o << "  if (valid) {\n";
-  for (int i = 0; i < host.n_comp; ++i) {
-    const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
-    o << "    GX[N * " << B.off << "L + (n * " << 2 * B.l + 1 << "L + " << host.comp_m[size_t(i)] << ") * C + u] += gx" << i
-      << ";\n";
+  // One kernel per output block (same arguments; dispatched in turn, so the backward ones accumulate into GX).
+  // Combining the blocks in one kernel made a large block's register use apply to all of them: layer 0 of
+  // MACE-MP-0 medium (L=0 and L=1 outputs) ran 1.4x slower forward and 1.25x backward on an M1 Max.
+  for (int b = 0; b < nb; ++b) {
+    o << head(("symcon_fwd_jit_b" + std::to_string(b)).c_str(), false);
+    emit_block(b, false);
+    o << "}\n";
+    o << head(("symcon_bwd_jit_b" + std::to_string(b)).c_str(), true);
+    std::set<int> used;
+    for (int c : host.blocks[size_t(b)].last) used.insert(c);
+    for (int i : used) o << "  fp gx" << i << " = 0;\n";
+    emit_block(b, true);
+    o << "  if (valid) {\n";
+    for (int i : used) {
+      const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
+      o << "    GX[N * " << B.off << "L + (n * " << 2 * B.l + 1 << "L + " << host.comp_m[size_t(i)] << ") * C + u] += gx"
+        << i << ";\n";
+    }
+    o << "  }\n}\n";
   }
-  o << "  }\n}\n";
   return o.str();
 }
 

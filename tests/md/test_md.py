@@ -377,24 +377,27 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
-    tile size, rebuilds included, and the engine reports the counts-only graph."""
-    from support.helpers import sample_structures
+    tile size, rebuilds included, and the engine reports the counts-only graph. With ``TM_REGEN_ONCE=0`` (the edges
+    regenerated in every pass) and with its default (materialised once per call, #105)."""
+    from support.helpers import regen_cases, regen_env, sample_structures
     from turbomace import load
 
     structures = [a for a in sample_structures() if a.pbc.all()][:1]
     structures = [structures[0] * (5, 5, 5)]
     runs = {}
-    for mode in ("0", "1"):
-        monkeypatch.setenv("TM_MD_REGEN", mode)
+    for mode, once in regen_cases():
+        regen_env(monkeypatch, mode, once)
         tm = load(synthetic, device="cuda", precision="fp64")
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
-        runs[mode], st = MD(tm, ensemble=NVT(Langevin(0.05)), timestep=1.0, skin=0.2, log_interval=5, seed=2).run(structures, steps=40, temperature=600, return_stats=True)
+        runs[mode, once], st = MD(tm, ensemble=NVT(Langevin(0.05)), timestep=1.0, skin=0.2, log_interval=5, seed=2).run(structures, steps=40, temperature=600, return_stats=True)
         assert st.rebuilds > 1
-        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
-    for x, y in zip(runs["0"], runs["1"]):
-        assert np.array_equal(x.atoms.positions, y.atoms.positions)
-        assert x.log.tobytes() == y.log.tobytes()
+        if once == "0":
+            assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    for case in regen_cases()[1:]:
+        for x, y in zip(runs["0", "0"], runs[case]):
+            assert np.array_equal(x.atoms.positions, y.atoms.positions)
+            assert x.log.tobytes() == y.log.tobytes()
 
 
 @pytest.mark.cuda
@@ -403,27 +406,29 @@ def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch)
     """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
     follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
     fixed tile size, with rebuilds."""
-    from support.helpers import sample_structures
+    from support.helpers import regen_cases, regen_env, sample_structures
     from turbomace import load
     from turbomace.md import NPT, CRescale
 
     structures = [a for a in sample_structures() if a.pbc.all()][:1]
     structures = [structures[0] * (5, 5, 5)]
     runs = {}
-    for mode in ("0", "1"):
-        monkeypatch.setenv("TM_MD_REGEN", mode)
+    for mode, once in regen_cases():
+        regen_env(monkeypatch, mode, once)
         tm = load(synthetic, device="cuda", precision="fp64")
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
-        runs[mode], st = MD(tm, ensemble=NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3,
+        runs[mode, once], st = MD(tm, ensemble=NPT(Langevin(0.05), CRescale(pressure=0.05, compressibility=0.3,
                                                                                   tau=50.0)), timestep=1.0, skin=0.2, log_interval=5, seed=2).run(structures, steps=40, temperature=600, return_stats=True)
         assert st.rebuilds > 1
-        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
-    for x, y in zip(runs["0"], runs["1"]):
-        assert not x.failed and not y.failed
-        assert np.array_equal(x.atoms.positions, y.atoms.positions)
-        assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
-        assert x.log.tobytes() == y.log.tobytes()
+        if once == "0":
+            assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    for case in regen_cases()[1:]:
+        for x, y in zip(runs["0", "0"], runs[case]):
+            assert not x.failed and not y.failed
+            assert np.array_equal(x.atoms.positions, y.atoms.positions)
+            assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+            assert x.log.tobytes() == y.log.tobytes()
 
 
 @pytest.mark.cuda

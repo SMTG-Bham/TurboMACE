@@ -28,11 +28,12 @@ import numpy as np
 
 from .. import units
 from .._batching import _dispersion_charges, _structure_list
+from ..embedding import driver_features, select_features
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
 from .bias import CentroidBias
-from .forces import BeadForces
+from .forces import BeadForces, ContractedForces, Contraction
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
                     normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
@@ -268,7 +269,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          max_atoms=None, log_interval: int = 10, trajectory_interval: int = 0, beads_in_trajectory: bool = False,
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
-         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo"):
+         callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
+         contraction=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -306,6 +308,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     skin : float
         Verlet skin (Angstrom). The default is twice :class:`turbomace.md.MD`'s: bead momenta have variance ``m P kB T``,
         so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
+    contraction : Contraction, optional
+        Evaluate the difference between the full model and the supplied model on fewer beads
+        (see :class:`~turbomace.pimd.forces.Contraction`).
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
@@ -386,11 +391,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         boolean, or a ``constrain_centroid`` variable that is not a :class:`~turbomace.pimd.CartesianCV` or
         :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
-        For a structure with ASE constraints, a polar model, or a model on the Metal backend.
+        For a structure with ASE constraints or a polar model.
     """
     import torch
 
-    from ..model import as_model
+    from ..model import as_model, load
 
     items, single = _structure_list(structures)
     if not items:
@@ -445,6 +450,17 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if constrain_centroid is not None:
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
+    full_tm = None
+    if contraction is not None:
+        if not isinstance(contraction, Contraction):
+            raise TypeError(f"contraction must be a turbomace.pimd.forces.Contraction, got {contraction!r}")
+        if contraction.beads > beads:
+            raise ValueError(f"contraction beads ({contraction.beads}) must not exceed beads ({int(beads)})")
+        full_tm = (contraction.full if hasattr(contraction.full, "compute_torch")
+                   else load(contraction.full, device=tm.device, precision=getattr(tm, "precision", "fp64"),
+                             radial=getattr(tm, "radial", "spline"), spline_tol=getattr(tm, "spline_tol", 1e-7)))
+        if str(full_tm.device) != str(tm.device):
+            raise ValueError("the contraction's full model must be on the run's device")
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
@@ -458,10 +474,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
-        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))})
+        {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
+        contraction=None if contraction is None else contraction.describe(tm, full_tm, items))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze, callback=callback, constraint=cons)
+               freeze=freeze, callback=callback, constraint=cons,
+               contraction=None if contraction is None else (full_tm, contraction.beads))
     try:
         results = run.execute()
     finally:
@@ -559,11 +577,12 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None, callback=None, constraint=None):
+                 bias=None, freeze=None, callback=None, constraint=None, contraction=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
         self.constraint = constraint  # (cv, walker id -> value), or None
+        self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
@@ -575,6 +594,11 @@ class _Run:
         self.h = 0.5 * self.dt
         self.C = torch.as_tensor(transform(self.P), device=state.device)
         self.charges = _dispersion_charges(tm, items)
+        self.features = driver_features(tm, items)  # joint-embedding charge/spin per structure (#355)
+        if contraction is not None:
+            full, _ = contraction
+            self.full_charges = _dispersion_charges(full, items)
+            self.full_features = driver_features(full, items)
         self.all_ids = [int(i) for i in state.walker_ids]
         self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
         self.logs = {i: [] for i in self.all_ids}
@@ -602,9 +626,21 @@ class _Run:
         import torch
 
         st = self.state
-        self.forces = BeadForces(self.tm, st, skin=self.skin, max_atoms=self.max_atoms,
-                                 charges=None if self.charges is None else
-                                 [self.charges[self.all_ids.index(int(i))] for i in st.walker_ids])
+        indices = [self.all_ids.index(int(i)) for i in st.walker_ids]
+        options = dict(skin=self.skin, max_atoms=self.max_atoms)
+        base_inputs = dict(charges=None if self.charges is None else [self.charges[i] for i in indices],
+                           features=select_features(self.features, indices))
+        if self.contraction is None:
+            self.forces = BeadForces(self.tm, st, **options, **base_inputs)
+        else:
+            full, count = self.contraction
+            full_inputs = dict(charges=None if self.full_charges is None else [self.full_charges[i] for i in indices],
+                               features=select_features(self.full_features, indices))
+            if count == st.P or full is self.tm:
+                self.forces = BeadForces(full, st, **options, **full_inputs)
+            else:
+                self.forces = ContractedForces(self.tm, full, st, count, **options,
+                                               base_inputs=base_inputs, full_inputs=full_inputs)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
@@ -626,6 +662,8 @@ class _Run:
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, self.dt if self.bcocb else 0.5 * self.dt)
         self.half_inv_mass = 0.5 / st.masses
+        # normal-mode transforms per walker, so that a walker's bits do not depend on the others (normal_modes.py)
+        self.blocks = [(int(st.offsets[w]), int(st.offsets[w + 1])) for w in range(st.W)]
         self.graphs.clear()
         self.snap = None
 
@@ -657,12 +695,12 @@ class _Run:
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
         c, sigma = self.ocoeff
-        Pm = to_modes(self.C, p)
+        Pm = to_modes(self.C, p, self.blocks)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
         Pm.mul_(c).addcmul_(normals_tagged(self.keys, tag, THERMOSTAT), sigma)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
-        p.copy_(from_modes(self.C, Pm))
+        p.copy_(from_modes(self.C, Pm, self.blocks))
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
         """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
@@ -670,7 +708,7 @@ class _Run:
         if self.bcocb:
             self._kick(q, p, F, Fb)
             mg = None if self.cv is None else self._cv_project(q, p)
-            free_ring_step(self.C, q, p, self.coeff_half)
+            free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             if self.ocoeff is not None:
@@ -678,7 +716,7 @@ class _Run:
             if self.fmask is not None:
                 p.sub_(self.fmask * p.mean(0))
             mg = None if self.cv is None else self._cv_project(q, p)
-            free_ring_step(self.C, q, p, self.coeff_half)
+            free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             return
@@ -690,7 +728,7 @@ class _Run:
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
         mg = None if self.cv is None else self._cv_project(q, p)
-        free_ring_step(self.C, q, p, self.coeff)
+        free_ring_step(self.C, q, p, self.coeff, self.blocks)
         if mg is not None:
             self._cv_shake(q, p, mg)
 
@@ -827,16 +865,16 @@ class _Run:
         kt = st.kt_atom()
         m = st.masses
         if self.config.init == "free" and self.P > 1:
-            Q = to_modes(self.C, st.q)
+            Q = to_modes(self.C, st.q, self.blocks)
             xi = normals(self.keys, self.config.seed, INIT_POSITIONS, 0, hashed=True)
             w = torch.where(self.omega > 0, self.omega, torch.ones_like(self.omega))
             sd = torch.sqrt(self.P * kt[None, :] / (m[None, :] * w * w))
             sd[0] = 0.0
             Q.addcmul_(xi, sd[..., None])
-            st.q.copy_(from_modes(self.C, Q))
+            st.q.copy_(from_modes(self.C, Q, self.blocks))
         Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
             torch.sqrt(m * self.P * kt)[None, :, None]
-        st.p.copy_(from_modes(self.C, Pm))
+        st.p.copy_(from_modes(self.C, Pm, self.blocks))
         if self.fmask is not None:
             st.p.sub_(self.fmask * st.p.mean(0))
         if self.cv is not None:

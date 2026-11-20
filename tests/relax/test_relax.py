@@ -603,8 +603,9 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
     """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under
     ``TM_MD_REGEN=1`` (#88 follow-up: only the fixed-cell NVT MD run was tested) and follows the stored-edge list
     (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included; with L-BFGS and FIRE (#122: only
-    L-BFGS was run)."""
-    from support.helpers import make_model, sample_structures
+    L-BFGS was run). With ``TM_REGEN_ONCE=0`` (the edges regenerated in every pass) and with its default (materialised
+    once per call, #105)."""
+    from support.helpers import make_model, regen_cases, regen_env, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
 
@@ -612,20 +613,22 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
     a = [s for s in sample_structures() if s.pbc.all()][0] * (5, 5, 5)
     a.rattle(0.05, seed=4)
     res = {}
-    for mode in ("0", "1"):
-        monkeypatch.setenv("TM_MD_REGEN", mode)
+    for mode, once in regen_cases():
+        regen_env(monkeypatch, mode, once)
         tm = load(program, device="cuda", precision=precision)
         e = tm.engine
         e.tile_rows, e.keep_tiles, e.lazy_tile_lists, e.regen_edges, e.tile_geometry = 128, 0, 1, 1, 1
         opt = {"lbfgs": LBFGS, "fire": FIRE}[optimizer]()
-        res[mode], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.05).run(
+        res[mode, once], st = Relaxation(tm, optimizer=opt, cell=ExpCell(), skin=0.05).run(
             [a], fmax=1e-9, steps=25, return_stats=True)
         assert st.rebuilds > 1
-        assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
-    x, y = res["0"][0], res["1"][0]
-    assert not x.failed and not y.failed
-    assert np.array_equal(x.atoms.positions, y.atoms.positions) and np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
-    assert x.energy == y.energy
+        if once == "0":
+            assert bool(e.memory_report()["graph_counts_only"]) == (mode == "1"), mode
+    for case in regen_cases()[1:]:
+        x, y = res["0", "0"][0], res[case][0]
+        assert not x.failed and not y.failed
+        assert np.array_equal(x.atoms.positions, y.atoms.positions) and np.array_equal(x.atoms.cell.array, y.atoms.cell.array)
+        assert x.energy == y.energy
 
 
 def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):

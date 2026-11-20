@@ -1,8 +1,8 @@
 /* C interface between the TurboMACE engines and the LAMMPS pair styles (#40).
  *
- * libturbomace_lammps.so exports turbomace_lammps_api(), a table of plain C functions. The pair style loads a
- * .tmace file through it (native reader, no Python) onto a CUDA device or the CPU and evaluates a rank's atoms
- * each step.
+ * libturbomace_lammps.so (.dylib on macOS) exports turbomace_lammps_api(), a table of plain C functions. The pair
+ * style loads a .tmace file through it (native reader, no Python) onto a CUDA device, the Metal GPU (macOS, one
+ * MPI rank) or the CPU and evaluates a rank's atoms each step.
  *
  * One evaluation covers a rank's owned atoms (rows 0 .. nlocal-1) and ghosts (rows nlocal .. nlocal+nghost-1,
  * LAMMPS order). Edges run sender -> receiver with owned receivers only, positions are explicit (ghosts carry
@@ -29,14 +29,24 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 5
+#define TM_LAMMPS_API_VERSION 8
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
 #define TM_DEVICE_OUTPUTS 2  /* node_energy and forces are device pointers (else host) */
 #define TM_DEVICE_EXCHANGE 4 /* exchange() gets device buffers (GPU-aware MPI) instead of pinned host ones */
 
+/* load() device for the Metal GPU (v6). The Metal engine computes in float32 (fp32 only; geometry, energy sums,
+   forces and the virial are float64 on the host) and has no halo exchange: it runs one MPI rank, whose ghosts are
+   all periodic images of its own atoms (halo peers with peer_rank -1 only). It folds each ghost onto its owner
+   (the bond keeps its vector as a shift) and returns zero forces on the ghost rows. */
+#define TM_LOAD_METAL (-2)
+
 typedef void (*tm_exchange_fn)(void* user, int reverse, int64_t width, int elem_size, const void* send, void* recv);
+
+/* Sums n float64 values in place over the MPI ranks (v8, polar models): buf is host memory, or device memory
+   (on_device 1) with TM_DEVICE_EXCHANGE. */
+typedef void (*tm_allreduce_fn)(void* user, double* buf, int64_t n, int on_device);
 
 typedef struct tm_halo_spec {
   int64_t n_peers;
@@ -54,13 +64,16 @@ typedef struct tm_model_info {
   int64_t halo_width;          /* floats per row of the widest exchanged layer input */
   int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
   int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
+  int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
+  int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar, CUDA only */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
   int version; /* TM_LAMMPS_API_VERSION */
-  /* Read a .tmace file and build its engine on CUDA device `device`, or on the CPU when device < 0 (OpenMP
-     threads: OMP_NUM_THREADS); fp32: float32 features, else float64. spline_tol <= 0 and spline_budget <= 0
-     take the defaults of turbomace.load (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], CPU 2 GiB).
+  /* Read a .tmace file and build its engine on CUDA device `device`, on the Metal GPU when device is
+     TM_LOAD_METAL (fp32 only), or on the CPU for any other device < 0 (OpenMP threads: OMP_NUM_THREADS); fp32:
+     float32 features, else float64. spline_tol <= 0 and spline_budget <= 0 take the defaults of turbomace.load
+     (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], Metal 512 MiB, CPU 2 GiB).
      Returns a state, or NULL with a message in err. */
   void* (*load)(const char* path, int fp32, int device, double spline_tol, int64_t spline_budget, char* err,
                 int errlen);
@@ -69,13 +82,17 @@ typedef struct tm_lammps_api {
   /* Energy per owned atom (node_energy[nlocal]), forces on every row (forces[(nlocal+nghost)*3], written, not
      added; ghosts included: the caller sums them back to their owners) and, when virial is not NULL, this
      rank's edges' dE/dstrain (virial[9], host, row-major: the sum over edges of vec (x) dE/dvec, symmetrised;
-     the global value is the sum over ranks). graph_version: change it whenever the edges, the halo or the
+     the global value is the sum over ranks). When atom_virial is not NULL (v7; host memory, CPU and CUDA
+     engines), each row's share of it: atom_virial[(nlocal+nghost)*6], xx yy zz xy xz yz, each edge's symmetrised
+     vec (x) dE/dvec split half to its sender and half to its receiver, ghosts included (the caller sums them back
+     to their owners); the rows' sum is `virial`. graph_version: change it whenever the edges, the halo or the
      species change (the engine rebuilds its graph only then; positions may change on every call). The halo
      arrays are host memory. Returns 0, or nonzero with a message in err. */
   int (*compute)(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t n_edges, const double* x,
                  const int32_t* species, const int32_t* sender, const int32_t* receiver,
                  const tm_halo_spec* halo, int64_t graph_version, int64_t chunk_width, tm_exchange_fn exchange,
-                 void* user, double* node_energy, double* forces, double* virial, char* err, int errlen);
+                 void* user, double* node_energy, double* forces, double* virial, double* atom_virial, char* err,
+                 int errlen);
   /* CUDA devices visible to this process (0 without CUDA or without a device) */
   int (*cuda_devices)(void);
   /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets
@@ -83,6 +100,17 @@ typedef struct tm_lammps_api {
      in fp32 on MACE-OMAT-0 medium, 15% faster per call at 40,000 atoms); the CPU engines accept it and ignore it.
      Returns 0, or nonzero with a message in err (unknown name or value). */
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
+  /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
+  int (*metal_devices)(void);
+  /* Polar (long-range electrostatic) models (v8; CUDA engine only): the structure's inputs for the next compute
+     calls. cell[9]: the box's row vectors (Angstrom); pbc[3] must all be nonzero (the long-range sums over a rank's
+     atoms are all-reduced in k-space; the real-space sums of open and slab boxes would need every atom on every
+     rank); total charge (e) and spin multiplicity of the whole structure; no external field. allreduce sums the
+     long-range ops' per-structure partial sums over the ranks; first: this rank counts the per-k-vector strain
+     terms (exactly one rank, e.g. rank 0). Call it before every compute whose box changed. Returns 0, or nonzero
+     with a message in err. */
+  int (*set_polar)(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
+                   tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

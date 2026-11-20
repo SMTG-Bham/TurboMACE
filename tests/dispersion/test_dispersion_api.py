@@ -54,8 +54,6 @@ def test_explicit_parameters_are_copied_and_validated():
 def test_dispersion_backend_and_native_support(monkeypatch):
     from turbomace.model import TurboMACE
     config = Dispersion(method="pbe")
-    with pytest.raises(ValueError, match="Metal backend"):
-        TurboMACE(None, device="metal", dispersion=config)
     monkeypatch.setattr(_core, "has_dispersion", False, raising=False)
     with pytest.raises(RuntimeError, match="without CUDA dispersion"):
         TurboMACE(None, device="cuda", dispersion=config)
@@ -64,6 +62,8 @@ def test_dispersion_backend_and_native_support(monkeypatch):
     monkeypatch.setattr(_core, "has_host_dispersion", False, raising=False)
     with pytest.raises(RuntimeError, match="without dispersion support"):
         TurboMACE(None, dispersion=config)
+    with pytest.raises(RuntimeError, match="without dispersion support"):  # Metal adds the host correction
+        TurboMACE(None, device="metal", dispersion=config)
     with pytest.raises(RuntimeError, match="without dispersion support"):
         config.create_context(np.array([1, 1], dtype=np.int32), device="cpu")
 
@@ -147,8 +147,6 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert state.stats == [{"n_atoms": 2}, {"n_atoms": 2}]
     with pytest.raises(ValueError, match="requires cells and pbc"):
         state.prepare(species, system, 2, 100, None, None)
-    with pytest.raises(ValueError, match="partial PBC"):
-        state.prepare(species, system, 2, 100, cells, [True, False, False])
     with pytest.raises(ValueError, match="disagree"):
         state.prepare(species, system, 2, 102, cells, [False] * 3,
                       atomic_numbers=[1, 1, 1, 1])

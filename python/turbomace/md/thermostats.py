@@ -50,6 +50,7 @@ class Langevin(Thermostat):
     """
 
     stages = (Stage.MID,)
+    mps_state = True
     params = ("friction",)
     graph_safe = True
 
@@ -88,6 +89,7 @@ class Bussi(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -121,6 +123,7 @@ class Berendsen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("tau",)
     graph_safe = True
 
@@ -256,6 +259,7 @@ class Andersen(Thermostat):
     """
 
     stages = (Stage.POST_STEP,)
+    mps_state = True
     params = ("collision_frequency",)
 
     def __init__(self, collision_frequency: float = 0.01):
@@ -311,6 +315,7 @@ class GJF(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
@@ -362,7 +367,8 @@ class VECLangevin(Thermostat):
 
     :class:`Langevin` (BAOAB) samples configurations more accurately at large time steps; this scheme is here for
     parity with ASE's ``Langevin``, which is also a second-order non-splitting scheme: compared as a black box at
-    0 K, its positions differ from these by ``(gamma h)^2 h v/8`` per step, a term beyond the order of either.
+    0 K, its first position differs by ``-gamma h^3 (f/m - gamma v)/8``. At finite temperature the
+    two coefficient pairs also agree to leading order in the step (see the MD guide).
 
     Parameters
     ----------
@@ -371,6 +377,7 @@ class VECLangevin(Thermostat):
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
+    mps_state = True
     params = ("friction",)
     state_tags = {"dv": "step"}
 
