@@ -453,7 +453,7 @@ For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu
 structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over several GPUs with
 the same ensembles and logs; see {doc}`large-systems`.
 
-### Fixed-composition swap Monte Carlo
+## Fixed-composition swap Monte Carlo
 
 `SwapMonteCarlo` proposes one exchange of two unlike atoms' positions per walker
 per attempt. It accepts downhill moves and accepts uphill moves of energy ΔE
