@@ -17,33 +17,6 @@
 namespace turbomace {
 
 
-#ifndef TM_CPU_F32
-void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<int>& cols,
-                  std::vector<int64_t>& base, std::vector<int64_t>& stride) {
-  base.clear();
-  stride.clear();
-  const size_t nc = cols.empty() ? size_t(width) : cols.size();
-  for (size_t c = 0; c < nc; ++c) {
-    const int64_t k = cols.empty() ? int64_t(c) : cols[c];
-    if (k < 0 || k >= width) throw std::invalid_argument("node_output: column " + std::to_string(k) + " out of range");
-    if (!ir) {  // [N, width] rows
-      base.push_back(k);
-      stride.push_back(width);
-      continue;
-    }
-    for (const auto& B : ir->b) {  // block-major: block B is [N, mul (2l+1)] at N * B.off
-      const int64_t bw = int64_t(2 * B.l + 1) * B.mul;
-      if (k >= B.off && k < B.off + bw) {
-        base.push_back(N * B.off + (k - B.off));
-        stride.push_back(bw);
-        break;
-      }
-    }
-  }
-}
-
-#endif  // !TM_CPU_F32
-
 TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {

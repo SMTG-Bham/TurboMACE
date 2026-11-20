@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#200): fixed a missing shared symbol that prevented freshly built HIP wheels from importing.
+
 Unreleased (#137): fixed-cell PIMD can evaluate a dispersion correction on contracted beads. The run records the full model and correction in its checkpoint.
 
 Unreleased (#23): `MultiGPU` validates the model backends at construction for both single-structure and batched calls.
