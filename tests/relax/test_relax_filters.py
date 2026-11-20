@@ -206,6 +206,19 @@ def test_batched_equals_single(cls):
         assert np.allclose(rb.atoms.cell.array, r1.atoms.cell.array, atol=1e-10)
 
 
+@pytest.mark.parametrize("cls", [ExpCell, FrechetCell, UnitCell, StrainCell])
+def test_advance_rejects_a_nan_volume_ratio(cls):
+    """A step that makes the volume ratio NaN marks the system as a runaway and keeps its cell (DR2), like a step
+    that leaves VOLUME_RANGE; the other system steps normally."""
+    x_cell = torch.zeros(2, 3, 3)
+    dx = torch.full((2, 3, 3), 1e-3)
+    dx[0, 0, 0] = float("nan")
+    x_new, runaway = cls().advance(x_cell, dx, torch.tensor([4.0, 8.0]), torch.ones(2, dtype=torch.bool))
+    assert runaway.tolist() == [True, False]
+    assert torch.equal(x_new[0], x_cell[0])
+    assert torch.isfinite(x_new[1]).all() and not torch.equal(x_new[1], x_cell[1])
+
+
 def test_every_filter_runs_with_domains():
     # relax(domains=) runs the linear cell variables too (#430; the two-rank CUDA run is
     # tests/domain_decomposition/test_domains_options.py)

@@ -265,12 +265,12 @@ class ExpCell(_VariableCell):
 
     def advance(self, x_cell, dx, cf, live):
         """``(new x_cell, runaway)``: the step, clamped to ``|L_ij| <= MAX_LOG_STRAIN``; ``runaway`` marks live
-        systems whose volume would leave ``VOLUME_RANGE`` of its start (they keep ``x_cell``)."""
+        systems whose volume would leave ``VOLUME_RANGE`` of its start or is not finite (they keep ``x_cell``)."""
         c = self.row_scale(cf).view(-1, 1, 1)
         x_new = self._project_step(x_cell, dx, c)
         # det(expm(L)) = exp(tr L): the volume relative to the start
         ratio = torch.exp(torch.diagonal(x_new / c, dim1=-2, dim2=-1).sum(-1))
-        runaway = live & ((ratio < VOLUME_RANGE[0]) | (ratio > VOLUME_RANGE[1]))
+        runaway = live & (~torch.isfinite(ratio) | (ratio < VOLUME_RANGE[0]) | (ratio > VOLUME_RANGE[1]))
         return torch.where(runaway.view(-1, 1, 1), x_cell, x_new), runaway
 
 
