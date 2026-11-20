@@ -310,7 +310,9 @@ class FIRE(Optimizer):
         mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / fn) * f
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
-        grow = up & (st["n"] + 1 > self.n_min)  # Algorithm 1, lines 9-11: N(P>0) includes this step
+        # Algorithm 1, lines 9-11: N(P>0) includes this step. PreconFIRE deliberately keeps ASE's timing (it grows
+        # one step later); the difference is pinned by test_precon_fire_grows_dt_one_step_after_fire.
+        grow = up & (st["n"] + 1 > self.n_min)
         st["dt"] = torch.where(grow, torch.clamp(st["dt"] * self.finc, max=self.dtmax), st["dt"])
         st["a"] = torch.where(grow, st["a"] * self.fa, st["a"])
         st["n"] = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))

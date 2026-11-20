@@ -634,6 +634,8 @@ class PreconFIRE(_Precon):
         mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / zn) * z
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
+        # ASE's timing, kept deliberately: the count excludes this step, so dt grows one step later than in FIRE
+        # (Guenole et al. Algorithm 1); pinned by test_precon_fire_grows_dt_one_step_after_fire.
         grow = up & (st["n"] > self.n_min)
         st["dt"] = torch.where(grow, torch.clamp(st["dt"] * self.finc, max=self.dtmax), st["dt"])
         st["a"] = torch.where(grow, st["a"] * self.fa, st["a"])
