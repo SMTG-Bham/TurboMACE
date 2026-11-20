@@ -51,30 +51,14 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def("compute", [](Engine& e, F64 pos, I32 species, I32 system, I32 sender, I32 receiver, F64 shifts,
                           int64_t n_systems, int64_t version, bool want_forces, bool want_virial,
                           nb::object energy, nb::object forces, nb::object virial, nb::object node_energy) {
-        if (pos.ndim() != 2 || pos.shape(1) != 3) throw nb::value_error("positions must have shape [N, 3]");
-        if (sender.ndim() != 1) throw nb::value_error("sender must have shape [E]");
-        const size_t N = pos.shape(0), E = sender.shape(0);
-        const size_t maximum = size_t(std::numeric_limits<int32_t>::max());
-        if (N > maximum || E > maximum || n_systems < 0 || uint64_t(n_systems) > maximum)
-          throw nb::value_error("atom, edge and system counts must be nonnegative and fit int32");
-        if (N && !n_systems) throw nb::value_error("n_systems must be positive for nonempty positions");
-        const size_t S = size_t(n_systems);
-        require_shape(species, {N}, "species", "[N]");
-        require_shape(system, {N}, "system", "[N]");
-        require_shape(receiver, {E}, "receiver", "[E]");
-        require_shape(shifts, {E, 3}, "shifts", "[E, 3]");
-        auto en = require_output(energy, {S}, "energy", "[S]");
-        F64 fo, vi, ne;
-        if (want_forces && forces.is_none()) throw nb::value_error("need_forces requires a forces output");
-        if (want_virial && virial.is_none()) throw nb::value_error("need_virial requires a virial output");
-        if (!forces.is_none()) fo = require_output(forces, {N, 3}, "forces", "[N, 3]");
-        if (!virial.is_none()) vi = require_output(virial, {S, 3, 3}, "virial", "[S, 3, 3]");
-        if (!node_energy.is_none()) ne = require_output(node_energy, {N}, "node_energy", "[N]");
+        // HIP: one message for the counts, energy an in-place output, requested derivatives need their outputs
+        const ComputeChecks checks{EdgeLimit::Int32, /*joint_count_message=*/true, /*require_requested=*/true};
+        auto [n, out] = validate_compute_args(pos, species, system, sender, receiver, shifts, n_systems, energy,
+                                              forces, virial, node_energy, want_forces, want_virial, checks);
         nb::gil_scoped_release release;
-        e.compute(int64_t(N), int64_t(E), n_systems, pos.data(), species.data(), system.data(), sender.data(),
-                  receiver.data(), shifts.data(), version, want_forces, want_virial, en.data(),
-                  fo.is_valid() ? fo.data() : nullptr, vi.is_valid() ? vi.data() : nullptr,
-                  ne.is_valid() ? ne.data() : nullptr);
+        e.compute(int64_t(n.N), int64_t(n.E), n_systems, pos.data(), species.data(), system.data(), sender.data(),
+                  receiver.data(), shifts.data(), version, want_forces, want_virial, out.energy.data(),
+                  data_or_null(out.forces), data_or_null(out.virial), data_or_null(out.node_energy));
       }, nb::arg("positions"), nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"),
          nb::arg("shifts"), nb::arg("n_systems"), nb::arg("nl_version"), nb::arg("need_forces"),
          nb::arg("need_virial"), nb::arg("energy"), nb::arg("forces").none(), nb::arg("virial").none(),
