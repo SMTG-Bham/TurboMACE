@@ -1,5 +1,10 @@
 # Changelog
 
+Unreleased (#355): loading a PolarMACE model on HIP now fails with the polar op it cannot run (`polar
+(long-range) models are not supported by the HIP backend (op 'fukui'); use the CPU backend`) instead of
+`edge harmonics frame 'yzx' is not supported by this engine`. When an engine lacks the model's harmonics frame,
+`lower()` now offers it the ops first, so an engine that rejects one by name reports that op.
+
 Unreleased (#120): multi-node domain runs no longer give up at start-up while the first rank is still importing. `init_from_slurm` meets the ranks at a store with its own timeout (`TM_DD_CONNECT_TIMEOUT`, default 30 minutes, or `init_from_slurm(connect_timeout_s=...)`) instead of torch.distributed's 10 minutes, which ran out on 6 GPUs over two freshly allocated Sulis nodes; collectives keep torch's timeout. Under torchrun nothing changes.
 
 Unreleased (#120): the Sulis multi-GPU benchmarks (strong and weak scaling on 1-9 A100s over 1-3 nodes, halo overlap, NCCL transports, host offload and counts-only capacity) are archived in `bench/baselines/sulis-dd-2026-11` with their harness in `bench/domain/`, and summarised in `docs/performance.md` and `docs/guide/large-systems.md`.
