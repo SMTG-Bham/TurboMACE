@@ -7,6 +7,13 @@ from ._driver_graph import build_graph, graph_inputs
 from .embedding import driver_features, select_features
 
 
+def make_evaluator(model, structures, r_list, stats, *, fixed_cell=False):
+    factory = getattr(model, "_batched_evaluator", None)
+    if factory is not None:
+        return factory(structures, r_list, stats, fixed_cell=fixed_cell)
+    return BatchedEvaluator(model, structures, r_list, stats, fixed_cell=fixed_cell)
+
+
 class BatchedEvaluator:
     """Evaluate one packed batch, with its graph invalidated by refill or replay.
 

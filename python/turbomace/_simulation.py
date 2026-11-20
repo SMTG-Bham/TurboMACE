@@ -22,6 +22,8 @@ class _SimulationConfig:
     def _configure(self, model, options):
         options = dict(options)
         if options.get("domains") is not None:
+            if hasattr(model, "_batched_evaluator"):
+                raise NotImplementedError(f"{type(model).__name__} does not support domains=")
             from copy import deepcopy
             from .domain_decomposition.grid import Grid
 
@@ -48,7 +50,7 @@ class _SimulationConfig:
     def _resolve_model(self, device=None):
         if self._resolved_model is None:
             model = self.model
-            if not hasattr(model, "compute_torch"):
+            if not hasattr(model, "compute_torch") and not hasattr(model, "_batched_evaluator"):
                 if self.domains is not None:
                     from .domain_decomposition.execution import _device, _model
 

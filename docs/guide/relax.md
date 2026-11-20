@@ -229,3 +229,11 @@ process per GPU; see {doc}`large-systems`. For many structures over several GPUs
 ASE's optimisers work with {doc}`the ASE calculator <interfaces>`, for example when you need an
 optimiser or filter that `relax` does not have. They evaluate one structure at a time with Python
 overhead per step, so `relax` is much faster for many structures and on GPUs.
+
+### Adding potentials
+
+`tm.SumModel(first, second)` accepts loaded models on the same CPU or CUDA device.
+Pass the sum to `MD`, `Relaxation` or call its `compute` method directly. Each model
+uses its own cutoff, element indices, embeddings and dispersion settings. The driver
+adds energies, forces and strain derivatives before taking a step. Atomic energies
+are additive as well. Domain decomposition requires a single native engine.

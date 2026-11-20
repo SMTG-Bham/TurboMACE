@@ -31,9 +31,9 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
-                         _is_cuda_oom, _structure_list, _validate_batch_limits)
+                         _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
-from .._evaluation import BatchedEvaluator
+from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
@@ -747,7 +747,7 @@ class MD(_SimulationConfig):
         t0 = time.perf_counter()
         try:
             for elements, part in _element_groups(tm, dev, items):
-                tm.engine.set_present_elements(elements)  # spline tables for the group's elements, built once
+                _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:
             EngineReserve(tm, dev).close()
@@ -858,7 +858,7 @@ class _BatchedMDRun:
         # Monte-Carlo barostat only computes stress for logging and the final result.
         self.virial_always = self.kind == "cuda" and not self.evaluates
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
-        self.evaluator = BatchedEvaluator(
+        self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
         )
 
