@@ -1579,9 +1579,11 @@ coefficients per edge.
       constraint call all-reduces the whole `N x 3` field (per-atom constraints could follow their atoms by
       id, bonds need both atoms on a rank or a cross-rank solver), and the barostat pressure of rigid
       molecules uses the atomic virial plus the constraint virial rather than molecular scaling.
-- [ ] #45 qualification: native `SumModel`, fixed-charge Ewald/PME/DSF and fixed-composition swap/hybrid MC
-      are implemented. The GPU domain matrix and the 1k/100k driver performance gate require hardware
-      qualification. The newer dense optimisers reject `domains=`; `ContourExploration` supports it since #430.
+- [x] #45 native composition, fixed-charge Ewald/PME/DSF and fixed-composition swap/hybrid MC.
+      The eight-rank ensemble and optimiser matrix passed on two A100s in [#50](https://github.com/SMTG-Bham/TurboMACE/pull/50).
+      Constrained runs on two ranks and eight OMAT pressure cases passed on the RTX 4080 SUPER.
+      Both CPU drivers met the [1k/100k performance gate](bench/baselines/issue-45-cpu-2026-11-20/README.md).
+      The newer dense optimisers reject `domains=`. `ContourExploration` supports it since #430.
 - [ ] `turbomace.domain_decomposition` load balancing (#43) is still a tensor-product grid: work that varies
       along two axes at once (a sphere in water) balances only per slab; a staggered grid or recursive
       bisection would need neighbour lists of more than 26 domains.

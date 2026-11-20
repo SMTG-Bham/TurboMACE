@@ -441,6 +441,9 @@ results from different hardware into one apparent speedup.
 
 ## Controlled CPU timing gate
 
+The [issue 45 driver comparison](baselines/issue-45-cpu-2026-11-20/README.md)
+records 1,000- and 100,000-atom MD and relaxation timings, atom-steps/s and process peaks.
+
 The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
 job, on an idle node, with the threads pinned, interleaved so that drift hits both alike. One command does that
 (on BlueBEAR; the site-specific lines are at the top of the script):

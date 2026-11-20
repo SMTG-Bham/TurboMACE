@@ -58,6 +58,7 @@ class SumModel:
         return terms.values()
 
     def compute(self, atoms_list, forces=True, stress=True, node_energy=False, max_atoms=None):
+        """Sum additive properties for one ASE structure or an iterable, as in TurboMACE.compute."""
         structures, single = _structure_list(atoms_list)
         atoms = structures[0] if single else structures
         options = dict(forces=forces, stress=stress, node_energy=node_energy, max_atoms=max_atoms)

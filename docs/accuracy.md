@@ -246,6 +246,14 @@ with four 135-atom runs per method. The charged-potential tests compare Ewald an
 with the rocksalt Madelung energy, and check forces and triclinic strain derivatives by
 finite differences. The two-site swap test checks uphill acceptance against exp(−ΔE/kBT).
 
+The original distributed ensemble and optimiser matrix passed with eight ranks on two
+A100 GPUs. Later tests cover linear cell filters and contour checkpoints on two ranks.
+[Distributed ensemble results](https://github.com/SMTG-Bham/TurboMACE/pull/50) ·
+[Filter and contour results](https://github.com/SMTG-Bham/TurboMACE/pull/436)
+
+On the RTX 4080 SUPER, two ranks sharing the GPU reproduced single-device constrained NVT,
+NPT and fixed-atom relaxation. The test constructs only the bond-distance rows it uses.
+
 ## Path-integral MD
 
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
