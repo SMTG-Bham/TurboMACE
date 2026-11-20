@@ -28,22 +28,19 @@ model = torch.load("MACE-POLAR-1-S.model", map_location="cpu", weights_only=Fals
 export_model(model).save("polar.tmace")
 ```
 
-**Models trained with pair repulsion** (`pair_repulsion=True`, a ZBL term at short range). Released mace-torch
-(0.3.17 and earlier) computes the ZBL term for a `PolarMACE` but leaves it out of the energy
-(ACEsuit/mace#1776), so such a model was fitted without it. The open upstream fix (ACEsuit/mace#1799) adds it,
-scaled with the interaction energy as in `ScaleShiftMACE`. The checkpoint does not record which code trained
-it, so the export lets you choose:
+**Models trained with pair repulsion** (`pair_repulsion=True`, a ZBL term at short range). Mace-torch through
+0.3.17 omits ZBL from the `PolarMACE` training energy. The upstream fix includes it, scaled with the
+interaction energy as in `ScaleShiftMACE`. Select the convention used during training when exporting the
+checkpoint. [Upstream fix](https://github.com/ACEsuit/mace/pull/1799)
 
-- `export_model(model)` or `polar_pair_repulsion=False` (`turbomace-export ... --polar-pair-repulsion omit`):
-  leaves the term out, as released mace-torch. Use this for a model trained with a released mace-torch.
-- `polar_pair_repulsion=True` (`--polar-pair-repulsion include`): includes it. Use this for a model trained
-  with the upstream fix.
+- Use `export_model(model)` or `polar_pair_repulsion=False` for a model trained with mace-torch through 0.3.17.
+  The corresponding CLI option is `--polar-pair-repulsion omit`.
+- Use `polar_pair_repulsion=True` (`--polar-pair-repulsion include`) for a model trained with the upstream fix.
 
 Both print a `TurboMACEWarning` naming the choice, and the program records it in
 `program.meta["polar"]["pair_repulsion"]` (`"omitted"` or `"included"`). The two differ wherever two atoms are
 inside the ZBL cutoff (about the sum of their covalent radii): by 6.2 eV for a compressed water molecule with
-a synthetic model (#384). A `PolarMACE` without pair repulsion is not affected, and neither are `MACE` and
-`ScaleShiftMACE`, which always include their ZBL term, as mace-torch does.
+a synthetic model (#384). The released MACE-POLAR-1-S, -M and -L checkpoints have no pair repulsion.
 
 `compute` and the ASE calculator read the total charge (`total_charge` or `charge`), the spin multiplicity
 (`total_spin` or `spin`; 1 for a singlet) and the external field (`external_field`, V/Angstrom) from

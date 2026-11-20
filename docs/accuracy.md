@@ -361,12 +361,11 @@ correlation-aware errors.
   to 3e-11 eV, and the test fails if mace-torch's errors change. A NaCl crystal rotated together with its cell is
   invariant to 1e-10 eV/Å, because the k-space path treats l = 1 analytically. TurboMACE will follow when
   upstream switches to an analytic l = 1 real-space evaluation.
-- **Polar models trained with pair repulsion** (#384). Released mace-torch computes a `PolarMACE`'s ZBL term
-  and leaves it out of the energy (ACEsuit/mace#1776); the open upstream fix adds it (ACEsuit/mace#1799).
-  TurboMACE leaves it out by default, matching released mace-torch, and includes it with
-  `export_model(..., polar_pair_repulsion=True)`; the export warns either way ({doc}`guide/polar`). Pick the
-  convention of the code that trained the model: the wrong one is off wherever two atoms are inside the ZBL
-  cutoff, by eV in compressed structures.
+- **Polar models trained with pair repulsion** (#384). Mace-torch through 0.3.17 omits ZBL from the
+  `PolarMACE` energy (ACEsuit/mace#1776). TurboMACE matches that convention by default. For checkpoints
+  trained with ACEsuit/mace#1799, use `export_model(..., polar_pair_repulsion=True)` to include scaled ZBL.
+  The export warns in both cases ({doc}`guide/polar`). With two atoms inside the ZBL cutoff, the choice can
+  shift the energy by several eV. The released MACE-POLAR-1-S, -M and -L checkpoints have no pair repulsion.
 - **Coordinates far from the origin.** Translating a structure by 1e9 Å moves forces by about 1e-7 eV/Å.
   Keep coordinates wrapped in long runs.
 - **Coverage.** Multihead models, charge/spin embeddings, the NonLinear block and attention models are
