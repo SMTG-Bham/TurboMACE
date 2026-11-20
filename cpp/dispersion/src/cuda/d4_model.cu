@@ -1,40 +1,10 @@
 #include "d4_model.cuh"
 
 #include <cfloat>
-#include <cmath>
+
+#include "pair_constants.cuh"
 
 namespace vanderfast::cuda {
-
-namespace {
-
-// mctc-lib's D4 electronegativity factor of the coordination number.
-constexpr double kK4 = 4.10451;
-constexpr double kK5 = 19.08857;
-const double kK6 = 2 * std::pow(11.28174, 2.0);
-
-std::vector<PairConst> d4_pair_constants(const D4SpeciesTables& t, const D4Parameters& parameters) {
-  const std::size_t n = t.z.size();
-  std::vector<PairConst> pair(n * n);
-  for (std::size_t s = 0; s < n; ++s) {
-    for (std::size_t u = 0; u <= s; ++u) {
-      PairConst value{};
-      value.rc_cn = t.rcov[s] + t.rcov[u];
-      value.kappa = 3 * t.r4r2[s] * t.r4r2[u];
-      const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-      const double r0_2 = r0 * r0;
-      value.r0_6 = r0_2 * r0_2 * r0_2;
-      value.r0_8 = value.r0_6 * r0_2;
-      value.r0_atm = r0;
-      const double x = std::fabs(t.en[s] - t.en[u]) + kK5;
-      value.aux = kK4 * std::exp(-(x * x) / kK6);
-      pair[s * n + u] = value;
-      pair[u * n + s] = value;
-    }
-  }
-  return pair;
-}
-
-}  // namespace
 
 D4DeviceModel::D4DeviceModel(const D4ReferenceData& reference, const std::vector<int>& species_z,
                              const D4Parameters& parameters, cudaMemPool_t pool, cudaStream_t stream,
@@ -53,7 +23,7 @@ D4DeviceModel::D4DeviceModel(const D4ReferenceData& reference, const std::vector
 
 void D4DeviceModel::update_parameters(const D4ReferenceData& reference, const D4Parameters& parameters) {
   host_ = make_d4_species(reference, species_z_, parameters.ga, parameters.gc);
-  pair_host_ = d4_pair_constants(host_, parameters);
+  pair_host_ = device_pair_constants(make_d4_pair_constants(host_, parameters));
   const std::size_t n = species_z_.size();
   std::vector<double> per_species;
   per_species.reserve(6 * n);
