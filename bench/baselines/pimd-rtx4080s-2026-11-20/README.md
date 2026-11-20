@@ -38,5 +38,8 @@ python -m bench.pimd contraction --model ~/.cache/mace/MACE-OFF23_small.tmace --
   --walkers 4 --walker-batch 1 --steps 4000 --output water-contraction.json
 ```
 
+To compare another contraction against this reference, keep the model, precision, walker IDs and run
+length fixed. For example, add `--cases 8 --output water-contraction-8.json` to run just eight D3 beads.
+
 The [per-walker energies and RDFs](water-contraction.json) include bin edges, the model checksum,
 sampling parameters, and the timing of the bare short-range model.
