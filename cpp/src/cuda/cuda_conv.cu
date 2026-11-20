@@ -458,7 +458,7 @@ struct CConv : COp {
     c.out_dim = host.ir_out.dim;
     c.in_dim = host.ir_in.dim;
     build_T_tables();
-    c.dbg = std::getenv("TM_DBG_CONV") ? std::atoi(std::getenv("TM_DBG_CONV")) : 0;
+    c.dbg = int(env_int("TM_DBG_CONV", 0));
     for (auto& B : host.ir_out.b)
       if (B.mul != c.C) throw std::runtime_error("conv: non-uniform channel count");
     threads = pow2_at_least(c.C);
@@ -521,7 +521,7 @@ struct CConv : COp {
   }
   int fwd_cpt() const {  // 2 measured no faster for the forward pass on 64k-channel models (more accumulators), so 1
     // there; 3 for 96k channels (MACE-OFF23 small: 1.5% faster per call)
-    static const int env = [] { const char* v = std::getenv("TM_FWD_CPT"); return v ? std::atoi(v) : 0; }();
+    static const int env = int(env_int("TM_FWD_CPT", 0));
     if (env > 0) return pick_cpt(env);
     return host.C % 64 != 0 && host.C % 96 == 0 ? 3 : 1;
   }
@@ -529,11 +529,11 @@ struct CConv : COp {
   // 108 / 174 registers, which already give that occupancy), TM_CONV_FWD_BOUNDS=n sets it, 0 = no bounds. A layer
   // whose forward kernel then spills is compiled again without them (fwd_bounds_off).
   static int fwd_min_blocks() {
-    static const int env = [] { const char* v = std::getenv("TM_CONV_FWD_BOUNDS"); return v && *v ? std::atoi(v) : -1; }();
+    static const int env = int(env_int("TM_CONV_FWD_BOUNDS", -1));
     return env >= 0 ? env : (std::is_same_v<fp, float> ? 4 : 2);
   }
   int send_cpt() const {
-    static const int env = [] { const char* v = std::getenv("TM_SEND_CPT"); return v ? std::atoi(v) : 0; }();
+    static const int env = int(env_int("TM_SEND_CPT", 0));
     return pick_cpt(env > 0 ? env : 2);
   }
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
@@ -549,7 +549,7 @@ struct CConv : COp {
   // of two) per block: where the compiled receiver then needs more registers than a block has (MACE-POLAR-1, 257-512
   // channels: 512 threads x 134 registers), the program is compiled again with two (recv_wide, wm: its program)
   static int recv_cpt_env() {
-    static const int env = [] { const char* v = std::getenv("TM_RECV_CPT"); return v ? std::atoi(v) : 0; }();
+    static const int env = int(env_int("TM_RECV_CPT", 0));
     return env;
   }
   // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes)
@@ -1233,7 +1233,7 @@ using turbomace::cuda_detail::csr_row;
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
-    static const int min_regs = [] { const char* v = std::getenv("TM_CONV_SPLIT_REGS"); return v ? std::atoi(v) : 0; }();
+    static const int min_regs = int(env_int("TM_CONV_SPLIT_REGS", 0));
     const CUfunction one[3] = {f_fwd, f_recv, f_send};
     for (int p = 0; p < 3; ++p) split_auto[wm ? 1 : 0][p] = !gkw[p].empty() && regs_of(one[p]) >= min_regs;
     if (env_flag("TM_DEBUG") && f_recv) {
@@ -1380,7 +1380,7 @@ using turbomace::cuda_detail::csr_row;
   }
   // NVRTC kernels for materialised weights (#23 O1); TM_JIT_WM=0 keeps the generic kernels for them (A/B)
   static bool jit_materialised() {
-    static const bool on = [] { const char* v = std::getenv("TM_JIT_WM"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_JIT_WM");
     return on;
   }
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
@@ -1412,7 +1412,7 @@ using turbomace::cuda_detail::csr_row;
   // graph's warps stay under TM_FWD_JW warps per SM. Chosen from the whole graph's node count, so tiled and
   // untiled calls and checkpoint replays use the same J; J > 1 sums each node's edges as J partial sums.
   int fwd_split(const CudaEngineImpl& E) const {
-    static const int force = [] { const char* v = std::getenv("TM_FWD_J"); return v ? std::atoi(v) : 0; }();
+    static const int force = int(env_int("TM_FWD_J", 0));
     // default warps per SM: fp32 40, fp64 32 (A100, OMAT-0 medium: J = 4 at 64-135 atoms, J = 2 for 8 x 60 atoms in
     // fp32; 512 Si atoms in fp64 lost 1.3% with J = 2)
     static const int per_sm = [] {
@@ -1752,12 +1752,12 @@ int conv_gw_full_input(const COp& op) {
 }
 
 bool conv_loc_env() {
-  static const bool on = [] { const char* v = std::getenv("TM_CONV_LOC"); return !(v && std::string(v) == "0"); }();
+  static const bool on = env_on("TM_CONV_LOC");
   return on;
 }
 
 bool conv_ghskip_env() {
-  static const bool on = [] { const char* v = std::getenv("TM_CONV_GHSKIP"); return !(v && std::string(v) == "0"); }();
+  static const bool on = env_on("TM_CONV_GHSKIP");
   return on;
 }
 

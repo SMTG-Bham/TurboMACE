@@ -1296,10 +1296,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
     // TM_GRAPH_PREP=0: read the width flag after packing (one more synchronisation) and free edge_perm every rebuild
-    static const bool fast_prep = [] {
-      const char* v = std::getenv("TM_GRAPH_PREP");
-      return !(v && v[0] == '0');
-    }();
+    static const bool fast_prep = env_on_prefix("TM_GRAPH_PREP");
     const int w = fast_prep ? g.shift_width : -1;
     g.shift_width = -1;
     if (rebuild && shifts && Ne && w >= 0) {
@@ -1439,7 +1436,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // sender count (#123: otherwise kept tile lists, chosen when there is room, held the 8 GiB of stored edges and the
     // 10 GiB of lists that the lazy estimate does not count, and the second MD run at 19.7M atoms ran out of memory)
     // TM_COUNTS_REGEN=0: the earlier rule (only a graph still without edges regenerates by itself; A/B)
-    static const bool counts_regen = [] { const char* v = std::getenv("TM_COUNTS_REGEN"); return !(v && std::string(v) == "0"); }();
+    static const bool counts_regen = env_on("TM_COUNTS_REGEN");
     const bool counts = g.counts_only || (g.counts_built && counts_regen);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
@@ -1761,7 +1758,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     flush();
   };
   {
-    static const bool ovw_on = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    static const bool ovw_on = env_on("TM_ATT_OVW");
     for (auto& v : E.values) v.grad_overwrite = false;
     if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on)
       for (auto& op : E.ops)
@@ -2099,10 +2096,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
-  static const bool input_graphs = [] {
-    const char* v = std::getenv("TM_INPUT_GRAPH");
-    return !(v && v[0] == '0');
-  }();
+  static const bool input_graphs = env_on_prefix("TM_INPUT_GRAPH");
   const bool graph_eligible =
       graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 && !E.atom_vir_out;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.

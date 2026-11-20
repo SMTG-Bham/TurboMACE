@@ -298,10 +298,7 @@ struct GS {
   }
 };
 GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_GRAPH_SCRATCH");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_GRAPH_SCRATCH");
   if (!(on && N <= kScratchEdges && Ne <= kScratchEdges)) return GS{};
   if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
   return GS{&g};
@@ -337,10 +334,7 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
 // the same for keys already sorted (a sort's output): one kernel instead of memset, counting and scan.
 // TM_SORTED_OFFSETS=0 counts with key_offsets instead (A/B, same values)
 void key_offsets_sorted(cudaStream_t st, int64_t n, const int32_t* sorted_key, int64_t K, DBuf<int64_t>& ptr, GS gs = {}) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_SORTED_OFFSETS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_SORTED_OFFSETS");
   if (!on) return key_offsets(st, n, sorted_key, K, ptr, gs);
   ptr.ensure(size_t(K + 1));
   k_sorted_offsets<<<nblocks(n + 1, 256), 256, 0, st>>>(n, K, sorted_key, ptr.p);
@@ -506,10 +500,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
   // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
   // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
-  static const bool fold_check = [] {
-    const char* v = std::getenv("TM_GRAPH_CHECK");
-    return !(v && v[0] == '0');
-  }();
+  static const bool fold_check = env_on_prefix("TM_GRAPH_CHECK");
   const bool fold = fold_check && gs.g;
   int* err = nullptr;
   DBuf<int> err_l;
@@ -919,10 +910,7 @@ static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // lazy tile lists with tile-local edge ids (GView::send_base = the tile's first edge), so that they stay within int32
 // beyond 2^31 edges (#112); TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
 static bool local_ids() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_TILE_LOCAL_IDS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_TILE_LOCAL_IDS");
   return on;
 }
 
