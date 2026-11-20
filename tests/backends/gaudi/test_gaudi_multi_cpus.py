@@ -1,8 +1,8 @@
-"""MultiHPU's CPU shares (#157): whole physical cores per worker, from a fake sysfs topology (no card needed)."""
+"""MultiHPU's CPU shares (#157) and the core held back for the caller (#407), from a fake sysfs topology (no card needed)."""
 import os
 
 import pytest
-from turbomace.gaudi.multi import cpu_shares
+from turbomace.gaudi.multi import caller_reserve, cpu_shares
 
 
 def _topology(tmp_path, siblings):
@@ -73,3 +73,30 @@ def test_real_topology_partitions_the_affinity():
             assert _flat(shares) == cpus
             one = cpu_shares(cpus, k)
             assert all(one) and all(set(a).isdisjoint(b) for i, a in enumerate(one) for b in one[i + 1:])
+
+
+def _no_smt(tmp_path, n_cores=8):
+    """One thread per core (no hyperthreading, or a booking of one thread per core): every CPU its own core."""
+    return _topology(tmp_path, {i: str(i) for i in range(n_cores)})
+
+
+def test_caller_reserve_holds_back_a_core_when_shares_cover_every_cpu(tmp_path):
+    root = _no_smt(tmp_path)
+    assert caller_reserve(range(8), 2, root) == [7]
+    assert cpu_shares([c for c in range(8) if c != 7], 2, root) == [[0, 1, 2], [3, 4, 5, 6]]
+    assert caller_reserve(range(8), 7, root) == [7]  # 7 workers on 7 cores, the caller on the 8th
+    assert caller_reserve(range(8), 8, root) == []  # holding one back would leave a worker without a core
+    assert caller_reserve(range(4), 1, root) == [3]
+
+
+def test_caller_reserve_keeps_whole_cores(tmp_path):
+    root = _sol(tmp_path)
+    # siblings free (Sol's default split, one CPU per core): nothing held back, the caller runs on them
+    assert caller_reserve(range(16), 2, root) == []
+    assert caller_reserve([0, 1, 2, 3, 8, 9, 10, 11], 2, root) == []
+    # only one thread of each core allowed: the shares cover every CPU, so the last core is held back
+    assert caller_reserve([0, 1, 2, 3], 2, root) == [3]
+    # fewer CPUs than shares, or unreadable topology with too few CPUs: nothing to hold back
+    assert caller_reserve([0, 1], 3, root) == []
+    assert caller_reserve(range(3), 2, str(tmp_path / "missing")) == [2]
+    assert caller_reserve(range(2), 2, str(tmp_path / "missing")) == []

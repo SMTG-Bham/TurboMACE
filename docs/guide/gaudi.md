@@ -102,7 +102,13 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   hyperthread to its worker was never faster (level on uniform batches, 5–11% slower on relaxations). The
   siblings left free also give the calling process room: confining the caller to the workers' CPUs made one-shot
   `compute` of mixed cells 1.5–3.6× slower (24 mixed Cu cells on 8 cards 43 → 145 ms), whatever its own thread
-  counts, so do not pin the caller to exactly the workers' CPUs. Without any shares, two workers running every host thread pool on all of a
+  counts, so do not pin the caller to exactly the workers' CPUs. When the shares would cover every CPU the caller
+  may use (no hyperthreading, or a booking of one thread per core), `MultiHPU` holds the last core back for the
+  caller (`reserve_caller=True`, `turbomace.gaudi.multi.caller_reserve`; the held CPUs are in `caller_cpus`). On
+  Sol's default bookings the siblings stay free and nothing is held back. On 2 cards with the caller on 9 cores,
+  one thread each, holding a core back changed neither one-shot `compute` nor a relaxation of 12 mixed Cu cells
+  beyond the node's noise (213–238 against 218–269 ms; 814–864 against 789–908 ms; job 2085836). The slow case
+  above was seen with 8 workers. Without any shares, two workers running every host thread pool on all of a
   16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667). One card stops gaining CPUs at about 19 cores.
 - **Scaling** (MP-0 medium, gaudi003, all 8 cards and 152 CPUs, job 1762763; medians of 8 calls, relaxations of
   3; against one card with 19 cores). Batches of equal structures: 64 × 864 atoms 2.03× on 2 cards, 3.79× on 4,

@@ -33,7 +33,7 @@ import numpy as np
 
 from ..multi_gpu import MultiGPU, split_by_work
 
-__all__ = ["MultiHPU", "assigned_cards", "cpu_shares", "pin_rank"]
+__all__ = ["MultiHPU", "assigned_cards", "caller_reserve", "cpu_shares", "pin_rank"]
 
 
 def assigned_cards() -> int:
@@ -91,6 +91,19 @@ def cpu_shares(cpus: Sequence[int], k: int, root: str = "/sys/devices/system/cpu
         cores = [core[:1] for core in cores]
     return [sorted(c for core in cores[len(cores) * i // k: len(cores) * (i + 1) // k] for c in core)
             for i in range(k)]
+
+
+def caller_reserve(cpus: Sequence[int], k: int, root: str = "/sys/devices/system/cpu") -> list:
+    """CPUs to hold back from ``k`` worker shares for the calling process (#407): the last physical core of
+    ``cpus`` when :func:`cpu_shares` would leave the caller no CPU of its own (no hyperthread sibling left over,
+    as on a node without hyperthreading or a booking of one thread per core) and there are more cores than
+    shares; else none. On gaudi003 a caller confined to the workers' CPUs made one-shot ``compute`` of mixed Cu
+    cells 1.5-3.6x slower: it collects every share's reply and needs a CPU to do it."""
+    cpus = sorted(cpus)
+    if len(cpus) <= k or set(cpus) - {c for s in cpu_shares(cpus, k, root) for c in s}:
+        return []
+    cores = _sibling_sets(cpus, root) or [[c] for c in cpus]
+    return cores[-1] if len(cores) > k else []
 
 
 def pin_rank(rank: int, size: int) -> list:
@@ -175,6 +188,11 @@ class MultiHPU(MultiGPU):
         thread counts set to the share's size (default True). Without it every worker's host threads
         (neighbour search, graph preparation, OpenMP/BLAS pools) use all CPUs, and two workers on one job's CPUs ran
         2 cards 1.3-3.2x slower than one card.
+    reserve_caller : bool
+        With ``split_cpus``, hold one physical core back from the workers when their shares would otherwise
+        cover every CPU the caller may use (:func:`caller_reserve`; default True). On Sol the shares take one
+        CPU per core, so the hyperthread siblings stay free and nothing is held back. The held CPUs are in
+        ``caller_cpus``; the caller's own affinity is not changed.
     **model_kwargs
         Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
 
@@ -183,7 +201,8 @@ class MultiHPU(MultiGPU):
 
     is_hip = False
 
-    def __init__(self, program, cards: Optional[Sequence[int]] = None, split_cpus: bool = True, **model_kwargs):
+    def __init__(self, program, cards: Optional[Sequence[int]] = None, split_cpus: bool = True,
+                 reserve_caller: bool = True, **model_kwargs):
         if cards is None:
             cards = range(assigned_cards())
         cards = [int(c) for c in cards]
@@ -199,8 +218,9 @@ class MultiHPU(MultiGPU):
         self._conns, self._procs = [], []
         cpus = sorted(os.sched_getaffinity(0))
         k = len(cards)
-        shares = cpu_shares(cpus, k) if split_cpus else [cpus] * k
-        self.cpu_shares = shares
+        held = caller_reserve(cpus, k) if split_cpus and reserve_caller else []
+        shares = cpu_shares([c for c in cpus if c not in held], k) if split_cpus else [cpus] * k
+        self.cpu_shares, self.caller_cpus = shares, held
         try:
             for c, share in zip(cards, shares):  # all start loading at once: model load is mostly device acquisition
                 mine, theirs = socket.socketpair()

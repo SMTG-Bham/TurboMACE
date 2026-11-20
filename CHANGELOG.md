@@ -448,6 +448,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: `MultiHPU` keeps a core free for the caller (#407)
+
+- **What changed.** When the workers' CPU shares would cover every CPU the caller may use, `MultiHPU` now holds
+  the last physical core back for the caller: `reserve_caller=True` (the default), `caller_reserve`, and the held
+  CPUs in `caller_cpus`. This happens with no hyperthreading, or with a booking of one thread per core.
+- **Why.** On gaudi003, a caller confined to the CPUs of 8 workers made one-shot `compute` 1.5–3.6× slower.
+- **Sol is unchanged.** Its default shares take one CPU per core, so the siblings stay free and nothing is held
+  back.
+- **Measured** (job 2085836, gaudi003, 2 cards, the caller on 9 cores with one thread each, 12 mixed Cu cells,
+  two alternating rounds):
+  - one-shot `compute`: 213–238 ms with a core held back, 218–269 ms without;
+  - a 20-step relaxation: 814–864 ms with, 789–908 ms without;
+  - so no difference beyond the node's noise at 2 cards, and results are bitwise the same.
+- **Tests.** `test_gaudi_multi_cpus.py` covers fake topologies with and without hyperthreading.
+
 ### Gaudi2: a call that runs out of memory with kept workspace is repeated (#403)
 
 - **The problem.** `GaudiModel` buffers never shrink, and the first call of each launch-plan key keeps the buffers
