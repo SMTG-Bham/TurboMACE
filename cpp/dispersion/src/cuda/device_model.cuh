@@ -13,7 +13,7 @@ namespace vanderfast::cuda {
 
 class DeviceModel {
  public:
-  // Host-side copies (used by the CPU reference enumerator and debugging).
+  // Host-side copies (debugging).
   struct Host {
     std::vector<int> species_z;     // atomic number per species
     std::vector<int> nref;          // [S]
