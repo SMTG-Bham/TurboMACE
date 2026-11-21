@@ -87,6 +87,19 @@ class _SimulationConfig:
         return True, result
 
 
+def sync_interval(var, defaults, kind):
+    """Most steps between host syncs of a speculative-chunk driver: the environment variable ``var`` if set (any
+    device), else ``defaults[kind]``, else 1 (the CPU, where operations finish before they return and a sync costs
+    nothing). Raises ``ValueError`` naming ``var`` unless its value is a positive integer."""
+    v = os.environ.get(var, "")
+    if v.strip():
+        n = int(v)
+        if n < 1:
+            raise ValueError(f"{var} must be a positive integer")
+        return n
+    return defaults.get(kind, 1)
+
+
 def state_device(tm, unsupported=None, atoms=None, min_atoms=0):
     """``(device, real dtype)`` of a single-device driver's packed state (positions, velocities, forces, cells and the
     optimiser or thermostat state).

@@ -29,6 +29,7 @@ import torch
 from ase import units
 
 from . import integrators as integ
+from .._validation import count
 from .component import Barostat, Stage, finite, positive
 
 __all__ = ["MonteCarloBarostat"]
@@ -57,9 +58,7 @@ class MonteCarloBarostat(Barostat):
 
     def __init__(self, pressure: float = 0.0, interval: int = 25, max_dv: float = 0.01, adapt: bool = True):
         self.pressure = finite("pressure", pressure)
-        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
-            raise ValueError(f"interval must be a positive integer, got {interval!r}")
-        self.interval = interval
+        self.interval = count("interval", interval, types=int)
         self.max_dv = positive("max_dv", max_dv)
         if not isinstance(adapt, bool):
             raise ValueError(f"adapt must be True or False, got {adapt!r}")

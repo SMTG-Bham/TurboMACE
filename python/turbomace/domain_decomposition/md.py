@@ -30,6 +30,7 @@ from .driver import _migrate, checkpoint
 from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _device, _grid, _model, _remove_com,
                         _require_dist, _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
 from .._evaluation import DistributedEvaluator
+from .._stress import voigt6
 
 
 def _refresh(dom, st, rule, balance):
@@ -180,24 +181,15 @@ class _DomainMDRun:
                 "domains= draws counter-based thermostat noise (noise='hash'); a per-batch torch "
                 "generator cannot be split over ranks"
             )
-        if not (math.isfinite(self.timestep) and self.timestep > 0):
-            raise ValueError("timestep must be positive and finite")
-        if not math.isfinite(self.steps) or int(self.steps) != self.steps or self.steps < 0:
-            raise ValueError("steps must be a nonnegative integer")
+        # timestep, steps, log_interval and trajectory_interval were checked by MD (the only caller)
         if not math.isfinite(self.skin) or self.skin <= 0:
             raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
         if (
-            not math.isfinite(self.log_interval)
-            or int(self.log_interval) != self.log_interval
-            or self.log_interval < 1
+            not math.isfinite(self.checkpoint_interval)
+            or int(self.checkpoint_interval) != self.checkpoint_interval
+            or self.checkpoint_interval < 0
         ):
-            raise ValueError("log_interval must be a positive integer")
-        for name, value in (
-            ("trajectory_interval", self.trajectory_interval),
-            ("checkpoint_interval", self.checkpoint_interval),
-        ):
-            if not math.isfinite(value) or int(value) != value or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
+            raise ValueError("checkpoint_interval must be a nonnegative integer")
         if self.max_atoms is not None or self.max_systems is not None:
             raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
         if self.balance is not None and not (math.isfinite(self.balance) and self.balance >= 1):
@@ -244,17 +236,14 @@ class _DomainMDRun:
             )
         self.at = self.dom.atoms
         self.f64 = torch.float64
-        self.dof = max(3 * n_total - 3, 0) if self.fix_com else 3 * n_total
-        if constrained:
-            from ..md.driver import check_npt_constraints
+        from ..md.driver import check_npt_constraints, degrees_of_freedom
 
+        if constrained:
             check_npt_constraints(self.ensemble, [bound])
-            com = self.fix_com and not cons_mod.anchors(bound)
-            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(cat.get_masses(), dtype=np.float64))
-            if com and not cons_mod.fixes_com(bound):
-                self.dof -= cons_mod.free_translations(bound)
-            self.dof = max(self.dof, 0)
-            self.fix_com = com
+            masses = np.asarray(cat.get_masses(), dtype=np.float64)
+            self.dof, self.fix_com = degrees_of_freedom(n_total, bound, masses, self.fix_com)
+        else:
+            self.dof = degrees_of_freedom(n_total, [], None, self.fix_com)[0]
         self.stepper = MDStepper(self.ensemble)
         stats = MDStats(batches=1, max_atoms=n_total, batch_atoms=[n_total])
         self.log, frames, frame_steps = [], [], []
@@ -446,10 +435,10 @@ class _DomainMDRun:
 
     def record(self, step, out):
         k = self.kinetic()
-        temp = 2 * k / (self.dof * self.units.kB) if self.dof > 0 else 0.0
+        temp = integ.temperature(k, self.dof, self.units.kB)
         vol = self.volume()
         if "stress" in out:
-            pres = (2 * k - out["tr_w"]) / (3 * vol) / self.units.GPa
+            pres = integ.pressure(k, out["tr_w"], vol) / self.units.GPa
         else:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
@@ -458,7 +447,7 @@ class _DomainMDRun:
         row = (step, out["energy"], k, temp, pres, vol, conserved, target)
         if self.log_stress:
             if "w" in out:
-                stress = ((out["w"] - 2 * self.st.kinetic_tensor()[0]) / vol / self.units.GPa).cpu().numpy()
+                stress = (integ.stress(out["w"], self.st.kinetic_tensor()[0], vol) / self.units.GPa).cpu().numpy()
             else:
                 stress = np.full((3, 3), np.nan)
             row += (stress,)
@@ -538,7 +527,7 @@ def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_ste
                 props = {"energy": energy, "forces": gather_rows(at, n_total, comm, out["forces"]).cpu().numpy()}
                 if "stress" in out:
                     s = out["stress"].cpu().numpy()
-                    props["stress"] = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                    props["stress"] = voigt6(s)
                 atoms.calc = SinglePointCalculator(atoms, **props)
     log_arr = np.array([tuple(r) for r in log], dtype=log_dtype)
     traj = np.stack(frames) if frames else None

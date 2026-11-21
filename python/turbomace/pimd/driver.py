@@ -28,6 +28,7 @@ import numpy as np
 
 from .. import units
 from .._batching import _dispersion_charges, _structure_list
+from .._simulation import sync_interval
 from ..embedding import driver_features, select_features
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
@@ -607,15 +608,7 @@ SYNC_DEFAULT = {"cuda": 16}  # most steps between host syncs (TM_PIMD_SYNC); 1 =
 def _sync_interval(kind):
     """Most steps between host syncs: ``TM_PIMD_SYNC`` if set, else 16 on CUDA and 1 on the CPU (where operations
     finish before they return and a sync costs nothing)."""
-    import os
-
-    v = os.environ.get("TM_PIMD_SYNC", "")
-    if v.strip():
-        n = int(v)
-        if n < 1:
-            raise ValueError("TM_PIMD_SYNC must be a positive integer")
-        return n
-    return SYNC_DEFAULT.get(kind, 1)
+    return sync_interval("TM_PIMD_SYNC", SYNC_DEFAULT, kind)
 
 
 class _Run:

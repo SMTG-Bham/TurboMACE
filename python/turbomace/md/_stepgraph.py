@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import torch
 
-from .. import _graphed  # noqa: F401  (shares the module's TM_PY_GRAPH switch semantics: see enabled())
+from .. import _graphed  # noqa: F401  (the step graphs' switch is TM_MD_GRAPH: md.driver._step_graph_on)
 
 _F64 = torch.float64
 

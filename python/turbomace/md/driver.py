@@ -35,7 +35,8 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve
 from .._evaluation import make_evaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
+from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
@@ -669,10 +670,7 @@ class MD(_SimulationConfig):
             masses = np.asarray(at.get_masses(), dtype=np.float64)
             kt = float(units.kB * temps[i])
             n = len(at)
-            com = fix_com and not cons_mod.anchors(bound[i])
-            dof = 3 * n - cons_mod.removed_dof(bound[i], masses)
-            if com and not cons_mod.fixes_com(bound[i]):
-                dof -= cons_mod.free_translations(bound[i])
+            dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
                 if com and n:
@@ -698,7 +696,7 @@ class MD(_SimulationConfig):
                     np.array(at.cell.array, dtype=np.float64),
                     np.asarray(at.pbc, dtype=bool).reshape(3),
                     kt,
-                    max(dof, 0),
+                    dof,
                     ids[i],
                     np.array(at.cell.array, dtype=np.float64),
                     cons=bound[i],
@@ -1329,10 +1327,9 @@ class _BatchedMDRun:
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
         k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
-        temp = torch.where(b.dof > 0, 2 * k / (b.dof.clamp_min(1) * self.cfg["kB"]), torch.zeros_like(k))
+        temp = integ.temperature(k, b.dof, self.cfg["kB"])
         if b.W is not None:
-            tr = b.W.diagonal(dim1=1, dim2=2).sum(1)
-            pressure = (2 * k - tr) / (3 * b.volume) / self.cfg["GPa"]
+            pressure = integ.pressure(k, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
         ext = self.stepper.extended_energy(b)
@@ -1341,7 +1338,7 @@ class _BatchedMDRun:
         )
         if self.cfg["log_stress"]:
             if b.W is not None:
-                stress = (b.W - 2 * b.kinetic_tensor()) / b.volume[:, None, None] / self.cfg["GPa"]
+                stress = integ.stress(b.W, b.kinetic_tensor(), b.volume[:, None, None]) / self.cfg["GPa"]
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
@@ -1466,7 +1463,7 @@ class _BatchedMDRun:
             stress = None
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
-                stress = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                stress = voigt6(s)
             self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress)
 
     def requeue(self, b, budget_now):
@@ -1576,7 +1573,7 @@ def _host_row(b, row, atoms, ext, kB):
         host[:, 0] = _system_sums(b, a[1])
     dof = np.array([it.dof for it in b.items], dtype=np.float64)
     host[:, 1] = k
-    host[:, 2] = np.where(dof > 0, 2 * k / (np.maximum(dof, 1) * kB), 0.0)
+    host[:, 2] = integ.temperature(k, dof, kB)
     host[:, 5] = host[:, 0] + k + (0.0 if ext is None else np.asarray(ext.cpu().numpy(), dtype=np.float64))
     return torch.from_numpy(host)
 
@@ -1645,15 +1642,7 @@ def _sync_interval(kind):
     """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and on the Metal state
     (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
     return and a sync costs nothing."""
-    import os
-
-    v = os.environ.get("TM_MD_SYNC", "")
-    if v.strip():
-        n = int(v)
-        if n < 1:
-            raise ValueError("TM_MD_SYNC must be a positive integer")
-        return n
-    return SYNC_DEFAULT.get(kind, 1)
+    return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):
@@ -1762,6 +1751,19 @@ def _plan_safety(n_atoms):
     if v:
         return float(v)
     return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5
+
+
+def degrees_of_freedom(n, bound, masses, fix_com):
+    """``(dof, com)`` of a structure of ``n`` atoms with bound constraints ``bound`` (``[]`` for none): ``3 n`` less
+    what the constraints remove and, when the centre-of-mass motion is removed (``com``: ``fix_com`` unless a
+    constraint anchors the structure), the translations the constraints leave free; at least 0."""
+    from .. import constraints as cons_mod
+
+    com = fix_com and not cons_mod.anchors(bound)
+    dof = 3 * n - cons_mod.removed_dof(bound, masses)
+    if com and not cons_mod.fixes_com(bound):
+        dof -= cons_mod.free_translations(bound)
+    return max(dof, 0), com
 
 
 def check_npt_constraints(ensemble, bound):

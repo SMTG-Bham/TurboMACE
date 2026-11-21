@@ -156,7 +156,7 @@ class BerendsenBarostat(Barostat):
         p0, beta, tau_p = self.pressure * units.GPa, self.compressibility / units.GPa, self.tau * units.fs
         coupling = beta * st.dt / tau_p
         if self.mode == "isotropic":
-            p = (2 * st.kinetic() - st.W.diagonal(dim1=1, dim2=2).sum(1)) / (3 * st.volume)
+            p = integ.pressure(st.kinetic(), st.W.diagonal(dim1=1, dim2=2).sum(1), st.volume)
             mu = (1 - coupling * (p0 - p)) ** (1.0 / 3.0)
             st.pos.mul_(mu[st.system][:, None])
             st.set_cell(st.cell * mu[:, None, None], st.volume * mu ** 3)
