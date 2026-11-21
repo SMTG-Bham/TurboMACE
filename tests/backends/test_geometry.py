@@ -9,7 +9,8 @@ import pytest
 import torch
 
 from support.helpers import make_model
-from turbomace import Graph, _core, load
+from support.devices import cuda_available, metal_available, skip_unless_cuda
+from turbomace import Graph, load
 from turbomace.export.mace_export import export_model
 
 
@@ -45,9 +46,9 @@ def _params(backends, *axes):
 @pytest.fixture(scope="module")
 def model(request, program):
     device, precision = request.param
-    if device == "cuda" and not (_core.has_cuda and torch.cuda.is_available()):
+    if device == "cuda" and not cuda_available():
         pytest.skip("needs CUDA build and device")
-    if device in ("metal", "mps") and not getattr(_core, "has_metal", False):
+    if device in ("metal", "mps") and not metal_available():
         pytest.skip("needs Metal build and device")
     if device == "mps" and not torch.backends.mps.is_available():
         pytest.skip("needs torch MPS")
@@ -196,8 +197,7 @@ def test_rejection_names_the_edge_and_applies_per_batch_member(program):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_async_call_can_be_checked_explicitly(program, graph, precision):
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     tm = load(program, device="cuda", precision=precision)
     positions = graph.positions.copy()
     positions[2, 0] = np.nan

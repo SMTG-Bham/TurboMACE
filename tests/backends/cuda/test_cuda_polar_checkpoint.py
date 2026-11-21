@@ -12,7 +12,7 @@ field, alone and as one batch.
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
@@ -21,8 +21,7 @@ pytestmark = pytest.mark.cuda
 def program():
     import torch
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     from turbomace._testing import make_polar_model
     from turbomace.export.mace_export import export_model
 

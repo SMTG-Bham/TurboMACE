@@ -16,6 +16,7 @@ from ase.optimize import BFGS as ASE_BFGS
 from ase.optimize import FIRE as ASE_FIRE
 from ase.optimize.fire2 import FIRE2 as ASE_FIRE2
 
+from support.devices import requires_cuda
 from support.relax_helpers import LJCalculator, LJModel, RC, argon_cluster as cluster, strained_argon as argon
 from turbomace.neighbors import batched_neighbor_list, skin_bound, skin_reference
 from turbomace.relax import BFGS, FIRE, FIRE2, LBFGS, ExpCell, NoCell, Relaxation
@@ -597,7 +598,7 @@ def test_timed_rule_runs(monkeypatch):
     assert all(r.converged for r in res) and len(st.batch_atoms) >= 2
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("optimizer,precision", [("lbfgs", "fp32"), ("fire", "fp64")])
 def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision, optimizer):
     """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under

@@ -1,17 +1,23 @@
 """Test helpers for the MTK barostats: a deterministic particle Nose-Hoover chain built on the private chain helper
-(the public Nose-Hoover chain thermostat is another class of #45), a no-op thermostat for NPH runs, and a cheap
-analytic Lennard-Jones model for the statistical tests."""
+(a fixed test thermostat, not the public :class:`turbomace.md.NoseHooverChain`), a no-op thermostat for NPH runs, and
+a cheap analytic Lennard-Jones model for the statistical tests."""
 
 import torch
 from ase import units
 
+from support.stub_model import StubModel
 from turbomace.md import Stage, Thermostat
 from turbomace.md import _chain
 
 
 class ChainNVTForTests(Thermostat):
     """Nose-Hoover chain on the particle momenta (Martyna, Klein and Tuckerman 1992), half steps at PRE_STEP and
-    POST_STEP; its energy enters the log's conserved quantity."""
+    POST_STEP; its energy enters the log's conserved quantity.
+
+    The same propagator (``turbomace.md._chain``) as the public :class:`turbomace.md.NoseHooverChain`, kept apart on
+    purpose so the MTK tests do not move with it: one Trotter step of order 3 per half step (no ``n_respa`` or
+    ``n_yoshida``), chain masses from the unclamped ``st.dof``, made once per batch (they do not follow a
+    target-temperature ramp), and no check of the target temperature."""
 
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau", "length")
@@ -45,29 +51,17 @@ class NoThermostatForTests(Thermostat):
     params = ()
 
 
-class FastLJ:
+class FastLJ(StubModel):
     """Shifted-force Lennard-Jones (argon) with analytic forces and virial and a short cutoff (two neighbour
     shells): the duck-typed model interface of ``relax_helpers.LJModel``, a few times cheaper, for statistical
     tests that need many steps."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
-
     def __init__(self, rc=6.0, sigma=3.4, eps=0.0104):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.r_max, self.sigma, self.eps = rc, sigma, eps
         s6 = (sigma / rc) ** 6
         self._erc = 4 * eps * (s6 * s6 - s6)
         self._drc = 4 * eps * (-12 * s6 * s6 + 6 * s6) / rc
-
-    def species_of(self, numbers):
-        import numpy as np
-
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True):

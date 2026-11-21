@@ -59,8 +59,6 @@ def variant_cases():
 
 @pytest.fixture(scope="module")
 def cuda_device():
-    import torch
-    import turbomace._core as core
+    from support.devices import skip_unless_cuda  # imports turbomace._core: not at the top (pytest_sessionstart)
 
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()

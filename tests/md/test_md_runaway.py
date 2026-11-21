@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import requires_cuda
 from turbomace.md import MD, NVE, NVT, Langevin
 
 torch.set_default_dtype(torch.float64)
@@ -49,7 +50,7 @@ def test_other_errors_are_still_raised(monkeypatch):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_runaway_structure_fails_alone():
     """The same on a CUDA MACE engine (speculative chunks and step graphs, the defaults; the eager chunks run on the
     CPU above with TM_MD_SYNC=8)."""

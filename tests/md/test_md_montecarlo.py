@@ -10,11 +10,11 @@
 
 import numpy as np
 import pytest
-import torch
 from ase import Atoms, units
 
 from support.md_helpers import IdealGasModel
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import cuda_available, skip_unless_cuda
 from turbomace.md import MD, NPT, CRescale, Langevin, MonteCarloBarostat, ensemble_from_dict
 
 
@@ -119,7 +119,7 @@ def test_montecarlo_barostat_on_a_real_model():
     import sys
 
     path = os.environ.get("TM_OMAT_TMACE", "")
-    if not os.path.isfile(path) or not torch.cuda.is_available():
+    if not os.path.isfile(path) or not cuda_available():
         pytest.skip("set TM_OMAT_TMACE to the MACE-OMAT-0 medium .tmace (and run on a GPU)")
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bench"))
     from memory_breakdown import perovskite
@@ -151,8 +151,7 @@ def test_cuda_moves_that_need_a_new_list(monkeypatch):
     """On CUDA the engine owns the neighbour graph: a trial geometry beyond the skin rebuilds the batch's list (a
     temporary list would leave the batch's graph unprepared, ValueError at the next evaluation). Large moves every
     step on the synthetic model force such rebuilds; the run completes and its volume changes."""
-    if not torch.cuda.is_available():
-        pytest.skip("needs a CUDA device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model

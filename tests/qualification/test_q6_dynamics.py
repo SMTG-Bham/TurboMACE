@@ -12,6 +12,7 @@ from ase.md.nptberendsen import NPTBerendsen
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 from ase.md.verlet import VelocityVerlet
 
+from support.devices import skip_unless_cuda
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 
@@ -164,12 +165,10 @@ def test_md_npt_reuse_matches_fresh_lists(program, qual, barostat):
     """E20 for turbomace.md's own NpT (stochastic cell rescaling, #41): the neighbour lists are reused under the
     changing cell by the strain-aware skin rule; with the same counter-based noise, a run that rebuilds every step
     (skin 0) follows the same trajectory and pressure series."""
-    import torch
 
     from turbomace.md import NPT, Bussi, CRescale, MD
 
-    if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
+    skip_unless_cuda()
     steps = int(os.environ.get("TM_QUAL_NPT_STEPS", "150"))
     ensemble = NPT(Bussi(), CRescale(pressure=1.0, compressibility=0.02, tau=100.0,
                                      anisotropic=barostat == "anisotropic"))

@@ -6,9 +6,10 @@ import pytest
 import torch
 
 import turbomace._core as core
+from support.devices import cuda_available
 
 pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
-    not (core.has_cuda and torch.cuda.is_available() and hasattr(core, "md_pre")),
+    not (cuda_available() and hasattr(core, "md_pre")),
     reason="needs CUDA build and device")]
 
 F64 = dict(dtype=torch.float64, device="cuda")

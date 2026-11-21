@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from turbomace import _capabilities as cap
+from support.devices import metal_available
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "reference" / "capabilities.md"
@@ -27,15 +28,6 @@ def _cells():
 
 # ---------------------------------------------------------------- the machine's backends and tiny models
 
-def _has_metal():
-    try:
-        from turbomace import _core
-
-        return bool(_core.has_metal and _core.metal_devices())
-    except ImportError:
-        return False
-
-
 @pytest.fixture(scope="module")
 def program():
     from support.helpers import make_model
@@ -49,7 +41,7 @@ def models(program):
     from turbomace import load
 
     out = {"cpu": load(program, device="cpu", precision="fp32")}
-    if _has_metal():
+    if metal_available():
         out["metal"] = load(program, device="metal", precision="fp32")
     return out
 

@@ -175,6 +175,7 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
     # mace-torch nor a numerical stand-in for the native AMD implementation.
     from support.helpers import assert_spline_tables_used, load_spline_for_accuracy
     from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+    from support.tolerances import FP32_CONTRACT
     from turbomace import load
 
     for name in VARIANTS:
@@ -196,7 +197,7 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                         assert relative <= 1e-9, (key, relative)
                     check(oracle, actual, *((1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6)))
                 else:
-                    check(oracle, actual, 2e-5, 2e-4, 2e-5)
+                    check(oracle, actual, *FP32_CONTRACT)
                 repeated = engine_on_oracle_graph(model, oracle, version=19)
                 model.engine.release_workspace()
                 released = engine_on_oracle_graph(model, oracle, version=19)

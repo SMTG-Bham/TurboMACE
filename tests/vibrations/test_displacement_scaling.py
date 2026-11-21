@@ -14,6 +14,7 @@ import pytest
 from ase.build import molecule as ase_molecule
 
 from support.vibration_helpers import HarmonicModel, SpringLatticeModel, lattice_cell, molecule
+from support.devices import skip_unless_cuda
 from turbomace._displacement_run import _phonon_geometries, _supercell_info, run_displacements
 from turbomace.phonons import Phonons
 from turbomace.vibrations import Vibrations
@@ -135,12 +136,11 @@ def test_checkpoints_with_several_ranks_are_refused(tmp_path):
 def test_multigpu_model_matches_one_device():
     import torch
 
-    from turbomace import MultiGPU, _core, load
+    from turbomace import MultiGPU, load
     from turbomace._testing import make_model
     from turbomace.export import export_model
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     program = export_model(make_model())
     atoms = ase_molecule("CH3OH")
     one = Vibrations(load(program, device="cuda:0")).run(atoms)

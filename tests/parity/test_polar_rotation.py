@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from support.polar_cases import oracle_skip
+from support.devices import skip_unless_cuda
 
 _SKIP = oracle_skip()
 SIZES = ("S", "M", "L")
@@ -106,10 +107,7 @@ def test_rotation_error_matches_mace_torch(checkpoint, device):
     """fp64, exact radial MLP: TurboMACE's rotation error equals mace-torch's for every structure and rotation; it is
     zero for periodic structures and charge-only models, and present for open molecules with l = 1 multipoles."""
     if device == "cuda":
-        import torch
-
-        if not torch.cuda.is_available():
-            pytest.skip("no CUDA device")
+        skip_unless_cuda()
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 

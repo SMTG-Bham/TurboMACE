@@ -1,4 +1,5 @@
-"""Molecular test structures for foundation-model parity: a water box and small organic molecules."""
+"""Molecular test structures: a water box and small organic molecules for foundation-model parity, and a water
+lattice for the domain-decomposition MD tests."""
 
 import numpy as np
 
@@ -19,6 +20,23 @@ def water_box(seed=0):
     a = Atoms("OH2" * 64, positions=pos, cell=np.eye(3) * L, pbc=True)
     a.rattle(0.03, seed=seed)
     return a
+
+
+def water_lattice(n=5, spacing=3.1, seed=0):
+    """``n``^3 randomly oriented water molecules, centred on a simple cubic grid of ``spacing`` (A), periodic."""
+    from ase import Atoms
+    from ase.build import molecule
+
+    rng = np.random.default_rng(seed)
+    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
+    for ix in range(n):
+        for iy in range(n):
+            for iz in range(n):
+                w = molecule("H2O")
+                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
+                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
+                out += w
+    return out
 
 
 def organic_molecules(pbc=True, seed=1):

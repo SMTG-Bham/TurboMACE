@@ -17,6 +17,7 @@ from ase.constraints import FixBondLengths as AseFixBondLengths
 from ase.constraints import FixedPlane as AseFixedPlane
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
+from support.constraint_helpers import bond_errors
 from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import BatchConstraints, Constraint, constraints_from_ase, find_symmetry
 from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, MD
@@ -51,14 +52,6 @@ def molecules(kind="dimer", n_side=3, spacing=7.0, bond=3.3, seed=0):
     at = Atoms(f"Ar{len(pos)}", positions=pos, cell=[box] * 3, pbc=True)
     at.wrap()  # molecules straddle the boundary: the minimum image is taken from the start
     return at, pairs
-
-
-def bond_errors(pos, pairs, cell, bond):
-    p = np.asarray(pairs)
-    r = pos[p[:, 0]] - pos[p[:, 1]]
-    f = r @ np.linalg.inv(cell)
-    r = (f - np.round(f)) @ cell
-    return np.abs(np.linalg.norm(r, axis=1) - bond) / bond
 
 
 # ---------------------------------------------------------------- classes

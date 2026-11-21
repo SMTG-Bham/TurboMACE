@@ -6,6 +6,7 @@ import torch
 
 from support.pimd_helpers import CudaLikeOOM, state_from
 from support.relax_helpers import LJModel
+from support.devices import cuda_available
 from turbomace.pimd.forces import BeadForces
 
 
@@ -25,9 +26,9 @@ def _state(device="cpu", beads=8):
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
 @pytest.mark.parametrize("max_atoms", [None, 18])
 def test_shared_lists_match_per_bead(variant_cases, device, max_atoms, monkeypatch):
-    from turbomace import _core, load
+    from turbomace import load
 
-    if device == "cuda" and not (_core.has_cuda and torch.cuda.is_available()):
+    if device == "cuda" and not cuda_available():
         pytest.skip("needs CUDA")
     program, _ = variant_cases("residual")[0]
     state = _state(device)

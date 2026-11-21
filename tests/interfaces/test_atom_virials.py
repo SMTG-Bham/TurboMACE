@@ -10,14 +10,13 @@ import numpy as np
 import pytest
 
 from turbomace import _core
+from support.devices import cuda_available
 
 DEVICES = ["cpu"] + (["cuda"] if _core.has_cuda else [])
 
 
 def _cuda_ok():
-    import torch
-
-    return _core.has_cuda and torch.cuda.is_available()
+    return cuda_available()
 
 
 @pytest.fixture(scope="module")
