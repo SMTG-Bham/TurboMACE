@@ -580,23 +580,17 @@ class _StepGraphs:
     def _capture(self, name, fn, tensors):
         import torch
 
-        cur = torch.cuda.current_stream(tensors[0].device)
+        from .._graphed import capture
+
         if self.side is None:
             self.side = torch.cuda.Stream(tensors[0].device)
             self.pool = torch.cuda.graph_pool_handle()
-        self.side.wait_stream(cur)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.stream(self.side):
-            if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
+        warm = None
+        if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
+            def warm():
                 fn(*[t.clone() for t in tensors])
                 self.warm.add(name)
-            graph.capture_begin(pool=self.pool, capture_error_mode="thread_local")
-            try:
-                fn(*tensors)
-            finally:
-                graph.capture_end()
-        cur.wait_stream(self.side)
-        return graph
+        return capture(lambda: fn(*tensors), self.side, self.pool, warm=warm)
 
 
 # A bead force (eV/A) beyond any physical one: the walker has run away (for example a bead on top of another atom)
