@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from ._graph_version import next_graph_version
-from ._env import env_off
+from ._env import env_is, env_off
 from .neighbors import _host_cell_lin, batched_neighbor_list, image_shifts, skin_reference
 
 
@@ -140,9 +140,9 @@ def _counts_only(tm, n_atoms):
     was tiled, or the stored list and graph, 36 bytes per edge, would not fit). 10.0M atoms fp32 per MD step: stored
     edges 30.83 s, counts-only 28.91 s (the stored list is no faster than regenerating it, and the arena stays
     allocated beside the search); the stored path cannot run MD beyond about 16M atoms (W1)."""
-    if not _regen_cells(tm, n_atoms) or os.environ.get("TM_COUNTS_GRAPH", "") == "0":
+    if not _regen_cells(tm, n_atoms) or env_off("TM_COUNTS_GRAPH"):
         return False
-    if os.environ.get("TM_MD_REGEN", "") == "1" or n_atoms >= _MD_COUNTS_ATOMS:
+    if env_is("TM_MD_REGEN", "1") or n_atoms >= _MD_COUNTS_ATOMS:
         return True
     return tm._counts_graph(n_atoms, True)
 
@@ -189,7 +189,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     # The determinants and inverses of the host cells are taken once for both (stacked LAPACK: the same per-matrix
     # values the search computed itself), and cells and flags come over in one copy.
     host, lin = None, None
-    if cache is None and pos.is_cuda and torch.is_tensor(cell) and os.environ.get("TM_SKIN_HOST", "") != "0":
+    if cache is None and pos.is_cuda and torch.is_tensor(cell) and not env_off("TM_SKIN_HOST"):
         S = cell.reshape(-1, 3, 3).shape[0]
         c64 = cell.detach().reshape(-1).to(torch.float64)
         if torch.is_tensor(pbc) and pbc.device == cell.device:
@@ -210,7 +210,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                                                    lin=lin if lin is not None and lin[1] is not None else None,
                                                    ws=ws)
     counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
-    if cells is not None and not counts_done and os.environ.get("TM_MD_REGEN", "") != "1":
+    if cells is not None and not counts_done and not env_is("TM_MD_REGEN", "1"):
         cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)
     dev = pos.device
     out = {"version": next_graph_version(),

@@ -23,6 +23,7 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from . import _cuda_io
+from ._env import env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._hip_backend import serialized as _hip_serialized
@@ -80,28 +81,23 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
         return
     if per_atom:  # the search needs this much, not the list estimate below
-        if os.environ.get("TM_NL_RELEASE", "") != "1":
+        if not env_is("TM_NL_RELEASE", "1"):
             try:
-                import torch
-
-                free, _ = torch.cuda.mem_get_info(device)
-                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+                free = _free_bytes(device)
                 if free >= per_atom * n_atoms + (1 << 30):
                     return
             except Exception:  # noqa: BLE001 - no estimate: release as before
                 pass
         engine.release_workspace()
         return
-    if os.environ.get("TM_NL_RELEASE", "") != "1":
+    if not env_is("TM_NL_RELEASE", "1"):
         try:
-            import torch
             rep = engine.memory_report()
             n_prev, e_prev = int(rep.get("n_nodes", 0)), int(rep.get("n_edges", 0))
             if n_prev > 0 and e_prev > 0:
                 edges = 1.05 * e_prev * n_atoms / n_prev
-                free, _ = torch.cuda.mem_get_info(device)
-                free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-                if os.environ.get("TM_DEBUG"):
+                free = _free_bytes(device)
+                if env_set("TM_DEBUG"):
                     need = _LIST_BYTES_PER_EDGE * edges + (1 << 30)
                     print(f"neighbour list: free {free / 2**30:.1f} GiB, estimate {need / 2**30:.1f} GiB "
                           f"({_LIST_BYTES_PER_EDGE} B x {edges:.3g} edges)", file=sys.stderr)
@@ -833,7 +829,7 @@ class TurboMACE:
         (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
         regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
         """
-        mode = os.environ.get("TM_COUNTS_GRAPH", "")
+        mode = env_str("TM_COUNTS_GRAPH")
         if mode == "0" or not regen or not self.is_cuda or n_atoms <= 0:
             return False
         if mode == "1":
@@ -863,9 +859,7 @@ class TurboMACE:
         def no_room(n_edges):
             if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids (#112)
                 return True
-            free, _ = torch.cuda.mem_get_info(dev)
-            free += torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
-            return free < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
+            return _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
 
         return no_room
 
@@ -1564,14 +1558,14 @@ class TurboMACE:
         result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
         if order is not None and any(index != position for position, index in enumerate(order)):
             inverse = np.argsort(order)
-            for key in ("energy", "stress"):
+            for key in ("energy", "stress", "dipole"):  # per system (dipole: polar models)
                 if key in result:
                     result[key] = result[key][inverse]
             # Per-atom arrays need variable-length row slices, not the inverse
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy"):
+            for key in ("forces", "node_energy", "charges", "dipoles"):  # per atom (charges, dipoles: polar models)
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
@@ -1591,15 +1585,13 @@ class TurboMACE:
         """
         import torch
 
-        from ._memory import _auto_max_atoms
+        from ._batching import _atom_budget, _halved_budget, _is_device_oom, _release_device_workspace
 
         dev = torch.device(self.device)
-        if max_atoms:
-            budget = int(max_atoms)
-        elif len(atoms_list) == 1:  # one structure is one chunk whatever the budget: skip the (synchronising) query
-            budget = 1 << 62
-        else:
-            budget = _auto_max_atoms(dev, "cuda", self)
+        # one structure is one chunk whatever the budget: skip the (synchronising) query. Unlike the HIP path and the
+        # drivers, max_atoms is not validated here (_validate_batch_limits), as before.
+        budget = ((1 << 62) if not max_atoms and len(atoms_list) == 1 else
+                  _atom_budget(max_atoms, dev, "cuda", self))
         parts, start = [], 0
         while start < len(atoms_list):
             stop, n = start + 1, len(atoms_list[start])
@@ -1609,10 +1601,10 @@ class TurboMACE:
             try:
                 parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
-                if not _is_oom(exc) or stop - start == 1:
+                if not _is_device_oom("cuda", exc) or stop - start == 1:
                     raise
-                torch.cuda.empty_cache()
-                budget = max(1, n // 2)
+                _release_device_workspace("cuda", self, workspace=False)  # torch's cache only: the engine keeps its arena
+                budget = _halved_budget(n)
                 continue
             start = stop
         res = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
@@ -1642,7 +1634,7 @@ class TurboMACE:
         self._counts_offload_failed = True
         self.engine.release_workspace()
         torch.cuda.empty_cache()
-        if os.environ.get("TM_DEBUG"):
+        if env_set("TM_DEBUG"):
             print("compute: out of device memory with the counts-only graph after a host-offload call; repeating with "
                   "the stored list (and from now on)", file=sys.stderr)
         return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
@@ -1681,8 +1673,9 @@ class TurboMACE:
             pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
         marks("setup")
-        mode = int(getattr(self.engine, "regen_edges", 0))
-        regen = mode == 1 or (mode < 0 and len(pos) >= _CUDA_RELEASE_CACHE_ATOMS)
+        from ._driver_graph import _regen_cells
+
+        regen = _regen_cells(self, len(pos), gate=False)  # the plan's regen_edges (1, or automatic from 2^20 atoms)
         # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr from
         # it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
         counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
@@ -1724,18 +1717,14 @@ class TurboMACE:
             torch.cuda.empty_cache()
         marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
-        if self.dispersion is not None:
-            if packed:
-                pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
-            extra.update(pbc=pbc, total_charges=self.dispersion.charges_from_atoms(atoms_list))
-        if self.is_polar:
-            from .polar import inputs_from_atoms
+        if self.dispersion is not None or self.is_polar:
+            from .polar import system_inputs
 
             if packed:
                 pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
-            x = inputs_from_atoms(atoms_list)
-            extra.update(pbc=pbc, total_charges=x["total_charge"], total_spins=x["total_spin"],
-                         external_fields=x["external_field"])
+            # D4 and polar charges reconciled as on the other paths (DR3: the polar charges used to replace the D4
+            # ones here without the check)
+            extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.is_polar))
         if packed and not node_energy and self.dispersion is None and not self.is_polar:
             views = io.outputs(len(pos_np), S, forces, stress)
             self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,

@@ -52,6 +52,19 @@ def test_regen_cells_gate_rejects_before_reading_the_engine(monkeypatch):
     assert _driver_graph._regen_cells(tm, 1, gate=False) is True
 
 
+def test_release_device_workspace_can_keep_the_engine_workspace(monkeypatch):
+    from turbomace._batching import _release_device_workspace
+
+    log = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: log.append("cache"))
+    tm = SimpleNamespace(engine=SimpleNamespace(release_workspace=lambda: log.append("workspace")))
+    _release_device_workspace("cuda", tm)
+    assert log == ["workspace", "cache"]
+    log.clear()
+    _release_device_workspace("cuda", tm, workspace=False)
+    assert log == ["cache"]
+
+
 def _cuda_stand_in(monkeypatch, limit):
     """A stand-in CUDA model for TurboMACE._compute_cuda: chunks above ``limit`` atoms run out of memory."""
     import numpy as np
@@ -93,6 +106,7 @@ def test_cuda_compute_halves_the_budget_and_keeps_the_engine_workspace(monkeypat
 
 def test_cuda_compute_single_structure_skips_the_memory_query(monkeypatch):
     tm, structures, calls, _ = _cuda_stand_in(monkeypatch, limit=100)
-    monkeypatch.setattr("turbomace._memory._auto_max_atoms", lambda *a: pytest.fail("queried device memory"))
+    for where in ("turbomace._memory._auto_max_atoms", "turbomace._batching._auto_max_atoms"):
+        monkeypatch.setattr(where, lambda *a: pytest.fail("queried device memory"))
     assert model.TurboMACE._compute_cuda(tm, structures[:1], True, False, False, False, None)["energy"].tolist() == [0]
     assert calls == [[0]]
