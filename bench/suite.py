@@ -313,6 +313,22 @@ def _model(case):
     return export_model(model), model, source
 
 
+def perovskite(repeat, seed=0, rattle=0.02):
+    """Cubic SrTiO3 (a = 3.905 A) repeated ``repeat`` (n or (nx, ny, nz)) times, rattled by ``rattle`` A with ``seed``.
+
+    The one perovskite builder of the bench tools (bench.structures, the perovskite structure of the suite, the
+    capacity probe). It lives here because the suite's worker runs this file as a script.
+    """
+    import numpy as np
+    from ase import Atoms
+
+    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
+                 cell=np.eye(3) * 3.905, pbc=True)
+    at = unit * ((repeat,) * 3 if np.ndim(repeat) == 0 else tuple(repeat))
+    at.rattle(rattle, seed=seed)
+    return at
+
+
 def _structures(case, atomic_numbers):
     import numpy as np
     from ase import Atoms
@@ -327,14 +343,7 @@ def _structures(case, atomic_numbers):
         # rattled by 0.02 A. It needs a checkpoint that covers Sr, Ti and O (use --model); synthetic models do not.
         if not {38, 22, 8} <= set(int(z) for z in atomic_numbers):
             raise UnsupportedCase("the perovskite structure needs a model with Sr, Ti and O (pass --model)")
-        unit = Atoms("SrTiO3", scaled_positions=[(0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)],
-                     cell=[3.905] * 3, pbc=True)
-        out = []
-        for system in range(case["batch"]):
-            at = unit.repeat((spec["repeat"],) * 3)
-            at.rattle(0.02, seed=spec["seed"] + system)
-            out.append(at)
-        return out
+        return [perovskite(spec["repeat"], seed=spec["seed"] + system) for system in range(case["batch"])]
     atoms = []
     for system in range(case["batch"]):
         seed = spec["seed"] + system
@@ -403,6 +412,8 @@ class UnsupportedCase(Exception):
 
 
 def _peak_rss_bytes():
+    """This process's peak resident set size in bytes (``ru_maxrss`` is in KiB on Linux, bytes on macOS), or None
+    without the ``resource`` module. The one RSS rule of the bench tools: callers convert to their own units."""
     try:
         import resource
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -996,6 +1007,44 @@ def _write_json(path, data):
     temporary.replace(path)
 
 
+def worker_env(case):
+    """The environment of a fresh worker process for one case: thread counts pinned, hashing seeded."""
+    env = os.environ.copy()
+    env.update({key: str(case["threads"]) for key in THREAD_VARIABLES})
+    env["PYTHONHASHSEED"] = "0"
+    env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    return env
+
+
+def run_worker(case, env, timeout, *, python=None, prefix=(), cwd=ROOT, tail=4000):
+    """Run one case in a fresh ``bench/suite.py _worker`` process (the protocol of run_suite and bench/cpu_gate.py).
+
+    The case goes in as a JSON file and the worker writes its result row as JSON. Returns that row with
+    ``worker_returncode`` and the last ``tail`` characters of stdout and stderr, or a row of status ``error`` (no
+    result, or a nonzero exit with a claimed success) or ``timeout``.
+    """
+    with tempfile.TemporaryDirectory(prefix="turbomace-bench-") as temp:
+        input_path, result_path = Path(temp) / "case.json", Path(temp) / "result.json"
+        input_path.write_text(json.dumps(case))
+        command = [*prefix, str(python or sys.executable), str(Path(__file__).resolve()), "_worker",
+                   str(input_path), str(result_path)]
+        row = {}
+        try:
+            proc = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
+            if result_path.exists():
+                row.update(json.loads(result_path.read_text()))
+            else:
+                row.update(status="error", error=f"worker exited {proc.returncode} without a result")
+            if proc.returncode and row.get("status") == "success":
+                row.update(status="error", error=f"worker exited {proc.returncode}")
+            row["worker_returncode"] = proc.returncode
+            row["stdout_tail"] = proc.stdout[-tail:]
+            row["stderr_tail"] = proc.stderr[-tail:]
+        except subprocess.TimeoutExpired:
+            row.update(status="timeout", error=f"worker exceeded {timeout:g} seconds")
+        return row
+
+
 def run_suite(config, output, timeout=300, require_all=False, require_controlled=False, profile_calls=3):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -1004,37 +1053,15 @@ def run_suite(config, output, timeout=300, require_all=False, require_controlled
               "expected_case_ids": [case_id(case) for case in config["cases"]],
               "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     _write_json(output, report)
-    with tempfile.TemporaryDirectory(prefix="turbomace-bench-") as temp:
-        for case in config["cases"]:
-            identity = case_id(case)
-            input_path, result_path = Path(temp) / "case.json", Path(temp) / "result.json"
-            input_path.write_text(json.dumps(case))
-            result_path.unlink(missing_ok=True)
-            env = os.environ.copy()
-            env.update({key: str(case["threads"]) for key in THREAD_VARIABLES})
-            env["PYTHONHASHSEED"] = "0"
-            env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-            env["TM_BENCH_PROFILE_CALLS"] = str(profile_calls)
-            row = {"case_id": identity, "case": case}
-            try:
-                proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_worker",
-                                       str(input_path), str(result_path)], cwd=ROOT, env=env,
-                                      text=True, capture_output=True, timeout=timeout)
-                if result_path.exists():
-                    row.update(json.loads(result_path.read_text()))
-                else:
-                    row.update(status="error", error=f"worker exited {proc.returncode} without a result")
-                if proc.returncode and row.get("status") == "success":
-                    row.update(status="error", error=f"worker exited {proc.returncode}")
-                row["worker_returncode"] = proc.returncode
-                row["stdout_tail"] = proc.stdout[-4000:]
-                row["stderr_tail"] = proc.stderr[-4000:]
-            except subprocess.TimeoutExpired:
-                row.update(status="timeout", error=f"worker exceeded {timeout:g} seconds")
-            report["results"].append(row)
-            _write_json(output, report)
-            detail = row.get("timing", {}).get("median_seconds")
-            print(f"{case['name']}: {row['status']}" + (f" {detail * 1000:.3f} ms" if detail else f" {row.get('error', '')}"), flush=True)
+    for case in config["cases"]:
+        env = worker_env(case)
+        env["TM_BENCH_PROFILE_CALLS"] = str(profile_calls)
+        row = {"case_id": case_id(case), "case": case}
+        row.update(run_worker(case, env, timeout))
+        report["results"].append(row)
+        _write_json(output, report)
+        detail = row.get("timing", {}).get("median_seconds")
+        print(f"{case['name']}: {row['status']}" + (f" {detail * 1000:.3f} ms" if detail else f" {row.get('error', '')}"), flush=True)
     statuses = [row["status"] for row in report["results"]]
     failed = any(status in {"error", "timeout"} for status in statuses) or (require_all and "skipped" in statuses)
     # A run containing no measured cases cannot establish a baseline.

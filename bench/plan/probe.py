@@ -14,13 +14,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import resource
 import threading
 import time
 
 import numpy as np
 
-ROOT = "/rds/projects/s/scanlodo-sse-workflows/TurboMACE"
+from bench.plan.common import TM
+from bench.suite import _peak_rss_bytes, perovskite as _perovskite
+
+ROOT = str(TM)
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 MODELS = {
     "omat0": dict(mace=f"{ROOT}/models/mace-omat-0-medium.model", tmace=f"{ROOT}/omat.tmace",
@@ -34,17 +36,11 @@ MODELS = {
 
 def perovskite(n_atoms: int, seed: int = 0, rattle: float = 0.02):
     """Rattled SrTiO3 supercell of 5*nx*ny*nz >= n_atoms atoms, as cubic as possible."""
-    from ase import Atoms
     cells = max(1, -(-n_atoms // 5))
     nx = max(1, int(round(cells ** (1 / 3))))
     ny = nx
     nz = max(1, -(-cells // (nx * ny)))
-    a = 3.905
-    unit = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
-                 cell=np.eye(3) * a, pbc=True)
-    at = unit * (nx, ny, nz)
-    at.rattle(rattle, seed=seed)
-    return at
+    return _perovskite((nx, ny, nz), seed=seed, rattle=rattle)
 
 
 def water(n_atoms: int, seed: int = 0):
@@ -234,7 +230,7 @@ def main():
         out["status"] = "oom" if oom else "failed"
         out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
     out["wall_s"] = time.perf_counter() - t_start
-    out["host_rss_gb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    out["host_rss_gb"] = _peak_rss_bytes() / 2**30
     print("PROBE_JSON " + json.dumps(out), flush=True)
     os._exit(0)
 

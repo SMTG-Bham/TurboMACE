@@ -24,6 +24,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bench.compare_common import load_mace_model  # noqa: E402
+from bench.structures import mgo  # noqa: E402
 from bench.sweep_relax import structures_of  # noqa: E402
 import turbomace as tm  # noqa: E402
 from turbomace import next_graph_version  # noqa: E402
@@ -77,19 +78,6 @@ def host_path(structs):
 
 def gpu_compute(structs):
     return model._compute_cuda(structs, True, True, False, False, None)
-
-
-def mgo(reps, count, seed=0):
-    from ase.build import bulk
-
-    rng = np.random.default_rng(seed)
-    out = []
-    for i in range(count):
-        at = bulk("MgO", "rocksalt", a=4.21, cubic=True) * reps
-        at.set_cell(at.cell @ (np.eye(3) + rng.normal(scale=0.02, size=(3, 3))), scale_atoms=True)
-        at.rattle(0.05, seed=seed + i)
-        out.append(at)
-    return out
 
 
 def per_call(fn, batches):

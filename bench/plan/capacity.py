@@ -25,12 +25,10 @@ import signal
 import subprocess
 import threading
 import time
-from pathlib import Path
+
+from bench.plan.common import ENV, ENVS
 
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
-ENVS = Path(__file__).resolve().parents[2] / "scripts" / "cluster" / "envs"
-ENV = {"tm": "tm", "tm-tiled": "tm", "mt": "tm", "mt-cueq": "cueq", "mt-cueq13": "cueq13", "mt-oeq": "cueq13",
-       "sx-cap": "sx", "sx-thr": "sx", "sx012-cap": "sx012", "sx012-thr": "sx012"}
 
 
 def run_probe(args_list, timeout, rss_cap_gb):
