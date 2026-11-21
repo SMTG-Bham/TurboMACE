@@ -187,7 +187,7 @@ static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, in
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
-template <> void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                          uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                          std::function<void(int, int64_t)> callback) {
   auto& E = *impl;
@@ -220,21 +220,21 @@ template <> void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintp
   E.halo.on = true;
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
-template <> int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
   return detail::halo_width(
       E.ops.size(), [&](size_t i) { return E.halo_values(int(i), true); },
       [&](int v) { return E.values[size_t(v)].width(); });
 }
-template <> void TM_ENGINE::clear_halo() {
+template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
 }
-template <> void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+template <class Impl> void CudaEngineT<Impl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
   impl->halo.allreduce = std::move(callback);
   impl->halo.lr_first = first;
 }
-template <> void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+template <class Impl> void CudaEngineT<Impl>::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {
   auto& E = *impl;
@@ -1630,5 +1630,17 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
     values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
   }
 }
+
+// The CudaEngineT members defined in this unit, for this unit's feature precision (TM_NS); cuda_engine.cu instantiates
+// the rest of the class.
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo(const std::vector<int64_t>&, uintptr_t,
+                                                           const std::vector<int64_t>&, uintptr_t, uintptr_t, uintptr_t,
+                                                           int64_t, std::function<void(int, int64_t)>);
+template void CudaEngineT<TM_NS::CudaEngineImpl>::clear_halo();
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)>, bool);
+template int64_t CudaEngineT<TM_NS::CudaEngineImpl>::halo_width() const;
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_cell_list(int64_t, int64_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                int64_t, double, bool, uintptr_t);
 
 }  // namespace turbomace

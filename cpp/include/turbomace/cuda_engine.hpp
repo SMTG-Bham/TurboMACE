@@ -20,8 +20,8 @@ struct CudaEngineImpl;
 }
 
 // The engine's interface, one class template for both feature precisions (Impl: d64:: or f32::CudaEngineImpl). The
-// members are defined in cpp/src/cuda as explicit specialisations (template <> ... TM_ENGINE::...), once per
-// precision: the float64 units for CudaEngine, the *_f32 units for CudaEngineF32.
+// members are defined in cpp/src/cuda (cuda_engine.cu, cuda_graph.cu) and explicitly instantiated there once per
+// precision: the float64 units for CudaEngine, the *_f32 units for CudaEngineF32 (declared extern below).
 template <class Impl>
 class CudaEngineT {
  public:
@@ -227,6 +227,9 @@ class CudaEngineT {
 using CudaEngine = CudaEngineT<d64::CudaEngineImpl>;
 // Same interface; node features, activations and gradients are float32 (inputs/outputs stay float64).
 using CudaEngineF32 = CudaEngineT<f32::CudaEngineImpl>;
+// Instantiated only in the CUDA units that define the members; other units link against those.
+extern template class CudaEngineT<d64::CudaEngineImpl>;
+extern template class CudaEngineT<f32::CudaEngineImpl>;
 
 // On-disk NVRTC cubin cache (cpp/src/cuda/cuda_kernel_cache.hpp), for tests: the directory in use ("" when
 // disabled), the key of a program (header used when `header_name` is non-empty; `extra_options` appended to the

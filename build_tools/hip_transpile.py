@@ -120,10 +120,10 @@ def adapt(name: str, source: str) -> str:
                       "  CK(cudaSetDevice(E.device));\n"
                       "  if (E.hip_replay && E.stream != user) E.hip_graph_invalidate(false);\n"
                       "  E.stream = user;")
-        source = once(source, "void TM_ENGINE::set_static_io(bool on) { impl->static_io = on; }",
-                      "void TM_ENGINE::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
-        source = once(source, "void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
-                      "void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
+        source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
+                      "void CudaEngineT<Impl>::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
+        source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
+                      "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
                       "  impl->drop_graph();\n")
         source = once(source, "  CB(cublasCreate(&E.blas));",
                       "  CB(cublasCreate(&E.blas));\n"
