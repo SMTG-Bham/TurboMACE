@@ -1,6 +1,6 @@
 """Test helpers for the MTK barostats: a deterministic particle Nose-Hoover chain built on the private chain helper
-(the public Nose-Hoover chain thermostat is another class of #45), a no-op thermostat for NPH runs, and a cheap
-analytic Lennard-Jones model for the statistical tests."""
+(a fixed test thermostat, not the public :class:`turbomace.md.NoseHooverChain`), a no-op thermostat for NPH runs, and
+a cheap analytic Lennard-Jones model for the statistical tests."""
 
 import torch
 from ase import units
@@ -12,7 +12,12 @@ from turbomace.md import _chain
 
 class ChainNVTForTests(Thermostat):
     """Nose-Hoover chain on the particle momenta (Martyna, Klein and Tuckerman 1992), half steps at PRE_STEP and
-    POST_STEP; its energy enters the log's conserved quantity."""
+    POST_STEP; its energy enters the log's conserved quantity.
+
+    The same propagator (``turbomace.md._chain``) as the public :class:`turbomace.md.NoseHooverChain`, kept apart on
+    purpose so the MTK tests do not move with it: one Trotter step of order 3 per half step (no ``n_respa`` or
+    ``n_yoshida``), chain masses from the unclamped ``st.dof``, made once per batch (they do not follow a
+    target-temperature ramp), and no check of the target temperature."""
 
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau", "length")
