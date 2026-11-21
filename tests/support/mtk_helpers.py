@@ -5,6 +5,7 @@ analytic Lennard-Jones model for the statistical tests."""
 import torch
 from ase import units
 
+from support.stub_model import StubModel
 from turbomace.md import Stage, Thermostat
 from turbomace.md import _chain
 
@@ -45,29 +46,17 @@ class NoThermostatForTests(Thermostat):
     params = ()
 
 
-class FastLJ:
+class FastLJ(StubModel):
     """Shifted-force Lennard-Jones (argon) with analytic forces and virial and a short cutoff (two neighbour
     shells): the duck-typed model interface of ``relax_helpers.LJModel``, a few times cheaper, for statistical
     tests that need many steps."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
-
     def __init__(self, rc=6.0, sigma=3.4, eps=0.0104):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.r_max, self.sigma, self.eps = rc, sigma, eps
         s6 = (sigma / rc) ** 6
         self._erc = 4 * eps * (s6 * s6 - s6)
         self._drc = 4 * eps * (-12 * s6 * s6 + 6 * s6) / rc
-
-    def species_of(self, numbers):
-        import numpy as np
-
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True):

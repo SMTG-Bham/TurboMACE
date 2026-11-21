@@ -5,32 +5,24 @@ import numpy as np
 import torch
 
 from support.relax_helpers import thermal_argon
+from support.stub_model import StubModel
 
 
 def argon(cells=(2, 2, 2), temperature=60.0, seed=0, a=5.3):
     return thermal_argon(cells, temperature, seed, a)
 
 
-class HarmonicModel:
+class HarmonicModel(StubModel):
     """Every atom bound to its input position by a spring ``k/2 |r - r0|^2`` (eV/A^2); a TurboMACE stand-in.
 
     The reference positions are those of ``structures`` concatenated in input order (one batch)."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = 0.1  # no pairs: the springs do not need the neighbour list
 
     def __init__(self, structures, k):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.ref = torch.as_tensor(np.concatenate([a.positions for a in structures]))
         self.k = float(k)
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True):
@@ -42,13 +34,10 @@ class HarmonicModel:
         return out
 
 
-class IdealGasModel(HarmonicModel):
+class IdealGasModel(StubModel):
     """No interactions: energy, forces and virial zero (no neighbour pairs either)."""
 
-    def __init__(self):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+    r_max = 0.1
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True):

@@ -20,6 +20,7 @@ from ase import Atoms, units
 
 from support.relax_helpers import LJModel, thermal_argon
 from support.devices import requires_cuda
+from support.stub_model import StubModel
 from turbomace.md import (MD, MTK, NPT, NVE, NVT, Bussi, CRescale, Langevin, MonteCarloBarostat, NoseHooverChain,
                           Ramp, ReplicaExchange)
 from turbomace.md.exchange import _Exchanger, exchange_stream, hash_uniform
@@ -29,21 +30,11 @@ torch.set_default_dtype(torch.float64)
 SPACING = 6.0  # A between the wells of neighbouring atoms: no neighbour pairs within r_max + skin
 
 
-class SiteModel:
+class SiteModel(StubModel):
     """A TurboMACE stand-in: atom ``i`` of every structure moves in its own well centred at ``(SPACING i, 0, 0)``,
     ``U = sum_i phi(r_i - centre_i)``; subclasses give ``phi`` (energies per atom and forces)."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = 0.1
-
-    def __init__(self):
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True, **kw):
