@@ -72,10 +72,10 @@ resolve() {  # resolve <label> <directory or git ref> -> the checkout directory 
   echo "$WORK/$label-src"
 }
 build() {  # build <checkout>: CPU-only editable build in <checkout>/build/cpu, with its provenance record
+  # REPO's build_tools/build.sh (a base ref may predate its options) installs <checkout> and runs its record_build.py
   local dir=$1
-  ( cd "$dir" && TURBOMACE_CUDA=OFF CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) "$dir/$VENV_NAME/bin/pip" install -q --no-build-isolation -e . \
-      -Ccmake.define.BLAS_LIBRARIES="$BLAS_LIBRARIES" -Cbuild-dir="$dir/build/cpu" \
-    && "$dir/$VENV_NAME/bin/python" build_tools/record_build.py --build-dir "$dir/build/cpu" > /dev/null )
+  TURBOMACE_CUDA=OFF CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) bash "$REPO/build_tools/build.sh" --no-conda --source "$dir" \
+    --python "$dir/$VENV_NAME/bin/python" --build-dir "$dir/build/cpu" --blas-libraries "$BLAS_LIBRARIES" -- -q
 }
 
 note "host $(hostname), $(nproc) CPUs, load average $(cut -d' ' -f1-3 /proc/loadavg)"

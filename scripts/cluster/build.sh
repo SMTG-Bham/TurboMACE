@@ -13,6 +13,6 @@ pip install -q mace-torch torch-sim-atomistic vesin ase safetensors pytest nanob
 
 # CUDA architectures: 80 = A100, 90 = H100; override with TURBOMACE_CUDA_ARCH
 ARCH=${TURBOMACE_CUDA_ARCH:-"80;90"}
-TURBOMACE_CUDA=ON pip install -v --no-build-isolation -e "$ROOT" \
-  -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="$ARCH" -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir="$ROOT/build/cuda"
-python -c "import turbomace._core as c; print('turbomace built, CUDA:', c.has_cuda)"
+# build_tools/build.sh also records the build (build/provenance), which bench.suite compare requires
+TURBOMACE_CUDA=ON bash "$ROOT/build_tools/build.sh" --no-conda --build-dir "$ROOT/build/cuda" --cuda-arch "$ARCH" \
+  --blas-libraries "$EBROOTOPENBLAS/lib/libopenblas.so" -- -v
