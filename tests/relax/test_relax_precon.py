@@ -18,7 +18,7 @@ from ase.optimize.precon import PreconFIRE as ASE_PreconFIRE
 from ase.optimize.precon import PreconLBFGS as ASE_PreconLBFGS
 
 from support.relax_helpers import LJCalculator, LJModel
-from turbomace.relax import (LBFGS, Exp, ExpCell, NoCell, Optimizer, PreconFIRE, PreconLBFGS,
+from turbomace.relax import (FIRE, LBFGS, Exp, ExpCell, NoCell, Optimizer, PreconFIRE, PreconLBFGS,
                              Preconditioner, StepContext, Relaxation)
 from turbomace.relax.optimizers import Layout
 
@@ -115,6 +115,36 @@ def test_repr_and_round_trip(obj):
     import json
 
     assert json.loads(json.dumps(d)) == d
+
+
+def _fire_dts(opt, n_steps, ctx=None):
+    """dt after each of ``n_steps`` steps of a 1-row system under a constant force (every step after the first is
+    downhill)."""
+    lay = Layout(torch.zeros(1, dtype=torch.int64), 1, torch.arange(1), 1)
+    st = opt.new_state(1, 1, 1, torch.zeros(1))
+    live = torch.ones(1, dtype=torch.bool)
+    kw = {} if ctx is None else {"ctx": ctx}
+    out = []
+    for _ in range(n_steps):
+        opt.step(st, lay, torch.zeros(1, 3), torch.tensor([[1.0, 0.0, 0.0]]), live, **kw)
+        out.append(float(st["dt"][0]))
+    return out
+
+
+def test_precon_fire_grows_dt_one_step_after_fire():
+    """DR1 (owner decision): PreconFIRE keeps ASE's timing, growing dt once the count of earlier downhill steps
+    exceeds ``n_min``; FIRE follows Guenole et al. Algorithm 1, whose count includes the current step, so it grows
+    one step earlier. With the identity metric PreconFIRE's step is otherwise FIRE's."""
+    opt = PreconFIRE(n_min=3)
+    opt.precon.begin = lambda st, lay, ctx, x, g, live: (torch.zeros_like(live), torch.zeros_like(x))
+    opt.precon.solve = lambda st, lay, ctx, q: q
+    opt.precon.apply = lambda st, lay, ctx, u: u
+    precon = _fire_dts(opt, 7, ctx=object())
+    fire = _fire_dts(FIRE(n_min=3), 7)
+    # step 1 is fresh; steps 2.. are downhill. FIRE grows from step 5, PreconFIRE from step 6.
+    assert fire[:4] == [0.1] * 4 and fire[4] == pytest.approx(0.11)
+    assert precon[:5] == [0.1] * 5 and precon[5] == pytest.approx(0.11) and precon[6] == pytest.approx(0.121)
+    assert precon[5:] == pytest.approx(fire[4:6])
 
 
 # ---------------------------------------------------------------- the metric

@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import torch
 
-from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _bfgs_update, _fraction, _positive
+from .optimizers import BFGS, CURVATURE_EPS, Optimizer, _bfgs_update, _fraction, _positive, _two_loop
 
 __all__ = ["BFGSLineSearch", "ConjugateGradient", "LBFGSLineSearch", "LineSearchOptimizer"]
 
@@ -303,27 +303,14 @@ class LBFGSLineSearch(LineSearchOptimizer):
 
     def hess_apply(self, st, lay, g):
         m = self.memory
-        rows = torch.arange(g.shape[0], device=g.device)
         sysi = torch.arange(st["head"].shape[0], device=g.device)
-        q = g.clone()
-        slots, alphas = [], []
-        for i in range(m):  # newest first
-            j = (st["head"] - 1 - i) % m
-            jr = j[lay.row_sys]
-            sj, yj = st["s"][jr, rows], st["y"][jr, rows]
-            valid, rho = st["valid"][j, sysi], st["rho"][j, sysi]
-            ai = torch.where(valid, rho * lay.sdot(sj, q), torch.zeros_like(rho))
-            q = q - lay.rows(ai) * yj
-            slots.append((j, sj, yj, valid, rho))
-            alphas.append(ai)
+        # H0 = gamma I (eq. 7.20) from the newest valid pair: scan the slots oldest to newest
         gamma = torch.full_like(st["rho"][0], self.h0)
-        for j, _, _, valid, _ in reversed(slots):  # oldest to newest: the newest valid pair wins
-            gamma = torch.where(valid, st["gamma"][j, sysi], gamma)
-        r = lay.rows(gamma) * q
-        for (j, sj, yj, valid, rho), ai in zip(reversed(slots), reversed(alphas)):
-            b = torch.where(valid, rho * lay.sdot(yj, r), torch.zeros_like(rho))
-            r = r + lay.rows(ai - b) * sj
-        return r
+        for i in reversed(range(m)):
+            j = (st["head"] - 1 - i) % m
+            gamma = torch.where(st["valid"][j, sysi], st["gamma"][j, sysi], gamma)
+        return _two_loop(lay, st["s"], st["y"], st["rho"], st["valid"], st["head"], g,
+                         lambda q: lay.rows(gamma) * q)
 
 
 class BFGSLineSearch(LineSearchOptimizer):

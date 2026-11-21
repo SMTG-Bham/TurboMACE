@@ -25,7 +25,7 @@ from __future__ import annotations
 import torch
 
 from .._validation import as_float
-from .optimizers import CURVATURE_EPS, BFGS, Optimizer, _positive, cap_rows
+from .optimizers import CURVATURE_EPS, BFGS, Optimizer, _positive, cap_rows, _resize_dense, _scaled_eye
 
 __all__ = ["RFO", "TrustRegionQuasiNewton"]
 
@@ -41,8 +41,7 @@ class _HessianOptimizer(Optimizer):
         self.alpha = _positive("alpha", alpha)
 
     def _eye(self, n_sys, max_rows, like):
-        d = 3 * max_rows
-        return (torch.eye(d, dtype=like.dtype, device=like.device) * self.alpha).expand(n_sys, d, d).clone()
+        return _scaled_eye(self.alpha, n_sys, max_rows, like)
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
@@ -50,14 +49,7 @@ class _HessianOptimizer(Optimizer):
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def resize_dense(self, st, max_rows):
-        b = st["b"]
-        d_new, d_old = 3 * max_rows, b.shape[-1]
-        if d_new == d_old:
-            return
-        out = self._eye(b.shape[0], max_rows, b)
-        d = min(d_new, d_old)
-        out[:, :d, :d] = b[:, :d, :d]
-        st["b"] = out
+        _resize_dense(st, "b", self.alpha, max_rows)
 
     _dense = staticmethod(BFGS._dense)
 
