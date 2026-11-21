@@ -30,6 +30,15 @@ def test_invalid_skin_is_rejected(models):
         TorchSimModel(tm, skin=float("nan"))
 
 
+@pytest.mark.parametrize("skin", [-0.1, float("inf"), "-1"])
+def test_skin_is_converted_to_float_then_checked(models, skin):
+    """The torch-sim skin is ``float(skin)`` checked by ``neighbors.check_skin``: numeric strings convert first."""
+    _, tm = models
+    with pytest.raises(ValueError, match="skin must be finite and non-negative"):
+        TorchSimModel(tm, skin=skin)
+    assert TorchSimModel(tm, skin="0.25").skin == 0.25
+
+
 def test_matches_mace_torchsim_with_skin(models):
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
@@ -321,3 +330,31 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
         mc = torch_sim.swap_mc_init(state, model)
         np.testing.assert_allclose(mc.energy.numpy(), [r.atoms.get_potential_energy() for r in runs], atol=1e-9, rtol=0)
     assert moved
+
+
+def test_mixed_periodicity_batch_gets_per_system_stress(models):
+    """A batch of periodic and open systems gets stress per system, as compute() (DR4): a system has stress if it is
+    periodic in all three directions. torch-sim's SimState requires one pbc for the whole batch, so the
+    (S, 3) flags come in a duck-typed state; torch-sim's own neighbour list takes them."""
+    from types import SimpleNamespace
+
+    from ase.build import bulk, molecule
+
+    _, tm = models
+    water = molecule("H2O")
+    water.cell, water.pbc = [8.0, 8.0, 8.0], False
+    slab = bulk("Si", "diamond", a=5.5)
+    slab.pbc = [True, True, False]
+    ats = [bulk("Si", "diamond", a=5.43), water, slab, bulk("Si", "diamond", a=5.6)]
+    state = SimpleNamespace(
+        positions=torch.tensor(np.concatenate([a.positions for a in ats])),
+        row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
+        pbc=torch.tensor(np.stack([a.pbc for a in ats])),
+        atomic_numbers=torch.tensor(np.concatenate([a.numbers for a in ats])),
+        system_idx=torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+    out = TorchSimModel(tm, skin=0.5)(state)
+    ref = tm.compute(ats)
+    np.testing.assert_allclose(out["energy"].numpy(), ref["energy"], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(out["stress"].numpy(), ref["stress"], rtol=0, atol=1e-10)
+    assert np.abs(out["stress"][[0, 3]].numpy()).max() > 1e-4  # the periodic systems really have stress
+    assert not out["stress"][[1, 2]].any()

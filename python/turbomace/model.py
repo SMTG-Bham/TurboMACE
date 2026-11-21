@@ -62,6 +62,15 @@ _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this ma
 _LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
 
 
+def _free_bytes(device):
+    """Device memory a new allocation can use: the driver's free memory plus the blocks torch's caching allocator
+    holds unused (``_memory._auto_max_atoms`` reads the driver's figure alone, on purpose)."""
+    import torch
+
+    free, _ = torch.cuda.mem_get_info(device)
+    return free + (torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device))
+
+
 def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     """Release a large CUDA engine's workspace before a neighbour-list build of ``n_atoms`` unless it fits beside it.
 
@@ -1751,23 +1760,12 @@ class TurboMACE:
     def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
         from .embedding import features_from_atoms
+        from .polar import system_inputs
 
-        total_charges = None
-        if self.dispersion is not None:
-            total_charges = self.dispersion.charges_from_atoms(atoms_list)
-        polar = {}
-        if self.is_polar:
-            from .polar import inputs_from_atoms
-
-            x = inputs_from_atoms(atoms_list)
-            if self.dispersion is not None and not np.array_equal(x["total_charge"], total_charges):
-                raise ValueError("the D4 total charge and the polar model's total charge differ")
-            total_charges = x["total_charge"]
-            polar = dict(total_spins=x["total_spin"], external_fields=x["external_field"])
+        inputs = system_inputs(atoms_list, self.dispersion, self.is_polar)  # D4 and polar charges reconciled
         res = self.compute_graph(g, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
-                                 node_energy=node_energy, cells=cells, pbc=pbcs,
-                                 total_charges=total_charges, **polar)
+                                 node_energy=node_energy, cells=cells, pbc=pbcs, **inputs)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
     def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):

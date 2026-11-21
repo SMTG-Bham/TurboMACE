@@ -538,6 +538,11 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     ``pbc``, ``total_charge``, ``total_spin`` (multiplicity) and ``external_field`` are per system and used by
     the long-range ops of polar models (defaults: ``pbc`` from a non-zero cell, charge 0, multiplicity 1, no
     field).
+
+    The joint embedding (``hx``) comes from the production :func:`turbomace.embedding.joint_embedding`, so this
+    oracle does not check the embedding algebra. That is covered independently by
+    ``tests/backends/hip/test_hip_resident_contracts.py::test_torch_embedding_matches_canonical_rows``, which compares
+    the separate torch implementation of ``turbomace._hip_torch`` with it (it runs on the CPU, without a GPU).
     """
     from ..embedding import joint_embedding
 

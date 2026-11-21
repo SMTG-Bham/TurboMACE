@@ -12,6 +12,7 @@ from typing import Callable, List, Sequence, Tuple
 import numpy as np
 
 from ._graph_version import next_graph_version
+from ._env import env_off
 from ._memory import _is_oom
 
 
@@ -185,6 +186,92 @@ def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
             fmin, fmax = np.full((S, 3), np.inf), np.full((S, 3), -np.inf)
             fmin[used], fmax[used] = np.minimum.reduceat(f, starts, axis=0), np.maximum.reduceat(f, starts, axis=0)
     return fmin, fmax, used
+
+
+def _check_cutoff(cutoff: float) -> None:
+    """The cutoff check of the GPU searches (CUDA, Metal)."""
+    if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
+        raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
+
+
+def _check_cells(cell_np, N: int) -> None:
+    """The cell checks of the GPU searches: some cell when there are atoms, and finite values."""
+    if int(cell_np.shape[0]) == 0 and N:
+        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
+    if not np.isfinite(cell_np).all():
+        raise RuntimeError("neighbour list: cell must contain only finite values")
+
+
+def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
+    """``(frame, cinv)`` of the GPU searches: the cell itself where something is periodic (it must be invertible),
+    else the identity, and the inverse of that frame.
+
+    The determinants and inverses are stacked LAPACK calls (the same per-matrix results as one call per system); ``lin``
+    gives the caller's ``(det, cinv)`` of every cell instead (CUDA drivers, #118), ``per_system`` one call per system
+    (CUDA's ``TM_NL_PREP=0`` A/B path).
+    """
+    S = int(cell_np.shape[0])
+    per = pbc_np.any(axis=1)
+    frame, cinv = cell_np.copy(), np.empty_like(cell_np)
+    if per_system:
+        for s in range(S):
+            if per[s]:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    det = np.linalg.det(cell_np[s])
+                if not np.isfinite(det):
+                    raise RuntimeError("neighbour list: nonfinite cell determinant")
+                if not abs(det) > 1e-12:
+                    raise RuntimeError("neighbour list: singular cell")
+                cinv[s] = np.linalg.inv(cell_np[s])
+            else:
+                frame[s], cinv[s] = np.eye(3), np.eye(3)
+        per = per[:0]
+    else:
+        frame[~per] = np.eye(3)
+        cinv[~per] = np.eye(3)
+    if per.any():
+        cp = cell_np[per]
+        if lin is not None:  # the caller's stacked LAPACK results of every cell (the same per-matrix values)
+            det = lin[0][per]
+        else:
+            with np.errstate(over="ignore", invalid="ignore"):
+                det = np.linalg.det(cp)
+        nonfinite = ~np.isfinite(det)
+        bad = nonfinite | ~(np.abs(det) > 1e-12)
+        if bad.any():
+            if nonfinite[int(np.argmax(bad))]:
+                raise RuntimeError("neighbour list: nonfinite cell determinant")
+            raise RuntimeError("neighbour list: singular cell")
+        cinv[per] = lin[1][per] if lin is not None else np.linalg.inv(cp)
+    if not np.isfinite(cinv).all():
+        raise RuntimeError("neighbour list: nonfinite inverse cell")
+    return frame, cinv
+
+
+def _nl_cell_pbc(cell, pbc, cpu_first: bool):
+    """Checked ``(cell (S, 3, 3), pbc (S, 3))`` host arrays of a torch-sim style neighbour-list call: float64 row-vector
+    cells (``(3, 3)`` is one system) and bool flags (``(3,)`` applies to every system).
+
+    A tensor cell is converted to float64 on its device and then copied (CUDA), or copied first (``cpu_first``: mps has
+    no float64).
+    """
+    import torch
+
+    if torch.is_tensor(cell):
+        c = cell.detach()
+        c = c.cpu().to(torch.float64) if cpu_first else c.to(torch.float64).cpu()
+    cell_np = np.ascontiguousarray(c.numpy() if torch.is_tensor(cell) else np.asarray(cell, dtype=np.float64))
+    if cell_np.shape == (3, 3):
+        cell_np = cell_np[None]
+    if cell_np.ndim != 3 or cell_np.shape[1:] != (3, 3):
+        raise ValueError("cell must have shape (3, 3) or (n_systems, 3, 3)")
+    S = cell_np.shape[0]
+    pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
+    if pbc_arr.shape == (3,):
+        pbc_arr = np.tile(pbc_arr, (S, 1))
+    if pbc_arr.shape != (S, 3):
+        raise ValueError("pbc must have shape (3,) or (n_systems, 3)")
+    return cell_np, pbc_arr
 
 
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
@@ -569,29 +656,10 @@ def _metal_table(pos_h, cell_np, pbc_np, cutoff: float, sys_h):
     inverse cells, the atoms' extent along non-periodic axes, :func:`_nl_table`). ``pos_h`` (N, 3) and ``sys_h`` (N,)
     are host arrays (``pos_h`` may be ``None`` when every axis is periodic), ``cell_np`` (S, 3, 3), ``pbc_np``
     (S, 3) bool."""
-    if not (math.isfinite(cutoff) and cutoff > 0 and math.isfinite(cutoff * cutoff) and cutoff * cutoff > 0):
-        raise RuntimeError("neighbour list: cutoff and its square must be finite and positive")
+    _check_cutoff(cutoff)
     S, N = int(cell_np.shape[0]), int(sys_h.shape[0])
-    if S == 0 and N:
-        raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
-    if not np.isfinite(cell_np).all():
-        raise RuntimeError("neighbour list: cell must contain only finite values")
-    per = pbc_np.any(axis=1)
-    frame, cinv = cell_np.copy(), np.empty_like(cell_np)
-    frame[~per] = np.eye(3)
-    cinv[~per] = np.eye(3)
-    if per.any():
-        with np.errstate(over="ignore", invalid="ignore"):
-            det = np.linalg.det(cell_np[per])
-        nonfinite = ~np.isfinite(det)
-        bad = nonfinite | ~(np.abs(det) > 1e-12)
-        if bad.any():
-            if nonfinite[int(np.argmax(bad))]:
-                raise RuntimeError("neighbour list: nonfinite cell determinant")
-            raise RuntimeError("neighbour list: singular cell")
-        cinv[per] = np.linalg.inv(cell_np[per])
-    if not np.isfinite(cinv).all():
-        raise RuntimeError("neighbour list: nonfinite inverse cell")
+    _check_cells(cell_np, N)
+    frame, cinv = _search_frames(cell_np, pbc_np)
     if sys_h.size and (sys_h.min() < 0 or sys_h.max() >= S):
         raise ValueError("neighbour list: system_idx must be in [0, number of cells)")
     used = np.bincount(sys_h, minlength=S)[:S] > 0
@@ -689,18 +757,7 @@ def metal_neighbor_list(positions, cell, pbc, cutoff, system_idx, self_interacti
         raise ValueError("positions must be an mps or CPU tensor")
     if positions.ndim != 2 or positions.shape[1] != 3:
         raise ValueError("positions must have shape (N, 3)")
-    cell_np = np.ascontiguousarray(cell.detach().cpu().to(torch.float64).numpy() if torch.is_tensor(cell)
-                                   else np.asarray(cell, dtype=np.float64))
-    if cell_np.shape == (3, 3):
-        cell_np = cell_np[None]
-    if cell_np.ndim != 3 or cell_np.shape[1:] != (3, 3):
-        raise ValueError("cell must have shape (3, 3) or (n_systems, 3, 3)")
-    S = cell_np.shape[0]
-    pbc_arr = np.asarray(pbc.detach().cpu().numpy() if torch.is_tensor(pbc) else pbc, dtype=bool)
-    if pbc_arr.shape == (3,):
-        pbc_arr = np.tile(pbc_arr, (S, 1))
-    if pbc_arr.shape != (S, 3):
-        raise ValueError("pbc must have shape (3,) or (n_systems, 3)")
+    cell_np, pbc_arr = _nl_cell_pbc(cell, pbc, cpu_first=True)
     sysidx = system_idx.detach().cpu().to(torch.int64)
     if sysidx.shape != (positions.shape[0],):
         raise ValueError("system_idx must have shape (N,)")
@@ -747,7 +804,7 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
 
     if cache is not None and "ref" in cache and cache["system"] is system:
         mode, cell_c, cinv = cache["ref"]
-        keep_pos = mode != "strain" or os.environ.get("TM_SKIN_TABLE", "") == "0"  # (the strain rule reads frac)
+        keep_pos = mode != "strain" or env_off("TM_SKIN_TABLE")  # (the strain rule reads frac)
         out = {"pos": pos.clone() if keep_pos else None, "cell": cell_c, "system": system, "cinv": cinv, "frac": None,
                "mode": mode}
         if mode == "strain":
@@ -820,7 +877,7 @@ def _skin_reference(pos, cell, pbc, system):
     import torch
 
     out = {"pos": pos.clone(), "cell": cell.clone(), "system": system, "cinv": None, "frac": None}
-    if os.environ.get("TM_NL_PREP", "") == "0":  # A/B: one host read per decision
+    if env_off("TM_NL_PREP"):  # A/B: one host read per decision
         if not bool(torch.as_tensor(pbc).any()):
             return dict(out, mode="free")
         det = torch.linalg.det(cell).abs()
@@ -1012,7 +1069,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     sysi = system_idx.detach().cpu().numpy()
     order = np.argsort(sysi, kind="stable")
     bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
-    if (os.environ.get("TM_NL_PAR", "1") != "0" and bounds[-1] > bounds[0] and len(pos) < 2**31
+    if (not env_off("TM_NL_PAR") and bounds[-1] > bounds[0] and len(pos) < 2**31
             and pos.dtype == np.float64 and pos.ndim == 2 and pos.shape[1] == 3
             and cells.dtype == np.float64 and cells.ndim == 3 and cells.shape[1:] == (3, 3)
             and cells.shape[0] >= n_systems and pbcs.shape[0] >= n_systems and pbcs.dtype.kind in "bui"):
@@ -1125,7 +1182,7 @@ def _native_batch_nl(atoms_list, cutoff):
     indices are those of the loop; on an error the loop runs again and raises its own error in its own order
     (the list of an earlier structure, or ``species_of``, may fail first).
     """
-    if os.environ.get("TM_NL_PAR", "1") == "0" or len(atoms_list) < 2:
+    if env_off("TM_NL_PAR") or len(atoms_list) < 2:
         return None
     try:
         from . import _core
