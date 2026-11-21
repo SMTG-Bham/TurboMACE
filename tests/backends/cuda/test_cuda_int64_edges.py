@@ -10,16 +10,13 @@ import sys
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
 
 def _need_cuda():
-    import torch
-
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
 
 
 _AB = r"""

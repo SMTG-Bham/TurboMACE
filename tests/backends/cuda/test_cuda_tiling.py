@@ -4,7 +4,7 @@ and keeping the tile values the backward reads (#34) gives the same bits as reco
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
@@ -12,9 +12,7 @@ pytestmark = pytest.mark.cuda
 @pytest.mark.parametrize("name", ["three_layers", "att", "agnesi_zbl", "bias_readout_multihead"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_tiled_matches_untiled(name, precision):
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -45,9 +43,7 @@ def test_tiled_matches_untiled(name, precision):
 
 def test_tiling_switch_defaults_and_validation():
     """The defaults of the tiling switches, and the values their setters refuse."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -72,9 +68,7 @@ def test_tradeoff_switches_keep_results(precision):
     building tile sender lists on demand, keeping narrow values instead of replaying them, recomputing
     graph-input-derived layer inputs. Same tile size, so every combination must give the same bits."""
     import itertools
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -105,9 +99,7 @@ def test_tradeoff_switches_keep_results(precision):
 def test_tile_geometry_switch(name, precision):
     """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
     tile and layer) agree with the untiled run, in either order on the same graph (#39)."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -139,9 +131,7 @@ def test_tile_geometry_switch(name, precision):
 def test_sender_chunks_match_one_pass(precision):
     """Untiled runs can do the conv sender pass in receiver blocks (#36): the same terms summed per block, so
     results agree to rounding and are deterministic."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -164,9 +154,7 @@ def test_sender_chunks_match_one_pass(precision):
 def test_node_virial_switch(precision):
     """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer (#35):
     energies and forces unchanged, the virial equal to rounding and deterministic."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -194,9 +182,7 @@ def test_host_offload_is_bit_identical():
     """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
     fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
     it, with layers replaying or keeping, and repeated calls (CUDA graph replay on small systems) agree."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -238,9 +224,7 @@ def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
     set of tile buffers and copies its rows on a second stream while tile t computes. At a fixed tile size the outputs
     are the same bits as the serial fetch and as no offload: kept lists with CUDA graph replay (small graph, repeated
     calls), and lazy lists with regenerated edges, per-tile geometry and per-system virial sums."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -297,9 +281,7 @@ def test_capacity_limit_configuration(precision, monkeypatch):
     stored lists and edges, agree with the untiled run, and keep no per-atom force buffer of their own (tiles add
     forces straight into the caller's array). TM_REGEN_CHECK compares every regenerated tile with the stored graph
     before dropping it (read at the first regeneration of the process)."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -376,9 +358,7 @@ def test_host_keep_is_bit_identical(name, precision, monkeypatch):
     after the conv) per tile to pinned host memory in the forward pass and back in the backward pass, so those tiles
     skip the conv chain in their replay; with TM_TILE_HOST_FRAC only a share of the tiles does, the others replay.
     At a fixed tile size every variant gives the same bits as replaying everything and as keeping on the device."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -424,9 +404,7 @@ def test_host_keep_budget(precision, monkeypatch):
     """The automatic host keep copies only as many tiles as its pinned-memory budget holds (TM_TILE_HOST_MB here;
     by default a quarter of the available host memory) and turns off under a quarter of the tiles. Partial or off,
     the results are the same bits as replaying every tile."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -474,9 +452,7 @@ def test_device_keep_is_bit_identical(name, precision, monkeypatch):
     budget leaves to replay keep the same values in free device memory instead (written and read in place), and skip
     the conv chain in their replay. With half the tiles kept on the host and the rest on the device, the results are
     the same bits as replaying every tile."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace import load
@@ -527,9 +503,7 @@ def test_regen_once_is_bit_identical(precision, monkeypatch):
     """Regenerate once (TM_REGEN_ONCE, #105 round 2): a fully tiled call on a counts-only graph materialises the edges
     once (1 when they fit, the default; 2 always) instead of regenerating them in every pass (0). The same edges in
     the same order, so the results are the same bits; later calls reuse the buffers of the materialised edges."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
@@ -586,9 +560,7 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
     """A counts-only graph (the search's degrees give row_ptr, no pair arrays and no graph build; round 6) gives the
     same bits as the graph built from the list with the same plan: fully tiled plans regenerate the tiles' edges,
     any other plan materialises them by regeneration first. The gradient-free call (another plan) works too."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
     from turbomace.export.mace_export import export_model
@@ -613,9 +585,7 @@ def test_counts_graph_matches_stored_regen(precision, opts, monkeypatch):
 def test_counts_graph_follows_the_last_call(monkeypatch):
     """Without TM_COUNTS_GRAPH the first tiled regen call builds its graph from the list; the next call of about the
     same size (its predecessor was tiled) takes the counts-only graph with the same bits; TM_COUNTS_GRAPH=0 never."""
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -645,8 +615,7 @@ def test_counts_graph_follows_the_last_call(monkeypatch):
 def test_counts_graph_offload_switches_geometry_on_same_graph(precision):
     """Edges materialised for offload and dropped again can be restored without rebuilding the prepared graph."""
     import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace._graph_version import next_graph_version
@@ -726,9 +695,7 @@ def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path
     as preparing the whole buffer first (TM_HK_PROGRESSIVE=0), on the first and the second call."""
     import os
 
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.process_helpers import python_env, run_python
 
     tests = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

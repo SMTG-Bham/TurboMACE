@@ -6,6 +6,7 @@ Compare against the CPU with spline and exact radials for both precisions.
 import numpy as np
 import pytest
 
+from support.devices import skip_unless_cuda
 from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.export.mace_export import export_model
@@ -17,10 +18,7 @@ pytestmark = pytest.mark.cuda
 @pytest.fixture(scope="module")
 def wide_program():
     pytest.importorskip("torch")
-    import torch
-
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+    skip_unless_cuda()
     return export_model(make_model(hidden="512x0e", max_ell=3, correlation=2, num_interactions=2))
 
 

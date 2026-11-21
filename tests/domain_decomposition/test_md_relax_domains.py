@@ -16,7 +16,7 @@ import os
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import cuda_available
 
 pytestmark = pytest.mark.cuda
 
@@ -159,7 +159,7 @@ def _worker(rank, size, port, model_path, out_dir):
 def test_md_and_relax_over_domains_match_one_gpu(tmp_path):
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
     from support.helpers import make_model
     from turbomace import load

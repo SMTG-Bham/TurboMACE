@@ -10,10 +10,9 @@ import numpy as np
 import pytest
 import torch
 
-import turbomace._core as core
+from support.devices import requires_cuda
 
-pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
-    not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
+pytestmark = [pytest.mark.cuda, requires_cuda]
 
 from support.helpers import (gpu_spline_table, load_spline_for_accuracy, mace_oracle, make_model,  # noqa: E402
                              sample_structures)

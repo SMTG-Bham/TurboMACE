@@ -7,7 +7,7 @@ import os
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
@@ -62,11 +62,9 @@ def _worker(rank, size, port, model_path, out_dir):
 
 
 def test_ramp_over_domains_matches_one_gpu(tmp_path):
-    import torch
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model

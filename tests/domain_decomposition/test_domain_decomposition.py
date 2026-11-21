@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from support.domain_helpers import domain_structure
-from turbomace import _core
+from support.devices import cuda_available, skip_unless_cuda
 from turbomace.md import NVE, NVT, Langevin
 
 pytestmark = pytest.mark.cuda
@@ -74,10 +74,8 @@ def test_domain_grid_matches_one_gpu(tmp_path):
     """A single rank (no neighbours, the 1-GPU baseline of strong scaling, #120) against the plain engine and MD, and
     md(domains=) and relax(domains=) on it against the plain paths (eight ranks against one GPU:
     test_load_balance_moves_cuts_and_keeps_results)."""
-    import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -162,7 +160,7 @@ def _restart_worker(rank, size, port, model_path, out_dir, phase):
 def test_checkpoint_restart_on_other_grid(tmp_path):
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
@@ -220,8 +218,7 @@ def test_trajectory_restart_cuts_later_frames(tmp_path):
 
 def test_unit_cell_construction_is_decomposition_independent():
     import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     from ase.build import bulk
 
     from turbomace.domain_decomposition import DistributedAtoms, Grid
@@ -271,7 +268,7 @@ def _blowup_worker(rank, size, port, model_path, out_dir):
 def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
@@ -392,7 +389,7 @@ def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
     rebalances at every rebuild follows the one-GPU trajectory."""
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
     from support.helpers import make_model
     from turbomace import load
@@ -512,7 +509,7 @@ def test_counts_only_graph_matches_stored_edges(tmp_path):
     order; eight ranks on two GPUs."""
     import torch
     import torch.multiprocessing as mp
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model

@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import torch
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 
 def test_same_grid_load_keeps_atoms_outside_their_domain(tmp_path):
@@ -136,8 +136,7 @@ def test_first_build_after_restart_migrates_and_matches_one_gpu(tmp_path):
     its owner by the first build, so energy and forces equal one GPU's; a checkpoint missing an atom raises."""
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model

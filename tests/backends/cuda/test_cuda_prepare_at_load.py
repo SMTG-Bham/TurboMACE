@@ -7,17 +7,15 @@ a later graph adds an element (the engine prepares again) and for the exact radi
 import numpy as np
 import pytest
 
+from support.devices import skip_unless_cuda
+
 pytestmark = pytest.mark.cuda
 
 
 def _setup():
-    from turbomace import _core
-
     pytest.importorskip("torch")
-    import torch
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
 
 
 def _load(name, precision, radial, at_load, monkeypatch):

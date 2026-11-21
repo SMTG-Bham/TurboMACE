@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from turbomace.pimd import PILE, DistanceRestraint, pimd
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 torch.set_default_dtype(torch.float64)
@@ -13,10 +14,8 @@ torch.set_default_dtype(torch.float64)
 @pytest.fixture(scope="module")
 def synthetic():
     pytest.importorskip("mace")
-    import turbomace._core as core
 
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     from turbomace._testing import make_model
     from turbomace.export.mace_export import export_model
 

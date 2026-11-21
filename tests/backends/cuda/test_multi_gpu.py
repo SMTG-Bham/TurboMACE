@@ -3,14 +3,14 @@
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import cuda_available
 
 pytestmark = pytest.mark.cuda
 
 
 def _need_two_gpus():
     import torch
-    if not (_core.has_cuda and torch.cuda.is_available() and torch.cuda.device_count() >= 2):
+    if not (cuda_available() and torch.cuda.device_count() >= 2):
         pytest.skip("needs a CUDA build and two devices")
 
 

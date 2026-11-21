@@ -21,11 +21,11 @@ import pytest
 import torch
 
 import turbomace.md.driver as drv
-from turbomace import _core
 from turbomace.domain_decomposition.grid import Grid
 from turbomace.domain_decomposition.md import run_md
 from turbomace.domain_decomposition.system import DistributedAtoms
 from turbomace.md import NVE
+from support.devices import skip_unless_cuda
 
 
 class _Inverted:
@@ -165,8 +165,7 @@ def _worker(rank, size, port, model_path, out_dir):
 def test_fast_run_over_domains_fails_on_every_rank(tmp_path):
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
