@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from support.devices import skip_unless_cuda
+from support.molecules import water_lattice
 
 
 def test_same_grid_load_keeps_atoms_outside_their_domain(tmp_path):
@@ -55,22 +56,6 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def _water(n=5, spacing=3.1, seed=0):
-    from ase import Atoms
-    from ase.build import molecule
-
-    rng = np.random.default_rng(seed)
-    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
-    for ix in range(n):
-        for iy in range(n):
-            for iz in range(n):
-                w = molecule("H2O")
-                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
-                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
-                out += w
-    return out
-
-
 SKIN = 0.4
 
 
@@ -78,7 +63,7 @@ def _across_face():
     """The water box moved so its leftmost atom sits at x = -0.1: owned by rank 1 of a (2, 1, 1) grid once wrapped
     (x = cell - 0.1), but saved below by rank 0, as an atom that drifted across the periodic face since the last
     rebuild would be."""
-    at = _water()
+    at = water_lattice()
     at.positions[:, 0] -= at.positions[:, 0].min() + 0.1
     return at
 

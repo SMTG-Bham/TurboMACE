@@ -26,6 +26,7 @@ from turbomace.domain_decomposition.md import run_md
 from turbomace.domain_decomposition.system import DistributedAtoms
 from turbomace.md import NVE
 from support.devices import skip_unless_cuda
+from support.molecules import water_lattice
 
 
 class _Inverted:
@@ -91,19 +92,9 @@ def test_skin_rule_without_dt_is_unchanged():
 # ---------------------------------------------------------------- CUDA: gloo ranks sharing the GPU
 
 def _water(n=5, spacing=3.1, seed=0):
-    from ase import Atoms
-    from ase.build import molecule
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
-    rng = np.random.default_rng(seed)
-    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
-    for ix in range(n):
-        for iy in range(n):
-            for iz in range(n):
-                w = molecule("H2O")
-                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
-                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
-                out += w
+    out = water_lattice(n, spacing, seed)
     MaxwellBoltzmannDistribution(out, temperature_K=300.0, rng=np.random.default_rng(1))
     return out
 

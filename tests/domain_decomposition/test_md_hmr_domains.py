@@ -8,30 +8,15 @@ import numpy as np
 import pytest
 
 from support.devices import skip_unless_cuda
+from support.molecules import water_lattice
 
 pytestmark = pytest.mark.cuda
-
-
-def _water(n=5, spacing=3.1, seed=0):
-    from ase import Atoms
-    from ase.build import molecule
-
-    rng = np.random.default_rng(seed)
-    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
-    for ix in range(n):
-        for iy in range(n):
-            for iz in range(n):
-                w = molecule("H2O")
-                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
-                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
-                out += w
-    return out
 
 
 def _system():
     from turbomace.md import repartition_masses
 
-    return repartition_masses(_water())
+    return repartition_masses(water_lattice())
 
 
 def _kw():
