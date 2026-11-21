@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 import torch
 
-from turbomace import _core
 from turbomace.pimd import PILE, DistanceRestraint, pimd
+from support.devices import requires_metal
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")]
+              requires_metal]
 torch.set_default_dtype(torch.float64)
 
 # Spline-mode targets (CONTRIBUTING.md section 3): 1e-6 eV/atom and 1e-5 eV/Angstrom; fp32 stays within them.

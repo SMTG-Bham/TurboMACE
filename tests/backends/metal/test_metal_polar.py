@@ -13,13 +13,13 @@ import pytest
 
 from support.polar_cases import (CONFIGS, check, check_multipoles_alone, check_multipoles_batch, graph_inputs, oracle,
                                  oracle_skip, structures, with_inputs)
-from turbomace import _core
+from support.devices import requires_metal
 
 torch = pytest.importorskip("torch")
 
 _SKIP = oracle_skip()
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device"),
+              requires_metal,
               pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 KEYS = ("energy", "forces", "dE_dstrain", "charges", "dipoles", "dipole")

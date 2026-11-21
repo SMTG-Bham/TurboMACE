@@ -19,6 +19,7 @@ import torch
 from ase import Atoms, units
 
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import requires_cuda
 from turbomace.md import (MD, MTK, NPT, NVE, NVT, Bussi, CRescale, Langevin, MonteCarloBarostat, NoseHooverChain,
                           Ramp, ReplicaExchange)
 from turbomace.md.exchange import _Exchanger, exchange_stream, hash_uniform
@@ -676,7 +677,7 @@ def test_multigpu_split_keeps_groups_together(monkeypatch):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_chunks_give_the_same_swaps(monkeypatch, precision):
     """A MACE engine on CUDA: replicas of a periodic structure with exchanges; chunks (TM_MD_SYNC=16, as long as

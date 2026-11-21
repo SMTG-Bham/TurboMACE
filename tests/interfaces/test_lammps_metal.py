@@ -11,10 +11,11 @@ libturbomace_lammps.dylib; skipped otherwise. Set TM_LAMMPS_PLUGIN (path of turb
 import numpy as np
 import pytest
 
-from support.lammps_helpers import (check_single_point, has_metal, lammps_structure, lammps_variant, model_exporter,
+from support.devices import requires_metal
+from support.lammps_helpers import (check_single_point, lammps_structure, lammps_variant, model_exporter,
                                    run_lammps, thermo_row)
 
-pytestmark = [pytest.mark.metal, pytest.mark.skipif(not has_metal(), reason="needs a Metal device")]
+pytestmark = [pytest.mark.metal, requires_metal]
 
 # fp32 tolerances of the CUDA and CPU variants (tests/support/lammps_helpers.check_single_point)
 TOL_F = 1e-5

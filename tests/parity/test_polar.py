@@ -23,6 +23,7 @@ from support.polar_cases import CONFIGS, graph_inputs, oracle, oracle_skip, stru
 from support.polar_cases import check as _check
 from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
 from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
+from support.devices import skip_unless_cuda
 
 _SKIP = oracle_skip()
 needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -187,8 +188,7 @@ def test_cuda_against_cpu_and_mace(cases, name, precision):
 
     from turbomace import load
 
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+    skip_unless_cuda()
     _, prog, singles, batch, ats = cases[name]
     cpu = load(prog, radial="exact", precision="fp64")
     gpu = load(prog, radial="exact", precision=precision, device="cuda")
@@ -225,13 +225,11 @@ def test_cuda_against_cpu_and_mace(cases, name, precision):
 @pytest.mark.cuda
 def test_cuda_compute_large_batch(cases):
     """compute() from 128 atoms on CUDA (GPU neighbour list, engine-owned graph) against the CPU engine."""
-    import torch
     from ase.build import bulk
 
     from turbomace import load
 
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+    skip_unless_cuda()
     _, prog, singles, _, _ = cases["dipoles"]
     big = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
     big.set_atomic_numbers(np.random.default_rng(7).choice((1, 6, 8), size=len(big)))
@@ -298,10 +296,7 @@ def test_finite_differences(cases):
 def test_compute_and_ase_calculator_read_inputs(cases, device, monkeypatch):
     """compute() and the ASE calculator read charge, spin and field from atoms.info and notice their changes."""
     if device == "cuda":
-        import torch
-
-        if not torch.cuda.is_available():
-            pytest.skip("no CUDA device")
+        skip_unless_cuda()
         # The packed host shortcuts must preserve polar inputs and charge/dipole outputs too.
         monkeypatch.setenv("TM_PACKED_IO", "1")
     from turbomace import load
@@ -453,10 +448,7 @@ def test_mace_polar_1_s(device, precision):
     if not os.path.exists(POLAR1S):
         pytest.skip("set TM_POLAR1S_MODEL to the MACE-POLAR-1-S checkpoint")
     if device == "cuda":
-        import torch
-
-        if not torch.cuda.is_available():
-            pytest.skip("no CUDA device")
+        skip_unless_cuda()
     from ase.build import molecule
     from ase.build import bulk as ase_bulk
     from mace.calculators import MACECalculator

@@ -24,6 +24,7 @@ from ase.build import bulk
 
 from support.polar_cases import check as _check
 from support.polar_cases import graph_inputs, oracle, oracle_skip
+from support.devices import cuda_available
 
 _SKIP = oracle_skip()
 pytestmark = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -118,12 +119,11 @@ def test_mace_torch_follows_one_convention(setup):
 def test_engines_against_references(setup, value, device):
     """The default and False leave the term out, True includes it: the reference executor, and the CPU or CUDA
     engine (fp64, exact radial), against the references."""
-    import torch
 
     from turbomace import load
     from turbomace.reference.executor import compute as ref_compute
 
-    if device == "cuda" and not torch.cuda.is_available():
+    if device == "cuda" and not cuda_available():
         pytest.skip("no CUDA device")
     model, cases = setup
     prog = _export(model, value)

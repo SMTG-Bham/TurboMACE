@@ -5,15 +5,15 @@ import pytest
 
 from support.helpers import assert_spline_tables_used, make_model, sample_structures
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph
-from turbomace import _core, load
+from support.devices import requires_metal
+from turbomace import load
 from turbomace.export.mace_export import export_model
 
 torch = pytest.importorskip("torch")
 mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(),
-                                 reason="needs a Metal device")]
+              requires_metal]
 
 @pytest.mark.parametrize("name", sorted(VARIANTS))
 def test_metal_matches_mace(name, variant_cases):

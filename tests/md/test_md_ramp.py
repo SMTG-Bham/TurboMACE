@@ -18,6 +18,7 @@ import pytest
 import torch
 
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import requires_cuda
 from turbomace.md import MD, NPT, NVT, Bussi, IsotropicMTK, Langevin, NoseHooverChain, Ramp
 
 torch.set_default_dtype(torch.float64)
@@ -201,7 +202,7 @@ def synthetic():
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_ramped_step_graph_is_bit_identical(synthetic, monkeypatch):
     """CUDA step graphs (TM_MD_GRAPH) with a moving target: the graphs compute the target from their device step
     counter, so they replay the eager chunks' ramped trajectory bit for bit (the fused Langevin kernel is not used)."""

@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from support.devices import cuda_available
+
 HERE = Path(__file__).resolve().parents[1]
 
 CODE = """
@@ -58,15 +60,6 @@ def run(device, value, profile_inputs):
                        cwd=HERE, capture_output=True, text=True, timeout=600)
     assert p.returncode == 0, p.stderr[-2000:]
     return MARKER[device] in p.stderr
-
-
-def cuda_available():
-    try:
-        import torch
-        import turbomace._core as core
-    except ImportError:
-        return False
-    return core.has_cuda and torch.cuda.is_available()
 
 
 # CPU TM_PROFILE=1: tests/backends/cpu/test_cpu_profile.py (one parser, env_flag, for both engines)

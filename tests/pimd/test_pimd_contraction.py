@@ -13,6 +13,7 @@ import torch
 from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
+from support.devices import cuda_available
 from turbomace.pimd import PILE, pimd
 from turbomace.pimd.forces import Contraction
 
@@ -165,7 +166,7 @@ def test_charged_dispersion_correction_and_restart(device, variant_cases, tmp_pa
     from ase.build import molecule
     from turbomace import Dispersion, _core, load
 
-    if device == "cuda" and not (_core.has_cuda and torch.cuda.is_available()):
+    if device == "cuda" and not cuda_available():
         pytest.skip("requires CUDA")
     if not getattr(_core, "has_dispersion" if device == "cuda" else "has_host_dispersion", False):
         pytest.skip("requires native dispersion")

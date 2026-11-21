@@ -8,6 +8,7 @@ import torch
 
 from support.pimd_helpers import CudaLikeOOM, HarmonicTrap, state_from
 from support.relax_helpers import LJModel, argon_cluster, thermal_argon
+from support.devices import skip_unless_cuda
 from turbomace import units
 from turbomace.pimd.forces import BeadForces
 from turbomace.pimd.normal_modes import free_ring_coefficients, free_ring_step, frequencies, transform
@@ -291,11 +292,9 @@ def test_hip_models_are_rejected():
 @pytest.mark.cuda
 def test_bead_forces_cuda_tiled_match_cpu(synthetic):
     """CUDA (untiled and with receiver tiles, in microbatches) agrees with the CPU engine bead by bead."""
-    import turbomace._core as core
     from turbomace import load
 
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     structures = _structures()
     state = state_from(structures, P=4)
     _displace(state, 0.05, 6)

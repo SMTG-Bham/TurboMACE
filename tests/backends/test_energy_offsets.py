@@ -13,18 +13,17 @@ import torch
 
 from support.helpers import mace_oracle, make_model, sample_structures
 from support.model_cases import VARIANTS
-from turbomace import _core, load
+from support.devices import metal_available, requires_cuda, requires_metal
+from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 
-CUDA = pytest.mark.skipif(not (_core.has_cuda and torch.cuda.is_available()), reason="needs CUDA")
-METAL = pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs Metal")
 BACKENDS = [
     ("cpu", "fp64"), ("cpu", "fp32"),
-    pytest.param("cuda", "fp64", marks=[pytest.mark.cuda, CUDA]),
-    pytest.param("cuda", "fp32", marks=[pytest.mark.cuda, CUDA]),
-    pytest.param("metal", "fp32", marks=[pytest.mark.metal, METAL]),
+    pytest.param("cuda", "fp64", marks=[pytest.mark.cuda, requires_cuda]),
+    pytest.param("cuda", "fp32", marks=[pytest.mark.cuda, requires_cuda]),
+    pytest.param("metal", "fp32", marks=[pytest.mark.metal, requires_metal]),
 ]
 
 
@@ -79,7 +78,7 @@ def test_energy_offsets_preserve_interactions_and_derivatives(offset_program, de
 
 
 @pytest.mark.metal
-@METAL
+@requires_metal
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")
 def test_resident_mps_energy_offsets_have_float32_output_bound(offset_program):
     shifted, _ = shifted_program(offset_program, 2.0**28)
@@ -115,9 +114,7 @@ def case():
 def _configs():
     out = [("cpu", "fp32", 2e-6)]
     try:
-        import turbomace._core as core
-
-        if core.has_metal and core.metal_devices():
+        if metal_available():
             out.append(("metal", "fp32", 2e-6))
     except Exception:
         pass
@@ -137,9 +134,7 @@ def test_energy_per_atom_error_is_independent_of_the_offset(case, device, precis
 
 @pytest.mark.metal
 def test_metal_zero_copy_energy_keeps_the_offset(case):
-    import turbomace._core as core
-
-    if not (core.has_metal and core.metal_devices() and torch.backends.mps.is_available()):
+    if not (metal_available() and torch.backends.mps.is_available()):
         pytest.skip("needs a Metal device and torch MPS")
     prog, o = case
     tm = load(prog, device="metal", precision="fp32")

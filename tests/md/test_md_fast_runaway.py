@@ -18,6 +18,7 @@ from ase import Atom, Atoms, units
 
 import turbomace.md.driver as drv
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import requires_cuda
 from turbomace.md import MD, NVE, NVT, Bussi, Langevin
 
 torch.set_default_dtype(torch.float64)
@@ -174,7 +175,7 @@ def test_legitimate_hot_runs_do_not_trip(monkeypatch, sync):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_fast_structure_fails_alone(monkeypatch, precision):
     """A MACE engine on CUDA, speculative chunks and step graphs (the defaults): a copy of the structure heated by a

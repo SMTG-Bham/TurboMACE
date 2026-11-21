@@ -12,12 +12,12 @@ import pytest
 from ase.build import bulk
 
 from turbomace import Dispersion, _core, load
+from support.devices import requires_metal
 
 torch = pytest.importorskip("torch")
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not getattr(_core, "has_metal", False) or not _core.metal_devices(),
-                                 reason="needs a Metal device"),
+              requires_metal,
               pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False),
                                  reason="needs the host dispersion component (TURBOMACE_DISPERSION=ON)")]
 mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")
