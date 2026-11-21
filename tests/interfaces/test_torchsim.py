@@ -334,7 +334,7 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
 
 def test_mixed_periodicity_batch_gets_per_system_stress(models):
     """A batch of periodic and open systems gets stress per system, as compute() (DR4): a system has stress if it is
-    periodic in all three directions with V > 1e-10. torch-sim's SimState requires one pbc for the whole batch, so the
+    periodic in all three directions. torch-sim's SimState requires one pbc for the whole batch, so the
     (S, 3) flags come in a duck-typed state; torch-sim's own neighbour list takes them."""
     from types import SimpleNamespace
 

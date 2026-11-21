@@ -213,6 +213,8 @@ class TorchSimModel(ModelInterface):
             "numbers_key": self._key(numbers), "system_key": self._key(system),
             "system32": system.to(torch.int32).contiguous(),
             "periodic": bool(torch.as_tensor(pbc).all()),
+            # per-system "periodic along all three axes", on the cell's device; (1,) for one pbc for the whole batch
+            "periodic_rows": torch.as_tensor(pbc).reshape(-1, 3).all(-1).to(cell.device),
             "sender": mapping[0].to(torch.int32).contiguous(),
             "receiver": mapping[1].to(torch.int32).contiguous(),
             "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
@@ -265,8 +267,8 @@ class TorchSimModel(ModelInterface):
                 Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
             ``"stress"``
                 Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
-                that is not periodic in all three directions or whose cell volume is at most 1e-10
-                (per system, as :meth:`TurboMACE.compute`, also in a batch of mixed periodicity).
+                that is not periodic in all three directions (per system, also in a batch of mixed
+                periodicity).
 
         Raises
         ------
@@ -332,10 +334,12 @@ class TorchSimModel(ModelInterface):
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
-            # per system, as compute(): stress only for a system periodic along all three axes with V > 1e-10, zero
-            # for the others (also within a mixed batch); pbc is (3,) for the whole batch or (S, 3)
+            # per system: stress for a system periodic along all three axes, zero for the others (also within a
+            # mixed batch). A fully periodic batch (the only kind torch-sim's SimState makes) takes no mask: the
+            # per-step device ops stay those of the batch-wide rule.
             vol = torch.linalg.det(cell).abs()
-            ok = pbc.to(vol.device).reshape(-1, 3).all(-1) & (vol > 1e-10)
-            st = res["dE_dstrain"] / torch.where(ok, vol, torch.ones_like(vol)).view(-1, 1, 1)
-            out["stress"] = torch.where(ok.view(-1, 1, 1), st, torch.zeros_like(st)).to(self._dtype)
+            st = res["dE_dstrain"] / vol.clamp_min(1e-12).view(-1, 1, 1)
+            if not c["periodic"]:
+                st = torch.where(c["periodic_rows"].view(-1, 1, 1), st, torch.zeros_like(st))
+            out["stress"] = st.to(self._dtype)
         return out
