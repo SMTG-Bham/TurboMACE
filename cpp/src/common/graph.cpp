@@ -353,4 +353,14 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
                                receiver, detail::parallel_graph_min());
 }
 
+void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                            std::vector<int64_t>& edge_perm, int n_elements, int n_classes, int64_t N, int64_t E,
+                            int64_t S, const int32_t* key, const int32_t* system, const int32_t* sender,
+                            const int32_t* receiver) {
+  build_graph_host(g, node_perm, node_inv, edge_perm, n_classes * n_elements, N, E, S, key, system, sender, receiver);
+  if (n_classes == 1) return;
+  for (auto& v : g.species) v %= n_elements;
+  g.n_el = n_elements;
+}
+
 }  // namespace turbomace

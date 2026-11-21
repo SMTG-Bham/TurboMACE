@@ -192,7 +192,7 @@ struct EdgeMlpOp : Op {
   // multiplies the output) scales the rows of the last hidden activation instead, so no [E, K] pre-activation,
   // copy or gradient exists; hidden activations share one buffer (backward needs only the pre-activations).
   bool lean() const {
-    static const bool on = [] { const char* v = std::getenv("TM_ATT_MLP"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_ATT_MLP");
     return on && W.size() >= 2 && act.back() < 0;
   }
   real mask(const Graph& g, int64_t e) const {
