@@ -187,7 +187,7 @@ static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, in
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
-void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                          uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                          std::function<void(int, int64_t)> callback) {
   auto& E = *impl;
@@ -220,22 +220,21 @@ void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_id
   E.halo.on = true;
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
-int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
-  int64_t w = 0;
-  for (int i = 0; i < int(E.ops.size()); ++i)
-    for (int v : E.halo_values(i, true)) w = std::max(w, E.values[size_t(v)].width());
-  return w;
+  return detail::halo_width(
+      E.ops.size(), [&](size_t i) { return E.halo_values(int(i), true); },
+      [&](int v) { return E.values[size_t(v)].width(); });
 }
-void TM_ENGINE::clear_halo() {
+template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
 }
-void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+template <class Impl> void CudaEngineT<Impl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
   impl->halo.allreduce = std::move(callback);
   impl->halo.lr_first = first;
 }
-void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+template <class Impl> void CudaEngineT<Impl>::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {
   auto& E = *impl;
@@ -298,10 +297,7 @@ struct GS {
   }
 };
 GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_GRAPH_SCRATCH");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_GRAPH_SCRATCH");
   if (!(on && N <= kScratchEdges && Ne <= kScratchEdges)) return GS{};
   if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
   return GS{&g};
@@ -337,10 +333,7 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
 // the same for keys already sorted (a sort's output): one kernel instead of memset, counting and scan.
 // TM_SORTED_OFFSETS=0 counts with key_offsets instead (A/B, same values)
 void key_offsets_sorted(cudaStream_t st, int64_t n, const int32_t* sorted_key, int64_t K, DBuf<int64_t>& ptr, GS gs = {}) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_SORTED_OFFSETS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_SORTED_OFFSETS");
   if (!on) return key_offsets(st, n, sorted_key, K, ptr, gs);
   ptr.ensure(size_t(K + 1));
   k_sorted_offsets<<<nblocks(n + 1, 256), 256, 0, st>>>(n, K, sorted_key, ptr.p);
@@ -506,10 +499,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
   // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
   // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
-  static const bool fold_check = [] {
-    const char* v = std::getenv("TM_GRAPH_CHECK");
-    return !(v && v[0] == '0');
-  }();
+  static const bool fold_check = env_on_prefix("TM_GRAPH_CHECK");
   const bool fold = fold_check && gs.g;
   int* err = nullptr;
   DBuf<int> err_l;
@@ -919,10 +909,7 @@ static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // lazy tile lists with tile-local edge ids (GView::send_base = the tile's first edge), so that they stay within int32
 // beyond 2^31 edges (#112); TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
 static bool local_ids() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_TILE_LOCAL_IDS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_TILE_LOCAL_IDS");
   return on;
 }
 
@@ -1643,5 +1630,17 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
     values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
   }
 }
+
+// The CudaEngineT members defined in this unit, for this unit's feature precision (TM_NS); cuda_engine.cu instantiates
+// the rest of the class.
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo(const std::vector<int64_t>&, uintptr_t,
+                                                           const std::vector<int64_t>&, uintptr_t, uintptr_t, uintptr_t,
+                                                           int64_t, std::function<void(int, int64_t)>);
+template void CudaEngineT<TM_NS::CudaEngineImpl>::clear_halo();
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)>, bool);
+template int64_t CudaEngineT<TM_NS::CudaEngineImpl>::halo_width() const;
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_cell_list(int64_t, int64_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                int64_t, double, bool, uintptr_t);
 
 }  // namespace turbomace

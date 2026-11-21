@@ -37,8 +37,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
     return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
-    const char* e = std::getenv("TM_PLAN");
-    return !(e && std::string(e) == "0");
+    return env_on("TM_PLAN");
   }();
   reorder_ops(tr > 0 && enabled);
   const int n_ops = int(ops.size()), n_val = int(values.size());

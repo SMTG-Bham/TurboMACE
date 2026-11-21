@@ -320,10 +320,7 @@ struct CudaEngineImpl {
   // keeping it for cudaGraphExecUpdate (#23, readout: a new neighbour-list version usually keeps the graph's
   // topology, so only kernel parameters and addresses change and the update skips the instantiation)
   static bool graph_update() {
-    static const bool on = [] {
-      const char* v = std::getenv("TM_GRAPH_UPDATE");
-      return !(v && std::string(v) == "0");
-    }();
+    static const bool on = env_on("TM_GRAPH_UPDATE");
     return on;
   }
   // inside compute (new graph, plan or buffers): the captured graph must not be replayed, but its executable
@@ -578,10 +575,7 @@ struct CudaEngineImpl {
   bool regrow_tiles = true;
   // grow_tiles (W2, TM_TILE_GROW=0 off): grow tiles the 15% margin held under 32k rows within half the headroom above
   // 2 GiB, and once more from the free memory measured after the first call (the regrow), as near the limit
-  bool grow_tiles = [] {
-    const char* e = std::getenv("TM_TILE_GROW");
-    return !(e && std::string(e) == "0");
-  }();
+  bool grow_tiles = env_on("TM_TILE_GROW");
   bool lazy_lists = false;
   DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
   DBuf<int64_t> lz_idx, ts_sptr;
@@ -915,10 +909,7 @@ struct CudaEngineImpl {
   // Prefetch (TM_H_PREFETCH=0: off, A/B): tile t+1's sender lists (and regenerated edges) are built and its misses
   // assigned to slots before tile t computes, and their rows are copied on h_stream beside tile t; slots that tile t
   // reads are not given to tile t+1 (the cache holds both tiles' senders). Same values, so the same bits.
-  bool h_prefetch = [] {
-    const char* e = std::getenv("TM_H_PREFETCH");
-    return !(e && std::string(e) == "0");
-  }();
+  bool h_prefetch = env_on("TM_H_PREFETCH");
   cudaEvent_t h_pev[3] = {nullptr, nullptr, nullptr};  // copy of an even / odd tile done; assignment done
   int64_t h_last_nsnd = 0;                             // senders of the tile assigned last
   // tile t's senders into the row cache: assign its misses to slots (stream), copy their rows (on h_stream when

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "turbomace/cuda_neighbors.hpp"
+#include "cuda_buffer.hpp"
 
 namespace turbomace {
 namespace {
@@ -337,10 +338,12 @@ __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int6
                    counts_or_offsets[i] + inclusive - mine, snd, rcv, shift, err, bad_pair);
 }
 
+// A failed launch: cuda_detail::OutOfMemory for an allocation failure (so callers can back off), else
+// cuda_detail::RuntimeError; both are std::runtime_error with the same message as before.
 inline void check_launch(const char* what) {
   const cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess)
-    throw std::runtime_error(std::string("neighbour list (") + what + "): " + cudaGetErrorString(e));
+    cuda_detail::throw_cuda_error(e, std::string("neighbour list (") + what + "): " + cudaGetErrorString(e));
 }
 
 template <class T>

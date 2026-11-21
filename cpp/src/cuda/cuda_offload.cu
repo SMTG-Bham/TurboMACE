@@ -747,10 +747,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   const size_t bytes = std::max<size_t>(size_t(elems) * sizeof(fp), 16);
   // The pinned buffer is allocated at once, so the first call keeps (W2 close-out: 10.0M atoms first call 32.9 -> 30.8 s,
   // second call 29.2 -> 27.9 s, no replay while a background thread prepares it); TM_HK_SYNC=0: the background thread
-  static const bool hk_sync_env = [] {
-    const char* v = std::getenv("TM_HK_SYNC");
-    return !(v && v[0] == '0');
-  }();
+  static const bool hk_sync_env = env_on_prefix("TM_HK_SYNC");
   const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30) || hk_sync_env;
   hk_free_host();  // (too small: given back before the new one is made)
   static const size_t chunk = [] {
@@ -761,10 +758,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
     const long mb = v && *v ? std::atol(v) : 128;
     return size_t(std::max(1L, mb)) << 20;
   }();
-  static const bool progressive = [] {
-    const char* v = std::getenv("TM_HK_PROGRESSIVE");
-    return !(v && v[0] == '0');
-  }();
+  static const bool progressive = env_on_prefix("TM_HK_PROGRESSIVE");
   if (sync && progressive && bytes > 2 * chunk) {  // #115: prepared beside the call, chunk by chunk
     void* p = nullptr;
     if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) {
