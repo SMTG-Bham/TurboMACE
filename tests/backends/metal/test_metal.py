@@ -5,6 +5,7 @@ import pytest
 
 from support.helpers import assert_spline_tables_used, make_model, sample_structures
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.tolerances import FP32_CONTRACT
 from support.devices import requires_metal
 from turbomace import load
 from turbomace.export.mace_export import export_model
@@ -22,7 +23,7 @@ def test_metal_matches_mace(name, variant_cases):
         tm = load(prog, device="metal", precision="fp32")
         r = engine_on_oracle_graph(tm, o)
         assert_spline_tables_used(tm)
-        check(o, r, 2e-5, 2e-4, 2e-5)
+        check(o, r, *FP32_CONTRACT)
         assert all(r[k].dtype == np.float64 for k in ("energy", "forces", "stress"))
 
 

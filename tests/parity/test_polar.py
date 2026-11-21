@@ -24,6 +24,7 @@ from support.polar_cases import check as _check
 from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
 from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
 from support.devices import skip_unless_cuda
+from support.tolerances import FP32_CONTRACT
 
 _SKIP = oracle_skip()
 needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -75,7 +76,7 @@ def test_cpu_engine_against_mace(cases, name, precision):
 
     _, prog, singles, batch, ats = cases[name]
     tm = load(prog, radial="exact", precision=precision)
-    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 2e-5)
+    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else FP32_CONTRACT
     single = []
     for at, o in singles:
         g, kw = graph_inputs(o, [at])
@@ -146,7 +147,7 @@ def test_cpu_fp32_tensor_product_shared_input(cases, width):
                       total_spin=[at.info["total_spin"]], external_field=[at.info["external_field"]])
     g, kw = graph_inputs(o, [at])
     result = load(prog, radial="exact", precision="fp32").compute_graph(g, **kw)
-    _check(at, ref, result, 2e-5, 2e-4, 2e-5, rel=True)
+    _check(at, ref, result, *FP32_CONTRACT, rel=True)
 
 
 @needs_oracle
@@ -160,7 +161,7 @@ def test_cpu_polar_channel_tails_and_workspace(precision):
     model = make_polar_model(hidden="65x0e+65x1o", num_interactions=1, recursion_steps=1)
     tm = load(export_model(model), radial="exact", precision=precision)
     ats = with_inputs(structures())[:2]
-    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 2e-5)
+    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else FP32_CONTRACT
     for at in ats:
         ref = oracle(model, [at])
         graph, kw = graph_inputs(ref, [at])
@@ -202,7 +203,7 @@ def test_cuda_against_cpu_and_mace(cases, name, precision):
                 scale = max(1.0, float(np.abs(r_c[k]).max()))
                 assert np.abs(r_g[k] - r_c[k]).max() <= 1e-9 * scale, k
         elif at is not None:
-            _check(at, o, r_g, 2e-5, 2e-4, 2e-5, rel=True)
+            _check(at, o, r_g, *FP32_CONTRACT, rel=True)
         # deterministic run to run
         r_g2 = gpu.compute_graph(g, **kw)
         assert np.array_equal(r_g["forces"], r_g2["forces"]) and np.array_equal(r_g["energy"], r_g2["energy"])
