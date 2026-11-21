@@ -12,6 +12,7 @@ from ase import Atoms
 from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
+from support.constraint_helpers import bond_errors
 from support.relax_helpers import LJModel
 from support.devices import skip_unless_cuda
 from turbomace.constraints import (
@@ -320,14 +321,6 @@ def dimers(n_side=3, spacing=7.0, bond=3.3, seed=0):
     at = Atoms(f"Ar{len(pos)}", positions=pos, cell=[spacing * n_side] * 3, pbc=True)
     at.wrap()
     return at, pairs
-
-
-def bond_errors(pos, pairs, cell, bond):
-    p = np.asarray(pairs)
-    r = pos[p[:, 0]] - pos[p[:, 1]]
-    f = r @ np.linalg.inv(cell)
-    r = (f - np.round(f)) @ cell
-    return np.abs(np.linalg.norm(r, axis=1) - bond) / bond
 
 
 def test_npt_with_rigid_dimers_keeps_the_bonds():
