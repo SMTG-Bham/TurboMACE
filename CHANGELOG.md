@@ -1,5 +1,19 @@
 # Changelog
 
+Unreleased (#463): `compute()` with D3 dispersion and a PolarMACE model no longer raises "the D4 total charge and the polar model's total charge differ" on every call. D3 gives no charges and the check compared against `None`; the batched drivers already ran.
+
+Unreleased (#463, #468): D4 + polar total charges are now checked on every path. The CUDA multi-GPU list path of `compute()` skipped the check. HIP's OOM regrouping now also restores charges and dipoles (latent while HIP rejects polar models).
+
+Unreleased (#463): the torch-sim interface decides stress per system, as `compute()` does (fully periodic and V > 1e-10). A batch mixing periodic and non-periodic systems no longer gets zero stress for every system; fully periodic batches run the same device ops as before.
+
+Unreleased (#463): the exporter raises `KeyError` for an unknown activation instead of treating it as the identity.
+
+Unreleased (#462): `ExpCell` and `FrechetCell` treat a non-finite volume ratio as a volume runaway, as `UnitCell` and `StrainCell` do.
+
+Unreleased (#466, #471): `build_tools/build.sh` takes `--source`, `--build-dir`, `--python`, `--cuda-arch`, `--blas-libraries`, `--no-conda` and `--no-deps`, and the cluster build scripts and gates build through it, so every cluster build records its provenance. The benchmark runner changed (`runner_sha256`): `bench.suite compare` calls runs made before #466 incomparable, so re-record baselines.
+
+Unreleased (#461-#472): shared helpers replace duplicated code across MD, PIMD, domain decomposition, relaxation, the Python front end, the C++ engine (one `CudaEngineT` template for fp64 and fp32), dispersion, bench tooling and the tests, from a duplication audit of main 3709d177. Results are unchanged: bit-identity pins where code moved, the CPU/Metal suite on an M1 Max, and on an A100 the full suite and the 3% CUDA bench gate (worst case +1.4%).
+
 Unreleased, experimental (#208/#220/#209): add optional HIPRTC ownership, identity-keyed disk and bounded in-memory caching, and generated node-add integration. Add opt-in graph capture/replay with staged inputs, checked invalidation and recovery. Defaults remain generic; On an MI210 both pass with positive dispatch counters and neither is faster (`docs/development/hip-runtime-preparation-wip.md`).
 
 Unreleased (#457): loading the HIP backend imports an installed PyTorch before `turbomace._hip`. With the
