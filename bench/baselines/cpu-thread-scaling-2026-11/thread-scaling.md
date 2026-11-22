@@ -264,7 +264,7 @@ Shares are of the lost core-time. They come from the split above; the rest is in
   - Measured afterwards by #300 (job 61661985, same node type, 36, 64 and 72 threads on two sockets): size
     thresholds that open fewer regions change 1080 and 10985 atoms by -1.0% to +0.3% (round ranges overlap in
     every case), and 320 atoms by -0.3% to -2.1%. The inferred 10% was not found. So the idle time at 64-72 threads is (inferred)
-    not recovered by opening fewer small regions; #300 was not kept (see `TODO.md`).
+    not recovered by opening fewer small regions; #300 was not kept (see `../todo-records-2026-11-22/RECORDS.md`).
   - The virial stage grows with the thread count (0.33 -> 0.88 ms, fp64 10985 atoms). #300's component split of
     the virial saves 0.1-0.2 ms at 64-72 threads, under 1% of a 1080-atom call.
   - Keep `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (passive is 9-20% slower at 1080 atoms on 64-72 threads here,

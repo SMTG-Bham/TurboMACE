@@ -126,7 +126,7 @@ ratios carry over.
 - `numa_case.py`: one process of a case (timing, time record, pages per node, two-process barrier, output hash).
   It needs `$TM_PROJECT/scratch/2026-11/supervisor/cpu_case_bench.py` (SrTiO3 builder, statistics).
 - `quick.sbatch`, `static.sbatch`, `split.sbatch`, `firsttouch.sbatch`, `placement.sbatch`, `final.sbatch`: the jobs
-  (the middle four ran throwaway prototypes that are not in the engine; their patch is named in `TODO.md`).
+  (the middle four ran throwaway prototypes that are not in the engine; their patch is named in the #298 entry of `../todo-records-2026-11-22/RECORDS.md`).
 - `analyse.py` (quick test), `analyse_proto.py` (the others): tables from the `CASE` lines.
 - `*-tables.md`: the tables of each job; `quick-61810041.jsonl`, `final4-61822804.jsonl` and the two `.log` files:
   the records and logs of the decisive jobs.

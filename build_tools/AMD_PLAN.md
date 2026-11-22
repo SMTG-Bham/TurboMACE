@@ -44,7 +44,7 @@ The current TurboMACE engines are not Windows-ready as packaged:
 | CPU | `cpp/src/cpu/radial_host.hpp:15` includes `unistd.h`; `simd.hpp:17` uses GNU vector extensions; `blas.cpp:12` uses a GNU weak symbol. `CMakeLists.txt:29,87` supplies GNU compiler flags. | Native Windows needs portability and packaging work. This audit does not establish that a Clang/MinGW build is impossible. |
 | CUDA | `CMakeLists.txt:123` builds `turbomace_cuda` and links it into the CPU-containing `_core`; `cuda_engine_impl.cuh:44` includes the same radial host header. | NVIDIA's Windows toolkit support does not make this package Windows compatible. |
 | Metal | `CMakeLists.txt:197` rejects non-Apple systems. | Requires macOS. |
-| CI and wheels | `.github/workflows/ci.yml:11,66` and `wheels.yml:9` target Linux/macOS, with CUDA compilation in a Linux container. | No native Windows build/test coverage is defined. Existing CI jobs still have the execution caveats recorded in `TODO.md`. |
+| CI and wheels | `.github/workflows/ci.yml:11,66` and `wheels.yml:9` target Linux/macOS, with CUDA compilation in a Linux container. | No native Windows build/test coverage is defined. Existing CI jobs still have the execution caveats recorded in #481. |
 
 AMD documents HIP support on Linux and Windows, with API-specific limitations on
 Windows. Choose and pin the SDK, compiler, OS and `gfx` targets when establishing
@@ -269,7 +269,7 @@ Any temporary slower path gets a `TODO(perf)` with its cost or an explicit
 measurement still needed. Every implemented backend option/fallback must update
 `README.md`, relevant `docs/guide/` pages, `docs/reference/configuration.md`,
 `docs/accuracy.md`, `docs/performance.md`, `docs/faq.md`, `bench/README.md`,
-`CHANGELOG.md`, `TODO.md` and working instructions in the same change. Implemented
+`CHANGELOG.md`, the tracking GitHub issue and working instructions in the same change. Implemented
 options remain experimental until their hardware acceptance gates pass.
 
 ## Validation before and after hardware is available
