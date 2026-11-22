@@ -194,7 +194,7 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
     VF_CUDA_CHECK(cudaGetLastError());
   }
   movement_.download_async(movement_host_.data(), 2);
-  // TODO(perf): combine this 16-byte decision with the MACE adapter's Verlet
+  // TODO(perf, #479): combine this 16-byte decision with the MACE adapter's Verlet
   // check. Keeping it native avoids downloading coordinates on every step.
   VF_CUDA_CHECK(cudaStreamSynchronize(stream_));
   if (movement_host_.data()[1] & 1ULL) {

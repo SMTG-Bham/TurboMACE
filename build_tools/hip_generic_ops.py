@@ -128,7 +128,7 @@ def _conv(source: str) -> str:
       CudaEngineImpl& e;
       ~Unmark() { e.unmark(); }
     } unmark_send{E};
-    // TODO(perf): benchmark a native wave-aware sender against this block
+    // TODO(perf, #211): benchmark a native wave-aware sender against this block
     // implementation on both AMD families before enabling slab parallelism.
 """ + sender + "  }\n"
     helpers = "".join(_function(source, sig) for sig in
