@@ -33,7 +33,7 @@ namespace lin {
 // Own vector type: 64 bytes in the v4 build (AVX-512), simd.hpp's 32 bytes elsewhere. With 32-byte vectors the
 // kernel reaches the 256-bit FMA peak but OpenBLAS's AVX-512 kernels stay 25-35% faster from 64 rows on (single-core
 // microbenchmark, Ice Lake, 128 x 128); with 64-byte vectors it is the faster at every row count measured. The rest
-// of the v4 module keeps 256-bit vectors (512-bit ones were slower there, TODO.md); OpenBLAS already ran 512-bit FMAs
+// of the v4 module keeps 256-bit vectors (512-bit ones were slower there, #315); OpenBLAS already ran 512-bit FMAs
 // in these layers.
 #if defined(__AVX512F__)
 #define TM_LIN_VBYTES 64

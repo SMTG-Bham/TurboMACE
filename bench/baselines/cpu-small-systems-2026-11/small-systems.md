@@ -174,7 +174,7 @@ sizes except fp32 5 atoms, +3% for active); `passive` or `GOMP_SPINCOUNT=0` cost
 
 ## 6. The two 40-atom modes
 
-The bimodality recorded in `TODO.md` (fp64 4.58 or 4.9 ms, fp32 2.72 or 2.90 ms at 16 threads, job 61598293) is **not
+The bimodality recorded in `TODO.md` (now `../todo-records-2026-11-22/RECORDS.md`) (fp64 4.58 or 4.9 ms, fp32 2.72 or 2.90 ms at 16 threads, job 61598293) is **not
 present on main 007aaee**: in each of the 11 variants of placement, wait policy and ASLR of stage B (8 fresh processes per
 variant and precision, 176 processes) the processes agree within 0.2-1.5% (default variant fp64 4.20-4.23 ms, fp32
 2.49-2.52 ms; graph mode, 40 atoms, 16 threads), and so do the 5 processes per precision of stage A and the 12 of the follow-up. Ruled out as selectors (no mode to select on main, so "ruled
@@ -193,7 +193,7 @@ The follow-up (job 61665029, `sweep2.sbatch`; 12 fresh processes per variant) sw
 | `TM_ACT_SIMD=0` | 4.22-4.26 (single mode) | 2.51-2.54 (single mode) |
 | `TM_SYMCON_TABLE=0` | 4.24-4.31 (single mode) | 2.53-2.56 (single mode) |
 
-With both switches off the two modes are 4.57 / 4.97 (fp64) and 2.68 / 2.86 (fp32): the values recorded in `TODO.md`
+With both switches off the two modes are 4.57 / 4.97 (fp64) and 2.68 / 2.86 (fp32): the values recorded in `TODO.md` (now `../todo-records-2026-11-22/RECORDS.md`)
 for the old main (4.58 / 4.9 and 2.72 / 2.90). **The bimodality came from the unaligned arena and tables: the mode is
 set per process, and 64-byte alignment (#297, `TM_ALIGN`, on main) removes it.** What exactly selects the mode inside
 a process with the unaligned arena (the low bits of the address malloc returned: cache-line or 4 KiB aliasing between

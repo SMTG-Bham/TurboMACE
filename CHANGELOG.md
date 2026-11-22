@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased: `TODO.md` is retired. Each of its open items is now a GitHub issue (new: #480-#522; existing: #47, #65, #67, #120, #135, #140, #143, #198, #199, #202, #203, #209, #369, #373, #477), and the code's `TODO(perf)` comments name theirs (#211, #478, #479). Its text, including the measurements and the experiments tried and not kept that code comments and reports cite, is frozen in `bench/baselines/todo-records-2026-11-22/RECORDS.md`, with a table from each former item to its issue. Open work goes to issues from now on.
+
 Unreleased (#463): `compute()` with D3 dispersion and a PolarMACE model no longer raises "the D4 total charge and the polar model's total charge differ" on every call. D3 gives no charges and the check compared against `None`; the batched drivers already ran.
 
 Unreleased (#463, #468): D4 + polar total charges are now checked on every path. The CUDA multi-GPU list path of `compute()` skipped the check. HIP's OOM regrouping now also restores charges and dipoles (latent while HIP rejects polar models).
