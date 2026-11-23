@@ -242,6 +242,9 @@ Pass the sum to `MD`, `Relaxation` or call its `compute` method directly. Each m
 uses its own cutoff, element indices, embeddings and dispersion settings. The driver
 adds energies, forces and strain derivatives before taking a step. Atomic energies
 are additive as well. Domain decomposition requires a single native engine.
+The ASE calculator, the torch-sim model, the i-PI client and `pimd` take a loaded
+`TurboMACE` or a `.tmace` path only; given a `SumModel` or an `Electrostatics`
+term they raise `TypeError` and name the front ends that run it.
 
 A fixed-charge potential can be used alone or added to an MLIP. For example,
 

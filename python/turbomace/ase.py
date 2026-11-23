@@ -13,7 +13,7 @@ from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
-from .model import as_model
+from .model import resolve_potential
 from .neighbors import SkinGraphBuilder, check_neighbor_backend
 
 
@@ -102,6 +102,9 @@ class TurboMACECalculator(Calculator):
     ------
     ValueError
         If ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+    TypeError
+        If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
+        ``MD`` and ``Relaxation``, not in this calculator).
 
     Notes
     -----
@@ -117,8 +120,8 @@ class TurboMACECalculator(Calculator):
                  skin="auto", neighbor_backend: Optional[str] = None,
                  dispersion=None, device: Optional[str] = None, **kwargs):
         super().__init__(**kwargs)
-        self.model = as_model(model, radial=radial, spline_tol=spline_tol,
-                              dispersion=dispersion, device=device)
+        self.model = resolve_potential(model, "TurboMACECalculator", radial=radial, spline_tol=spline_tol,
+                                       dispersion=dispersion, device=device)
         if getattr(self.model, "is_polar", False):
             self.implemented_properties = [*type(self).implemented_properties, "charges", "dipole"]
         if neighbor_backend is None:

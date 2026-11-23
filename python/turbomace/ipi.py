@@ -64,11 +64,11 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     from ase.calculators.socketio import SocketClient
 
     from .ase import TurboMACECalculator
-    from .model import as_model
+    from .model import resolve_potential
 
     if (unixsocket is None) == (port is None):
         raise ValueError("give either unixsocket or port")
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
+    tm = resolve_potential(model, "turbomace.ipi.serve")  # the ASE calculator's potentials
     a = atoms.copy()
     a.calc = TurboMACECalculator(tm)
     use_stress = bool(a.pbc.all()) if virial is None else bool(virial)

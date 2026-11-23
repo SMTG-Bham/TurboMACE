@@ -455,7 +455,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     """
     import torch
 
-    from ..model import as_model, load
+    from ..model import load, resolve_potential
 
     items, single = _structure_list(structures)
     if not items:
@@ -467,7 +467,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
+    tm = resolve_potential(model, "pimd", needs=("compute_torch",))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
     temps = _temperatures(temperature, W)

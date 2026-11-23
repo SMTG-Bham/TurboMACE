@@ -1809,6 +1809,61 @@ def _atoms_sequence(atoms_list):
     return list(atoms_list), False
 
 
+#: Where the composite potentials run (#475), named in the error of a front end that takes only engine models.
+_COMPOSITES_RUN_IN = ("SumModel and Electrostatics run in their own compute and in turbomace.md.MD and "
+                      "turbomace.relax.Relaxation; MultiGPU in compute, MD and Relaxation")
+
+
+def _not_a_potential(model, frontend: str, needs=()) -> TypeError:
+    """The ``TypeError`` of a front end given an object it cannot run (#475)."""
+    accepted = "a loaded TurboMACE model or the path of a .tmace file"
+    if needs:
+        accepted += " (or a potential with " + " or ".join(f"{n!r}" for n in needs) + ")"
+    kind = type(model)
+    msg = f"{frontend} takes {accepted}, not a {kind.__module__}.{kind.__qualname__}"
+    if kind.__name__ in ("SumModel", "Electrostatics", "MultiGPU"):
+        msg += f" ({_COMPOSITES_RUN_IN})"
+    return TypeError(msg)
+
+
+def resolve_potential(model, frontend: str, needs=(), **load_options):
+    """The potential a front end runs, by one rule for every front end (#475).
+
+    A ``str`` or ``os.PathLike`` (the path of a ``.tmace`` file) or a :class:`~turbomace.program.Program` is loaded,
+    and a loaded :class:`TurboMACE` is checked, by :func:`as_model` with ``load_options``. Any other object is
+    returned unchanged when it has one of the attributes ``needs`` names (front ends that run other potentials, such
+    as ``SumModel`` in the drivers), and otherwise rejected.
+
+    Parameters
+    ----------
+    model : TurboMACE or str or path-like or Program or object
+        The front end's ``model`` argument.
+    frontend : str
+        The front end's name, for the error message.
+    needs : tuple of str, optional
+        Attributes any one of which makes another object a potential this front end runs (default: none, only
+        TurboMACE models and paths).
+    **load_options
+        Passed to :func:`as_model`.
+
+    Returns
+    -------
+    TurboMACE or object
+        The loaded or given model.
+
+    Raises
+    ------
+    TypeError
+        If ``model`` is neither a path, a program, a TurboMACE model nor (with ``needs``) a potential this front end
+        runs. The message names the front end and the accepted types.
+    """
+    if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
+        return as_model(model, **load_options)
+    if any(hasattr(model, name) for name in needs):
+        return model
+    raise _not_a_potential(model, frontend, needs)
+
+
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
              device: Optional[str] = None, dispersion=None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
@@ -1840,6 +1895,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     ------
     ValueError
         If ``radial``, ``spline_tol`` or ``dispersion`` differs from an already loaded model.
+    TypeError
+        If ``model`` is neither a TurboMACE model, a path nor a program (for example a ``SumModel``), instead of
+        trying to open it as a file.
     """
     if isinstance(model, TurboMACE):
         for name, value, have in (("radial", radial, model.radial),
@@ -1850,6 +1908,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                     f"{name}={value!r} was passed with an already loaded model that uses "
                     f"{have!r}; set it when calling turbomace.load()")
         return model
+    if not isinstance(model, (Program, str, os.PathLike)):
+        raise _not_a_potential(model, "as_model")
     return load(model, device="cpu" if device is None else device,
                 radial="spline" if radial is None else radial,
                 spline_tol=1e-7 if spline_tol is None else spline_tol, dispersion=dispersion)

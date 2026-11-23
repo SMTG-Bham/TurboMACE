@@ -238,11 +238,11 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
     import torch
 
     from ..embedding import driver_features, select_features
-    from ..model import as_model
+    from ..model import resolve_potential
     from .forces import BeadForces
     from .state import RingPolymerState
 
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
+    tm = resolve_potential(model, "bead_energies", needs=("compute_torch",))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     beads = np.asarray(beads, dtype=np.float64)
     F, P, n = beads.shape[:3]

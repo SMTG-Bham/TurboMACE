@@ -27,7 +27,7 @@ phonons.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
+| `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file (a `SumModel`, `Electrostatics` term or `MultiGPU` raises `TypeError`: those run in `MD` and `Relaxation`) |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` (another name raises `ValueError`) |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
@@ -94,7 +94,7 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`) |
+| `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`); other potentials raise `TypeError`, as in the ASE calculator |
 | `device` | the model's device | torch device of the state; must match the model's device type (`mps` for a Metal model) |
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |

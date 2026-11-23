@@ -64,9 +64,9 @@ class BeadForces:
     def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None):
         import torch
 
-        from ..model import as_model
+        from ..model import resolve_potential
 
-        tm = model if hasattr(model, "compute_torch") else as_model(model)
+        tm = resolve_potential(model, "BeadForces", needs=("compute_torch",))
         if getattr(tm, "is_polar", False):
             raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
         if getattr(tm, "is_hip", False):

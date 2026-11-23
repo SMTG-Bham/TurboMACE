@@ -14,13 +14,14 @@ the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in e
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 import torch
 
 from ._graph_version import next_graph_version
 from .embedding import system_value
-from .model import TurboMACE, as_model
+from .model import resolve_potential
 from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
 from .polar import KEYS as POLAR_KEYS
 
@@ -103,6 +104,9 @@ class TorchSimModel(ModelInterface):
         finite non-negative number, if ``radial`` or ``spline_tol`` conflicts with an already loaded
         model, if ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given.
+    TypeError
+        If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
+        ``MD`` and ``Relaxation``, not in this adapter).
     ImportError
         When the module is imported, if ``torch-sim-atomistic`` is not installed.
     """
@@ -118,16 +122,16 @@ class TorchSimModel(ModelInterface):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
         if (device is not None and torch.device(device).type == "mps"
-                and not isinstance(model, TurboMACE)):
+                and isinstance(model, (str, os.PathLike))):
             # Apple GPU: the model is loaded for Metal in float32 (the GPU has no float64)
             from .model import load
             model = load(model, device="metal", precision="fp32",
                          radial="spline" if radial is None else radial,
                          spline_tol=1e-7 if spline_tol is None else spline_tol,
                          dispersion=dispersion)
-        self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
-                           device=None if device is None or isinstance(model, TurboMACE)
-                           else str(torch.device(device)), dispersion=dispersion)
+        self.tm = resolve_potential(model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
+                                    device=None if device is None or not isinstance(model, (str, os.PathLike))
+                                    else str(torch.device(device)), dispersion=dispersion)
         if getattr(self.tm, "is_hip", False):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
