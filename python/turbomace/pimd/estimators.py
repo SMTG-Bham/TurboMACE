@@ -29,6 +29,9 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
 :func:`kinetic_cv_atoms` splits ``kinetic_cv`` by atom, ``K_i = 3/(2 beta) - 1/(2P) sum_s (q_si - qbar_i) . F^V_si``
 (the per-atom terms sum to ``kinetic_cv``); with the mass derivative ``dF/dm_i = -<K_i>/m_i`` it gives isotope free
 energies by thermodynamic integration (Ceriotti and Markland, J. Chem. Phys. 138, 014112 (2013)).
+:func:`kinetic_cv_tensors` resolves ``K_i`` into its tensor ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s
+sym[(q_si - qbar_i)_a F_si,b]`` (the outer product where ``K_i`` takes a dot product, symmetrised; its trace is
+``K_i``), and :func:`bond_frame` turns it into a frame that moves with a bond (#525).
 
 All estimators are per walker and computed on the device. Unconstrained three-dimensional nuclei are assumed (``3N``
 degrees of freedom); a biased run's averages are biased-ensemble averages and need reweighting.
@@ -38,7 +41,8 @@ from __future__ import annotations
 
 from .. import units
 
-__all__ = ["FIELDS", "TI_FIELDS", "estimators", "kinetic_cv_atoms", "radius_of_gyration", "takahashi_imada"]
+__all__ = ["FIELDS", "TI_FIELDS", "bond_frame", "estimators", "kinetic_cv_atoms", "kinetic_cv_tensors",
+           "radius_of_gyration", "takahashi_imada"]
 
 FIELDS = ("potential", "kinetic_cv", "kinetic_prim", "energy", "spring", "kinetic_md", "temperature", "conserved",
           "bias", "bias_ext", "rgyr", "ti_correction")
@@ -57,6 +61,55 @@ def kinetic_cv_atoms(state, forces):
     """Per-atom centroid-virial kinetic energy ``[A]`` (eV), from the potential's own forces ``[P, A, 3]``."""
     virial_atom = ((state.q - state.centroid()[None]) * forces).sum(-1).sum(0)
     return 1.5 * state.kt_atom() - virial_atom / (2 * state.P)
+
+
+def kinetic_cv_tensors(state, forces):
+    """Per-atom centroid-virial kinetic-energy tensor ``[A, 3, 3]`` (eV), from the potential's own forces
+    ``[P, A, 3]`` (#525): ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s sym[(q_si - qbar_i)_a F_si,b]``, symmetrised.
+    Its trace is :func:`kinetic_cv_atoms`."""
+    import torch
+
+    v = torch.einsum("sia,sib->iab", state.q - state.centroid()[None], forces)
+    eye = torch.eye(3, dtype=v.dtype, device=v.device)
+    return 0.5 * state.kt_atom()[:, None, None] * eye - (v + v.transpose(1, 2)) / (4 * state.P)
+
+
+def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None):
+    """An atom's tensors in a frame that moves with a bond (#525), as numpy ``[frames, 3, 3]``.
+
+    ``tensors`` ``[frames, n, 3, 3]`` (``PIMDResult.kinetic_cv_tensors``) and ``positions`` ``[frames, n, 3]`` (the
+    centroids, ``PIMDResult.trajectory``). Axis 1 points from ``atom`` to ``bonded``; axis 2 is perpendicular to it
+    in the plane of ``atom``, ``bonded`` and ``plane`` (towards ``plane``); axis 3 is perpendicular to both. Without
+    ``plane`` axes 2 and 3 are an arbitrary perpendicular pair: only the ``[0, 0]`` component and the sum of the
+    ``[1, 1]`` and ``[2, 2]`` components mean anything then. With ``cell`` ``[3, 3]`` (or ``[frames, 3, 3]``) the
+    bond vectors are minimum images. In the laboratory frame the tensor of a rotating molecule averages to an
+    isotropic one; in its bond frame it resolves the motion along and across the bond."""
+    import numpy as np
+
+    t = np.asarray(tensors, dtype=np.float64)
+    x = np.asarray(positions, dtype=np.float64)
+    if t.ndim != 4 or t.shape[2:] != (3, 3) or x.shape != t.shape[:3]:
+        raise ValueError(f"tensors must be [frames, n, 3, 3] and positions [frames, n, 3], got {t.shape} and "
+                         f"{x.shape}")
+
+    def vector(j):
+        d = x[:, j] - x[:, atom]
+        if cell is not None:
+            c = np.broadcast_to(np.asarray(cell, dtype=np.float64), (len(d), 3, 3))
+            f = np.einsum("fa,fab->fb", d, np.linalg.inv(c))
+            d = np.einsum("fa,fab->fb", f - np.round(f), c)
+        return d
+
+    e1 = vector(bonded)
+    e1 = e1 / np.linalg.norm(e1, axis=1, keepdims=True)
+    if plane is None:  # any perpendicular: the lab axis least aligned with the bond, made orthogonal to it
+        u = np.eye(3)[np.argmin(np.abs(e1), axis=1)]
+    else:
+        u = vector(plane)
+    e2 = u - (u * e1).sum(1, keepdims=True) * e1
+    e2 = e2 / np.linalg.norm(e2, axis=1, keepdims=True)
+    R = np.stack([e1, e2, np.cross(e1, e2)], axis=1)  # rows are the frame's axes
+    return np.einsum("fab,fbc,fdc->fad", R, t[:, atom], R)
 
 
 def estimators(state, energy, forces, heat, bias=None, springs=None):

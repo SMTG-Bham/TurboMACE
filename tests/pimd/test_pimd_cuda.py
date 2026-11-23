@@ -180,3 +180,18 @@ def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
     cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), **kw)
     np.testing.assert_allclose(gpu.trajectory, cpu.trajectory, atol=1e-8)
     np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
+
+
+def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
+    """The per-atom kinetic-energy tensors (#525) of an fp64 CUDA run agree with the CPU run's, and their traces are
+    the per-atom kinetic energies."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, trajectory_interval=5, init="free",
+              thermostat=PILE(tau=50.0), kinetic_cv_tensors=True)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.kinetic_cv_tensors, a.kinetic_cv_tensors, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(np.trace(b.kinetic_cv_tensors, axis1=2, axis2=3), b.kinetic_cv_atoms, rtol=1e-12,
+                                   atol=1e-14)

@@ -46,6 +46,28 @@ class HarmonicTrap(StubModel):
         return out
 
 
+class AnisotropicTrap(HarmonicTrap):
+    """Every atom in the trap ``sum_a k_a/2 (r - centre)_a^2`` (eV/A^2) with principal axes along x, y and z, so each
+    Cartesian component is a one-dimensional oscillator with its own frequency (isolated structures only)."""
+
+    def __init__(self, k, centre=(0.0, 0.0, 0.0)):
+        super().__init__(1.0, centre)
+        self.k_axes = torch.as_tensor(k, dtype=torch.float64)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        self.batch_atoms.append(positions.shape[0])
+        k = self.k_axes.to(positions.device)
+        d = positions - self.centre.to(positions.device)
+        e = 0.5 * (k * d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k * d}
+        if virial:
+            w = d[:, :, None] * (k * d)[:, None, :]
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(0, system.long(), w)
+        return out
+
+
 class CudaLikeOOM:
     """Wrap a CPU stand-in as if it were a CUDA model that runs out of memory above ``oom_above`` atoms."""
 

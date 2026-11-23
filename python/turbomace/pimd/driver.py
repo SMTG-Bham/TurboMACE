@@ -33,7 +33,7 @@ from ..embedding import driver_features, select_features
 from ..neighbors import check_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
-from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
+from .estimators import FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
 from .bias import CentroidBias
 from .forces import BeadForces, ContractedForces, Contraction
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
@@ -59,6 +59,7 @@ _TRAJ_SHAPE = "shape.json"
 # per-frame fields on disk (#102): raw little-endian arrays appended frame by frame
 _TRAJ_FIELDS = (("steps", "<i8"), ("positions", "<f8"), ("rgyr", "<f8"), ("kinetic_cv_atoms", "<f8"),
                 ("centroid_momenta", "<f8"), ("centroid_forces", "<f8"))
+_TRAJ_TENSORS = ("kinetic_cv_tensors", "<f8")  # with kinetic_cv_tensors=True only (#525)
 
 
 @dataclass
@@ -96,6 +97,10 @@ class PIMDResult:
         Bead average of the potential's forces ``[frames, n, 3]`` (eV/A, no bias) at the trajectory frames: the
         force on the centroid (its mean along a frozen centroid coordinate is minus the centroid free-energy
         gradient).
+    kinetic_cv_tensors : numpy.ndarray or None
+        Per-atom centroid-virial kinetic-energy tensors ``[frames, n, 3, 3]`` (eV, symmetric) at the trajectory
+        frames, with ``kinetic_cv_tensors=True`` (``None`` otherwise): their traces are ``kinetic_cv_atoms``.
+        :func:`~turbomace.pimd.estimators.bond_frame` turns them into a frame that moves with a bond (#525).
     steps : int
         Steps completed.
     failed : bool
@@ -122,6 +127,7 @@ class PIMDResult:
     failed: bool
     config: dict
     structure_id: Optional[int] = None
+    kinetic_cv_tensors: Optional[np.ndarray] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -219,7 +225,7 @@ class PIMDStats:
 
 
 def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring):
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_tensors=False):
     from .._batching import _validate_batch_limits
     from .._validation import count, number
 
@@ -238,9 +244,12 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
     _validate_batch_limits(max_atoms=max_atoms)
     if checkpoint_dir is None and (checkpoint_interval or keep != 1):
         raise ValueError("checkpoint_interval and keep need checkpoint_dir")
-    for name, v in (("beads_in_trajectory", beads_in_trajectory), ("return_stats", return_stats)):
+    for name, v in (("beads_in_trajectory", beads_in_trajectory), ("return_stats", return_stats),
+                    ("kinetic_cv_tensors", kinetic_tensors)):
         if not isinstance(v, (bool, np.bool_)):
             raise TypeError(f"{name} must be a boolean, got {v!r}")
+    if kinetic_tensors and not trajectory_interval:
+        raise ValueError("kinetic_cv_tensors are kept at the trajectory frames: they need trajectory_interval")
 
 
 PATH_INTEGRALS = ("trotter", "eco")
@@ -351,7 +360,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
-         contraction=None, path_integral: str = "trotter", omega_max=None):
+         contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -412,6 +421,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Keep centroids every this many steps (0: none).
     beads_in_trajectory : bool
         Keep every bead in the trajectory instead of the centroids.
+    kinetic_cv_tensors : bool
+        Also keep each atom's centroid-virial kinetic-energy tensor at the trajectory frames
+        (``PIMDResult.kinetic_cv_tensors``, #525); needs ``trajectory_interval``.
     checkpoint_dir : path, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -477,13 +489,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
         ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
-        ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, or ``omega_max`` with
-        ``"trotter"``.
+        ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
+        ``"trotter"``, or ``kinetic_cv_tensors`` without ``trajectory_interval``.
     TypeError
         For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
-        :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory`` or ``return_stats`` that is not a
-        boolean, or a ``constrain_centroid`` variable that is not a :class:`~turbomace.pimd.CartesianCV` or
-        :class:`~turbomace.pimd.DistanceCV`.
+        :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory``, ``return_stats`` or
+        ``kinetic_cv_tensors`` that is not a boolean, or a ``constrain_centroid`` variable that is not a
+        :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
         For a structure with ASE constraints or a polar model.
     """
@@ -495,7 +507,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if not items:
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring)
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors)
     omega_max = _path_integral(path_integral, omega_max)
     _check_inputs(items)
     thermostat = check_thermostat(thermostat)
@@ -572,7 +584,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         constrain_centroid=None if cons is None else
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
         contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
-        path_integral=str(path_integral), omega_max=omega_max)
+        path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons,
@@ -690,6 +702,7 @@ class _Run:
         self.kcv_frames = {i: [] for i in self.all_ids}
         self.pc_frames = {i: [] for i in self.all_ids}
         self.fc_frames = {i: [] for i in self.all_ids}
+        self.kct_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
@@ -1070,7 +1083,7 @@ class _Run:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
             out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F), st.centroid(st.p),
-                        st.centroid(self.F)))
+                        st.centroid(self.F)) + ((kinetic_cv_tensors(st, self.F),) if cfg.kinetic_cv_tensors else ()))
         return out
 
     def _emit(self, records):
@@ -1096,12 +1109,12 @@ class _Run:
                                             centroids=[c[st.offsets[w]:st.offsets[w + 1]].copy()
                                                        for w in range(st.W)]))
             else:
-                x, rg, kcv, pc, fc = (d.cpu().numpy() for d in data)
+                x, rg, kcv, pc, fc, *kct = (d.cpu().numpy() for d in data)
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
                     frame = (x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1], rg[a0:a1], kcv[a0:a1],
-                             pc[a0:a1], fc[a0:a1])
+                             pc[a0:a1], fc[a0:a1]) + tuple(t[a0:a1] for t in kct)
                     if self.dir is not None:  # on disk, not in memory (#102)
                         self._append_frame(wid, n, *frame)
                         continue
@@ -1110,6 +1123,8 @@ class _Run:
                     self.kcv_frames[wid].append(frame[2])
                     self.pc_frames[wid].append(frame[3])
                     self.fc_frames[wid].append(frame[4])
+                    if kct:
+                        self.kct_frames[wid].append(frame[5])
                     self.frame_steps[wid].append(n)
 
     def _log_path(self, wid):
@@ -1124,7 +1139,7 @@ class _Run:
             d.mkdir(parents=True, exist_ok=True)
             (d / _TRAJ_SHAPE).write_text(json.dumps({"atoms": int(fields[1].shape[0]), "beads":
                                                      self.P if self.config.beads_in_trajectory else None}))
-        for (name, dtype), value in zip(_TRAJ_FIELDS, (np.int64(n),) + fields):
+        for (name, dtype), value in zip(_TRAJ_FIELDS + (_TRAJ_TENSORS,), (np.int64(n),) + fields):
             with open(d / f"{name}.bin", "ab") as f:
                 f.write(np.ascontiguousarray(value, dtype=dtype).tobytes())
 
@@ -1379,6 +1394,8 @@ class _Run:
                       "rgyr": np.array(self.rg_frames[wid]), "kinetic_cv_atoms": np.array(self.kcv_frames[wid]),
                       "centroid_momenta": np.array(self.pc_frames[wid]),
                       "centroid_forces": np.array(self.fc_frames[wid])}
+                if self.kct_frames[wid]:
+                    fr["kinetic_cv_tensors"] = np.array(self.kct_frames[wid])
             fr = fr or dict.fromkeys(("positions", "steps", "rgyr", "kinetic_cv_atoms", "centroid_momenta",
                                       "centroid_forces"))
             out.append(PIMDResult(
@@ -1386,7 +1403,7 @@ class _Run:
                 bead_momenta=pb if pb is not None else np.zeros((self.P, n, 3)), log=log,
                 trajectory=fr["positions"], trajectory_steps=fr["steps"], rgyr=fr["rgyr"],
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
-                centroid_forces=fr["centroid_forces"],
+                centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
                 steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 
@@ -1414,19 +1431,21 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     """The frames of the walker with id ``structure_id`` of a checkpointed run, across restarts (#102), or ``None``
     if it kept none: a dict of arrays ``steps [frames]``, ``positions`` (centroids ``[frames, n, 3]``, or beads
     ``[frames, P, n, 3]`` with ``beads_in_trajectory``), ``rgyr [frames, n]``, ``kinetic_cv_atoms [frames, n]``,
-    ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``. With ``mmap``, read-only memory
-    maps instead, for trajectories larger than memory (each map holds a file descriptor)."""
+    ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``, and ``kinetic_cv_tensors
+    [frames, n, 3, 3]`` if the run kept them (#525). With ``mmap``, read-only memory maps instead, for trajectories
+    larger than memory (each map holds a file descriptor)."""
     d = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _TRAJ_DIR
     if not (d / _TRAJ_SHAPE).exists() or not (d / "steps.bin").exists() or (d / "steps.bin").stat().st_size == 0:
         return None
     shape = json.loads((d / _TRAJ_SHAPE).read_text())
     n, P = shape["atoms"], shape["beads"]
     per = {"steps": (), "positions": (n, 3) if P is None else (P, n, 3), "rgyr": (n,), "kinetic_cv_atoms": (n,),
-           "centroid_momenta": (n, 3), "centroid_forces": (n, 3)}
+           "centroid_momenta": (n, 3), "centroid_forces": (n, 3), "kinetic_cv_tensors": (n, 3, 3)}
+    fields = _TRAJ_FIELDS + ((_TRAJ_TENSORS,) if (d / f"{_TRAJ_TENSORS[0]}.bin").exists() else ())
     frames = (d / "steps.bin").stat().st_size // 8
     if mmap:
         return {name: np.memmap(d / f"{name}.bin", dtype=dtype, mode="r", shape=(frames,) + per[name])
-                for name, dtype in _TRAJ_FIELDS}
+                for name, dtype in fields}
     return {name: np.fromfile(d / f"{name}.bin", dtype=dtype, count=frames * int(np.prod(per[name], dtype=np.int64)))
-            .reshape((frames,) + per[name]) for name, dtype in _TRAJ_FIELDS}
+            .reshape((frames,) + per[name]) for name, dtype in fields}
 
