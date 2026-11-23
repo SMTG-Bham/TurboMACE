@@ -11,11 +11,12 @@ a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and
 exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
 
 Continuation (#519): a run split into two calls (``first_step``) is the unbroken run bit for bit for the stateless
-thermostats with counter-based noise (also at a constant temperature) when the neighbour list is rebuilt at the same
-steps (skin=0) and the masses let the velocities pass through ASE's momenta unchanged; to rounding with a skin and
-argon's mass, and speculative chunks continue it as one sync per step does, bit for bit; missing velocities are drawn at the target of ``first_step``; the argument checks;
-the schedule a ``domains=`` checkpoint stores and the resume check (CPU, on the checkpoint files; the CUDA domains test
-runs it end to end).
+thermostats with counter-based noise (also at a constant temperature) when the masses let the velocities pass through
+ASE's momenta unchanged: on the CPU engine at the default skin (the logged pressure to rounding), with the stand-in at
+skin=0 (it sums forces in the neighbour list's order); to rounding with a skin and argon's mass, and speculative chunks
+continue it as one sync per step does, bit for bit; missing velocities are drawn at the target of ``first_step``; the
+argument checks; the schedule a ``domains=`` checkpoint stores and the resume check (CPU, on the checkpoint files; the
+CUDA domains test runs it end to end).
 
 The model is the Lennard-Jones stand-in of tests/support/relax_helpers.py (argon-like); all runs are seeded.
 """
@@ -245,7 +246,8 @@ def test_continued_ramp_is_the_unbroken_run(thermo):
     """20 steps, then 30 with first_step=20, in the middle of a ramp (hold 5, 40 steps): the 50-step run bit for bit
     (counter-based noise keyed by the step, the target by the step); log rows and result.steps count from 0. skin=0
     rebuilds the neighbour list at every step in both runs: with a skin the second call builds a fresh list at step 20,
-    whose pair order rounds the force sums differently (last bit, the test below)."""
+    in whose pair order this Lennard-Jones stand-in sums its forces (last bit, the test below; the CPU engine's forces
+    do not depend on it, test_continued_ramp_on_the_cpu_engine_is_the_unbroken_run)."""
     md = MD(LJModel(), ensemble=NVT(thermo), timestep=4.0, log_interval=5, seed=3, noise="hash", skin=0.0)
     first, second, whole = _split(md, [_argon32(1), _argon32(2)], Ramp(30.0, 90.0, steps=40, hold=5), 20, 30)
     _same_as_unbroken(first, second, whole, 20)
@@ -265,6 +267,8 @@ def test_continued_runs_with_a_skin_chunks_and_constant_temperatures(monkeypatch
         runs[sync] = _split(md, [argon(seed=1), argon(seed=4)], ramps, 25, 55)
     _close_to_unbroken(runs["1"][1], runs["1"][2], 25)
     _same(runs["1"][1], runs["8"][1])
+    _, st = md.run([r.atoms for r in runs["8"][0]], temperature=ramps, steps=55, first_step=25, return_stats=True)
+    assert st.host_syncs < st.steps  # the continued call ran speculative chunks
     monkeypatch.delenv("TM_MD_SYNC")
     md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=6.0, log_interval=5, seed=2, noise="hash", skin=0.0)
     first, second, whole = _split(md, [_argon32(5)], 50.0, 15, 15)
@@ -345,6 +349,35 @@ def synthetic():
     from turbomace.export.mace_export import export_model
 
     return export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+
+
+def test_continued_ramp_on_the_cpu_engine_is_the_unbroken_run(synthetic):
+    """The CPU engine (a synthetic MACE model) at the default skin, a water lattice with masses 1 and 16 (ASE's momenta
+    give the velocities back unchanged): 20 + 30 steps are the 50-step run bit for bit in positions, velocities and
+    every log column but the pressure. Its virial is summed over the second call's fresh neighbour list, which may round the
+    last bit differently (measured: 4e-16 GPa at two log steps)."""
+    from ase.md.velocitydistribution import Stationary, thermalize_momenta
+
+    from support.molecules import water_lattice
+    from turbomace import load
+
+    at = water_lattice()
+    at.set_masses(np.where(at.numbers == 1, 1.0, 16.0))
+    thermalize_momenta(at, temperature_K=300, rng=np.random.default_rng(0))
+    Stationary(at)
+    md = MD(load(synthetic), ensemble=NVT(Langevin(0.05)), timestep=0.5, log_interval=5, seed=4, noise="hash")
+    ramp = Ramp(300.0, 600.0, steps=40, hold=5)
+    first, second, whole = _split(md, [at], ramp, 20, 30)
+    (a,), (b,), (w,) = first, second, whole
+    assert (a.steps, b.steps, w.steps) == (20, 50, 50) and not w.failed
+    assert np.array_equal(b.atoms.positions, w.atoms.positions)
+    assert np.array_equal(b.atoms.get_velocities(), w.atoms.get_velocities())
+    tail = w.log[w.log["step"] > 20]
+    for f in b.log.dtype.names:
+        if f == "pressure":
+            np.testing.assert_allclose(b.log[f], tail[f], rtol=1e-12, atol=1e-12)
+        else:
+            assert np.array_equal(b.log[f], tail[f]), f
 
 
 @pytest.mark.cuda

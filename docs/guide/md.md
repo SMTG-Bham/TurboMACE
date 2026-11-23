@@ -158,14 +158,16 @@ second = md.run(first.atoms, temperature=ramp, steps=10000, first_step=10000)
   Structures without velocities get them at the target temperature of step `N`.
 - A `Ramp` continued this way needs its `steps`: `steps=None` spans the steps of one call, so
   `first_step` refuses it.
-- Component state starts again with each call: Nose-Hoover chain and barostat momenta, the Monte Carlo
-  barostat's step size, and the `noise="torch"` generator. With `noise="hash"` and a thermostat that
+- Use `noise="hash"`. The `noise="torch"` generator (the single-device default) is seeded from `seed`
+  for each call, so a continued call draws the first call's noise sequence again.
+- Component state starts again with each call: Nose-Hoover chain and barostat momenta and the Monte Carlo
+  barostat's step size. With `noise="hash"` and a thermostat that
   has no state (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), two calls of `N` and `M`
-  steps give the trajectory of one call of `N + M` steps to rounding. Two things round differently in
-  the last bit: the second call builds a fresh neighbour list at step `N`, whose pair order can change
-  the rounding of the force sums, and ASE stores momenta (mass times velocity), so a velocity can
-  change on the way through `result.atoms`. Where neither happens (`skin=0`, which rebuilds the list
-  every step, and power-of-two masses) the CPU runs are equal bit for bit.
+  steps give the trajectory of one call of `N + M` steps. On the CPU it is the same bit for bit when
+  the velocities come back from `result.atoms` unchanged. ASE stores momenta (mass times velocity), so
+  for most masses a velocity can change in the last bit on the way, and the runs then agree to
+  rounding. The logged pressure can differ in the last bit too: its virial is summed over the second
+  call's fresh neighbour list.
 - Single device and `MultiGPU` only, and not with `exchange`. `domains=` runs continue from their
   `checkpoint_dir` instead (see {doc}`large-systems`).
 

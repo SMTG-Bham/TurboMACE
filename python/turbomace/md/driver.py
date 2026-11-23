@@ -532,13 +532,14 @@ class MD(_SimulationConfig):
             ``first_step`` itself, the earlier call logged it). Pass the earlier call's ``result.atoms``: their
             velocities are taken as they are (no centre-of-mass removal); structures without velocities get them at
             the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
-            ``None``). Component state (Nose-Hoover chains, barostat momenta, Monte Carlo step sizes) and the
-            ``noise="torch"`` generator start again with each call. With ``noise="hash"`` and the stateless
-            thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the trajectory of
-            one to rounding: the second call builds a fresh neighbour list, whose pair order can round the forces
-            differently in the last bit, and ``ase.Atoms`` stores momenta (mass times velocity), which can round the
-            velocities. Bit for bit where neither happens (``skin=0``, power-of-two masses). Not with ``exchange`` or
-            ``domains`` (which resume from ``checkpoint_dir``).
+            ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
+            so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
+            barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
+            stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
+            trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
+            momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
+            agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
+            call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
         structure_ids : sequence of int, optional
             The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
             ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
