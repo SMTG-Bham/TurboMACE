@@ -70,9 +70,9 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
 equilibration (`discard`) in fs.
-Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. ASE constraints
-are not supported: a constrained structure raises `NotImplementedError` (remove them with
-`atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
+Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. Of ASE's constraints,
+`FixAtoms` and `FixCartesian` are supported (below, "Fixed atoms"); any other raises `NotImplementedError`
+(remove it with `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
 the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
 the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported, and a HIP model
@@ -155,6 +155,42 @@ Per-bead searches remain the default. Compare complete runs with `python -m benc
 and `--neighbor-list centroid` using the same model, bead count and skin. Shared searches fall back to the
 per-bead path for one bead, when `s > (r_max + skin)/4`, for at least `2^20` bead atoms, for regenerated
 graphs, or when coincident centroids prevent a search even though the beads themselves are valid.
+
+### Fixed atoms
+
+ASE's `FixAtoms` and `FixCartesian` in `atoms.constraints` fix atoms or Cartesian components (#527), for example
+the bottom layers of a slab with hydrogen on its surface. A fixed coordinate is classical and immobile: every bead
+stays at its input position, with zero momentum. The thermostat draws its noise and discards it, so the free atoms'
+noise, which is keyed by atom, does not depend on the fixed ones. The estimators count only the free coordinates.
+`kinetic_cv`, `kinetic_prim` and `temperature` count `kB T/2` per free coordinate, and a fixed atom has no
+kinetic energy, no bead spread and no Takahashi-Imada term. `rgyr` averages over the atoms with a free coordinate.
+`kinetic_cv_tensors` have zero rows and columns for fixed components. The potential includes the fixed atoms.
+
+```python
+from ase.build import add_adsorbate, fcc100
+from ase.constraints import FixAtoms
+
+slab = fcc100("Cu", size=(3, 3, 4), vacuum=8.0)
+add_adsorbate(slab, "H", 1.0, "hollow")
+slab.pbc = True
+slab.set_constraint(FixAtoms(mask=slab.get_tags() > 2))   # the two bottom layers
+res = pimd(slab, model, beads=16, temperature=300, timestep=0.25, steps=4000, trajectory_interval=10)
+```
+
+- **Combines with:** Trotter and Eco springs, both splittings and free-ring steps, `freeze_centroid`, centroid
+  biases, contraction, `kinetic_cv_tensors`, `rpmd` (the fixed atoms stay at rest), and `isotope_free_energy` and
+  `isotope_fep`, whose classical part `delta_f_classical` counts `kB T/2` per free component (a fixed atom's mass
+  does not matter).
+- **Refused:** `constrain_centroid` and `rpmd_rate` with fixed atoms, and other constraints (`FixCom`,
+  `FixBondLengths`, ...). `initial_beads` must keep fixed coordinates at their input positions.
+- **Restarts:** the configuration records the fixed coordinates, and a restart refuses others.
+- **Checked:** in a harmonic trap with whole atoms and one component fixed, the free coordinates give the exact
+  finite-P values of the free subsystem (`kinetic_cv`, `kinetic_prim`, the potential less the fixed atoms'
+  constant, the temperature, and per-atom kinetic energies of 3, 2 and 0 components). Fixed beads never move, for
+  every splitting and with Eco springs. Without a thermostat `H_P` is conserved to second order in the timestep.
+  The free atoms follow the same trajectory, to rounding, with or without fixed atoms appended, and restarts
+  continue bit for bit. Mass TI and FEP give the exact substitution free energy of the free components.
+  `examples/pimd/slab_hydrogen.py` runs a Cu(100) slab with hydrogen and its bottom layers fixed.
 Changing the neighbour strategy can change floating-point summation order; it does not change the potential.
 
 ## Conventions
@@ -294,7 +330,8 @@ Every field is per walker (eV unless noted):
 | `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
 | `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below; NaN with Eco springs) |
 
-The kinetic estimators assume unconstrained three-dimensional nuclei. The centroid is not kept at rest; it
+The kinetic estimators and `temperature` count three degrees of freedom per atom, less its fixed components
+(see "Fixed atoms"). The centroid is not kept at rest; it
 diffuses under its thermostat, which does not affect the estimators.
 
 ### Takahashi-Imada reweighting
@@ -603,7 +640,7 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   configuration (`turbomace.pimd.config.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses,
   thermostat, seed, structure ids, cadence).
 - **Refused changes:** a restart refuses a configuration that would change the ensemble, the dynamics or the
-  noise (for example another temperature, thermostat, model, `path_integral` or `omega_max`). The run length and
+  noise (for example another temperature, thermostat, model, `path_integral`, `omega_max` or fixed atoms). The run length and
   output intervals may change. An Eco run continues on the frequency tables saved in its checkpoint; it does not
   fit them again.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
