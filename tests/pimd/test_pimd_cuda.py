@@ -231,3 +231,16 @@ def test_cuda_pressure_follows_the_cpu_engine(synthetic):
     gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
     for name in ("pressure_cv", "stress_cv_xx", "stress_cv_yz"):
         np.testing.assert_allclose(gpu.log[name], cpu.log[name], rtol=1e-7, atol=1e-6)
+
+
+def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
+    """PILE-G (#530) on CUDA, in the captured half steps, follows the CPU run."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"))
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["conserved"], a.log["conserved"], rtol=1e-9)

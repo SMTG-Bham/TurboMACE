@@ -18,6 +18,7 @@ not depend on which walkers run beside it, and a checkpoint restores the generat
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -603,6 +604,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if constrain_centroid is not None:
         if fixed is not None:
             raise ValueError("constrain_centroid cannot be combined with fixed atoms (FixAtoms, FixCartesian)")
+        if thermostat is not None and thermostat.rescales:
+            raise ValueError("constrain_centroid cannot be combined with PILE(centroid='global'): the constraint's "
+                             "degree of freedom is not along the Cartesian centroid coordinates")
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
     full_tm = None
@@ -837,6 +841,20 @@ class _Run:
         self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
             self.omega, st.masses, st.kt_atom(), self.P, self.dt if self.bcocb else 0.5 * self.dt)
         self.half_inv_mass = 0.5 / st.masses
+        self.gterms = None  # PILE-G (#530)
+        if self.thermostat is not None and self.thermostat.rescales:
+            gmask = torch.ones((st.A, 3), dtype=torch.float64, device=st.device)
+            if self.free is not None:
+                gmask = gmask * self.free
+            if self.fmask is not None:
+                gmask = gmask * (1.0 - self.fmask)
+            flat = gmask.reshape(-1).cpu().numpy()
+            first = [3 * int(st.offsets[w]) + (int(np.argmax(flat[3 * st.offsets[w]:3 * st.offsets[w + 1]]))
+                                               if flat[3 * st.offsets[w]:3 * st.offsets[w + 1]].any() else 0)
+                     for w in range(st.W)]
+            delta = self.dt if self.bcocb else 0.5 * self.dt
+            self.gterms = (gmask, st.walker_sum(gmask.sum(1)), torch.as_tensor(first, device=st.device),
+                           math.exp(-delta / (self.thermostat.tau * units.fs)), self.P * st.kt())
         # normal-mode transforms per walker, so that a walker's bits do not depend on the others (normal_modes.py)
         self.blocks = [(int(st.offsets[w]), int(st.offsets[w + 1])) for w in range(st.W)]
         self.spring_terms = None if self.springs is None else (self.C, self.omega, self.blocks)  # estimators' springs
@@ -876,11 +894,29 @@ class _Run:
         Pm = to_modes(self.C, p, self.blocks)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
-        Pm.mul_(c).addcmul_(normals_tagged(self.keys, tag, THERMOSTAT), sigma)
+        xi = normals_tagged(self.keys, tag, THERMOSTAT)
+        Pm.mul_(c).addcmul_(xi, sigma)
+        if self.gterms is not None:
+            self._rescale_centroid(Pm, xi)
         if self.free is not None:
             Pm.mul_(self.free)  # the fixed coordinates' noise is drawn and discarded
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
         p.copy_(from_modes(self.C, Pm, self.blocks))
+
+    def _rescale_centroid(self, Pm, xi):
+        """PILE-G (#530): each walker's centroid momenta ``Pm[0]`` scaled by the stochastic velocity rescaling
+        factor of its centroid kinetic energy (target ``N_f P kB T/2`` in normal-mode momenta), with the normal
+        ``R1`` and the chi-square variate from the centroid mode's normals ``xi[0]`` of this O step (a local
+        thermostat's, unused by PILE-G)."""
+        from ..md.integrators import bussi_alpha
+
+        st = self.state
+        gmask, nf, first, c, kt = self.gterms
+        p0, x0 = Pm[0], xi[0]
+        k = st.walker_sum((p0 * p0 * gmask).sum(1) * self.half_inv_mass)
+        r1 = x0.reshape(-1)[first]
+        chi = st.walker_sum((x0 * x0 * gmask).sum(1)) - r1 * r1
+        p0.mul_(bussi_alpha(k, nf, kt, c, chi, r1)[st.walker][:, None])
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
         """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
