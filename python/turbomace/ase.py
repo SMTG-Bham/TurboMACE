@@ -152,7 +152,9 @@ class TurboMACECalculator(Calculator):
         """Return the list of changes that require a new calculation.
 
         Extends ASE's check with the model's per-system input features: ``"features"`` is added
-        if they differ from those used in the last calculation.
+        if they differ from those used in the last calculation (and likewise ``"polar_inputs"`` and
+        ``"dispersion_charge"``). These are read from ``atoms.info`` only when ASE's own check finds no
+        change: any change already means a new calculation, so the list then holds ASE's changes alone.
 
         Parameters
         ----------
@@ -167,6 +169,8 @@ class TurboMACECalculator(Calculator):
             ASE change names, plus ``"features"`` if the input features changed.
         """
         changes = super().check_state(atoms, tol=tol)
+        if changes:  # a new calculation anyway: skip reading the inputs from atoms.info (#522)
+            return changes
         if self.atoms is not None and self.model.program.meta.get("embedding"):
             features = features_from_atoms(self.model.program, [atoms])
             if (self._feature_state is None
@@ -211,14 +215,18 @@ class TurboMACECalculator(Calculator):
             self._directory_seen = self._directory
         want_stress = bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties
+        # the features are read from atoms.info once per calculation: for the engine and as the state compared by
+        # check_state (#522; features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
+        features = features_from_atoms(self.model.program, [self.atoms])
         res = None
         if self.model.is_cuda and self.neighbors.skin > 0:
             ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
-            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies)
+            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
+                                                features=features)
         if res is None:
             g, cells, pbcs = self.neighbors(self.atoms)
             res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
-                                            want_energies, True)
+                                            want_energies, True, features=features)
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
         if want_energies:
@@ -230,9 +238,7 @@ class TurboMACECalculator(Calculator):
             self.results["dipole"] = res["dipole"]
         # ASE's atom comparison omits atoms.info, whose values can also be
         # mutated in place. Keep independent copies of the effective inputs.
-        self._feature_state = {
-            k: v.copy() for k, v in features_from_atoms(self.model.program, [self.atoms]).items()
-        }
+        self._feature_state = {k: v.copy() for k, v in features.items()}
         correction = self.model.dispersion
         if correction is not None and correction.model == "d4":
             self._dispersion_charge_state = correction.charges_from_atoms([self.atoms]).copy()

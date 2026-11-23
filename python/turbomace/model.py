@@ -1347,7 +1347,7 @@ class TurboMACE:
             io = self._cuda_io = _cuda_io.CudaIO(self.device)
         return io
 
-    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy):
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
         ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
@@ -1372,10 +1372,12 @@ class TurboMACE:
             self._topo_dev = td = (ver, sp, sy)
         pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)])
         views = io.outputs(N, 1, True, stress)
-        from .embedding import features_from_atoms
+        if features is None:
+            from .embedding import features_from_atoms
 
+            features = features_from_atoms(self.program, [atoms])
         self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
-                           features=features_from_atoms(self.program, [atoms]), cells=cell_t,
+                           features=features, cells=cell_t,
                            out=(views["e"], views["f"], views.get("w")))
         res = self._fetch_io()
         return self._finish(res, [cell], [pbc], True, stress, False, True)
@@ -1746,14 +1748,16 @@ class TurboMACE:
         marks.report()
         return out
 
-    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single):
-        """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute`."""
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, features=None):
+        """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute` (``features``: those
+        of ``atoms_list`` when the caller has read them already)."""
         from .embedding import features_from_atoms
         from .polar import system_inputs
 
         inputs = system_inputs(atoms_list, self.dispersion, self.is_polar)  # D4 and polar charges reconciled
-        res = self.compute_graph(g, forces=forces, virial=stress,
-                                 features=features_from_atoms(self.program, atoms_list),
+        if features is None:
+            features = features_from_atoms(self.program, atoms_list)
+        res = self.compute_graph(g, forces=forces, virial=stress, features=features,
                                  node_energy=node_energy, cells=cells, pbc=pbcs, **inputs)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 

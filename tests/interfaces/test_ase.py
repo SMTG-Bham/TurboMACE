@@ -80,6 +80,36 @@ def test_ase_removed_feature_reverts_to_default(embedded_tm):
     assert atoms.get_potential_energy() == pytest.approx(expected, abs=1e-12)
 
 
+def test_ase_reads_features_once_per_calculation(embedded_tm, monkeypatch):
+    """A step that moves the atoms reads the features from ``atoms.info`` twice (the calculation, then the check of
+    the cached result), not four times; features changed together with the positions are still used (#522)."""
+    import turbomace.ase as tase
+    import turbomace.embedding as emb
+
+    atoms = sample_structures()[2]
+    atoms.info["total_charge"] = 1.0
+    atoms.calc = TurboMACECalculator(embedded_tm)
+    atoms.get_forces()
+    reads = []
+    real = emb.features_from_atoms
+
+    def counted(*args):
+        reads.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(emb, "features_from_atoms", counted)
+    monkeypatch.setattr(tase, "features_from_atoms", counted)
+    atoms.positions[0, 0] += 0.01
+    atoms.info["total_charge"] = -1.0
+    forces = atoms.get_forces()
+    energy = atoms.get_potential_energy()
+    assert len(reads) == 2
+    monkeypatch.undo()
+    fresh = embedded_tm.compute(atoms)
+    assert energy == pytest.approx(fresh["energy"], abs=1e-12)
+    np.testing.assert_allclose(forces, fresh["forces"], rtol=0, atol=1e-12)
+
+
 def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
     """The calculator's copy of the atoms (#104) is refreshed in place while the layout is unchanged; it holds what
     ``atoms.copy()`` would, and the results do not depend on it."""
