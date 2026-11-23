@@ -182,8 +182,8 @@ res = pimd(slab, model, beads=16, temperature=300, timestep=0.25, steps=4000, tr
   biases, contraction, `kinetic_cv_tensors`, `rpmd` (the fixed atoms stay at rest), and `isotope_free_energy` and
   `isotope_fep`, whose classical part `delta_f_classical` counts `kB T/2` per free component (a fixed atom's mass
   does not matter).
-- **Refused:** `constrain_centroid` and `rpmd_rate` with fixed atoms, and other constraints (`FixCom`,
-  `FixBondLengths`, ...). `initial_beads` must keep fixed coordinates at their input positions.
+- **Refused:** `constrain_centroid`, `rpmd_rate` and `mean(..., reweight="ti")` with fixed atoms, and other
+  constraints (`FixCom`, `FixBondLengths`, ...). `initial_beads` must keep fixed coordinates at their input positions.
 - **Restarts:** the configuration records the fixed coordinates, and a restart refuses others.
 - **Checked:** in a harmonic trap with whole atoms and one component fixed, the free coordinates give the exact
   finite-P values of the free subsystem (`kinetic_cv`, `kinetic_prim`, the potential less the fixed atoms'
@@ -659,35 +659,6 @@ r.times, r.kappa            # the transmission coefficient against time
 - **The constrained ensemble:** the frozen coordinate's centroid momentum is removed after every kick and thermostat
   step, so the centroid stays exactly on the surface. A stiff umbrella would only approximate this.
 
-### Kinetic isotope effects
-
-`kinetic_isotope_effect` gives the ratio of the centroid QTST rates of two isotopologues from one batched run of the
-light one (#536), by path-integral free-energy perturbation (PI-FEP; Major and Gao, J. Chem. Theory Comput. 3, 949
-(2007)):
-
-```python
-from turbomace.pimd import kinetic_isotope_effect
-
-r = kinetic_isotope_effect(atoms, model, {"H": 2.01410178}, beads=16, x_reactant=-2.3, x_barrier=0.0, atom=0,
-                           axis=0, temperature=600, replicas=8, steps=6000, timestep=0.25)
-r.ratio, r.error              # k_H / k_D
-```
-
-- **Method:** replicas of the light isotope run with the coordinate's centroid held at `x_reactant` and at
-  `x_barrier`, as `rpmd_rate` holds it. At each point every frame's beads of the changed atoms are scaled about their
-  centroids by `sqrt(m0/m1)` (`isotope_fep`'s scaled coordinates, which keep the centroid) and evaluated, giving
-  `dF(x) = F_m1(x) - F_m0(x)` less a classical term that is the same at both points. For a reactant free along the
-  coordinate, `k_QTST = (2 pi beta m_a)^(-1/2) exp(-beta (F(x_b) - F(x_r)))`, so
-  `k(m0)/k(m1) = sqrt(m1_a/m0_a) exp(-beta (dF(x_r) - dF(x_b)))`. At `P = 1` only the prefactor remains.
-- **RPMD rates:** multiply by `kappa_m0 / kappa_m1`, the transmission coefficients of `rpmd_rate` for each isotope
-  (near 1 above the crossover temperature).
-- **Limits:** a Cartesian coordinate of one atom (no `cv=` yet) and a reactant free along it; a bound reactant
-  needs the reactant well's profile for both isotopes, which this does not compute. Isolated structures without
-  constraints.
-- **Checked:** H against D on the Eckart barrier at 600 K (P = 16) gives 1.681 +- 0.004 against the exact quantum
-  ratio 1.729 and the classical 1.414, and the ratio of two `rpmd_rate` QTST calculations is 1.676 +- 0.019; one
-  bead gives the prefactor exactly.
-
 ### General collective variables
 
 `cv=` replaces `atom` and `axis` with a collective variable of the centroid: `CartesianCV(atom, axis)` (the same as
@@ -722,6 +693,35 @@ r = rpmd_rate(atoms, model, cv=xi, x_reactant=-0.8, x_barrier=0.0, beads=32, tem
   `s = r_ON` came out 0.15-0.25 kB T high in tests. Keep the nodes and the dividing surface clear of the ends.
 - **Not yet:** periodic structures (the distances are between continuous centroids) and variables other than
   linear combinations of distances.
+
+### Kinetic isotope effects
+
+`kinetic_isotope_effect` gives the ratio of the centroid QTST rates of two isotopologues from one batched run of the
+light one (#536), by path-integral free-energy perturbation (PI-FEP; Major and Gao, J. Chem. Theory Comput. 3, 949
+(2007)):
+
+```python
+from turbomace.pimd import kinetic_isotope_effect
+
+r = kinetic_isotope_effect(atoms, model, {"H": 2.01410178}, beads=16, x_reactant=-2.3, x_barrier=0.0, atom=0,
+                           axis=0, temperature=600, replicas=8, steps=6000, timestep=0.25)
+r.ratio, r.error              # k_H / k_D
+```
+
+- **Method:** replicas of the light isotope run with the coordinate's centroid held at `x_reactant` and at
+  `x_barrier`, as `rpmd_rate` holds it. At each point every frame's beads of the changed atoms are scaled about their
+  centroids by `sqrt(m0/m1)` (`isotope_fep`'s scaled coordinates, which keep the centroid) and evaluated, giving
+  `dF(x) = F_m1(x) - F_m0(x)` less a classical term that is the same at both points. For a reactant free along the
+  coordinate, `k_QTST = (2 pi beta m_a)^(-1/2) exp(-beta (F(x_b) - F(x_r)))`, so
+  `k(m0)/k(m1) = sqrt(m1_a/m0_a) exp(-beta (dF(x_r) - dF(x_b)))`. At `P = 1` only the prefactor remains.
+- **RPMD rates:** multiply by `kappa_m0 / kappa_m1`, the transmission coefficients of `rpmd_rate` for each isotope
+  (near 1 above the crossover temperature).
+- **Limits:** a Cartesian coordinate of one atom (no `cv=` yet) and a reactant free along it; a bound reactant
+  needs the reactant well's profile for both isotopes, which this does not compute. Isolated structures without
+  constraints.
+- **Checked:** H against D on the Eckart barrier at 600 K (P = 16) gives 1.681 +- 0.004 against the exact quantum
+  ratio 1.729 and the classical 1.414, and the ratio of two `rpmd_rate` QTST calculations is 1.676 +- 0.019; one
+  bead gives the prefactor exactly.
 
 ## Restartable drivers
 
