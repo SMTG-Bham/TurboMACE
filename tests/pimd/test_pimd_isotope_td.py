@@ -83,7 +83,7 @@ def test_one_bead_is_classical():
 def test_direct_fractionation_between_two_sites(method, m1):
     """The fractionation between the soft and the stiff site, ``F(heavy at the soft site) - F(heavy at the stiff
     site)``, from one all-H run with the correlation of the two averages in its error, matches the exact value with
-    both estimators."""
+    both estimators; for these independent sites its error is the two per-atom errors combined."""
     T, P = 300.0, 8
     model = HarmonicTrap({1: 1.0, 3: 3.0})
     fep = isotope_fep(two_sites(), model, [m1, m1], beads=P, temperature=T, replicas=8, steps=4000, discard=200.0,
@@ -93,7 +93,8 @@ def test_direct_fractionation_between_two_sites(method, m1):
     ddf, err = fep.fractionation(0, 1)
     assert exact > 0 and abs(ddf - exact) < 4 * err, (ddf, exact, err)
     np.testing.assert_allclose(ddf, fep.delta_f_atoms[0] - fep.delta_f_atoms[1], rtol=1e-10)
-    assert err > 0
+    # the two trapped atoms move independently, so the correlated error is the per-atom errors in quadrature
+    assert 0.8 < err / np.hypot(fep.error_atoms[0], fep.error_atoms[1]) < 1.25
 
 
 def test_argument_checks():

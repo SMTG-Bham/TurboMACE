@@ -281,7 +281,8 @@ class IsotopeFEP:
             raise ValueError(f"atoms {a} and {b} must be two different substituted atoms (changed: {changed})")
         ka, kb = changed.index(a), changed.index(b)
         kt = units.kB * float(self.temperature)
-        w = [[np.exp(-(d[:, k] - d[:, k].min()) / kt) for d in self.delta_v_atoms] for k in (ka, kb)]
+        shifts = [min(float(d[:, k].min()) for d in self.delta_v_atoms) for k in (ka, kb)]  # one per atom
+        w = [[np.exp(-(d[:, k] - s) / kt) for d in self.delta_v_atoms] for k, s in zip((ka, kb), shifts)]
         means = [np.mean([x.mean() for x in wk]) for wk in w]
         errs = [mean_and_error(-kt * (wa / means[0] - wb / means[1]))[1] for wa, wb in zip(*w)]
         return float(self.delta_f_atoms[a] - self.delta_f_atoms[b]), float(np.sqrt(np.sum(np.square(errs))) /
