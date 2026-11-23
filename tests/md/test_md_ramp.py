@@ -10,6 +10,14 @@ speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
 a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and runs under Langevin; the plateau is
 exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
 
+Continuation (#519): a run split into two calls (``first_step``) is the unbroken run bit for bit for the stateless
+thermostats with counter-based noise (also at a constant temperature) when the masses let the velocities pass through
+ASE's momenta unchanged: on the CPU engine at the default skin (the logged pressure to rounding), with the stand-in at
+skin=0 (it sums forces in the neighbour list's order); to rounding with a skin and argon's mass, and speculative chunks
+continue it as one sync per step does, bit for bit; missing velocities are drawn at the target of ``first_step``; the
+argument checks; the schedule a ``domains=`` checkpoint stores and the resume check (CPU, on the checkpoint files; the
+CUDA domains test runs it end to end).
+
 The model is the Lennard-Jones stand-in of tests/support/relax_helpers.py (argon-like); all runs are seeded.
 """
 
@@ -19,7 +27,8 @@ import torch
 
 from support.relax_helpers import LJModel, thermal_argon
 from support.devices import requires_cuda
-from turbomace.md import MD, NPT, NVT, Bussi, IsotropicMTK, Langevin, NoseHooverChain, Ramp
+from turbomace.md import (GJF, MD, NPT, NVT, Andersen, Berendsen, Bussi, IsotropicMTK, Langevin, NoseHooverChain, Ramp,
+                          ReplicaExchange, VECLangevin)
 
 torch.set_default_dtype(torch.float64)
 
@@ -193,12 +202,182 @@ def test_ramp_without_a_thermostat_warns():
         MD(LJModel(), ensemble=NVE(), timestep=4.0).run(argon(), temperature=Ramp(40.0, 80.0), steps=2)
 
 
+def _argon32(seed):
+    """Argon with masses of 32: ASE keeps momenta (mass times velocity), and with a power-of-two mass the velocities
+    come back from them unchanged, so a run continued from ``result.atoms`` starts from the exact state."""
+    at = argon(seed=seed)
+    at.set_masses(np.full(len(at), 32.0))
+    return at
+
+
+def _split(md, structs, temperature, n, m):
+    """``n`` steps, then ``m`` more from the results with ``first_step=n``; and the unbroken ``n + m`` steps."""
+    first = md.run(structs, temperature=temperature, steps=n)
+    second = md.run([r.atoms for r in first], temperature=temperature, steps=m, first_step=n)
+    return first, second, md.run(structs, temperature=temperature, steps=n + m)
+
+
+def _same_as_unbroken(first, second, whole, n):
+    for a, b, w in zip(first, second, whole):
+        assert not w.failed and (a.steps, b.steps) == (n, w.steps)
+        assert np.array_equal(b.atoms.positions, w.atoms.positions)
+        assert np.array_equal(b.atoms.get_velocities(), w.atoms.get_velocities())
+        assert a.log.tobytes() == w.log[w.log["step"] <= n].tobytes()
+        assert b.log.tobytes() == w.log[w.log["step"] > n].tobytes()  # (no row for step n itself)
+
+
+_STATELESS = [Langevin(0.02), Bussi(tau=40.0), Berendsen(tau=40.0), Andersen(collision_frequency=0.01), GJF(0.02),
+              VECLangevin(0.02)]
+
+
+def _close_to_unbroken(second, whole, n):
+    for b, w in zip(second, whole):
+        assert not w.failed and b.steps == w.steps
+        assert np.abs(b.atoms.positions - w.atoms.positions).max() < 1e-12
+        assert np.abs(b.atoms.get_velocities() - w.atoms.get_velocities()).max() < 1e-12
+        tail = w.log[w.log["step"] > n]
+        for f in ("step", "target_temperature"):
+            assert np.array_equal(b.log[f], tail[f]), f
+        np.testing.assert_allclose(b.log["temperature"], tail["temperature"], rtol=1e-10)
+
+
+@pytest.mark.parametrize("thermo", _STATELESS, ids=lambda t: type(t).__name__)
+def test_continued_ramp_is_the_unbroken_run(thermo):
+    """20 steps, then 30 with first_step=20, in the middle of a ramp (hold 5, 40 steps): the 50-step run bit for bit
+    (counter-based noise keyed by the step, the target by the step); log rows and result.steps count from 0. skin=0
+    rebuilds the neighbour list at every step in both runs: with a skin the second call builds a fresh list at step 20,
+    in whose pair order this Lennard-Jones stand-in sums its forces (last bit, the test below; the CPU engine's forces
+    do not depend on it, test_continued_ramp_on_the_cpu_engine_is_the_unbroken_run)."""
+    md = MD(LJModel(), ensemble=NVT(thermo), timestep=4.0, log_interval=5, seed=3, noise="hash", skin=0.0)
+    first, second, whole = _split(md, [_argon32(1), _argon32(2)], Ramp(30.0, 90.0, steps=40, hold=5), 20, 30)
+    _same_as_unbroken(first, second, whole, 20)
+    assert second[0].log["target_temperature"][-1] == 90.0
+
+
+def test_continued_runs_with_a_skin_chunks_and_constant_temperatures(monkeypatch):
+    """With a skin (and argon's mass, whose momenta round in ASE) the continued run is the unbroken one to rounding,
+    with the same steps and targets; speculative chunks (TM_MD_SYNC=8) continue it bit for bit as one sync per step
+    does. At a constant temperature (the noise counter alone) skin=0 gives the unbroken run bit for bit, and without
+    first_step the second call starts the noise again."""
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=6.0, log_interval=5, seed=2, noise="hash", skin=0.3)
+    ramps = [Ramp(60.0, 200.0, steps=50), Ramp(60.0, 10.0, steps=30, hold=10)]
+    runs = {}
+    for sync in ("1", "8"):
+        monkeypatch.setenv("TM_MD_SYNC", sync)
+        runs[sync] = _split(md, [argon(seed=1), argon(seed=4)], ramps, 25, 55)
+    _close_to_unbroken(runs["1"][1], runs["1"][2], 25)
+    _same(runs["1"][1], runs["8"][1])
+    _, st = md.run([r.atoms for r in runs["8"][0]], temperature=ramps, steps=55, first_step=25, return_stats=True)
+    assert st.host_syncs < st.steps  # the continued call ran speculative chunks
+    monkeypatch.delenv("TM_MD_SYNC")
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=6.0, log_interval=5, seed=2, noise="hash", skin=0.0)
+    first, second, whole = _split(md, [_argon32(5)], 50.0, 15, 15)
+    _same_as_unbroken(first, second, whole, 15)
+    again = md.run([r.atoms for r in first], temperature=50.0, steps=15)
+    assert np.abs(again[0].atoms.positions - whole[0].atoms.positions).max() > 1e-6
+
+
+def test_continued_run_draws_missing_velocities_at_the_current_target():
+    """A structure without velocities continued at step 25 of a ramp gets them at the target of step 25 (60 K), as a
+    constant 60 K run draws them; no log row, and result.steps is 25."""
+    ramp = Ramp(30.0, 90.0, steps=40, hold=5)
+    at = argon()
+    del at.arrays["momenta"]
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, seed=3)
+    r = md.run(at, temperature=ramp, steps=0, first_step=25)
+    want = md.run(at, temperature=ramp.at(25, 0), steps=0)
+    assert ramp.at(25, 0) == 60.0
+    assert np.array_equal(r.atoms.get_velocities(), want.atoms.get_velocities())
+    assert r.steps == 25 and len(r.log) == 0
+
+
+def test_first_step_checks():
+    md = MD(LJModel())
+    for bad in (-1, 1.5):
+        with pytest.raises(ValueError, match="first_step must be"):
+            md.run(argon(), steps=1, first_step=bad)
+    with pytest.raises(ValueError, match="needs its steps"):  # steps=None spans one call: it cannot continue
+        md.run(argon(), steps=1, first_step=10, temperature=Ramp(30.0, 90.0))
+    flat = md.run(argon(), steps=1, first_step=10, temperature=Ramp(30.0, 30.0))  # (a flat Ramp is a constant)
+    assert flat.steps == 11 and list(flat.log["step"]) == [11]
+    with pytest.raises(ValueError, match="checkpoint_dir"):
+        MD(LJModel(), domains="auto").run(argon(), steps=1, first_step=5)
+    with pytest.raises(ValueError, match="exchange"):
+        md.run([argon(), argon()], temperature=[30.0, 40.0], steps=1, first_step=5, exchange=ReplicaExchange(10))
+
+
+def test_domains_checkpoint_stores_and_checks_the_schedule(tmp_path):
+    """What ``domains=`` checkpoints write to ``ensemble.json`` (the resolved schedule) and the check of a resumed run
+    against it: the same schedule (also a Ramp(steps=None) resolved against the same total steps, or given its resolved
+    steps explicitly) resumes; another ramp, a ramp against a constant, or a Ramp(steps=None) with another total raises;
+    constant temperatures may change; a checkpoint written before the schedule was stored is not checked."""
+    import json
+
+    from turbomace.domain_decomposition.md import _ensemble_file, _resumed_ensemble
+    from turbomace.md.schedule import checkpoint_record, resolve
+
+    def rec(temperature, steps):
+        return checkpoint_record(resolve(temperature, 1, steps)[0][0])
+
+    def write(content):  # as turbomace.domain_decomposition.checkpoint writes the files of rank 0
+        sub = tmp_path / "step0000000010"
+        sub.mkdir(exist_ok=True)
+        with open(sub / "ensemble.json", "w") as f:
+            json.dump(content, f)
+        (tmp_path / "latest").write_text("step0000000010\n")
+
+    ens = NVT(Langevin(0.02))
+    write(_ensemble_file(ens, [{}], rec(Ramp(300.0, 600.0, hold=5), 30)))
+    saved = _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 600.0, hold=5), 30))
+    assert saved["ensemble"] == ens.to_dict()
+    assert saved["temperature"] == {"start": 300.0, "end": 600.0, "hold": 5, "steps": 25}
+    _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 600.0, steps=25, hold=5), 40))  # the same, explicitly
+    for other in (rec(Ramp(300.0, 600.0, hold=5), 40), rec(Ramp(300.0, 900.0, hold=5), 30), rec(300.0, 30)):
+        with pytest.raises(ValueError, match=r"written with temperature Ramp\(300.0, 600.0, steps=25, hold=5\)"):
+            _resumed_ensemble(str(tmp_path), other)
+    write(_ensemble_file(ens, [{}], rec(300.0, 30)))
+    _resumed_ensemble(str(tmp_path), rec(350.0, 30))
+    with pytest.raises(ValueError, match="same constant temperature"):
+        _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 600.0), 30))
+    write({"ensemble": ens.to_dict(), "state": [{}]})  # written before #519
+    assert _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 900.0), 30))["ensemble"] == ens.to_dict()
+
+
 @pytest.fixture(scope="module")
 def synthetic():
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     return export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))
+
+
+def test_continued_ramp_on_the_cpu_engine_is_the_unbroken_run(synthetic):
+    """The CPU engine (a synthetic MACE model) at the default skin, a water lattice with masses 1 and 16 (ASE's momenta
+    give the velocities back unchanged): 20 + 30 steps are the 50-step run bit for bit in positions, velocities and
+    every log column but the pressure. Its virial is summed over the second call's fresh neighbour list, which may round the
+    last bit differently (measured: 4e-16 GPa at two log steps)."""
+    from ase.md.velocitydistribution import Stationary, thermalize_momenta
+
+    from support.molecules import water_lattice
+    from turbomace import load
+
+    at = water_lattice()
+    at.set_masses(np.where(at.numbers == 1, 1.0, 16.0))
+    thermalize_momenta(at, temperature_K=300, rng=np.random.default_rng(0))
+    Stationary(at)
+    md = MD(load(synthetic), ensemble=NVT(Langevin(0.05)), timestep=0.5, log_interval=5, seed=4, noise="hash")
+    ramp = Ramp(300.0, 600.0, steps=40, hold=5)
+    first, second, whole = _split(md, [at], ramp, 20, 30)
+    (a,), (b,), (w,) = first, second, whole
+    assert (a.steps, b.steps, w.steps) == (20, 50, 50) and not w.failed
+    assert np.array_equal(b.atoms.positions, w.atoms.positions)
+    assert np.array_equal(b.atoms.get_velocities(), w.atoms.get_velocities())
+    tail = w.log[w.log["step"] > 20]
+    for f in b.log.dtype.names:
+        if f == "pressure":
+            np.testing.assert_allclose(b.log[f], tail[f], rtol=1e-12, atol=1e-12)
+        else:
+            assert np.array_equal(b.log[f], tail[f]), f
 
 
 @pytest.mark.cuda
