@@ -41,7 +41,7 @@ from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, s
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
-from .schedule import KtSchedule, resolve as resolve_schedule, warn_unfollowed
+from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
 
@@ -87,7 +87,8 @@ class MDResult:
         or an atom moving more than 10 Angstrom in one step (``|v| dt``; finite energies do not save such
         a run). Also set when it alone did not fit in device memory. A warning names the reason.
     steps : int
-        Steps completed.
+        Steps completed (the number of the last step completed: with ``run(..., first_step=N)`` it counts the
+        earlier call's ``N`` too, as after a ``domains=`` resume).
     log : numpy.ndarray
         Structured array with fields ``step``, ``energy`` (potential, eV), ``kinetic`` (eV),
         ``temperature`` (K) and ``pressure`` (GPa, with the kinetic term; NaN unless the
@@ -478,6 +479,7 @@ class MD(_SimulationConfig):
             "checkpoint_interval",
             "trajectory_dir",
             "exchange",
+            "first_step",
         )
     )
 
@@ -494,6 +496,7 @@ class MD(_SimulationConfig):
         checkpoint_interval=0,
         trajectory_dir=None,
         exchange=None,
+        first_step=0,
     ):
         """Run dynamics on fresh inputs using this configuration.
 
@@ -516,10 +519,26 @@ class MD(_SimulationConfig):
             ``start`` to ``end`` with the step number (velocities drawn at ``start``); the log's
             ``target_temperature`` records it. ``conserved`` is not conserved while the target moves.
             ``NoseHooverChain`` and the MTK barostats need a positive ``start`` and ``end``; ``NVE`` has nothing
-            that follows a ramp (warns). Each call starts the ramp at its first step; ``domains=`` runs resumed
-            from a checkpoint continue it when given the same ``Ramp`` and ``steps``.
+            that follows a ramp (warns). The target is a function of the step number: a call with ``first_step``
+            continues the ramp, and a ``domains=`` run resumed from a checkpoint continues it (the checkpoint
+            stores the schedule and refuses another moving one).
         steps : int, optional
             Number of steps (default 1000).
+        first_step : int, optional
+            Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
+            are numbered from ``first_step + 1``, so a :class:`~turbomace.md.Ramp`, counter-based noise
+            (``noise="hash"``), log and trajectory steps and step-interval components continue where the earlier
+            call stopped; ``result.steps`` and the log count from 0 as in one unbroken run (no row for
+            ``first_step`` itself, the earlier call logged it). Pass the earlier call's ``result.atoms``: their
+            velocities are taken as they are (no centre-of-mass removal); structures without velocities get them at
+            the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
+            ``None``). Component state (Nose-Hoover chains, barostat momenta, Monte Carlo step sizes) and the
+            ``noise="torch"`` generator start again with each call. With ``noise="hash"`` and the stateless
+            thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the trajectory of
+            one to rounding: the second call builds a fresh neighbour list, whose pair order can round the forces
+            differently in the last bit, and ``ase.Atoms`` stores momenta (mass times velocity), which can round the
+            velocities. Bit for bit where neither happens (``skin=0``, power-of-two masses). Not with ``exchange`` or
+            ``domains`` (which resume from ``checkpoint_dir``).
         structure_ids : sequence of int, optional
             The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
             ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
@@ -531,9 +550,11 @@ class MD(_SimulationConfig):
         checkpoint_dir, checkpoint_interval : optional
             With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
             (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
-            the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
-            the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
-            repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
+            the components' per-system state and the temperature schedule in ``ensemble.json``). If
+            ``checkpoint_dir`` already holds a checkpoint the run resumes from it (any number of ranks) and runs to
+            ``steps`` in total, so the same call can be repeated in a chain of jobs (``ValueError`` if the saved or
+            the given temperature is a moving ``Ramp`` and they differ); :func:`turbomace.md.checkpoint_ensemble`
+            reads the saved ensemble.
         trajectory_dir : str, optional
             With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
             (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
@@ -563,6 +584,11 @@ class MD(_SimulationConfig):
         """
         if not math.isfinite(steps) or int(steps) != steps or steps < 0:
             raise ValueError("steps must be a nonnegative integer")
+        if not math.isfinite(first_step) or int(first_step) != first_step or first_step < 0:
+            raise ValueError("first_step must be a nonnegative integer")
+        first_step = int(first_step)
+        if first_step and exchange is not None:
+            raise ValueError("first_step is not supported with exchange (the replicas' ladder would start again)")
         if exchange is not None:
             from .exchange import ReplicaExchange
 
@@ -583,6 +609,7 @@ class MD(_SimulationConfig):
                 checkpoint_interval=checkpoint_interval,
                 trajectory_dir=trajectory_dir,
                 exchange=exchange,
+                first_step=first_step,
             ),
         )
         if dispatched:
@@ -615,6 +642,10 @@ class MD(_SimulationConfig):
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
             from ..domain_decomposition.md import _DomainMDRun
+
+            if first_step:
+                raise ValueError("first_step is for single-device runs; a domains= run continues from its "
+                                 "checkpoint_dir (the same call resumes it)")
 
             return _DomainMDRun(
                 structures,
@@ -650,7 +681,7 @@ class MD(_SimulationConfig):
             )
         structures, single = _structure_list(structures)
         # a float, a Ramp (#127), or one of either per structure: (start, end, hold, length) per structure
-        sched, ramps = resolve_schedule(temperature, len(structures), int(steps))
+        sched, ramps = resolve_schedule(temperature, len(structures), int(steps), first_step)
         warn_unfollowed(ramps, ensemble)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
@@ -669,16 +700,18 @@ class MD(_SimulationConfig):
         for i, at in enumerate(structures):
             masses = np.asarray(at.get_masses(), dtype=np.float64)
             kt = float(units.kB * temps[i])
+            s0, s1, hold, length = sched[i]
+            schedule = (kt, float(units.kB * s1), hold, length) if s1 != s0 else None
+            if schedule is not None and first_step:  # a continued ramp (#519): the target of step first_step
+                kt = float(units.kB * target_at(sched[i], first_step))
             n = len(at)
             dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
-                if com and n:
+                if com and n and not first_step:  # (a continued run takes them as they are, #519)
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
                 vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
-            s0, s1, hold, length = sched[i]
-            schedule = (kt, float(units.kB * s1), hold, length) if s1 != s0 else None
             if not (
                 np.isfinite(at.positions).all()
                 and np.isfinite(vel).all()
@@ -699,6 +732,7 @@ class MD(_SimulationConfig):
                     dof,
                     ids[i],
                     np.array(at.cell.array, dtype=np.float64),
+                    steps_done=first_step,
                     cons=bound[i],
                     com=com,
                     schedule=schedule,
@@ -727,7 +761,7 @@ class MD(_SimulationConfig):
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
-            steps=int(steps),
+            steps=first_step + int(steps),  # the last step's number: steps run from first_step + 1 (#519)
             seed=int(seed),
             fix_com=fix_com,
             skin=skin,  # (a number, or "auto": settled per batch in _BatchedMDRun.run)

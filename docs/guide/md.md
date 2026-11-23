@@ -56,6 +56,7 @@ order (one for a single `ase.Atoms`):
 | `temperature` | `300` | Target temperature (K): one value, a `Ramp`, or one of either per structure (see [Temperature ramps](#temperature-ramps)) |
 | `timestep` | `1.0` | Time step (fs) |
 | `steps` | `1000` | Number of steps |
+| `first_step` | `0` | Steps an earlier call already ran: this call continues it (see [Continuing a run](#continuing-a-run)) |
 | `seed` | `0` | Seed of the initial velocities and the thermostat noise |
 | `log_interval` | `10` | Log every this many steps (and at the first and last) |
 | `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
@@ -138,6 +139,36 @@ of an earlier run) keep their velocities. Others get Maxwell-Boltzmann velocitie
 `temperature`, drawn from `seed` and the structure's position in the list, so they do not depend on
 how the structures are batched.
 
+## Continuing a run
+
+`run(..., first_step=N)` continues a run that has completed `N` steps: pass the earlier call's
+`result.atoms` and the same `temperature`, and this call's steps are numbered `N + 1` to `N + steps`.
+
+```python
+md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, noise="hash")
+ramp = Ramp(300, 1500, steps=20000)
+first = md.run(atoms, temperature=ramp, steps=10000)
+second = md.run(first.atoms, temperature=ramp, steps=10000, first_step=10000)
+```
+
+- Everything keyed by the step continues: a `Ramp` target, counter-based noise (`noise="hash"`), the
+  log and trajectory steps, `result.steps` and step intervals (a Monte Carlo barostat's `interval`).
+  The log has no row for step `N` itself (the earlier call logged it), as after a `domains=` resume.
+- The velocities are taken as they are (their centre-of-mass motion is not removed again).
+  Structures without velocities get them at the target temperature of step `N`.
+- A `Ramp` continued this way needs its `steps`: `steps=None` spans the steps of one call, so
+  `first_step` refuses it.
+- Component state starts again with each call: Nose-Hoover chain and barostat momenta, the Monte Carlo
+  barostat's step size, and the `noise="torch"` generator. With `noise="hash"` and a thermostat that
+  has no state (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), two calls of `N` and `M`
+  steps give the trajectory of one call of `N + M` steps to rounding. Two things round differently in
+  the last bit: the second call builds a fresh neighbour list at step `N`, whose pair order can change
+  the rounding of the force sums, and ASE stores momenta (mass times velocity), so a velocity can
+  change on the way through `result.atoms`. Where neither happens (`skin=0`, which rebuilds the list
+  every step, and power-of-two masses) the CPU runs are equal bit for bit.
+- Single device and `MultiGPU` only, and not with `exchange`. `domains=` runs continue from their
+  `checkpoint_dir` instead (see {doc}`large-systems`).
+
 ## Temperature ramps
 
 To heat or cool during a run (annealing, melt-quench, a gentle warm-up), give a `Ramp` instead of a
@@ -166,10 +197,14 @@ Initial velocities are drawn at `start`.
   constant temperatures. A batch gives each structure the trajectory of its single run, as for
   constant temperatures.
 - The target depends only on the step number, so speculative chunks and CUDA step graphs follow the
-  same schedule. Each single-device `run` starts the ramp at its first step (there is no
-  continuation across calls yet). A `domains=` run resumed from a checkpoint continues the ramp from
-  the saved step when it is given the same `Ramp` and the same total `steps`: the checkpoint does not
-  store the schedule, and a different one is not detected.
+  same schedule. A single-device `run` starts the ramp at its first step; with `first_step=N` it
+  continues it from step `N` (see [Continuing a run](#continuing-a-run); the `Ramp` then needs its
+  `steps`). A `domains=` run resumed from a checkpoint continues the ramp from the saved step: the
+  checkpoint stores the schedule (start, end, hold and the resolved `steps`), and resuming it with
+  another ramp, or a ramp where a constant temperature was saved or the reverse, raises `ValueError`.
+  A `Ramp(steps=None)` resolves against the total `steps`, so extending such a run needs the saved
+  length given explicitly (`Ramp(start, end, steps=..., hold=...)`; the error names it). Checkpoints
+  written before the schedule was stored are resumed unchecked, as before.
 - `conserved` is not conserved while the target moves: the thermostat does work on the system.
 - `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
   Langevin step on the general torch kernels instead of the fused one.
