@@ -61,3 +61,58 @@ def test_ase_neighbor_backend_is_checked(program):
     with pytest.raises(ValueError, match="neighbor_backend must be one of"):
         TurboMACECalculator(tm, neighbor_backend="nativ")
     assert TurboMACECalculator(tm, neighbor_backend="vesin").neighbors.backend == "vesin"
+
+
+def test_every_load_option_reaches_a_model_loaded_from_a_path(path, program):
+    """``as_model`` and the adapters take every option of ``load`` (#474): fp32 from a path, among others."""
+    z = int(program.meta["atomic_numbers"][0])
+    tm = as_model(path, precision="fp32", spline_mem_budget=2**28, num_threads=2, elements=[z])
+    assert (tm.precision, tm.spline_mem_budget, tm.num_threads) == ("fp32", 2**28, 2)
+    assert TurboMACECalculator(path, precision="fp32").model.precision == "fp32"
+    assert as_model(path).precision == "fp64"
+
+
+def test_loaded_model_rejects_every_conflicting_option(program):
+    tm = load(program)
+    with pytest.raises(ValueError, match="device='cuda' was passed with an already loaded model on 'cpu'"):
+        TurboMACECalculator(tm, device="cuda")
+    with pytest.raises(ValueError, match="precision='fp32'.*'fp64'"):
+        TurboMACECalculator(tm, precision="fp32")
+    with pytest.raises(ValueError, match="num_threads=3"):
+        as_model(tm, num_threads=3)
+    with pytest.raises(ValueError, match="spline_mem_budget=1"):
+        as_model(tm, spline_mem_budget=1)
+    with pytest.raises(ValueError, match="elements=.*prepares a model while loading"):
+        as_model(tm, elements=[1])
+    same = dict(device="cpu", precision="fp64", radial=tm.radial, spline_tol=tm.spline_tol,
+                spline_mem_budget=tm.spline_mem_budget, num_threads=tm.num_threads)
+    assert as_model(tm, **same) is tm and TurboMACECalculator(tm, **same).model is tm
+
+
+def test_ase_calculator_rejects_unknown_keywords(program):
+    """A misspelt option raises instead of landing in ``calc.parameters``; ASE's own keywords still pass (#474)."""
+    tm = load(program)
+    with pytest.raises(TypeError, match="'splin_tol'"):
+        TurboMACECalculator(tm, splin_tol=1e-9)
+    calc = TurboMACECalculator(tm, label="run")
+    assert calc.label == "run" and dict(calc.parameters) == {}
+
+
+def test_device_names_and_metal_precision():
+    """``"cuda"`` matches any CUDA model, an index only itself, torch's ``"mps"`` the Metal device; a Metal path loads
+    in fp32 unless told otherwise (the Metal backend itself is not exercised here)."""
+    from turbomace.model import _same_device, default_precision
+
+    assert _same_device("cuda", "cuda:1") and _same_device("cuda:1", "cuda:1") and not _same_device("cuda:0", "cuda:1")
+    assert _same_device("mps", "metal") and _same_device("cpu", "cpu") and not _same_device("cpu", "cuda:0")
+    assert default_precision("metal") == default_precision("mps") == "fp32"
+    assert default_precision("cpu") == default_precision("cuda:1") == "fp64"
+
+
+def test_torchsim_load_options(program, path):
+    pytest.importorskip("torch_sim")
+    from turbomace.torchsim import TorchSimModel
+
+    assert TorchSimModel(path, precision="fp32").tm.precision == "fp32"
+    with pytest.raises(ValueError, match="precision='fp32'"):
+        TorchSimModel(load(program), precision="fp32")

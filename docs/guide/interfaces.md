@@ -30,11 +30,13 @@ phonons.
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file (a `SumModel`, `Electrostatics` term or `MultiGPU` raises `TypeError`: those run in `MD` and `Relaxation`) |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` (another name raises `ValueError`) |
-| `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
+| `device`, `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` | as `tm.load` | The options of `tm.load`: how to load a path |
+| `restart`, `ignore_bad_restart_file`, `label`, `atoms`, `directory` | | ASE's own; any other keyword raises `TypeError` |
 
-With a path, the model is loaded on the CPU in fp64 unless you pass `device`. To control precision,
-load the model yourself. Passing `radial` or `spline_tol` that differ from an already loaded model
-raises `ValueError`.
+With a path, the model is loaded with these options: on the CPU unless you pass `device`, in fp64
+unless you pass `precision` (fp32 on `device="metal"`). With an already loaded model, an option
+that differs from its configuration raises `ValueError` (`device="cuda"` matches any CUDA device;
+`elements` only prepares a model while loading). The torch-sim model follows the same rule.
 
 **Stress.** Stress is computed only for structures periodic in all three directions; for others,
 asking for it raises ASE's usual "property not implemented" error. When the structure is fully
@@ -95,7 +97,8 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`); other potentials raise `TypeError`, as in the ASE calculator |
-| `device` | the model's device | torch device of the state; must match the model's device type (`mps` for a Metal model) |
+| `device` | the model's device | torch device of the state; must match the model's device (`mps` for a Metal model, loaded in fp32 from a path) |
+| `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` | as `tm.load` | How to load a path; for a loaded model, a different value raises `ValueError` |
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
 | `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |

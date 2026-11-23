@@ -16,6 +16,9 @@ from .embedding import features_from_atoms
 from .model import resolve_potential
 from .neighbors import SkinGraphBuilder, check_neighbor_backend
 
+#: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError`` (#474).
+_ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
+
 
 def _refresh_atoms(target, atoms) -> bool:
     """Make ``target`` (an earlier ``Atoms.copy()``) equal to ``atoms.copy()`` in place; ``False`` if it cannot be.
@@ -52,20 +55,14 @@ class TurboMACECalculator(Calculator):
     ----------
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
-        loaded on the CPU.
-    dispersion : Dispersion, optional
-        Correction to configure when loading a path; an already loaded model keeps its
-        configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
-        results when it changes.
-    device : str, optional
-        Device used when loading a path (dispersion runs on ``"cpu"``, ``"cuda"`` and ``"hip"``
-        models, and on Metal models loaded with ``turbomace.load(..., precision="fp32")``).
-    radial : str, optional
-        Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
-        (default ``"spline"``). For a loaded model, a value that differs from the one it was
-        loaded with raises ``ValueError``.
-    spline_tol : float, optional
-        Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
+        loaded with the options below (on the CPU by default).
+    radial, spline_tol, device, precision, dispersion, elements, spline_mem_budget, num_threads : optional
+        The options of :func:`turbomace.load`, by one rule for every front end
+        (:func:`~turbomace.model.as_model`, #474): they configure a model loaded from a path
+        (``precision`` defaults to ``"fp32"`` on ``device="metal"``, else ``"fp64"``), and for a
+        loaded model a value that differs from its configuration raises ``ValueError``
+        (``device="cuda"`` matches any CUDA device). D4 dispersion reads the total charge from
+        ``atoms.info`` and invalidates cached results when it changes.
     skin : float or "auto", optional
         Verlet skin in Angstrom. The default ``"auto"`` is 1.0 for a structure of under 1024
         atoms on a CUDA model and 0.5 otherwise (larger structures, other devices): a small GPU
@@ -81,8 +78,9 @@ class TurboMACECalculator(Calculator):
         CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
         model on the GPU and ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
-        Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
-        ``label``).
+        Passed to :class:`ase.calculators.calculator.Calculator`: ``restart``,
+        ``ignore_bad_restart_file``, ``label``, ``atoms`` and ``directory``. Any other keyword
+        (a misspelt option, say) raises ``TypeError`` instead of being stored in ``parameters``.
 
     Attributes
     ----------
@@ -101,9 +99,9 @@ class TurboMACECalculator(Calculator):
     Raises
     ------
     ValueError
-        If ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+        If a load option conflicts with an already loaded model.
     TypeError
-        If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
+        If a keyword is neither an option above nor one of ASE's, or if ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this calculator).
 
     Notes
@@ -118,10 +116,16 @@ class TurboMACECalculator(Calculator):
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
                  skin="auto", neighbor_backend: Optional[str] = None,
-                 dispersion=None, device: Optional[str] = None, **kwargs):
+                 dispersion=None, device: Optional[str] = None, precision: Optional[str] = None, elements=None,
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, **kwargs):
+        unknown = sorted(set(kwargs) - _ASE_KEYWORDS)
+        if unknown:
+            raise TypeError(f"TurboMACECalculator got unexpected keyword argument(s) {', '.join(map(repr, unknown))} "
+                            f"(ASE's own are {', '.join(sorted(_ASE_KEYWORDS))})")
         super().__init__(**kwargs)
         self.model = resolve_potential(model, "TurboMACECalculator", radial=radial, spline_tol=spline_tol,
-                                       dispersion=dispersion, device=device)
+                                       dispersion=dispersion, device=device, precision=precision, elements=elements,
+                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads)
         if getattr(self.model, "is_polar", False):
             self.implemented_properties = [*type(self).implemented_properties, "charges", "dipole"]
         if neighbor_backend is None:

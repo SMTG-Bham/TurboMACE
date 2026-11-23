@@ -1870,14 +1870,38 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     raise _not_a_potential(model, frontend, needs)
 
 
+def _load_device(device) -> str:
+    """A front end's ``device`` as :func:`load` names it: torch's ``"mps"`` is the ``"metal"`` device."""
+    name = str(device)
+    return "metal" if name == "mps" or name.startswith("mps:") else name
+
+
+def default_precision(device) -> str:
+    """The precision of a model a front end loads from a path on ``device`` when none is given (#474): ``"fp32"`` on
+    Metal (``"metal"`` or torch's ``"mps"``; the Apple GPU has no float64), ``"fp64"`` everywhere else."""
+    return "fp32" if _load_device(device) == "metal" else "fp64"
+
+
+def _same_device(requested, have: str) -> bool:
+    """Whether a front end's ``device`` names the device of a loaded model: a device type without an index (``"cuda"``)
+    matches every device of that type, an indexed one only itself; ``"mps"`` is ``"metal"``."""
+    from ._hip_backend import canonical_device
+
+    req = canonical_device(_load_device(requested))
+    kind, _, index = req.partition(":")
+    return req == have if index else kind == str(have).partition(":")[0]
+
+
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-             device: Optional[str] = None, dispersion=None) -> TurboMACE:
+             device: Optional[str] = None, dispersion=None, precision: Optional[str] = None, elements=None,
+             spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
-    ``radial``, ``spline_tol``, ``device`` and ``dispersion`` configure a model loaded from a path (the
-    defaults are ``"spline"``, ``1e-7``, ``"cpu"`` and no dispersion). A loaded model cannot be
-    reconfigured: ``radial``, ``spline_tol`` or ``dispersion`` differing from its configuration raises
-    ``ValueError`` (``None`` means "not specified"); ``device`` is ignored for a loaded model.
+    Every option of :func:`load` configures a model loaded from a path (the defaults are those of :func:`load`, except
+    that ``precision`` defaults to ``"fp32"`` on Metal: :func:`default_precision`). A loaded model cannot be
+    reconfigured (#474): an option that differs from its configuration raises ``ValueError`` (``None`` means "not
+    specified"). ``device`` matches when it names the model's device (``"cuda"`` matches any CUDA device, an index only
+    that one, ``"mps"`` a Metal model); ``elements`` only prepares a model while loading, so any value raises.
 
     Parameters
     ----------
@@ -1888,37 +1912,56 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     spline_tol : float, optional
         Spline tolerance.
     device : str, optional
-        Device of a model loaded from a path.
+        Device: ``"cpu"``, ``"cuda"``, ``"cuda:<index>"``, ``"metal"`` (or torch's ``"mps"``), ``"hip"``, ...
     dispersion : Dispersion, optional
-        Dispersion correction of a model loaded from a path.
+        Dispersion correction.
+    precision : str, optional
+        ``"fp64"`` or ``"fp32"``.
+    elements : sequence of int, optional
+        Atomic numbers to prepare a model loaded from a path for.
+    spline_mem_budget : int, optional
+        Spline-table memory budget in bytes.
+    num_threads : int, optional
+        OpenMP threads of a CPU model's engine calls.
 
     Returns
     -------
     TurboMACE
-        The given model, or the model loaded from the path in double precision.
+        The given model, or the model loaded from the path.
 
     Raises
     ------
     ValueError
-        If ``radial``, ``spline_tol`` or ``dispersion`` differs from an already loaded model.
+        If an option differs from an already loaded model, or ``elements`` is given with one.
     TypeError
         If ``model`` is neither a TurboMACE model, a path nor a program (for example a ``SumModel``), instead of
         trying to open it as a file.
     """
     if isinstance(model, TurboMACE):
+        if device is not None and not _same_device(device, model.device):
+            raise ValueError(f"device={device!r} was passed with an already loaded model on {model.device!r}; "
+                             "set it when calling turbomace.load()")
         for name, value, have in (("radial", radial, model.radial),
                                   ("spline_tol", spline_tol, model.spline_tol),
-                                  ("dispersion", dispersion, model.dispersion)):
+                                  ("dispersion", dispersion, model.dispersion),
+                                  ("precision", precision, model.precision),
+                                  ("spline_mem_budget", spline_mem_budget, model.spline_mem_budget),
+                                  ("num_threads", num_threads, model.num_threads)):
             if value is not None and value != have:
                 raise ValueError(
                     f"{name}={value!r} was passed with an already loaded model that uses "
                     f"{have!r}; set it when calling turbomace.load()")
+        if elements is not None:
+            raise ValueError(f"elements={elements!r} was passed with an already loaded model; it prepares a model "
+                             "while loading: set it when calling turbomace.load()")
         return model
     if not isinstance(model, (Program, str, os.PathLike)):
         raise _not_a_potential(model, "as_model")
-    return load(model, device="cpu" if device is None else device,
-                radial="spline" if radial is None else radial,
-                spline_tol=1e-7 if spline_tol is None else spline_tol, dispersion=dispersion)
+    device = "cpu" if device is None else _load_device(device)
+    return load(model, device=device, radial="spline" if radial is None else radial,
+                spline_tol=1e-7 if spline_tol is None else spline_tol,
+                precision=default_precision(device) if precision is None else precision, dispersion=dispersion,
+                elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",

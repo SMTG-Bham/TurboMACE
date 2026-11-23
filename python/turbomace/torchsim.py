@@ -14,7 +14,6 @@ the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in e
 
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 import torch
@@ -52,11 +51,12 @@ class TorchSimModel(ModelInterface):
     ----------
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
-        loaded with ``radial``, ``spline_tol`` and ``device``.
+        loaded with ``device`` and the load options below.
     device : torch.device, optional
         Device of the torch-sim state. For a model given as a path it is also the device the
-        model is loaded on; for a loaded model it is not applied and, if omitted, the model's
-        device is used. Defaults to the model's device.
+        model is loaded on (``"mps"``: the Metal device, in float32 unless ``precision`` says
+        otherwise); a loaded model must be on it (``"cuda"`` matches any CUDA device). Defaults to
+        the model's device.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
         The calculation itself is always float64.
@@ -71,10 +71,10 @@ class TorchSimModel(ModelInterface):
         reuse. The default ``"auto"`` takes the skin from the atoms of each call, as the ASE
         calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
         under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
-    radial : str, optional
-        ``"spline"`` or ``"exact"``, as for :func:`~turbomace.model.as_model`.
-    spline_tol : float, optional
-        Spline tolerance, as for :func:`~turbomace.model.as_model`.
+    radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads : optional
+        The other options of :func:`turbomace.load`, by the rule of
+        :func:`~turbomace.model.as_model` (#474): they configure a model loaded from a path, and for
+        a loaded model a value that differs from its configuration raises ``ValueError``.
     neighbor_list_fn : callable, optional
         Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
         ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
@@ -101,8 +101,7 @@ class TorchSimModel(ModelInterface):
     ------
     ValueError
         If the device type differs from the model's device type, if ``skin`` is not ``"auto"`` or a
-        finite non-negative number, if ``radial`` or ``spline_tol`` conflicts with an already loaded
-        model, if ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
+        finite non-negative number, if a load option conflicts with an already loaded model, if ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
@@ -115,23 +114,18 @@ class TorchSimModel(ModelInterface):
                  dtype: torch.dtype = torch.float64, compute_forces: bool = True,
                  compute_stress: bool = True, skin="auto", radial: Optional[str] = None,
                  spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None,
-                 neighbor_backend: Optional[str] = None):
+                 neighbor_backend: Optional[str] = None, precision: Optional[str] = None, elements=None,
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None):
         super().__init__()
         if (getattr(model, "is_hip", False)
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
-        if (device is not None and torch.device(device).type == "mps"
-                and isinstance(model, (str, os.PathLike))):
-            # Apple GPU: the model is loaded for Metal in float32 (the GPU has no float64)
-            from .model import load
-            model = load(model, device="metal", precision="fp32",
-                         radial="spline" if radial is None else radial,
-                         spline_tol=1e-7 if spline_tol is None else spline_tol,
-                         dispersion=dispersion)
+        # one rule for paths and loaded models (#474); "mps" loads a path for Metal, in float32 by default
         self.tm = resolve_potential(model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
-                                    device=None if device is None or not isinstance(model, (str, os.PathLike))
-                                    else str(torch.device(device)), dispersion=dispersion)
+                                    device=None if device is None else str(torch.device(device)),
+                                    dispersion=dispersion, precision=precision, elements=elements,
+                                    spline_mem_budget=spline_mem_budget, num_threads=num_threads)
         if getattr(self.tm, "is_hip", False):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
