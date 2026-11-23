@@ -26,6 +26,7 @@ from .bias import CentroidBias, DistanceRestraint
 from .cv import CartesianCV, DistanceCV
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
 from .isotopes import IsotopeFEP, IsotopeTI, isotope_fep, isotope_free_energy
+from .kie import KineticIsotopeEffect, kinetic_isotope_effect
 from .plumed import PlumedBias
 from .rates import RPMDRate, rpmd_rate
 from .rpmd import RPMDCorrelation, rpmd, spectrum
@@ -33,8 +34,10 @@ from .statistics import mean_and_error, replica_mean, statistical_inefficiency, 
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP", "IsotopeTI", "LOG_DTYPE",
-           "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate",
-           "UmbrellaWindows", "free_energy_profile", "isotope_fep", "isotope_free_energy", "mean_and_error", "pimd",
-           "read_colvar", "read_log", "read_trajectory", "replica_mean", "rpmd", "rpmd_rate", "spectrum",
-           "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]
+__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP", "IsotopeTI",
+           "KineticIsotopeEffect", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias",
+           "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile", "isotope_fep",
+           "isotope_free_energy", "kinetic_isotope_effect", "mean_and_error", "pimd", "read_colvar", "read_log",
+           "read_trajectory",
+           "replica_mean", "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella",
+           "umbrella_pmf"]

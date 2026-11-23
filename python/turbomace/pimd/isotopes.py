@@ -288,6 +288,17 @@ class IsotopeFEP:
                                                                            len(errs))
 
 
+def exponential_average(series, beta: float):
+    """``(-kB T ln <exp(-beta dV)>, error)`` (eV) over the replicas' series ``dV`` (a list of arrays, eV): the mean of
+    the replicas' correlation-aware means of ``exp(-beta (dV - shift))``, its error propagated to the logarithm."""
+    kt = 1.0 / beta
+    shift = min(float(d.min()) for d in series)
+    stats = [mean_and_error(np.exp(-beta * (d - shift))) for d in series]
+    mean = float(np.mean([m for m, _, _ in stats]))
+    err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
+    return shift - kt * np.log(mean), kt * err / mean
+
+
 def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
     """Potential energy of every bead of every frame: ``beads [F, P, n, 3]`` -> ``[F, P]`` (eV), with
     :class:`~turbomace.pimd.forces.BeadForces` (frames are walkers, ``chunk`` at a time)."""
@@ -374,7 +385,6 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     ratio = np.sqrt(m0 / m1)
     changed = np.flatnonzero(m1 != m0)
     beta = 1.0 / (units.kB * temperature)
-    kt = 1.0 / beta
     max_atoms = pimd_kwargs.get("max_atoms")
     dvs, dv_atoms = [], []  # per replica: [F]; [F, changed]
     if method == "td":
@@ -401,12 +411,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
                 cols.append(bead_energies(model, atoms, qi, max_atoms).mean(1) - e0)
             dv_atoms.append(np.stack(cols, axis=1))
 
-    def perturb(series):  # -kT ln <exp(-beta dV)> over the replicas' series, and its error
-        shift = min(float(d.min()) for d in series)
-        stats = [mean_and_error(np.exp(-beta * (d - shift))) for d in series]
-        mean = float(np.mean([m for m, _, _ in stats]))
-        err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
-        return shift - kt * np.log(mean), kt * err / mean
+    def perturb(series):
+        return exponential_average(series, beta)
 
     classical_atoms = _classical(atoms, m0, m1, temperature)
     prefactor = classical_atoms * (int(beads) if method == "td" else 1)  # td: the kinetic prefactor of P beads
