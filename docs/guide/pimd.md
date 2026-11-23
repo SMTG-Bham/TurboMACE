@@ -77,7 +77,8 @@ Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timest
 equilibration (`discard`) in fs.
 Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed unless a barostat is given
 (below, "Constant pressure"). Of ASE's constraints,
-`FixAtoms` and `FixCartesian` are supported (below, "Fixed atoms"); any other raises `NotImplementedError`
+`FixAtoms`, `FixCartesian` and `FixCom` are supported (below, "Fixed atoms" and "Fixed centre of mass"); any other
+raises `NotImplementedError`
 (remove it with `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
 the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
@@ -187,8 +188,9 @@ res = pimd(slab, model, beads=16, temperature=300, timestep=0.25, steps=4000, tr
   biases, contraction, `kinetic_cv_tensors`, `rpmd` (the fixed atoms stay at rest), and `isotope_free_energy` and
   `isotope_fep`, whose classical part `delta_f_classical` counts `kB T/2` per free component (a fixed atom's mass
   does not matter).
-- **Refused:** `constrain_centroid`, `rpmd_rate` and `mean(..., reweight="ti")` with fixed atoms, and other
-  constraints (`FixCom`, `FixBondLengths`, ...). `initial_beads` must keep fixed coordinates at their input positions.
+- **Refused:** `constrain_centroid`, `rpmd_rate`, `FixCom` and `mean(..., reweight="ti")` with fixed atoms, and
+  other constraints (`FixBondLengths`, `FixInternals`, ...). `initial_beads` must keep fixed coordinates at their
+  input positions.
 - **Restarts:** the configuration records the fixed coordinates, and a restart refuses others.
 - **Checked:** in a harmonic trap with whole atoms and one component fixed, the free coordinates give the exact
   finite-P values of the free subsystem (`kinetic_cv`, `kinetic_prim`, the potential less the fixed atoms'
@@ -197,6 +199,49 @@ res = pimd(slab, model, beads=16, temperature=300, timestep=0.25, steps=4000, tr
   The free atoms follow the same trajectory, to rounding, with or without fixed atoms appended, and restarts
   continue bit for bit. Mass TI and FEP give the exact substitution free energy of the free components.
   `examples/pimd/slab_hydrogen.py` runs a Cu(100) slab with hydrogen and its bottom layers fixed.
+
+### Fixed centre of mass
+
+ASE's `FixCom` in `atoms.constraints` fixes the walker's centroid centre of mass (#527), as `FixCom` does in
+`turbomace.md`: after every kick and thermostat step, and in the initial momenta, the walker's total centroid
+momentum is removed, `m_i/M` of it from every bead of atom `i`. Every bead of an atom gets the same shift, so the
+internal modes, and with them the centre of mass's own ring-polymer spread, are untouched. In the thermostat step
+the removal comes before the step's heat is counted, so `conserved` stays exact. Only the centroid is fixed: it stays
+at its input centre of mass to rounding (with replica exchange a walker takes over its partner's path, and with it
+that path's centre of mass).
+
+The estimators then describe the motion relative to the centre of mass. `kinetic_cv` and `kinetic_prim` lose the
+centre of mass's `(3/2) kB T`, and each atom's `kinetic_cv_atoms` its mass share `(3/2) kB T m_i/M` (and its
+`kinetic_cv_tensors` `(kB T/2) m_i/M` on the diagonal). `temperature` counts three fewer bead momenta. The
+centroid-virial pressure of `log_stress` uses the same kinetic tensor, so a molecule alone in a box has none.
+
+```python
+from ase.constraints import FixCom
+
+liquid.set_constraint(FixCom())
+res = pimd(liquid, model, beads=16, temperature=300, timestep=0.25, steps=4000,
+           thermostat=PILE(tau=100, centroid="global"))
+```
+
+- **Combines with:** Trotter and Eco springs, both splittings, PILE-L and PILE-G (which then rescales three fewer
+  centroid degrees of freedom), centroid biases, contraction, `log_stress`, `kinetic_cv_tensors`, `rpmd`, and
+  replica exchange when every walker has `FixCom`. Walkers with and without it can share a run.
+  A centroid bias's total force on the walker is removed with the rest, so a bias that pulls the whole walker
+  (one atom towards a point) is partly cancelled.
+- **Refused:** `FixCom` on a single atom, with fixed atoms (`FixAtoms`, `FixCartesian`) on the same walker, with a
+  barostat, `freeze_centroid` or `constrain_centroid`, on some walkers of a replica exchange only, and in
+  `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `rpmd_rate`, `kinetic_isotope_effect` and
+  `mean(..., reweight="ti")`.
+- **Restarts:** the configuration records which walkers have it, and a restart refuses a change.
+- **Checked:** H-D pairs joined by a harmonic spring (P = 8, 300 K) separate into a free centre of mass and a
+  relative oscillator of the reduced mass. With `FixCom` the potential, `kinetic_cv`, `kinetic_prim` and the
+  temperature are the relative oscillator's exact finite-P values within errors, under PILE-L with OBABO and Trotter
+  or Eco springs, and PILE-G with BCOCB. Each atom's kinetic energy is the share `m_j/M` of the relative one (the
+  other atom's mass) and the trace of its tensor, and the centroid centre of mass stays put to 1e-12 A, also with a
+  bias, contraction, `rpmd` and replica exchange. Without `FixCom` `kinetic_cv` is higher by `(3/2) kB T`. One pair
+  in a periodic box has zero centroid-virial pressure within errors; the centre of mass's share would add the
+  `kB T / V` of a free molecule. Without a thermostat `H_P` is conserved, a walker without `FixCom` gives the same
+  bits beside one with it, and restarts and speculative chunks give the single-step bits.
 Changing the neighbour strategy can change floating-point summation order; it does not change the potential.
 
 ## Conventions
@@ -285,7 +330,8 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
 ```
 
 - **Degrees of freedom:** the rescaled kinetic energy counts each walker's free centroid coordinates: three per
-  atom, less fixed components (`FixAtoms`, `FixCartesian`) and `freeze_centroid` coordinates.
+  atom, less fixed components (`FixAtoms`, `FixCartesian`) and `freeze_centroid` coordinates, and less three with
+  `FixCom`.
 - **Noise:** the rescaling's normal and chi-square variate come from the centroid mode's counter-based normals of the
   same O step (the ones PILE-L would use), so a walker's trajectory does not depend on the batch, and restarts
   continue bit for bit. The rescaling's energy goes into the heat and so into `conserved`.
