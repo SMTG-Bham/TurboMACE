@@ -17,7 +17,9 @@ def main(argv=None):
     argv : list of str, optional
         Command line arguments (default: ``sys.argv[1:]``). They are the positional ``model``
         (mace-torch ``.model`` file), the required ``-o``/``--output`` (``.tmace`` file to
-        write), the optional ``--head`` (head to export for multihead models) and ``--total-charge`` /
+        write), the optional ``--head`` (head to export for multihead models), ``--heads`` (``all`` or a
+        comma-separated list: several heads in one program, each structure evaluated with its own, #516; ``--head``
+        is then the default head) and ``--total-charge`` /
         ``--total-spin``, which fix a joint embedding's per-system features
         (:func:`turbomace.embedding.fix_features`; the default of a feature left out), and
         ``--polar-pair-repulsion {omit,include}`` for a ``PolarMACE`` trained with pair repulsion
@@ -32,12 +34,15 @@ def main(argv=None):
         If the model uses an architecture that cannot be exported (see
         :func:`~turbomace.export.mace_export.export_model`).
     ValueError
-        If ``--head`` is not a head of the model.
+        If ``--head`` or a name in ``--heads`` is not a head of the model.
     """
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", help="mace-torch .model file")
     ap.add_argument("-o", "--output", required=True, help="output .tmace file")
     ap.add_argument("--head", default=None, help="head to export (multihead models)")
+    ap.add_argument("--heads", default=None,
+                    help="several heads in one program (CPU): all, or names separated by commas; each structure "
+                         "is evaluated with the head in its atoms.info['head'], --head (or Default) otherwise")
     ap.add_argument("--total-charge", type=float, default=None,
                     help="fix the joint embedding's total charge (for LAMMPS, which cannot supply it per structure)")
     ap.add_argument("--total-spin", type=float, default=None,
@@ -54,7 +59,8 @@ def main(argv=None):
 
     model = torch.load(a.model, map_location="cpu", weights_only=False)
     ppr = None if a.polar_pair_repulsion is None else a.polar_pair_repulsion == "include"
-    prog = export_model(model, head=a.head, polar_pair_repulsion=ppr)
+    heads = None if a.heads is None else a.heads if a.heads == "all" else [h for h in a.heads.split(",") if h]
+    prog = export_model(model, head=a.head, polar_pair_repulsion=ppr, heads=heads)
     fixed = {k: v for k, v in (("total_charge", a.total_charge), ("total_spin", a.total_spin)) if v is not None}
     if fixed:  # #429: the constant embedding row folded into the element table
         from ..embedding import fix_features

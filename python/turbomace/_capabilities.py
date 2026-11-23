@@ -91,6 +91,11 @@ FEATURES = (
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
         hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+    dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
+        cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']` (#516)"),
+        **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
+                 _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))
+           for b in ("cuda", "hip", "metal")})),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
     dict(id="num_threads", group="model", label="`num_threads` (OpenMP threads per model)", cells=dict(

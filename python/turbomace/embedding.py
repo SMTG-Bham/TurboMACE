@@ -245,6 +245,80 @@ def system_inputs_from_atoms(atoms_list, keys, defaults, *, keep_none=False):
             for name, ks in keys.items()}
 
 
+def program_heads(program) -> list:
+    """The heads of a program that selects its head per structure (#516), in program order; empty for an ordinary
+    single-head program (``export_model(..., heads=...)`` makes the former)."""
+    names = list(((getattr(program, "meta", None) or {}).get("program_heads")) or ())
+    return names if len(names) > 1 else []
+
+
+def _head_index(names, value):
+    """Program-head index of one structure's head: a name from ``names``, or an integer index into it."""
+    if isinstance(value, (bytes, np.bytes_)):
+        value = value.decode()
+    if isinstance(value, str):
+        if value not in names:
+            raise ValueError(f"head {value!r} is not one of this program's heads {names}")
+        return names.index(value)
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"a head must be a head name or an integer index into {names}; got {value!r}")
+    if not 0 <= int(value) < len(names):
+        raise ValueError(f"head index {int(value)} is out of range for the heads {names}")
+    return int(value)
+
+
+def head_rows(program, n_systems: int, value=None) -> np.ndarray:
+    """Program-head index of every system (#516), as the engine's ``head`` input takes it.
+
+    Parameters
+    ----------
+    program : Program
+        A program with several heads (:func:`program_heads`).
+    n_systems : int
+        Number of systems.
+    value : optional
+        ``None`` (every system takes the default head, ``meta["head"]``), one head (a name or an index into
+        :func:`program_heads`) for every system, or a sequence of ``n_systems`` of them.
+
+    Returns
+    -------
+    numpy.ndarray
+        int64 array ``(n_systems,)``.
+
+    Raises
+    ------
+    ValueError
+        If a head is not one of the program's, an index is out of range, or the number of rows is not ``n_systems``.
+    """
+    names = program_heads(program)
+    if value is None:
+        return np.full(n_systems, names.index(program.meta["head"]), dtype=np.int64)
+    if hasattr(value, "cpu"):  # a torch tensor
+        value = value.cpu().numpy()
+    arr = np.asarray(value)
+    if arr.ndim == 0:
+        return np.full(n_systems, _head_index(names, arr.item() if arr.dtype.kind != "O" else value),
+                       dtype=np.int64)
+    if arr.shape != (n_systems,):
+        raise ValueError(f"heads need one entry per system ({n_systems}); got shape {arr.shape}")
+    if arr.dtype.kind in "iu":
+        if ((arr < 0) | (arr >= len(names))).any():
+            raise ValueError(f"head indices must be in [0, {len(names)}) for the heads {names}")
+        return arr.astype(np.int64)
+    return np.fromiter((_head_index(names, v) for v in arr.tolist()), dtype=np.int64, count=n_systems)
+
+
+def heads_from_atoms(program, atoms_list) -> Optional[np.ndarray]:
+    """Program-head index of every structure from ``atoms.info["head"]`` (#516; mace-torch's key), the default head
+    for a structure without one; ``None`` for a single-head program (which ignores ``atoms.info["head"]``)."""
+    names = program_heads(program)
+    if not names:
+        return None
+    default = names.index(program.meta["head"])
+    return np.fromiter((default if (v := system_value(at.info, ("head",))) is None else _head_index(names, v)
+                        for at in atoms_list), dtype=np.int64, count=len(atoms_list))
+
+
 def _atoms_value(store, name):
     """The value of feature ``name`` in ``store`` (``atoms.info`` or ``atoms.arrays``), by name then alias."""
     return system_value(store, (name,) + ALIASES.get(name, ()))
@@ -291,19 +365,21 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
     -------
     dict of str to numpy.ndarray
         Float64 array for every feature, keyed by feature name: one row per structure for a per-system feature,
-        one row per atom (the structures' atoms in batch order) for a per-atom feature. Empty if the model has no
-        joint embedding.
+        one row per atom (the structures' atoms in batch order) for a per-atom feature. For a program with several
+        heads (#516) also ``"head"``: the program-head index of each structure (int64, :func:`heads_from_atoms`).
+        Empty if the model has no joint embedding and one head.
 
     Raises
     ------
     ValueError
         If a feature without a default is missing, contains complex values, or a per-atom array has not one row
-        per atom.
+        per atom, or a structure names a head the program does not have.
     """
+    heads = heads_from_atoms(program, atoms_list)
     spec = program.meta.get("embedding")
     if not spec:
-        return {}
-    out = {}
+        return {} if heads is None else {"head": heads}
+    out = {} if heads is None else {"head": heads}
     for f in spec["features"]:
         name = f["name"]
         if f["per"] != "graph":
@@ -356,19 +432,21 @@ def driver_features(model, structures) -> Dict[str, np.ndarray]:
     -------
     dict
         One row per structure (a numpy array) for every per-system feature, and a :class:`PerAtom` (one array per
-        structure) for every per-atom feature (#431); empty if the model has no joint embedding.
+        structure) for every per-atom feature (#431); for a program with several heads also ``"head"``, the
+        program-head index of each structure (#516). Empty if the model has no joint embedding and one head.
 
     Raises
     ------
     ValueError
-        If a feature value is missing or invalid.
+        If a feature value is missing or invalid, or a structure names a head the program does not have.
     """
     program = getattr(model, "program", None)
     meta = getattr(program, "meta", None) or {}
+    heads = heads_from_atoms(program, structures)
     spec = meta.get("embedding")
     if not spec:
-        return {}
-    feats = {}
+        return {} if heads is None else {"head": heads}
+    feats = {} if heads is None else {"head": heads}
     for f in spec["features"]:
         if f["per"] == "graph":
             continue

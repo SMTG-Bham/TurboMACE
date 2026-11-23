@@ -132,6 +132,11 @@ class Exporter:
         repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
         the energy used in training by mace-torch through 0.3.17 (ACEsuit/mace#1776). Set ``True`` for models
         trained with ACEsuit/mace#1799. A :class:`~turbomace.TurboMACEWarning` records the convention on export.
+    heads : str or sequence of str, optional
+        Several heads in one program (#516): ``"all"`` or a list of head names. Each structure of a call is then
+        evaluated with its own head (``atoms.info["head"]``, or ``features={"head": ...}``), and ``head`` (default
+        as above, without the warning) is the head of structures that name none. With one head this is the
+        ordinary single-head export. CPU only; not for ``PolarMACE``.
 
     Attributes
     ----------
@@ -140,21 +145,24 @@ class Exporter:
     prog : Program
         The program under construction.
     head : str
-        Name of the exported head.
+        Name of the exported head (the default head of a multi-head program).
     heads : list of str
         All heads of the model.
+    program_heads : list of int
+        Indices (into ``heads``) of the heads in the program, in program order: one for a single-head export.
 
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``, or several heads are asked of a
+        ``PolarMACE``.
     ValueError
-        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
-        than ``PolarMACE``.
+        If ``head`` or one of ``heads`` is not one of the model's heads, ``head`` is not one of ``heads``, or
+        ``polar_pair_repulsion`` is given for a model class other than ``PolarMACE``.
     """
 
     def __init__(self, model: torch.nn.Module, head: Optional[str] = None,
-                 polar_pair_repulsion: Optional[bool] = None):
+                 polar_pair_repulsion: Optional[bool] = None, heads=None):
         cls = type(model).__name__
         if cls not in SUPPORTED_MODELS:
             raise UnsupportedModelError(f"model class {cls} is not supported")
@@ -170,20 +178,40 @@ class Exporter:
         self.cls = cls
         self.prog = Program(meta={}, ops=[], tensors={})
         self.n_el = len(model.atomic_numbers)
-        heads = list(getattr(model, "heads", ["Default"]) or ["Default"])
+        heads_all = list(getattr(model, "heads", ["Default"]) or ["Default"])
+        chosen = None  # the heads of a multi-head program (#516)
+        if heads is not None:
+            chosen = list(heads_all) if isinstance(heads, str) and heads == "all" else \
+                [heads] if isinstance(heads, str) else list(heads)
+            if not chosen or not all(isinstance(h, str) for h in chosen):
+                raise ValueError("heads must be 'all' or a non-empty sequence of head names")
+            for h in chosen:
+                if h not in heads_all:
+                    raise ValueError(f"head {h!r} not in {heads_all}")
+            if len(set(chosen)) != len(chosen):
+                raise ValueError(f"heads {chosen} name a head twice")
+            if head is not None and head not in chosen:
+                raise ValueError(f"head {head!r} (the default head) is not one of heads {chosen}")
         if head is None:
-            if len(heads) > 1:
-                default = [h for h in heads if h.lower() == "default"]
-                head = default[0] if default else heads[0]
-                log.warning("multihead model: exporting head %r of %s", head, heads)
+            pool = chosen or heads_all
+            if len(pool) > 1:
+                default = [h for h in pool if h.lower() == "default"]
+                head = default[0] if default else pool[0]
+                if chosen is None:
+                    log.warning("multihead model: exporting head %r of %s", head, heads_all)
             else:
-                head = heads[0]
-        if head not in heads:
-            raise ValueError(f"head {head!r} not in {heads}")
-        self.heads = heads
+                head = pool[0]
+        if head not in heads_all:
+            raise ValueError(f"head {head!r} not in {heads_all}")
+        if chosen is not None and len(chosen) > 1 and cls == "PolarMACE":
+            raise UnsupportedModelError("several heads in one program are not supported for PolarMACE; "
+                                        "export one head per file")
+        self.heads = heads_all
         self.head = head
-        self.head_idx = heads.index(head)
-        self.n_heads = len(heads)
+        self.head_idx = heads_all.index(head)
+        self.n_heads = len(heads_all)
+        self.program_heads = [heads_all.index(h) for h in chosen] if chosen and len(chosen) > 1 \
+            else [self.head_idx]
 
     # ------------------------------------------------------------------ probes
     def probe_linear(self, fn, irreps_in: Irreps, irreps_out: Irreps):
@@ -512,16 +540,24 @@ class Exporter:
             raise UnsupportedModelError("unnormalised spherical harmonics")
         radial = self.emit_radial_basis()
 
-        # E0, scale/shift for the selected head
+        # E0, scale/shift for the selected head (a multi-head program: for each of its heads, #516)
         # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
-        e0 = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
-        e0 = e0[:, self.head_idx if e0.shape[1] > 1 else 0].copy()
-        scale, shift = 1.0, 0.0
+        e0_all = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
+        s_all = t_all = None
         if self.cls in ("ScaleShiftMACE", "PolarMACE"):
-            s = np.atleast_1d(_np(m.scale_shift.scale))
-            t = np.atleast_1d(_np(m.scale_shift.shift))
-            scale = float(s[self.head_idx] if s.size > 1 else s[0])
-            shift = float(t[self.head_idx] if t.size > 1 else t[0])
+            s_all = np.atleast_1d(_np(m.scale_shift.scale))
+            t_all = np.atleast_1d(_np(m.scale_shift.shift))
+
+        def head_offsets(hi):
+            e0 = e0_all[:, hi if e0_all.shape[1] > 1 else 0].copy()
+            scale, shift = 1.0, 0.0
+            if s_all is not None:
+                scale = float(s_all[hi] if s_all.size > 1 else s_all[0])
+                shift = float(t_all[hi] if t_all.size > 1 else t_all[0])
+            return e0, scale, shift
+
+        multi = len(self.program_heads) > 1
+        e0, scale, shift = head_offsets(self.head_idx)
 
         # node embedding (one-hot linear) -> element table
         emb_irreps = _irreps(m.node_embedding.linear.irreps_out)
@@ -538,7 +574,13 @@ class Exporter:
             P.add_op("node_input", [], "hx", {"irreps_out": emb_irreps, "slot": "joint_embedding"})
             P.add_op("add", ["h0e", "hx"], "h0", {})
             if hasattr(m, "embedding_readout"):  # energy added outside scale/shift
-                unscaled.append(self.emit_readout(m.embedding_readout, "h0", emb_irreps, "e_emb"))
+                if multi:
+                    for j, (hi, sfx) in enumerate(self._head_suffixes()):
+                        self.head_idx = hi
+                        unscaled.append(self.emit_readout(m.embedding_readout, "h0", emb_irreps, "e_emb" + sfx))
+                    self.head_idx = self.heads.index(self.head)
+                else:
+                    unscaled.append(self.emit_readout(m.embedding_readout, "h0", emb_irreps, "e_emb"))
         else:
             P.add_op("embed", [], "h0", {"irreps_out": emb_irreps},
                      {"table": P.add_tensor("embed", table)})
@@ -673,14 +715,37 @@ class Exporter:
                 ro = m.readouts[-1 if n_ro == 1 else min(i, n_ro - 1)]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
             unscaled += polar.emit(feats)
+        elif multi:  # every head's readouts (each as a single-head export emits it), selected per atom (#516)
+            shared = list(energy_terms)  # the pair repulsion, scaled with every head's readouts
+            terms, e0s, scales, shifts = [], [], [], []
+            for j, (hi, sfx) in enumerate(self._head_suffixes()):
+                self.head_idx = hi
+                head_terms = list(shared)
+                for i, ro in enumerate(m.readouts):
+                    fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
+                    head_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}" + sfx))
+                terms.append(head_terms + unscaled[j: j + 1])
+                he0, hscale, hshift = head_offsets(hi)
+                e0s.append(he0)
+                scales.append(hscale)
+                shifts.append(hshift)
+            self.head_idx = self.heads.index(self.head)
+            P.add_op("node_input", [], "head_index", {"irreps_out": [[1, 0, 1]], "slot": "head"})
+            # inputs: each head's terms in single-head order (scaled first), head after head, then the head index
+            # of every atom; no scalar scale/shift, so a reader without heads fails instead of summing all heads
+            P.add_op("energy", [t for ts in terms for t in ts] + ["head_index"], "E",
+                     {"n_heads": len(terms), "n_scaled": len(shared) + len(m.readouts),
+                      "scales": scales, "shifts": shifts},
+                     {"e0": P.add_tensor("e0", np.stack(e0s))})
         else:
             for i, ro in enumerate(m.readouts):
                 fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
 
-        P.add_op("energy", energy_terms + unscaled, "E",
-                 {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
-                 {"e0": P.add_tensor("e0", e0)})
+        if not multi:
+            P.add_op("energy", energy_terms + unscaled, "E",
+                     {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
+                     {"e0": P.add_tensor("e0", e0)})
         polar_meta = P.meta.get("polar")
         P.meta = {
             "model_class": self.cls,
@@ -692,6 +757,8 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if multi:  # heads selectable per structure (#516); "head" is the default head
+            P.meta["program_heads"] = [self.heads[hi] for hi in self.program_heads]
         if polar_meta is not None:
             P.meta["polar"] = polar_meta
             if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows
@@ -700,6 +767,10 @@ class Exporter:
             # l >= 1 features are in that frame: the engines do the same
             P.meta["sh_frame"] = "yzx"
         return P
+
+    def _head_suffixes(self):
+        """(model head index, value-name suffix) of each head of a multi-head program, in program order."""
+        return [(hi, f"_h{j}") for j, hi in enumerate(self.program_heads)]
 
     def export_joint_embedding(self, je, specs) -> Dict:
         """Weights of mace's GenericJointEmbedding (evaluated in python at run time)."""
@@ -956,7 +1027,8 @@ def _np_gate(x: np.ndarray, a: Dict) -> np.ndarray:
     return y
 
 
-def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None) -> Program:
+def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None,
+                 heads=None) -> Program:
     """Compile a mace-torch model into a TurboMACE op program.
 
     Parameters
@@ -966,11 +1038,16 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
         and its parameters are frozen in place.
     head : str, optional
         Head to export for a multihead model. Defaults to the head named ``"Default"`` if
-        there is one, otherwise the first head (a warning is logged).
+        there is one, otherwise the first head (a warning is logged). With ``heads``: the default head of
+        structures that name none.
     polar_pair_repulsion : bool, optional
         ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
         repulsion out of the energy, matching mace-torch through 0.3.17 (ACEsuit/mace#1776). ``True`` includes
         it for a model trained with ACEsuit/mace#1799. Both warn. See :class:`Exporter`.
+    heads : str or sequence of str, optional
+        ``"all"`` or a list of head names: one program in which every structure of a batch is evaluated with its
+        own head (``atoms.info["head"]``), each giving the same bits as the single-head export of that head on
+        the CPU (#516). CPU only. See :class:`Exporter`.
 
     Returns
     -------
@@ -983,7 +1060,7 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     UnsupportedModelError
         If the model or one of its components is not supported (a subclass of ``ValueError``).
     ValueError
-        If ``head`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for a model class other
-        than ``PolarMACE``.
+        If ``head`` or a name in ``heads`` is not one of the model's heads, or ``polar_pair_repulsion`` is given for
+        a model class other than ``PolarMACE``.
     """
-    return Exporter(model, head, polar_pair_repulsion=polar_pair_repulsion).export()
+    return Exporter(model, head, polar_pair_repulsion=polar_pair_repulsion, heads=heads).export()

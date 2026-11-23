@@ -15,7 +15,7 @@
 namespace turbomace::tmace {
 namespace {
 
-constexpr int kFormatVersion = 1;  // turbomace.program.FORMAT_VERSION
+constexpr int kFormatVersion = 2;  // turbomace.program.FORMAT_VERSION (2: several heads in one program, #516)
 
 // ---------------------------------------------------------------- a small JSON reader
 struct J {
@@ -874,9 +874,25 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
         B.F(key, v);
       }
     } else if (k == "energy") {
-      B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
-      B.f1("scale", a.at("scale").d());
-      B.f1("shift", a.at("shift").d());
+      if (a.has("n_heads")) {
+        // several heads in one program (#516): inputs are each head's terms (n_scaled scaled, then the unscaled ones)
+        // head after head, then the per-atom head index; per-head scales, shifts and e0 [n_heads, n_el]. No scalar
+        // scale/shift, so an engine whose energy op knows no heads (CUDA, HIP, Metal) fails to build instead of
+        // summing every head's terms.
+        const int64_t nh = a.at("n_heads").i();
+        const int64_t n_in = int64_t(op.at("inputs").arr.size());
+        if (nh < 1 || (n_in - 1) % nh != 0 || a.at("scales").arr.size() != size_t(nh) ||
+            a.at("shifts").arr.size() != size_t(nh))
+          throw std::runtime_error("tmace: energy op: inconsistent heads");
+        B.i1("n_heads", nh);
+        B.i1("n_scaled", a.at("n_scaled").i());
+        B.Fj("scales", a.at("scales"));
+        B.Fj("shifts", a.at("shifts"));
+      } else {
+        B.i1("n_scaled", a.has("n_scaled") ? a.at("n_scaled").i() : int64_t(op.at("inputs").arr.size()));
+        B.f1("scale", a.at("scale").d());
+        B.f1("shift", a.at("shift").d());
+      }
       B.weight("e0", tensor(prm, "e0"));
     } else {
       throw std::runtime_error("tmace: cannot lower op " + k);
