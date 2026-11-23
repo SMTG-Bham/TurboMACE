@@ -62,21 +62,52 @@ def _head_of(program, at):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
-    """The same batch through the multi-head program and through each head's single-head program: every structure
-    has the bits of its head's program (energy, forces, stress, node energies; also without forces)."""
+    """Every structure of a mixed batch has the bits of its head's single-head program (energy, forces, stress, node
+    energies; also without forces): that program run on the same batch, and on the structures of that head alone
+    (the CPU engine's results do not depend on the other structures of a batch)."""
     structures = _structures(case["heads"])
     rows = _rows(structures)
     tm = load(case["multi"], precision=precision)
+    singles = {h: load(p, precision=precision) for h, p in case["single"].items()}
+    heads = [_head_of(case["multi"], at) for at in structures]
     for kw in (dict(forces=True, stress=True, node_energy=True), dict(forces=False, stress=False)):
         mixed = tm.compute(structures, **kw)
-        ref = {h: load(p, precision=precision).compute(structures, **kw) for h, p in case["single"].items()}
-        for s, at in enumerate(structures):
-            r = ref[_head_of(case["multi"], at)]
-            assert mixed["energy"][s] == r["energy"][s], (s, mixed["energy"][s] - r["energy"][s])
-            if kw.get("forces"):
-                np.testing.assert_array_equal(mixed["forces"][rows[s]], r["forces"][rows[s]])
-                np.testing.assert_array_equal(mixed["stress"][s], r["stress"][s])
-                np.testing.assert_array_equal(mixed["node_energy"][rows[s]], r["node_energy"][rows[s]])
+        same_batch = {h: singles[h].compute(structures, **kw) for h in singles}
+        for h in singles:
+            idx = [s for s, hs in enumerate(heads) if hs == h]
+            alone = singles[h].compute([structures[s] for s in idx], **kw)
+            sub_rows = _rows([structures[s] for s in idx])
+            for j, s in enumerate(idx):
+                for r, rs, si in ((same_batch[h], rows[s], s), (alone, sub_rows[j], j)):
+                    assert mixed["energy"][s] == r["energy"][si], (s, h, mixed["energy"][s] - r["energy"][si])
+                    if kw.get("forces"):
+                        np.testing.assert_array_equal(mixed["forces"][rows[s]], r["forces"][rs])
+                        np.testing.assert_array_equal(mixed["stress"][s], r["stress"][si])
+                        np.testing.assert_array_equal(mixed["node_energy"][rows[s]], r["node_energy"][rs])
+
+
+def test_torch_op_takes_heads(case):
+    """torch_op.energy passes features={"head": ...} to the engine: energies and forces (autograd) are those of
+    compute_graph with the same heads."""
+    import torch
+
+    from turbomace import torch_op
+    from turbomace.neighbors import build_graph
+
+    heads = case["heads"]
+    tm = load(case["multi"])
+    structures = _structures(heads)
+    g, cells, pbcs = build_graph(structures, tm.r_max, tm.species_of)
+    names = [heads[(i + 1) % len(heads)] for i in range(len(structures))]
+    ref = tm.compute_graph(g, features={"head": names})
+    t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt)  # noqa: E731
+    pos = t(g.positions, torch.float64).requires_grad_(True)
+    e = torch_op.energy(tm, pos, t(g.species, torch.int32), t(g.system, torch.int32), t(g.sender, torch.int32),
+                        t(g.receiver, torch.int32), t(np.asarray(g.shifts).reshape(-1, 3), torch.float64),
+                        g.n_systems, features={"head": names})
+    np.testing.assert_array_equal(e.detach().numpy(), ref["energy"])
+    e.sum().backward()
+    np.testing.assert_array_equal(-pos.grad.numpy(), ref["forces"])
 
 
 def test_mixed_batch_matches_mace_torch(case):
@@ -231,7 +262,8 @@ def test_relax_with_mixed_heads_matches_each_structure_alone():
     for s, at in enumerate(structures):
         alone = Relaxation(load(single[_head_of(multi, at)]), **kw).run([at], fmax=0.05, steps=300)[0]
         # the engine gives the same bits batched or alone; the relaxation's batched updates can differ in the last
-        # bit of a position (5.6e-17 A measured), so the trajectories agree to rounding
+        # bit of a position (5.6e-17 A here; a single-head program relaxed batched and alone differs as much), so
+        # the trajectories agree to rounding
         assert out[s].steps == alone.steps and out[s].converged == alone.converged
         assert abs(out[s].energy - alone.energy) <= 1e-12 * max(1.0, abs(alone.energy))
         assert np.abs(out[s].atoms.positions - alone.atoms.positions).max() <= 1e-12
