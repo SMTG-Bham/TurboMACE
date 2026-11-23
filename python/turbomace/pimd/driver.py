@@ -467,7 +467,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
-    tm = resolve_potential(model, "pimd", needs=("compute_torch",))
+    tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
     temps = _temperatures(temperature, W)

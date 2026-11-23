@@ -1818,12 +1818,18 @@ def _not_a_potential(model, frontend: str, needs=()) -> TypeError:
     """The ``TypeError`` of a front end given an object it cannot run (#475)."""
     accepted = "a loaded TurboMACE model or the path of a .tmace file"
     if needs:
-        accepted += " (or a potential with " + " or ".join(f"{n!r}" for n in needs) + ")"
+        accepted += " (or a potential with " + " or ".join(
+            " and ".join(f"{n!r}" for n in _all_of(need)) for need in needs) + ")"
     kind = type(model)
     msg = f"{frontend} takes {accepted}, not a {kind.__module__}.{kind.__qualname__}"
     if kind.__name__ in ("SumModel", "Electrostatics", "MultiGPU"):
         msg += f" ({_COMPOSITES_RUN_IN})"
     return TypeError(msg)
+
+
+def _all_of(need):
+    """The attribute names one entry of ``resolve_potential``'s ``needs`` requires together."""
+    return (need,) if isinstance(need, str) else tuple(need)
 
 
 def resolve_potential(model, frontend: str, needs=(), **load_options):
@@ -1840,9 +1846,9 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
         The front end's ``model`` argument.
     frontend : str
         The front end's name, for the error message.
-    needs : tuple of str, optional
-        Attributes any one of which makes another object a potential this front end runs (default: none, only
-        TurboMACE models and paths).
+    needs : tuple of str or tuple of tuple of str, optional
+        Alternatives that make another object a potential this front end runs: an attribute name, or a tuple of names
+        the object must all have (default: none, only TurboMACE models and paths).
     **load_options
         Passed to :func:`as_model`.
 
@@ -1859,7 +1865,7 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     """
     if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
         return as_model(model, **load_options)
-    if any(hasattr(model, name) for name in needs):
+    if any(all(hasattr(model, name) for name in _all_of(need)) for need in needs):
         return model
     raise _not_a_potential(model, frontend, needs)
 

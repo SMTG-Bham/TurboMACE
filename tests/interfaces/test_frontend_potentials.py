@@ -70,11 +70,12 @@ def test_ipi_client_takes_turbomace_models_only(tm, kind):
         serve(potential(kind, tm), atoms, unixsocket="tm-test-not-opened")
 
 
-@pytest.mark.parametrize("kind", ("SumModel", "MultiGPU", "object"))
-def test_pimd_needs_compute_torch(tm, kind):
+@pytest.mark.parametrize("kind", KINDS)
+def test_pimd_needs_the_engine_interface(tm, kind):
+    """Path-integral runs call the engine itself, which an Electrostatics term does not have."""
     from turbomace.pimd import pimd
 
-    with pytest.raises(TypeError, match="pimd takes .*'compute_torch'"):
+    with pytest.raises(TypeError, match="pimd takes .*'compute_torch' and 'engine'"):
         pimd(Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), potential(kind, tm), beads=2, steps=1)
 
 
