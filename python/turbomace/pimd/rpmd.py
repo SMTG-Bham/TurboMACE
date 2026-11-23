@@ -140,6 +140,14 @@ class RPMDCorrelation:
     runs: list
 
 
+def check_trotter(driver: str, pimd_kwargs):
+    """Refuse Eco springs in a dynamics driver (#373): the paper validates Eco for static sampling (and
+    elevated-temperature centroid dynamics), not for RPMD, TRPMD or their rates."""
+    if pimd_kwargs.get("path_integral", "trotter") != "trotter" or pimd_kwargs.get("omega_max") is not None:
+        raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD with Eco springs "
+                         "(path_integral='eco') are not validated")
+
+
 def _stages(run_dir, driver, args):
     """``stage(name)``: the checkpoint directory of a stage under ``run_dir`` (``None`` without one), after
     recording or checking the driver's arguments (#144)."""
@@ -200,7 +208,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
         ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
-        accepted.
+        accepted, nor ``path_integral="eco"``: RPMD and TRPMD with Eco springs are not validated (#373).
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -211,6 +219,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
+    check_trotter("rpmd", pimd_kwargs)
     if method not in ("rpmd", "trpmd"):
         raise ValueError(f"method must be 'rpmd' or 'trpmd', got {method!r}")
     if int(trajectories) < 1 or int(steps) < 1 or int(sample_interval) < 1 or int(equilibration) < 0:

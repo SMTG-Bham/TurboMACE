@@ -134,8 +134,9 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within the run.
     **pimd_kwargs
         Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``seed``, ``max_atoms``,
-        ``checkpoint_interval``, ...). ``bias`` (it changes the ensemble) and ``checkpoint_dir`` (use ``run_dir``)
-        are not accepted.
+        ``checkpoint_interval``, ``path_integral`` and ``omega_max``, ...). ``bias`` (it changes the ensemble) and
+        ``checkpoint_dir`` (use ``run_dir``) are not accepted. Eco springs (``path_integral="eco"``) do not depend on
+        the masses, so the integrand is unchanged; take ``omega_max`` for the lightest isotope.
     """
     import inspect
 

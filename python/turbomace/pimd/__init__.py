@@ -12,7 +12,8 @@ centroid. See ``docs/guide/pimd.md``.
 
 This namespace holds the user API (#101). The building blocks stay in their submodules:
 :mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
-(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.thermostats`
+(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.eco` (``eco_fit``, the economised
+spring frequencies of ``pimd(path_integral="eco")``), :mod:`~turbomace.pimd.thermostats`
 (``thermostat_from_dict``), :mod:`~turbomace.pimd.config` (``PIMDConfig``), :mod:`~turbomace.pimd.checkpoint`,
 :mod:`~turbomace.pimd.analysis` (``mbar``, ``wham``, ``overlap_matrix``, ``harmonic_bias``),
 :mod:`~turbomace.pimd.umbrella` (``PROTON_TRANSFER_TEMPLATE``), :mod:`~turbomace.pimd.estimators`,

@@ -6,8 +6,10 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
 * ``kinetic_cv``: the centroid-virial kinetic energy ``3N/(2 beta) - 1/(2P) sum_{s,i} (q_si - qbar_i) . F^V_si``
   with ``F^V`` the forces of the potential alone (no bias, no springs) (Herman, Bruskin and Berne, J. Chem. Phys.
   76, 5150 (1982); Ceriotti et al. 2010);
-* ``kinetic_prim``: the primitive estimator ``3NP/(2 beta) - (1/P) sum_{s,i} m_i omega_P^2/2 |q_si - q_{s+1,i}|^2``,
-  equal on average but with a variance that grows with ``P`` (a diagnostic);
+* ``kinetic_prim``: the primitive estimator ``3NP/(2 beta) - (1/P) U`` with ``U`` the spring energy
+  (``sum_{s,i} m_i omega_P^2/2 |q_si - q_{s+1,i}|^2`` for Trotter springs, ``sum_{k,i} m_i omega_ki^2/2 |Q_ki|^2`` in
+  normal modes for any other circulant springs, such as Eco's, :mod:`turbomace.pimd.eco`), equal on average but
+  with a variance that grows with ``P`` (a diagnostic);
 * ``energy``: ``kinetic_cv + potential``, the quantum total energy;
 * ``spring``, ``kinetic_md``: the ring polymer's spring energy and the kinetic energy of its fictitious momenta (bead
   sums, not physical observables);
@@ -21,7 +23,8 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
   ``eps = beta/P`` (eV), from the forces already computed (#136). The Takahashi-Imada partition function, fourth
   order in ``1/P`` against Trotter's second, is the Trotter one reweighted by ``exp(-beta dV)``; derivatives of its
   logarithm give the fourth-order estimators of :func:`takahashi_imada` (Takahashi and Imada, J. Phys. Soc. Jpn.
-  53, 3765 (1984); Jang, Jang and Voth, J. Chem. Phys. 115, 7832 (2001)).
+  53, 3765 (1984); Jang, Jang and Voth, J. Chem. Phys. 115, 7832 (2001)). It is derived for Trotter springs, so an
+  Eco run logs NaN.
 
 :func:`kinetic_cv_atoms` splits ``kinetic_cv`` by atom, ``K_i = 3/(2 beta) - 1/(2P) sum_s (q_si - qbar_i) . F^V_si``
 (the per-atom terms sum to ``kinetic_cv``); with the mass derivative ``dF/dm_i = -<K_i>/m_i`` it gives isotope free
@@ -56,20 +59,29 @@ def kinetic_cv_atoms(state, forces):
     return 1.5 * state.kt_atom() - virial_atom / (2 * state.P)
 
 
-def estimators(state, energy, forces, heat, bias=None):
+def estimators(state, energy, forces, heat, bias=None, springs=None):
     """Dictionary of per-walker tensors ``[W]`` (see the module docstring).
 
     ``energy`` ``[P, W]`` and ``forces`` ``[P, A, 3]`` are the potential's own (without bias); ``heat`` ``[W]`` the
-    energy removed by the thermostat; ``bias`` ``[W]`` the physical centroid bias or ``None``."""
+    energy removed by the thermostat; ``bias`` ``[W]`` the physical centroid bias or ``None``. ``springs``: ``None``
+    for Trotter springs, or ``(C, omega, blocks)`` (the normal-mode transform, the mode frequencies ``[P, A]`` and the
+    walkers' atom ranges, as the integrator uses them) for any other circulant springs."""
     import torch
 
     P = state.P
     n = torch.as_tensor(state.counts(), dtype=torch.float64, device=state.device)
     kt = state.kt()
     m = state.masses
-    wP = P * kt / units.hbar  # omega_P per walker
-    dq = state.q - state.q.roll(-1, 0)
-    spring_atom = 0.5 * m * wP[state.walker] ** 2 * (dq * dq).sum(-1).sum(0)  # [A]
+    if springs is None:
+        wP = P * kt / units.hbar  # omega_P per walker
+        dq = state.q - state.q.roll(-1, 0)
+        spring_atom = 0.5 * m * wP[state.walker] ** 2 * (dq * dq).sum(-1).sum(0)  # [A]
+    else:
+        from .normal_modes import to_modes
+
+        C, omega, blocks = springs
+        Q = to_modes(C, state.q, blocks)
+        spring_atom = 0.5 * m * (omega * omega * (Q * Q).sum(-1)).sum(0)  # [A]
     spring = state.walker_sum(spring_atom)
     kinetic_cv = state.walker_sum(kinetic_cv_atoms(state, forces))
     kinetic_prim = 1.5 * n * P * kt - spring / P
@@ -79,6 +91,9 @@ def estimators(state, energy, forces, heat, bias=None):
     rg = state.walker_sum(radius_of_gyration(state)) / n
     f2m = state.walker_sum((forces * forces).sum(-1).sum(0) / m)  # sum_{s,i} |F_si|^2 / m_i
     eps_hbar = units.hbar / (P * kt)  # eps hbar = beta hbar / P per walker
+    ti = eps_hbar * eps_hbar * f2m / (24.0 * P)
+    if springs is not None:  # derived for Trotter springs only
+        ti = torch.full_like(ti, float("nan"))
     return {
         "potential": potential,
         "kinetic_cv": kinetic_cv,
@@ -91,7 +106,7 @@ def estimators(state, energy, forces, heat, bias=None):
         "bias": b,
         "bias_ext": P * b,
         "rgyr": rg,
-        "ti_correction": eps_hbar * eps_hbar * f2m / (24.0 * P),
+        "ti_correction": ti,
     }
 
 
@@ -112,7 +127,8 @@ def takahashi_imada(log, name: str, temperature: float):
         hint = " (use PIMDResult.mean for the centroid-virial estimator)" if name == "kinetic_cv" else ""
         raise ValueError(f"no Takahashi-Imada estimator for {name!r}{hint}; available: {', '.join(TI_FIELDS)}")
     if "ti_correction" not in log.dtype.names or np.isnan(log["ti_correction"]).any():
-        raise ValueError("the log has no ti_correction (written by an older TurboMACE): rerun to reweight")
+        raise ValueError("the log has no ti_correction: it was written by an older TurboMACE (rerun to reweight) or "
+                         "by an Eco run (path_integral='eco'), which has no Takahashi-Imada estimator")
     if not np.isfinite(temperature) or temperature <= 0:
         raise ValueError("temperature must be finite and positive")
     dv = log["ti_correction"]

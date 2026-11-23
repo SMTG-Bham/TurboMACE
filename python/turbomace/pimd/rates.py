@@ -143,7 +143,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         reactant density along ``xi`` for an unbound reactant.
     **pimd_kwargs
         Passed to every :func:`~turbomace.pimd.pimd` call (``masses``, ``max_atoms``, ``checkpoint_interval``,
-        ...).
+        ...). ``path_integral="eco"`` is not accepted: RPMD with Eco springs is not validated (#373).
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -157,6 +157,9 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
                 "constrain_centroid", "log_interval"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
+    from .rpmd import check_trotter
+
+    check_trotter("rpmd_rate", pimd_kwargs)
     if x_reactant is None or x_barrier is None or beads is None:
         raise ValueError("rpmd_rate needs x_reactant, x_barrier and beads")
     if atoms.pbc.any():

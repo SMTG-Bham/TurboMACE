@@ -72,11 +72,14 @@ def check_thermostat(thermostat):
     return thermostat
 
 
-def mode_frequencies(P: int, temperature, walker):
-    """``omega_k`` of every (mode, atom) ``[P, A]`` in internal units: ``2 omega_P sin(pi k/P)``, ``omega_P = P kB T /
-    hbar`` with ``T`` the atom's walker temperature."""
+def mode_frequencies(P: int, temperature, walker, ratios=None):
+    """``omega_k`` of every (mode, atom) ``[P, A]`` in internal units: ``2 omega_P sin(pi k/P)`` (Trotter), or
+    ``ratios[w, k] omega_P`` for per-walker ratios ``[W, P]`` such as the Eco ones (:mod:`turbomace.pimd.eco`);
+    ``omega_P = P kB T / hbar`` with ``T`` the atom's walker temperature."""
     import torch
 
     wP = P * units.kB * temperature / units.hbar  # [W]
+    if ratios is not None:
+        return ratios[walker].T * wP[walker][None, :]
     k = torch.arange(P, dtype=torch.float64, device=temperature.device)
     return 2.0 * torch.sin(math.pi * k / P)[:, None] * wP[walker][None, :]

@@ -141,6 +141,10 @@ class PIMDResult:
             return mean_and_error(rows[name])
         if reweight != "ti":
             raise ValueError(f"reweight is None or 'ti', not {reweight!r}")
+        scheme = self.config.get("path_integral", "trotter")
+        if scheme != "trotter":
+            raise ValueError(f"Takahashi-Imada reweighting is derived for the Trotter path integral; this run used "
+                             f"path_integral={scheme!r}")
         if self.config.get("bias") is not None:
             raise ValueError("Takahashi-Imada reweighting needs an unbiased run")
         if self.config.get("freeze_centroid") is not None or self.config.get("constrain_centroid") is not None:
@@ -239,6 +243,24 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
             raise TypeError(f"{name} must be a boolean, got {v!r}")
 
 
+PATH_INTEGRALS = ("trotter", "eco")
+
+
+def _path_integral(path_integral, omega_max):
+    """The checked ``omega_max`` (cm^-1; ``None`` for Trotter springs) of ``pimd``'s ``path_integral`` (#373)."""
+    from .._validation import number
+
+    if path_integral not in PATH_INTEGRALS:
+        raise ValueError(f"path_integral must be one of {', '.join(map(repr, PATH_INTEGRALS))}, got {path_integral!r}")
+    if path_integral == "trotter":
+        if omega_max is not None:
+            raise ValueError("omega_max applies to path_integral='eco' only")
+        return None
+    if omega_max is None:
+        raise ValueError("path_integral='eco' needs omega_max, the highest vibrational wavenumber (cm^-1) to fit up to")
+    return number("omega_max", omega_max)
+
+
 def _temperatures(temperature, W):
     """One temperature (K) per structure, as :meth:`turbomace.md.MD.run` checks them (positive here)."""
     temps = np.asarray(temperature, dtype=np.float64)
@@ -329,7 +351,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
-         contraction=None):
+         contraction=None, path_integral: str = "trotter", omega_max=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -371,6 +393,16 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     contraction : Contraction, optional
         Evaluate the difference between the full model and the supplied model on fewer beads
         (see :class:`~turbomace.pimd.forces.Contraction`).
+    path_integral : str
+        The ring-polymer springs: ``"trotter"`` (default; ``omega_k = 2 omega_P sin(pi k/P)``) or ``"eco"``, the
+        economised path integral of Zeng and Manolopoulos (2026): internal-mode frequencies fitted to the exact
+        harmonic radius of gyration up to ``omega_max`` (:mod:`turbomace.pimd.eco`), with the same normal modes and
+        estimators. One fit per walker temperature; the configuration records the tables and a restart reuses them.
+        The Takahashi-Imada reweighting (``PIMDResult.mean(..., reweight="ti")``) is Trotter's only.
+    omega_max : float, optional
+        The highest physical vibrational wavenumber (cm^-1) Eco fits up to; required with ``path_integral="eco"``,
+        not accepted otherwise. Take it at or above the highest frequency of the system (about 4000 for O-H
+        stretches), not at a band centre.
     max_atoms : int, optional
         Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
         it); larger runs are split into microbatches of whole beads.
@@ -444,7 +476,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         element symbols or atomic numbers present in the structures, or one positive array per structure,
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
-        ``freeze_centroid`` or ``constrain_centroid``, or both of the last two.
+        ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
+        ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, or ``omega_max`` with
+        ``"trotter"``.
     TypeError
         For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
         :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory`` or ``return_stats`` that is not a
@@ -462,6 +496,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
               max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring)
+    omega_max = _path_integral(path_integral, omega_max)
     _check_inputs(items)
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
@@ -536,7 +571,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
-        contraction=None if contraction is None else contraction.describe(tm, full_tm, items))
+        contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
+        path_integral=str(path_integral), omega_max=omega_max)
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons,
@@ -666,7 +702,26 @@ class _Run:
         self.snap = None
         self.heat = torch.zeros(state.W, dtype=torch.float64, device=state.device)
         self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
+        self.springs = self._eco_springs()
         self._setup()
+
+    def _eco_springs(self):
+        """The Eco tables of an Eco run (``None`` for Trotter springs), seeded from the latest checkpoint when it was
+        written with the same springs: a restart runs on the tables it started with, without fitting again (#373)."""
+        from .eco import EcoSprings
+
+        cfg = self.config
+        if cfg.path_integral == "trotter":
+            return None
+        springs = EcoSprings(self.P, cfg.omega_max)
+        path = None if self.dir is None else ckpt.latest(self.dir)
+        if path is not None:
+            saved = ckpt.read_meta(path)["config"]
+            if (saved.get("path_integral") == cfg.path_integral and saved.get("omega_max") == cfg.omega_max
+                    and saved.get("beads") == cfg.beads):
+                springs.seed(saved.get("frequencies"))
+        cfg.frequencies = springs.describe(cfg.temperature)
+        return springs
 
     # ------------------------------------------------------------------ derived tensors
     def _setup(self):
@@ -700,7 +755,9 @@ class _Run:
                                          device=st.device)
             self.inv_mass = (1.0 / st.masses)[:, None]
             self.cv.torch_terms(st.q.mean(0), self.cv_base)  # device copies of its indices, before any graph capture
-        self.omega = mode_frequencies(self.P, st.temperature, st.walker)
+        ratios = None if self.springs is None else torch.as_tensor(
+            self.springs.ratios(st.temperature.cpu().numpy()), dtype=torch.float64, device=st.device)
+        self.omega = mode_frequencies(self.P, st.temperature, st.walker, ratios)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
         self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
@@ -711,6 +768,7 @@ class _Run:
         self.half_inv_mass = 0.5 / st.masses
         # normal-mode transforms per walker, so that a walker's bits do not depend on the others (normal_modes.py)
         self.blocks = [(int(st.offsets[w]), int(st.offsets[w + 1])) for w in range(st.W)]
+        self.spring_terms = None if self.springs is None else (self.C, self.omega, self.blocks)  # estimators' springs
         self.graphs.clear()
         self.snap = None
 
@@ -1005,7 +1063,8 @@ class _Run:
         cfg = self.config
         out = []
         if n % cfg.log_interval == 0 or n == cfg.steps:
-            est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B)
+            est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B,
+                             springs=self.spring_terms)
             out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
