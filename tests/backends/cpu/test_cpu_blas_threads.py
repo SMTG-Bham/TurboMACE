@@ -137,3 +137,56 @@ def test_num_threads_argument():
             tm.num_threads = bad
     with pytest.raises(ValueError):
         tm.engine.num_threads = -2
+
+
+POLAR_THREADS = r"""
+import sys, numpy as np
+from ase.build import bulk
+from support.polar_cases import structures, with_inputs
+from turbomace import load
+
+path, out, precision = sys.argv[1:4]
+cell = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)  # 216 atoms: row chunks of the GEMMs differ with threads
+cell.set_atomic_numbers(np.random.default_rng(5).choice((1, 6, 8), size=len(cell)))
+cell.rattle(0.08, seed=5)
+cell.info.update(total_charge=0.0, total_spin=1.0, external_field=[0.02, 0.0, -0.1])
+res = {}
+for radial in ("exact", "spline"):
+    tm = load(path, radial=radial, precision=precision)
+    for group, ats in (("cell216", [cell]), ("small", with_inputs(structures()))):
+        for k, v in tm.compute(ats, forces=True, stress=True, node_energy=True).items():
+            res[f"{radial}/{group}/{k}"] = np.asarray(v)
+np.savez(out, **res)
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("isa", ["auto", "base"])
+def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
+    """Polar models (#494): energies, forces, stress, charges and dipoles of a 216-atom cell and of the five small
+    polar structures are the same bits at 1, 2, 4 and 16 threads (the k-space products and the multipole mixing
+    GEMMs, exact and spline radial). Measured on Ice Lake: bit-identical in fp64 and fp32 for every ISA module."""
+    from support.polar_cases import oracle_skip
+
+    reason = oracle_skip()
+    if reason:
+        pytest.skip(reason)
+    import torch
+
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    torch.set_default_dtype(torch.float64)
+    path = str(tmp_path / "polar.tmace")
+    export_model(make_polar_model()).save(path)
+    runs = {}
+    for t in (1, 2, 4, 16):
+        out = tmp_path / f"polar_{precision}_{isa}_{t}.npz"
+        env = python_env({"TM_ISA": isa, "OMP_NUM_THREADS": str(t)}, remove=("TM_POLAR_PACK",))
+        run_python(POLAR_THREADS, path, out, precision, env=env, timeout=1800)
+        runs[t] = dict(np.load(out))
+    assert "exact/cell216/charges" in runs[1] and "spline/small/dipoles" in runs[1]
+    for t in (2, 4, 16):
+        assert runs[t].keys() == runs[1].keys()
+        for k in runs[1]:
+            assert runs[t][k].tobytes() == runs[1][k].tobytes(), (t, k)
