@@ -21,7 +21,7 @@ import torch
 from ._graph_version import next_graph_version
 from .embedding import system_value
 from .model import TurboMACE, as_model
-from .neighbors import check_skin, skin_bound, skin_reference
+from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
 from .polar import KEYS as POLAR_KEYS
 
 try:
@@ -65,9 +65,11 @@ class TorchSimModel(ModelInterface):
     compute_stress : bool, optional
         Return the stress (default ``True``). Can be changed later through the property of the
         same name.
-    skin : float, optional
-        Verlet skin in Angstrom added to ``r_max`` when building the neighbour list (default
-        ``0.5``). ``0`` disables reuse.
+    skin : float or "auto", optional
+        Verlet skin in Angstrom added to ``r_max`` when building the neighbour list. ``0`` disables
+        reuse. The default ``"auto"`` takes the skin from the atoms of each call, as the ASE
+        calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
+        under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
     radial : str, optional
         ``"spline"`` or ``"exact"``, as for :func:`~turbomace.model.as_model`.
     spline_tol : float, optional
@@ -77,13 +79,18 @@ class TorchSimModel(ModelInterface):
         ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
         shifts_idx)``. Defaults to :func:`turbomace.neighbors.cuda_neighbor_list` on CUDA models
         and to ``torchsim_nl`` on the CPU.
+    neighbor_backend : str, optional
+        Select the neighbour list by the ASE calculator's names instead: ``"native"`` (C++ on the
+        host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
+        :func:`~turbomace.neighbors.torchsim_neighbor_list`. Not together with ``neighbor_list_fn``.
 
     Attributes
     ----------
     tm : TurboMACE
         The wrapped model.
     skin : float
-        Verlet skin in Angstrom.
+        Verlet skin in Angstrom (with ``"auto"``: that of the last call, the device's small-call
+        value before the first).
     r_max : float
         Model cutoff in Angstrom.
     nl_fn : callable
@@ -92,16 +99,19 @@ class TorchSimModel(ModelInterface):
     Raises
     ------
     ValueError
-        If the device type differs from the model's device type, if ``skin`` is negative or not
-        finite, or if ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+        If the device type differs from the model's device type, if ``skin`` is not ``"auto"`` or a
+        finite non-negative number, if ``radial`` or ``spline_tol`` conflicts with an already loaded
+        model, if ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
+        ``neighbor_backend`` and ``neighbor_list_fn`` are given.
     ImportError
         When the module is imported, if ``torch-sim-atomistic`` is not installed.
     """
 
     def __init__(self, model, device: Optional[torch.device] = None,
                  dtype: torch.dtype = torch.float64, compute_forces: bool = True,
-                 compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
-                 spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None):
+                 compute_stress: bool = True, skin="auto", radial: Optional[str] = None,
+                 spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None,
+                 neighbor_backend: Optional[str] = None):
         super().__init__()
         if (getattr(model, "is_hip", False)
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
@@ -132,11 +142,18 @@ class TorchSimModel(ModelInterface):
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
         self._memory_scales_with = "n_atoms_x_density"
-        self.skin = check_skin(float(skin))  # a number ("auto" is not accepted here)
+        check_skin(skin)
+        self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
+        self.skin = resolve_skin(skin, 0, self._device.type == "cuda")
         self.r_max = self.tm.r_max
+        if neighbor_backend is not None:
+            if neighbor_list_fn is not None:
+                raise ValueError("give neighbor_backend or neighbor_list_fn, not both")
+            if neighbor_backend == "cuda" and self._device.type != "cuda":
+                raise ValueError(f"neighbor_backend='cuda' needs a CUDA model, not {self._device.type}")
+            neighbor_list_fn = torchsim_neighbor_list(neighbor_backend)
         if neighbor_list_fn is None and self._device.type == "cuda":
-            from .neighbors import cuda_neighbor_list
-            neighbor_list_fn = cuda_neighbor_list
+            neighbor_list_fn = torchsim_neighbor_list("cuda")
         self.nl_fn = neighbor_list_fn or torchsim_nl
         self._cache = None
 
@@ -287,6 +304,10 @@ class TorchSimModel(ModelInterface):
         pbc = host(torch.as_tensor(state.pbc, dtype=torch.bool))
         numbers = host(state.atomic_numbers)
         system = host(state.system_idx).to(torch.int64)
+        if self._auto_skin:  # the skin for this call's size; a different one drops the stored list
+            skin = resolve_skin("auto", pos.shape[0], self._device.type == "cuda")
+            if skin != self.skin:
+                self.skin, self._cache = skin, None
         if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache

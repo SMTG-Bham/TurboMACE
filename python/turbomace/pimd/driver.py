@@ -30,6 +30,7 @@ from .. import units
 from .._batching import _dispersion_charges, _structure_list
 from .._simulation import sync_interval
 from ..embedding import driver_features, select_features
+from ..neighbors import check_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, estimators, kinetic_cv_atoms, radius_of_gyration
@@ -49,6 +50,9 @@ __all__ = ["LOG_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_lo
 TI_MIN_SAMPLE_FRACTION = 0.1
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
+#: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
+#: beads move about ``sqrt(P)`` times faster than atoms.
+PIMD_AUTO_SKIN = 1.0
 _LOG_NAME = "log.csv"
 _TRAJ_DIR = "trajectory"
 _TRAJ_SHAPE = "shape.json"
@@ -360,9 +364,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         The free ring-polymer step: ``"exact"`` (default) or ``"cayley"``, the Cayley-modified step that stays
         stable at timesteps where the exact one resonates with the highest internal modes (#139;
         :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`).
-    skin : float
-        Verlet skin (Angstrom). The default is twice :class:`turbomace.md.MD`'s: bead momenta have variance ``m P kB T``,
-        so beads move about ``sqrt(P)`` times faster than atoms and a 0.5 A skin is used up in a few steps.
+    skin : float or "auto"
+        Verlet skin (Angstrom). The default, also what ``"auto"`` gives, is 1.0, twice :class:`turbomace.md.MD`'s
+        large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
+        atoms and a 0.5 A skin is used up in a few steps.
     contraction : Contraction, optional
         Evaluate the difference between the full model and the supplied model on fewer beads
         (see :class:`~turbomace.pimd.forces.Contraction`).
@@ -461,6 +466,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
+    skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
     tm = model if hasattr(model, "compute_torch") else as_model(model)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)

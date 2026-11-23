@@ -363,3 +363,15 @@ def test_ipi_client_arguments():
             serve(object(), atoms, **kw)
     with pytest.raises(SystemExit):
         main(["--help"])
+
+
+def test_pimd_auto_skin_is_the_default_skin():
+    """``pimd(skin="auto")`` takes the same type as every other front end and gives the bead-aware 1.0 (#476)."""
+    from turbomace.pimd import pimd
+
+    auto = pimd(argon_cluster(), LJModel(), beads=2, steps=3, timestep=1.0, log_interval=1, skin="auto")
+    default = pimd(argon_cluster(), LJModel(), beads=2, steps=3, timestep=1.0, log_interval=1)
+    assert auto.config["skin"] == default.config["skin"] == 1.0
+    np.testing.assert_array_equal(auto.beads, default.beads)
+    with pytest.raises(ValueError, match="'auto' or a finite"):
+        pimd(argon_cluster(), LJModel(), beads=2, steps=1, skin="wide")

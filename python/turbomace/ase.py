@@ -14,7 +14,7 @@ from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
 from .model import as_model
-from .neighbors import SkinGraphBuilder
+from .neighbors import SkinGraphBuilder, check_neighbor_backend
 
 
 def _refresh_atoms(target, atoms) -> bool:
@@ -78,8 +78,8 @@ class TurboMACECalculator(Calculator):
         list on every call.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
-        CUDA build and device). The default is ``"cuda"`` for a model on the GPU and ``"native"``
-        otherwise. See :func:`~turbomace.neighbors.build_graph`.
+        CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
+        model on the GPU and ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
         ``label``).
@@ -123,6 +123,7 @@ class TurboMACECalculator(Calculator):
             self.implemented_properties = [*type(self).implemented_properties, "charges", "dipole"]
         if neighbor_backend is None:
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
+        check_neighbor_backend(neighbor_backend)
         if getattr(self.model, "is_hip", False) and neighbor_backend == "cuda":
             raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
                                       "selects the NVIDIA implementation")

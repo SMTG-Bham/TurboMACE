@@ -53,3 +53,11 @@ def test_torchsim_adapter_options(program, path):
         TorchSimModel(tm, radial="exact")
     assert TorchSimModel(tm).tm is tm
     assert TorchSimModel(path, radial="exact").tm.radial == "exact"
+
+
+def test_ase_neighbor_backend_is_checked(program):
+    """A misspelt neighbour-list backend raises instead of silently selecting vesin (#476)."""
+    tm = load(program)
+    with pytest.raises(ValueError, match="neighbor_backend must be one of"):
+        TurboMACECalculator(tm, neighbor_backend="nativ")
+    assert TurboMACECalculator(tm, neighbor_backend="vesin").neighbors.backend == "vesin"

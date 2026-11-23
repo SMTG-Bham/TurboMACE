@@ -38,21 +38,85 @@ def _single_nl(atoms, cutoff: float, backend: str = "native", images: bool = Fal
                     np.asarray(S, dtype=np.int32).reshape(-1, 3))
         return (np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64),
                 np.asarray(S, dtype=np.float64).reshape(-1, 3))
-    from vesin import NeighborList
-
-    pos = np.asarray(atoms.positions, dtype=np.float64)
-    pbc = np.asarray(atoms.pbc, dtype=bool)
-    cell = np.asarray(atoms.cell.array, dtype=np.float64)
-    if not pbc.any():
-        cell = np.zeros((3, 3))
-    nl = NeighborList(cutoff=cutoff, full_list=True)
-    i, j, S = nl.compute(points=pos, box=cell, periodic=bool(pbc.all()) if pbc.all() or not pbc.any()
-                         else pbc, quantities="ijS")
+    i, j, S = _vesin_nl(atoms.positions, atoms.cell.array, atoms.pbc, cutoff)
     if images:
         # vesin's integer shifts are exact; a float or wider shift array is rounded to int32
         return (i.astype(np.int32, copy=False), j.astype(np.int32, copy=False),
                 np.rint(S).astype(np.int32) if S.dtype.kind == "f" else S.astype(np.int32, copy=False))
     return i.astype(np.int64), j.astype(np.int64), S.astype(np.float64)
+
+
+def _vesin_nl(positions, cell, pbc, cutoff: float):
+    """vesin's full list of one structure, as it returns it: ``(i, j, S)`` with ``vec = pos[j] - pos[i] + S @ cell``."""
+    from vesin import NeighborList
+
+    pos = np.asarray(positions, dtype=np.float64)
+    pbc = np.asarray(pbc, dtype=bool).reshape(3)
+    cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    if not pbc.any():
+        cell = np.zeros((3, 3))
+    nl = NeighborList(cutoff=float(cutoff), full_list=True)
+    return nl.compute(points=pos, box=cell, periodic=bool(pbc.all()) if pbc.all() or not pbc.any() else pbc,
+                      quantities="ijS")
+
+
+#: Names of the neighbour-list builders the ASE calculator and the torch-sim model take as ``neighbor_backend``.
+NEIGHBOR_BACKENDS = ("native", "vesin", "cuda")
+
+
+def check_neighbor_backend(backend: str) -> str:
+    """Validate a ``neighbor_backend`` argument (one of :data:`NEIGHBOR_BACKENDS`), returned as given."""
+    if backend not in NEIGHBOR_BACKENDS:
+        raise ValueError(f"neighbor_backend must be one of {', '.join(map(repr, NEIGHBOR_BACKENDS))}, "
+                         f"got {backend!r}")
+    return backend
+
+
+def torchsim_neighbor_list(backend: str):
+    """The neighbour list ``backend`` (see :data:`NEIGHBOR_BACKENDS`) with the signature of torch-sim's lists.
+
+    ``"cuda"`` is :func:`cuda_neighbor_list`. ``"native"`` (the C++ list, systems searched in parallel) and
+    ``"vesin"`` (one call per system) search on the host and return their tensors on the device of ``positions``.
+    Every function takes ``(positions, cell, pbc, cutoff, system_idx)`` and returns ``(mapping, system_mapping,
+    shifts_idx)`` as :func:`cuda_neighbor_list` describes.
+    """
+    if check_neighbor_backend(backend) == "cuda":
+        return cuda_neighbor_list
+
+    def host_neighbor_list(positions, cell, pbc, cutoff, system_idx):
+        import torch
+
+        dev = positions.device
+        pos = positions.detach().to(device="cpu", dtype=torch.float64).contiguous()
+        cells = torch.as_tensor(cell).detach().to(device="cpu", dtype=torch.float64).reshape(-1, 3, 3)
+        pbcs = torch.as_tensor(pbc).detach().cpu().to(torch.bool).reshape(-1, 3)
+        sysidx = system_idx.detach().to(device="cpu", dtype=torch.int64)
+        n_systems = int(cells.shape[0])
+        if pbcs.shape[0] == 1 and n_systems != 1:
+            pbcs = pbcs.expand(n_systems, 3)
+        if backend == "native":
+            snd, rcv, esys, shifts = batched_neighbor_list(pos, cells, pbcs, float(cutoff), sysidx, n_systems)
+        else:
+            sysi = sysidx.numpy()
+            order = np.argsort(sysi, kind="stable")
+            bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
+            parts = []
+            for s in range(n_systems):
+                idx = order[bounds[s]:bounds[s + 1]]
+                if len(idx):
+                    i, j, S = _vesin_nl(pos.numpy()[idx], cells[s].numpy(), pbcs[s].numpy(), cutoff)
+                    parts.append((idx[np.asarray(i, dtype=np.int64)], idx[np.asarray(j, dtype=np.int64)],
+                                  np.full(len(i), s, dtype=np.int64), np.asarray(S, dtype=np.float64).reshape(-1, 3)))
+            if not parts:
+                e = np.zeros(0, dtype=np.int64)
+                parts = [(e, e, e, np.zeros((0, 3)))]
+            snd, rcv, esys, shifts = (torch.from_numpy(np.concatenate(a)) for a in zip(*parts))
+        mapping = torch.stack([snd.to(torch.int64), rcv.to(torch.int64)])
+        return mapping.to(dev), esys.to(device=dev, dtype=torch.int64), shifts.round().to(device=dev,
+                                                                                          dtype=torch.int64)
+
+    host_neighbor_list.__name__ = host_neighbor_list.__qualname__ = f"{backend}_neighbor_list"
+    return host_neighbor_list
 
 
 # per-system search frame; the layout mirrors turbomace::NlSys (240 bytes) in cuda_neighbors.hpp

@@ -30,13 +30,61 @@ def test_invalid_skin_is_rejected(models):
         TorchSimModel(tm, skin=float("nan"))
 
 
-@pytest.mark.parametrize("skin", [-0.1, float("inf"), "-1"])
-def test_skin_is_converted_to_float_then_checked(models, skin):
-    """The torch-sim skin is ``float(skin)`` checked by ``neighbors.check_skin``: numeric strings convert first."""
+@pytest.mark.parametrize("skin, message", [(-0.1, "finite and non-negative"), (float("inf"), "finite and non-negative"),
+                                           ("-1", "'auto' or a finite"), ("0.25", "'auto' or a finite")])
+def test_skin_is_checked_as_given(models, skin, message):
+    """The torch-sim skin goes to ``neighbors.check_skin`` unconverted, as in the ASE calculator (#476)."""
     _, tm = models
-    with pytest.raises(ValueError, match="skin must be finite and non-negative"):
+    with pytest.raises(ValueError, match=message):
         TorchSimModel(tm, skin=skin)
-    assert TorchSimModel(tm, skin="0.25").skin == 0.25
+
+
+def test_auto_skin_is_the_default_and_follows_the_call_size(models, monkeypatch):
+    """``skin="auto"`` (the default) is resolved from the atoms of each call; a change of skin rebuilds (#476)."""
+    import turbomace.torchsim as ts
+
+    _, tm = models
+    model = TorchSimModel(tm)
+    assert model._auto_skin and model.skin == 0.5  # CPU: the large-call skin at any size
+    assert TorchSimModel(tm, skin=0.3).skin == 0.3
+    state = torch_sim.io.atoms_to_state(sample_structures(zs=(1, 6, 8))[:2], device=torch.device("cpu"),
+                                       dtype=torch.float64)
+    model(state)
+    version = model._cache["version"]
+    model(state)
+    assert model._cache["version"] == version  # reused at the same skin
+    # a resolver that sees a different size class: the stored list is dropped and rebuilt at the new skin
+    monkeypatch.setattr(ts, "resolve_skin", lambda skin, n, cuda: 0.7)
+    out = model(state)
+    assert model.skin == 0.7 and model._cache["version"] != version
+    expected = TorchSimModel(tm, skin=0)(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(out[name], expected[name], atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ["native", "vesin"])
+def test_neighbor_backend_matches_torchsim_list(models, backend):
+    """``neighbor_backend`` selects the list by the ASE calculator's names, with the same results (#476)."""
+    _, tm = models
+    atoms = sample_structures(zs=(1, 6, 8))[:2]
+    state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    ours = TorchSimModel(tm, neighbor_backend=backend, skin=0.4)
+    assert ours.nl_fn.__name__ == f"{backend}_neighbor_list"
+    reference = TorchSimModel(tm, skin=0.4)  # torch-sim's own list on the CPU
+    expected, actual = reference(state), ours(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
+    assert ours._cache["sender"].numel() == reference._cache["sender"].numel()
+
+
+def test_neighbor_backend_is_checked(models):
+    _, tm = models
+    with pytest.raises(ValueError, match="neighbor_backend must be one of"):
+        TorchSimModel(tm, neighbor_backend="nativ")
+    with pytest.raises(ValueError, match="not both"):
+        TorchSimModel(tm, neighbor_backend="native", neighbor_list_fn=lambda *a: None)
+    with pytest.raises(ValueError, match="needs a CUDA model"):
+        TorchSimModel(tm, neighbor_backend="cuda")
 
 
 def test_matches_mace_torchsim_with_skin(models):

@@ -29,7 +29,7 @@ phonons.
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
-| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
+| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` (another name raises `ValueError`) |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
 
 With a path, the model is loaded on the CPU in fp64 unless you pass `device`. To control precision,
@@ -80,7 +80,7 @@ import turbomace as tm
 from turbomace.torchsim import TorchSimModel
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = TorchSimModel(tm.load("model.tmace", device=device.type), skin=0.5)
+model = TorchSimModel(tm.load("model.tmace", device=device.type))
 
 systems = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]      # four systems, one call per step
 state = ts.io.atoms_to_state(systems, device=device, dtype=torch.float64)
@@ -98,8 +98,9 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | `device` | the model's device | torch device of the state; must match the model's device type (`mps` for a Metal model) |
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
-| `skin` | `0.5` | Verlet skin (Å); `0` rebuilds the neighbour list every call |
-| `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature |
+| `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |
+| `neighbor_backend` | | Neighbour-list builder by the ASE calculator's names: `"native"`, `"vesin"` or `"cuda"` (CUDA models only) |
+| `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`) |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.

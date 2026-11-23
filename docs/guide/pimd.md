@@ -62,7 +62,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
 | `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
 | `structure_ids` | `0 .. W-1` | Stable ids, as in `md`: the noise of a walker depends on its id, not on its position in the call |
-| `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s, since beads move about `sqrt(P)` times faster than atoms); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
+| `skin`, `max_atoms` | `1.0`, all | Verlet skin (Å; twice `md`'s large-call skin, since beads move about `sqrt(P)` times faster than atoms; `"auto"` also gives 1.0); atoms per force call (default: every bead of every walker in one call, which the engine tiles if needed; an out-of-memory error halves it) |
 | `bias` | `None` | A centroid bias: `PlumedBias([...])` or `DistanceRestraint(...)` (below) |
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
