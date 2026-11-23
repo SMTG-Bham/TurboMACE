@@ -62,8 +62,7 @@ class CellRejected(ValueError):
 
 
 def _cell_rejected(step, exc):
-    """The warning of a run that ends because the cell left what the domains allow (every rank: the cell is the same
-    on all of them)."""
+    """The warning of a run that ends because the cell left what the domains allow."""
     import warnings
 
     warnings.warn(f"MD: the cell at step {step + 1} cannot be run over the domains ({exc}); the structure finishes "

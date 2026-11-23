@@ -1347,11 +1347,7 @@ class _BatchedMDRun:
         as a list for the trial alone would leave the engine's own graph (CUDA) unprepared for the next evaluation.
         A rejected move then meets the usual skin test."""
         ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
-        try:
-            res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
-        except (RuntimeError, ValueError, OverflowError) as exc:  # as in evaluate(), at the trial geometry
-            self.blew_up(b, pos, cell, exc)
-            raise
+        res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
         return res["energy"]
 
     def record(self, b):

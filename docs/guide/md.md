@@ -401,7 +401,8 @@ medium on an M1 Max, Langevin NVT, ms per step with the CPU and the GPU state: 1
 ## Failures
 
 A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a
-warning that names the reason; the other structures of its batch go on from the step before, unchanged.
+warning that names the reason; the other structures of its batch go on from the step before (see below
+for barostats).
 A structure fails when
 
 - an evaluation gives a non-finite energy or force;
@@ -438,11 +439,11 @@ no extra work. An error that no structure explains is raised as before. Not cove
 that the CPU search would enumerate an enormous number of images, but not more than its 2^31 limit,
 makes the search run out of memory instead.
 
-With a barostat that rescales the cell after the force evaluation (`CRescale`, `BerendsenBarostat`),
-the structures that go on restart from the step before with forces evaluated at the rescaled cell,
-where an uninterrupted run uses the forces from before the rescaling. They then agree with a run
-without the failed structure only approximately: argon with `CRescale`, a structure dropped at step 1,
-differed by 2e-7 Å after 20 steps. Without a barostat they agree to rounding.
+Without a barostat the structures that go on agree with a run without the failed structure to
+rounding. With `CRescale` they agree only approximately: in an argon test with a structure dropped at
+step 1, the survivor differed by 2e-7 Å after 20 steps. The likely cause, read from the code but not
+isolated by measurement, is that the restart re-evaluates the forces at the rescaled cell, while an
+uninterrupted run uses the forces from before the rescaling.
 
 With `domains=` the same limit applies (the same constant): the ranks combine the largest `|v| dt` with
 the neighbour-list skin check they already reduce every step, so every rank stops at the same step,
@@ -451,10 +452,9 @@ before anything of that step is written (checkpoints and trajectory files stay a
 `turbomace.domain_decomposition.run_md` raises `FloatingPointError`, as it does for non-finite
 values. A non-finite energy, force or position also ends a `domains=` run as failed, and so does a cell
 the domains cannot follow, with a warning that names it: a slab thinner than the halo, or a cell that is
-not finite, is singular or has collapsed so far that the search would reject it. Every rank holds the
-same cell, so every rank stops at the same step. Coincident atoms stop a `domains=` run with the
-neighbour search's `RuntimeError`, which names the two atoms. The run is a single structure, so there is
-no batch to go on with, and the error is raised on the rank that holds the atoms. Before this test, the
+not finite, is singular or has collapsed so far that the search would reject it. Coincident atoms are
+not turned into a failed result there: the neighbour search raises its `RuntimeError`. The run is a
+single structure, so there is no batch to go on with. Before this test, the
 3 fs box above ran over one and two domains to 1e13-1e17 K with `failed=False`.
 
 ## Constraints

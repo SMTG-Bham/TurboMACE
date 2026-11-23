@@ -18,7 +18,7 @@ import torch
 from support.relax_helpers import LJModel, thermal_argon
 from support.devices import requires_cuda
 from turbomace.md import MD, NPT, NVE, NVT, Langevin
-from turbomace.md.component import Barostat, Stage
+from turbomace.md.component import Barostat, Stage, Thermostat
 
 torch.set_default_dtype(torch.float64)
 
@@ -212,6 +212,35 @@ def test_unattributed_search_error_is_still_raised(monkeypatch):
     other.set_velocities(ok.get_velocities())
     with pytest.raises(RuntimeError, match="something unexpected"):
         md.run([ok, other], temperature=40.0, steps=2)
+
+
+class _InverseCell(Thermostat):
+    """Test thermostat (no thermostatting): takes the inverse of every cell before each step, as the anisotropic
+    Langevin piston does; ``torch.linalg.inv`` raises on an exactly singular cell."""
+
+    stages = (Stage.PRE_STEP,)
+
+    def apply(self, st, stage):
+        torch.linalg.inv(st.cell)
+
+
+@pytest.mark.parametrize("sync", ["1", "8"])
+def test_component_raising_before_the_forces_fails_it_alone(monkeypatch, sync):
+    """A component that raises before the forces (here on a cell squashed to exactly zero along c) fails only that
+    structure; the other ends where it ends alone."""
+    monkeypatch.setenv("TM_MD_SYNC", sync)
+    md = MD(LJModel(), ensemble=NPT(_InverseCell(), _Collapse(at=3, sid=1, factor=0.0)), timestep=4.0,
+            log_interval=1, seed=3, noise="hash")
+    ok, wild = _structures()
+    wild.set_velocities(ok.get_velocities())
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(its state is non-finite or its cell "
+                                         r"singular, and a thermostat or barostat raised"):
+        res = md.run([ok, wild], temperature=40.0, steps=12, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 3, res[1].steps
+    assert not res[0].failed and res[0].steps == 12
+    (alone,) = md.run([ok], temperature=40.0, steps=12, structure_ids=[0])
+    assert np.abs(res[0].atoms.positions - alone.atoms.positions).max() < 1e-10
+    assert np.abs(res[0].atoms.get_velocities() - alone.atoms.get_velocities()).max() < 1e-12
 
 
 class _PoisonedVirial(LJModel):
