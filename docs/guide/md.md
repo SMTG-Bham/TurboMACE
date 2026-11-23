@@ -438,11 +438,18 @@ medium on an M1 Max, Langevin NVT, ms per step with the CPU and the GPU state: 1
 ## Failures
 
 A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a
-warning that names the reason; the other structures of its batch go on from the step before, unchanged.
+warning that names the reason; the other structures of its batch go on from the step before (see below
+for barostats).
 A structure fails when
 
 - an evaluation gives a non-finite energy or force;
 - its positions are non-finite or farther than 1e7 Å from the origin, so the neighbour search fails;
+- its cell collapses (NpT): it becomes singular (`|det| <= 1e-12`) or so thin that the list cutoff spans more
+  periodic images than the neighbour search takes (2^20 on GPUs, 2^31 on the CPU), so the search fails;
+- two of its atoms coincide, also through a periodic image, or come closer than 1e-6 Å, so the neighbour
+  search or the engine's geometry check rejects it;
+- a thermostat or barostat raises on it: a structure whose virial or cell is not finite, or whose cell is
+  singular (the SVD of the anisotropic barostats, the inverse cell of the anisotropic Langevin piston);
 - an atom moves more than 10 Å in one step (`|v| dt`, the velocity read after the first half kick of
   each step and at the end of the run). This catches runs whose energies and forces stay finite while
   the atoms outrun the integrator: 216 water molecules with MACE-MP-0 at 3 fs with hydrogen mass
@@ -459,14 +466,33 @@ them; the cure is a smaller time step. On CUDA the speed is read with the skin c
 sync; a chunk whose last step is too fast is taken again one step at a time from its start, so the
 failing step is the one of `TM_MD_SYNC=1`.
 
+The neighbour searches stop at the first structure of a batch that they cannot handle, without naming
+it. When an evaluation fails with an error of the search or of the engine's geometry check, each
+structure is checked on its own: its cell on the host (the image count), then a search of that
+structure alone with a 1e-6 Å cutoff on the batch's device. Those that fail it are stopped, and the
+warning quotes the search's message (for example `neighbour list: singular cell`, or the two coincident
+atoms by their index in the structure). This runs only after an evaluation has failed; normal steps do
+no extra work. An error that no structure explains is raised as before. Not covered: a cell thin enough
+that the CPU search would enumerate an enormous number of images, but not more than its 2^31 limit,
+makes the search run out of memory instead.
+
+Without a barostat the structures that go on agree with a run without the failed structure to
+rounding. With `CRescale` they agree only approximately: in an argon test with a structure dropped at
+step 1, the survivor differed by 2e-7 Å after 20 steps. The likely cause, read from the code but not
+isolated by measurement, is that the restart re-evaluates the forces at the rescaled cell, while an
+uninterrupted run uses the forces from before the rescaling.
+
 With `domains=` the same limit applies (the same constant): the ranks combine the largest `|v| dt` with
 the neighbour-list skin check they already reduce every step, so every rank stops at the same step,
 before anything of that step is written (checkpoints and trajectory files stay at the last good step).
 `MD(..., domains=)` returns `failed=True` with a warning naming the step and the reason;
 `turbomace.domain_decomposition.run_md` raises `FloatingPointError`, as it does for non-finite
-values. A non-finite energy, force or position, or a cell move the domains cannot follow, also ends a
-`domains=` run as failed. Before this test, the 3 fs box above ran over one and two domains to
-1e13-1e17 K with `failed=False`.
+values. A non-finite energy, force or position also ends a `domains=` run as failed, and so does a cell
+the domains cannot follow, with a warning that names it: a slab thinner than the halo, or a cell that is
+not finite, is singular or has collapsed so far that the search would reject it. Coincident atoms are
+not turned into a failed result there: the neighbour search raises its `RuntimeError`. The run is a
+single structure, so there is no batch to go on with. Before this test, the
+3 fs box above ran over one and two domains to 1e13-1e17 K with `failed=False`.
 
 ## Constraints
 

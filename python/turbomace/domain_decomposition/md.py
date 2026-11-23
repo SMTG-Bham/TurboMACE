@@ -57,7 +57,16 @@ def _refresh(dom, st, rule, balance):
 
 
 class CellRejected(ValueError):
-    """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo)."""
+    """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo; a cell that is not
+    finite, singular or collapsed, #493)."""
+
+
+def _cell_rejected(step, exc):
+    """The warning of a run that ends because the cell left what the domains allow."""
+    import warnings
+
+    warnings.warn(f"MD: the cell at step {step + 1} cannot be run over the domains ({exc}); the structure finishes "
+                  "as failed")
 
 
 class _DomainState(MDState):
@@ -333,7 +342,8 @@ class _DomainMDRun:
                 self.stepper.before_forces(
                     self.st
                 )  # an MTK, Melchionna or Langevin piston barostat moves the cell here
-            except CellRejected:  # a component moved the cell beyond what the domains allow
+            except CellRejected as exc:  # a component moved the cell beyond what the domains allow
+                _cell_rejected(step, exc)
                 failed = True
                 break
             try:
@@ -353,7 +363,8 @@ class _DomainMDRun:
                 break
             try:
                 self.stepper.after_forces(self.st)
-            except CellRejected:  # the barostat moved the cell beyond what the domains allow
+            except CellRejected as exc:  # the barostat moved the cell beyond what the domains allow
+                _cell_rejected(step, exc)
                 failed = True
                 break
             step = nxt

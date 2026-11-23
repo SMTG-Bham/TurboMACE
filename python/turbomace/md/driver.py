@@ -1074,7 +1074,11 @@ class _BatchedMDRun:
                 if self.stateful:
                     b.cs0 = _clone_state(b.comp_state)
                 b.nstep = b.step + 1
-                self.stepper.before_forces(b)
+                try:
+                    self.before_forces(b)
+                except _Runaway:  # a component failed on structures that blew up: drop them, the rest from before
+                    outcome = "bad"
+                    break
                 if self.cfg["skin"] > 0:
                     bound = self.bound_of(b)
                     flag = ~(bound < self.cfg["skin"])
@@ -1201,7 +1205,7 @@ class _BatchedMDRun:
                 for i in range(k):
                     snaps.append(self.snap_of(b))
                     b.nstep = b.step + 1
-                    self.stepper.before_forces(b)
+                    self.before_forces(b)
                     checks += [self.bound_of(b), probe]
                     nxt = b.step + 1
                     log_now = nxt % log_every == 0 or nxt == steps
@@ -1297,18 +1301,13 @@ class _BatchedMDRun:
                 node_energy=node,
             )
         except (RuntimeError, ValueError, OverflowError) as exc:
-            # A structure that blew up (positions non-finite or astronomically far, e.g. too large a time step) makes
-            # the neighbour search fail before any energy exists. Mark those systems in ``b.bad`` and raise
-            # _Runaway: a single step is abandoned and the batch goes on from before it without them (they finish
-            # as failed, with a warning quoting ``exc``); a speculative chunk goes back to its start and takes
-            # single steps up to the failing one. Any other error is raised as before.
-            runaway = _runaway_of(b)
-            if not bool(runaway.any()):
-                raise
-            b.bad = runaway
-            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
-                               f"{type(exc).__name__}: {exc}")
-            raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
+            # A structure that blew up makes the neighbour search (or the engine's geometry check) fail before any
+            # energy exists. blew_up() marks those systems in ``b.bad`` and raises _Runaway: a single step is
+            # abandoned and the batch goes on from before it without them (they finish as failed, with a warning
+            # quoting ``exc``); a speculative chunk goes back to its start and takes single steps up to the failing
+            # one. Any other error is raised as before.
+            self.blew_up(b, b.pos, b.cell, exc)
+            raise
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         b.node_energy = res.get("node_energy") if node else None
@@ -1320,6 +1319,33 @@ class _BatchedMDRun:
             return b.energy.sum() + b.forces.sum() if probe else None
         b.bad = _bad_of(b)
         return None
+
+    def blew_up(self, b, pos, cell, exc):
+        """An evaluation at ``pos``/``cell`` raised ``exc``. If structures blew up, mark them in ``b.bad`` with the
+        reason in ``b.runaway_error`` and raise :class:`_Runaway`; otherwise return (the caller raises ``exc``).
+
+        A structure blew up when its positions are non-finite or beyond ``_RUNAWAY_DIST`` (any error), or, for an error
+        of the neighbour search or of the engine's geometry check (#493), when its cell collapsed so far that the list
+        cutoff spans more periodic images than the search takes, or when a search of that structure alone rejects
+        its geometry (a singular cell, a periodic wrap or image shift beyond int32, coincident atoms) or finds atoms
+        closer than ``_CLOSE_DIST``. Runs only on this failure path (no per-step cost): one host copy of the cells
+        and, if needed, one small search per structure."""
+        runaway = _runaway_of(b, pos)
+        if bool(runaway.any()):
+            b.bad = runaway
+            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
+                               f"{type(exc).__name__}: {exc}")
+            raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
+        if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS):
+            return
+        bad, reason = _rejected_of(b, pos, cell, self.r_list)
+        if bad is None:
+            return
+        b.bad = bad
+        if str(exc) not in reason:
+            reason = f"{reason}; the evaluation raised {type(exc).__name__}: {exc}"
+        b.runaway_error = reason
+        raise _Runaway("structures blew up (their geometry was rejected)") from exc
 
     def drop_bad(self, b):
         """Finish the structures ``b.bad`` marks as failed and put the others back at the front of the queue from
@@ -1507,9 +1533,37 @@ class _BatchedMDRun:
             self.queue.appendleft(it)
         self.budget = budget_now
 
+    def before_forces(self, b):
+        """Pre-step components, half kick and drift (:meth:`MDStepper.before_forces`, see :meth:`components_failed`)."""
+        try:
+            self.stepper.before_forces(b)
+        except (RuntimeError, ValueError) as exc:
+            self.components_failed(b, exc)
+            raise
+
+    def components_failed(self, b, exc):
+        """A thermostat or barostat raised ``exc`` inside a step (#493: a linear-algebra call of an anisotropic
+        barostat on a non-finite virial or cell, an inverse of a singular cell). If structures blew up (a non-finite
+        position, velocity, energy, force or virial, or a periodic cell that is not finite or is singular), mark them
+        in ``b.bad`` and raise :class:`_Runaway`, as :meth:`blew_up` does; otherwise return (the caller raises
+        ``exc``). Failure path only."""
+        if isinstance(exc, _Runaway) or _is_cuda_oom(self.kind, exc):
+            return
+        bad = _broken_of(b)
+        if not bool(bad.any()):
+            return
+        b.bad = bad
+        b.runaway_error = (f"its state is non-finite or its cell singular, and a thermostat or barostat raised "
+                           f"{type(exc).__name__}: {exc}")
+        raise _Runaway("structures blew up (a component failed on their state)") from exc
+
     def after_forces(self, b, log_now):
         """Second half kick and post-step components, including any evaluations they request."""
-        self.stepper.after_forces(b)
+        try:
+            self.stepper.after_forces(b)
+        except (RuntimeError, ValueError) as exc:
+            self.components_failed(b, exc)
+            raise
         pend = getattr(b, "forces_pending", None)
         if pend is not None:  # a component moved some systems (an accepted Monte-Carlo volume move): new forces
             b.forces_pending = None
@@ -1626,11 +1680,77 @@ class _Runaway(RuntimeError):
 _RUNAWAY_DIST = 1.0e7
 
 
-def _runaway_of(b):
-    """Per system: a position is non-finite or beyond ``_RUNAWAY_DIST``."""
-    p = b.pos
+def _runaway_of(b, pos=None):
+    """Per system: a position (``b.pos`` or ``pos``) is non-finite or beyond ``_RUNAWAY_DIST``."""
+    p = b.pos if pos is None else pos
     far = (~torch.isfinite(p)).any(1) | (p.abs().amax(1) > _RUNAWAY_DIST)
     return integ.system_sum(far.to(p.dtype), b.segments, b.S) > 0
+
+
+# Errors of the neighbour searches ("neighbour list: ...") and of the engines' geometry checks ("geometry: coincident
+# atoms ...", "polar: system 3 has a singular cell"): only these are traced to a structure by _rejected_of (#493).
+_GEOMETRY_ERRORS = ("neighbour list", "geometry:", "singular cell")
+# Two atoms of one structure closer than this (Angstrom) mark it as blown up when an evaluation failed on its geometry
+# (the engines reject a zero or unrepresentably small distance; no stable structure comes near it).
+_CLOSE_DIST = 1.0e-6
+# The most periodic images along a direction (ceil(list cutoff / plane spacing)) that the searches take: the GPU
+# searches' bin table (CUDA, Metal) and the CPU list (int32 repeat counts)
+_IMAGE_LIMIT = {"cpu": 2**31 - 2}
+_IMAGE_LIMIT_GPU = 2**20
+
+
+def _rejected_of(b, pos, cell, r_list):
+    """``(bad, reason)`` after an evaluation of the batch at ``pos``/``cell`` failed in the neighbour search or the
+    engine's geometry check, or ``(None, None)`` when no structure is to blame.
+
+    First, from one host copy of the cells: structures whose cell collapsed so far that the list cutoff spans more
+    periodic images than the search on this device takes (it raises "periodic image count exceeds integer range"
+    then; a search of such a cell with a smaller cutoff could not tell). Otherwise every structure is searched
+    alone with the cutoff ``_CLOSE_DIST``, on the batch's device and with the batch's own search: one that raises
+    (a singular or non-finite cell, a periodic wrap or image shift beyond int32, coincident atoms, also through a
+    periodic image) or finds a pair (atoms closer than ``_CLOSE_DIST``, a distance the engines may refuse) is
+    marked. The searches raise only for the first failing system of a batch, without naming it; alone, each
+    structure answers for itself. Failure path only."""
+    from ..neighbors import batched_neighbor_list
+
+    S, dev = b.S, pos.device
+    cell_h = np.asarray(cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(S, 3, 3)
+    pbc_h = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items])
+    limit = _IMAGE_LIMIT.get(dev.type, _IMAGE_LIMIT_GPU)
+    with np.errstate(all="ignore"):
+        det = np.linalg.det(cell_h)
+        ok = np.isfinite(cell_h).all((1, 2)) & (np.abs(det) > 1e-12)  # else the search names the cell itself
+        cinv = np.zeros_like(cell_h)
+        if ok.any():
+            cinv[ok] = np.linalg.inv(cell_h[ok])
+        reach = r_list * np.linalg.norm(cinv, axis=1)  # list cutoff / plane spacing, per lattice direction
+    collapsed = ok & (pbc_h & ~(reach <= limit)).any(1)
+    if collapsed.any():
+        bad = torch.as_tensor(collapsed, device=dev)
+        return bad, (f"the cell collapsed: the list cutoff spans more than {limit} periodic images (a plane spacing "
+                     f"below {r_list / limit:.3g} A)")
+    bad = np.zeros(S, dtype=bool)
+    reasons = []
+    pbc = torch.as_tensor(pbc_h, device=dev)
+    for j in range(S):
+        lo, hi = int(b.offsets[j]), int(b.offsets[j + 1])
+        if hi == lo:
+            continue
+        try:
+            snd, rcv, _, _ = batched_neighbor_list(pos[lo:hi], cell[j:j + 1], pbc[j:j + 1], _CLOSE_DIST,
+                                                   torch.zeros(hi - lo, dtype=torch.int64, device=dev), 1,
+                                                   compact=True)
+        except (RuntimeError, ValueError) as exc:
+            if any(s in str(exc) for s in _GEOMETRY_ERRORS):  # (anything else: not this structure's geometry)
+                bad[j] = True
+                reasons.append(str(exc))
+            continue
+        if snd.numel():
+            bad[j] = True
+            reasons.append(f"atoms {int(snd[0])} and {int(rcv[0])} closer than {_CLOSE_DIST:g} A")
+    if not bad.any():
+        return None, None
+    return torch.as_tensor(bad, device=dev), "; ".join(dict.fromkeys(reasons))
 
 
 # An atom that moves farther than this (Angstrom) in one step, |v| dt at a step's check, marks a structure that blew up
@@ -1668,6 +1788,21 @@ def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
     bad_atom = (~torch.isfinite(b.forces)).any(1).to(b.forces.dtype)
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
+
+
+def _broken_of(b):
+    """Per system (after a thermostat or barostat raised, #493): a non-finite position, velocity, energy, force or
+    virial, or a periodic cell that is not finite or is singular (``|det| <= 1e-12``, the searches' test). The cells'
+    determinants are taken on the host (failure path only)."""
+    atom = ((~torch.isfinite(b.pos)) | (~torch.isfinite(b.vel)) | (~torch.isfinite(b.forces))).any(1)
+    bad = (integ.system_sum(atom.to(b.pos.dtype), b.segments, b.S) > 0) | ~torch.isfinite(b.energy)
+    if b.W is not None:
+        bad = bad | (~torch.isfinite(b.W)).reshape(b.S, -1).any(1)
+    cell = np.asarray(b.cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(b.S, 3, 3)
+    periodic = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items]).any(1)
+    with np.errstate(all="ignore"):
+        degenerate = periodic & ~(np.isfinite(cell).all((1, 2)) & (np.abs(np.linalg.det(cell)) > 1e-12))
+    return bad | torch.as_tensor(degenerate, device=bad.device)
 
 
 SYNC_DEFAULT = {"cuda": 16, "mps": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step
