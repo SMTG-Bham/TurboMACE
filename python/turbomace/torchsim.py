@@ -1,7 +1,7 @@
 """torch-sim ModelInterface backed by the TurboMACE engine.
 
 Neighbour lists are built at ``r_max + skin`` (on the GPU by
-:func:`turbomace.neighbors.cuda_neighbor_list`, on the CPU by torch-sim's ``torchsim_nl``)
+:func:`turbomace.neighbors.cuda_neighbor_list`, on the host by TurboMACE's C++ list, as in the ASE calculator)
 and reused while atoms remain within the Verlet skin, also under a changing cell (the
 strain-aware bound of :func:`turbomace.neighbors.skin_bound`). A change of the PBC flags
 rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
@@ -26,7 +26,6 @@ from .polar import KEYS as POLAR_KEYS
 
 try:
     from torch_sim.models.interface import ModelInterface
-    from torch_sim.neighbors import torchsim_nl
     from torch_sim.transforms import compute_cell_shifts
 except ImportError as exc:  # pragma: no cover
     raise ImportError("turbomace.torchsim needs torch-sim-atomistic") from exc
@@ -78,12 +77,15 @@ class TorchSimModel(ModelInterface):
     neighbor_list_fn : callable, optional
         Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
         ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
-        shifts_idx)``. Defaults to :func:`turbomace.neighbors.cuda_neighbor_list` on CUDA models
-        and to ``torchsim_nl`` on the CPU.
+        shifts_idx)``. Defaults to the list of ``neighbor_backend``'s default. torch-sim's
+        ``torchsim_nl`` can be passed here, but in torch-sim 0.5 its pure-torch fallback (used without
+        vesin's torch module or a working nvalchemiops) leaves out every periodic image of a system that is
+        periodic in some directions only, such as a slab.
     neighbor_backend : str, optional
         Select the neighbour list by the ASE calculator's names instead: ``"native"`` (C++ on the
         host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
-        :func:`~turbomace.neighbors.torchsim_neighbor_list`. Not together with ``neighbor_list_fn``.
+        :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
+        ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
 
     Attributes
     ----------
@@ -101,7 +103,8 @@ class TorchSimModel(ModelInterface):
     ------
     ValueError
         If the device type differs from the model's device type, if ``skin`` is not ``"auto"`` or a
-        finite non-negative number, if a load option conflicts with an already loaded model, if ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
+        finite non-negative number, if a load option conflicts with an already loaded model, if
+        ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
@@ -150,9 +153,9 @@ class TorchSimModel(ModelInterface):
             if neighbor_backend == "cuda" and self._device.type != "cuda":
                 raise ValueError(f"neighbor_backend='cuda' needs a CUDA model, not {self._device.type}")
             neighbor_list_fn = torchsim_neighbor_list(neighbor_backend)
-        if neighbor_list_fn is None and self._device.type == "cuda":
-            neighbor_list_fn = torchsim_neighbor_list("cuda")
-        self.nl_fn = neighbor_list_fn or torchsim_nl
+        if neighbor_list_fn is None:  # the ASE calculator's default backend
+            neighbor_list_fn = torchsim_neighbor_list("cuda" if self._device.type == "cuda" else "native")
+        self.nl_fn = neighbor_list_fn
         self._cache = None
 
     # ------------------------------------------------------------ properties
@@ -290,6 +293,10 @@ class TorchSimModel(ModelInterface):
         ValueError
             If the state contains an element the model does not support, or the model needs an
             input feature that is missing.
+        RuntimeError
+            From the default neighbour lists, if a system periodic in some direction has a singular cell
+            (a slab with a zero vector along its open direction), as in ``compute()``;
+            ``neighbor_backend="vesin"`` searches such a system.
         """
         mps = self._device.type == "mps"
         # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in

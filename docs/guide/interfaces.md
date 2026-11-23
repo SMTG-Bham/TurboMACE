@@ -102,8 +102,8 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
 | `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |
-| `neighbor_backend` | | Neighbour-list builder by the ASE calculator's names: `"native"`, `"vesin"` or `"cuda"` (CUDA models only) |
-| `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`) |
+| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder by the ASE calculator's names: `"native"`, `"vesin"` or `"cuda"` (CUDA models only) |
+| `neighbor_list_fn` | the `neighbor_backend` default | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`). torch-sim 0.5's `torchsim_nl` falls back, without vesin's torch module or a working nvalchemiops, to a list that misses the periodic images of slabs and wires |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.

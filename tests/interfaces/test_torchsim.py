@@ -70,7 +70,7 @@ def test_neighbor_backend_matches_torchsim_list(models, backend):
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
     ours = TorchSimModel(tm, neighbor_backend=backend, skin=0.4)
     assert ours.nl_fn.__name__ == f"{backend}_neighbor_list"
-    reference = TorchSimModel(tm, skin=0.4)  # torch-sim's own list on the CPU
+    reference = TorchSimModel(tm, skin=0.4, neighbor_list_fn=torch_sim.neighbors.torchsim_nl)  # torch-sim's own list
     expected, actual = reference(state), ours(state)
     for name in ("energy", "forces", "stress"):
         torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
@@ -250,11 +250,15 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models)
 
 
 def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models):
+    """A slab whose open direction has a zero cell vector: vesin's list searches it; the default C++ list rejects a
+    singular cell with periodic directions, as ``compute()`` and the ASE calculator's default do."""
     _, tm = models
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
                   pbc=[True, True, False])
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
-    cached = TorchSimModel(tm, skin=0.5)
+    with pytest.raises(RuntimeError, match="singular cell"):
+        TorchSimModel(tm, skin=0.5)(state)
+    cached = TorchSimModel(tm, skin=0.5, neighbor_backend="vesin")
     cached(state)
     assert cached._cache["mode"] == "cell_must_match"
     version = cached._cache["version"]
@@ -383,7 +387,7 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
 def test_mixed_periodicity_batch_gets_per_system_stress(models):
     """A batch of periodic and open systems gets stress per system, as compute() (DR4): a system has stress if it is
     periodic in all three directions. torch-sim's SimState requires one pbc for the whole batch, so the
-    (S, 3) flags come in a duck-typed state; torch-sim's own neighbour list takes them."""
+    (S, 3) flags come in a duck-typed state; the neighbour list takes them."""
     from types import SimpleNamespace
 
     from ase.build import bulk, molecule
@@ -406,3 +410,44 @@ def test_mixed_periodicity_batch_gets_per_system_stress(models):
     np.testing.assert_allclose(out["stress"].numpy(), ref["stress"], rtol=0, atol=1e-10)
     assert np.abs(out["stress"][[0, 3]].numpy()).max() > 1e-4  # the periodic systems really have stress
     assert not out["stress"][[1, 2]].any()
+
+
+@pytest.mark.parametrize("cubic", [False, True])
+def test_default_host_list_keeps_the_images_of_partially_periodic_systems(models, cubic):
+    """The default list on the CPU gives ASE's edges and shifts for slabs and wires, with atoms outside the cell,
+    whether the pbc flags come per system or once for the batch. torch-sim 0.5's ``torchsim_nl``, the default
+    before, falls back (without vesin's torch module or a working nvalchemiops) to a list that drops every periodic
+    image of a system that is not periodic in all three directions."""
+    from ase.build import bulk
+    from ase.neighborlist import neighbor_list
+
+    _, tm = models
+    nl_fn = TorchSimModel(tm).nl_fn
+    assert nl_fn.__name__ == "native_neighbor_list"
+    cutoff = 5.0
+    rng = np.random.default_rng(7)
+
+    def crystal(pbc):
+        a = bulk("Si", "diamond", a=5.5, cubic=cubic)
+        a.pbc = pbc
+        a.positions += rng.normal(scale=0.1, size=a.positions.shape) + [6.1, -3.7, 9.2]  # off the lattice, outside
+        return a
+
+    mixed = [crystal(pbc) for pbc in ([1, 1, 1], [1, 1, 0], [1, 0, 1], [0, 1, 0], [0, 0, 1], [0, 0, 0])]
+    slabs = [crystal([1, 1, 0]) for _ in range(3)]
+    # pbc per system, and once for the whole batch
+    for ats, pbc in ((mixed, torch.tensor(np.stack([a.pbc for a in mixed]))),
+                     (slabs, torch.tensor([True, True, False]))):
+        offsets = np.cumsum([0] + [len(a) for a in ats])
+        mapping, systems, shifts = nl_fn(torch.tensor(np.concatenate([a.positions for a in ats])),
+                                         torch.tensor(np.stack([a.cell.array for a in ats])), pbc,
+                                         torch.tensor(cutoff, dtype=torch.float64),
+                                         torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+        for s, a in enumerate(ats):
+            sel = systems == s
+            # torch-sim's dr = pos[mapping[1]] - pos[mapping[0]] + shifts @ cell is ASE's D for (i, j, S)
+            got = sorted(zip((mapping[0][sel] - offsets[s]).tolist(), (mapping[1][sel] - offsets[s]).tolist(),
+                             map(tuple, shifts[sel].tolist())))
+            i, j, S = neighbor_list("ijS", a, cutoff)
+            assert got == sorted(zip(i.tolist(), j.tolist(), map(tuple, S.tolist()))), a.pbc
+            assert len(got) > 0
