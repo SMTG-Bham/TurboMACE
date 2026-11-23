@@ -51,6 +51,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
 | `contraction` | `None` | Evaluate a smooth correction on fewer beads with `Contraction(full, beads=P2)` (below) |
+| `path_integral`, `omega_max` | `"trotter"`, `None` | The ring-polymer springs: Trotter, or `"eco"` with the highest vibrational wavenumber `omega_max` (cm^-1) to fit up to (below, "Economised path integrals") |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -226,6 +227,54 @@ five times within 2%. Momentum-dependent estimators (the primitive kinetic energ
 and TRPMD dynamics do not depend on the splitting (no O step, or the internal modes only). The defaults stay
 `"exact"` and `"obabo"`, so existing runs are unchanged.
 
+### Economised path integrals
+
+`path_integral="eco"` replaces the Trotter spring frequencies by the economised (Eco) ones of Zeng and
+Manolopoulos, J. Chem. Phys. 165, 134104 (2026) ([arXiv 2607.06414](https://arxiv.org/abs/2607.06414)).
+
+```python
+res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
+           path_integral="eco", omega_max=4000.0)
+```
+
+- **What changes:** only the springs. Any spring matrix that is a symmetric circulant with a zero centroid
+  eigenvalue has the Trotter normal modes and keeps the Trotter estimators (the centroid virial, bead averages,
+  RDFs from the beads), so its `floor(P/2)` internal-mode frequencies are free. Eco fits them to the exact radius
+  of gyration of harmonic ring polymers with physical frequencies up to `omega_max`. `H_P` becomes
+  `sum_s [p^2/2m + V(q_s)] + sum_k m omega_k^2/2 |Q_k|^2` with the fitted `omega_k`, used by the free ring-polymer
+  step, PILE (`gamma_k = 2 lambda omega_k`), `init="free"`, the spring energy and the primitive kinetic energy.
+  A step makes the same force calls as with Trotter springs.
+- **What it gains:** in the paper, ice at 100 K with Eco at 48 beads is closer to the converged energies than
+  Trotter at 128. Convergence is about fourth order in `1/P` (second for Trotter). The O-H and H-H RDFs reach 1%
+  with about half the beads, and the MOF-5 heat capacity converges by 256 beads, where Trotter would need over a
+  thousand. The harmonic best case for water at 300 K (`omega_max = 4000`): the O-H stretch's quantum energy is
+  within 0.3% at 24 Eco beads, as with 128 Trotter beads, and within 1e-4 at 32 (Trotter: 3.6%). Unlike
+  Takahashi-Imada reweighting it has no weights, so it keeps working in large systems. Measure the gain for
+  your system: `examples/pimd/eco_water.py` sweeps the beads against a converged Trotter reference.
+- **Choosing `omega_max`:** the highest physical vibrational wavenumber of the system, not a band centre (about
+  4000 cm^-1 with O-H or C-H stretches; the paper took 3500 for MOF-5 from its phonons). Below a mode's frequency
+  the fit no longer covers it: with `omega_max = 3500`, the 3700 cm^-1 error at 32 beads and 300 K is 15 times
+  larger than with 4000. For isotope substitutions, take it for the lightest isotope and keep it along the path.
+- **The fit:** one per walker temperature, through `x_max = beta hbar omega_max`, in under a second for most `P`
+  (`turbomace.pimd.eco.eco_fit`). It is the paper's regularised Newton method, which stops when a step no longer
+  helps, when the rms fractional error in `R^2` reaches 1e-7, or after 10 000 steps. Above about `3 x_max`
+  (beyond about 64 beads for water at 300 K), many tables fit to better than 1e-7. The table then depends on that
+  rule and on rounding, so the configuration records the table each walker temperature used (with its rms error,
+  the Trotter one, the steps taken and why it stopped), and a restart runs on the saved table instead of fitting
+  again. The slowest fit measured, 256 beads at 60 K (`x_max = 84`), took about 7 s on one CPU core.
+- **Temperature dependence:** the Eco springs depend on the temperature through `x_max`, so runs at different
+  temperatures use different springs. That is fine for `E(T)` and the heat capacity from a fit of it, as in the
+  paper.
+- **Supported with:** both free ring-polymer steps and both splittings, several walker temperatures, centroid
+  biases, frozen and constrained centroids, contraction, and isotope free energies (`isotope_free_energy`,
+  `isotope_fep`). The Eco springs do not depend on the masses, so `dF/dm_i = -<K_i>/m_i` holds unchanged.
+- **Not supported:** `rpmd` and `rpmd_rate` refuse Eco springs (RPMD and TRPMD with them are not validated), and
+  Takahashi-Imada reweighting is Trotter's only (an Eco run logs `ti_correction` as NaN).
+- **Checked:** the trend of the paper's Fig. 1, and in the harmonic trap the exact finite-`P` Eco values for every
+  free-ring step and splitting, the substitution free energy, the spring energy against the bead-space circulant
+  matrix, and restarts on the saved tables (`tests/pimd/test_pimd_eco.py`). Trained-model bead sweeps and
+  CUDA runs are not yet archived (#373).
+
 ## Log fields
 
 Every field is per walker (eV unless noted):
@@ -234,14 +283,14 @@ Every field is per walker (eV unless noted):
 | --- | --- |
 | `potential` | `(1/P) sum_s V(q_s)`, the potential-energy estimator |
 | `kinetic_cv` | Centroid-virial kinetic energy `3N/(2 beta) - 1/(2P) sum (q_si - qbar_i) . F_si`, with the forces of the potential only (no bias, no springs) |
-| `kinetic_prim` | Primitive estimator `3NP/(2 beta) - (1/P) sum m omega_P^2/2 |q_s - q_{s+1}|^2`: the same average, with a variance that grows with `P` |
+| `kinetic_prim` | Primitive estimator `3NP/(2 beta) - (1/P) sum m omega_P^2/2 |q_s - q_{s+1}|^2` (with Eco springs, `- (1/P) sum_k m omega_k^2/2 |Q_k|^2`): the same average, with a variance that grows with `P` |
 | `energy` | `kinetic_cv + potential`, the quantum total energy |
 | `spring`, `kinetic_md` | Spring energy and kinetic energy of the fictitious bead momenta (diagnostics) |
 | `temperature` | Physical-scale temperature of the bead momenta, `2 kinetic_md / (3 N P^2 kB)` (K); `T` on average |
 | `conserved` | `H_P + P B + heat`, constant up to integration error |
 | `bias`, `bias_ext` | The physical centroid bias `B` and `P B` (zero without a bias) |
 | `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
-| `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below) |
+| `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below; NaN with Eco springs) |
 
 The kinetic estimators assume unconstrained three-dimensional nuclei. The centroid is not kept at rest; it
 diffuses under its thermostat, which does not affect the estimators.
@@ -283,11 +332,14 @@ forces.
   and 64). Check it at the timestep you use.
 - The temperature defaults to the walker's sampling temperature.
   Logs written before `ti_correction` existed read it as NaN, and `reweight="ti"` refuses them.
+- The correction is derived for Trotter springs: Eco runs log it as NaN and `reweight="ti"` refuses them.
 
 ## Isotopes
 
 Masses change the springs, the propagation, the momentum distribution and the thermostat noise; the atomic numbers
-(and so the potential) stay. Compare H2O and D2O with the same model:
+(and so the potential) stay. With Eco springs (`path_integral="eco"`) the spring frequencies stay too, since they
+depend on `omega_max` and the temperature only; take `omega_max` for the lightest isotope. Compare H2O and D2O
+with the same model:
 
 ```python
 h2o = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000)
@@ -370,7 +422,8 @@ PIMD sampling time is not physical. `rpmd` approximates quantum dynamics with ri
 is exact at `t = 0`, exact at all times in a harmonic potential (for linear operators) and exact in the classical
 limit; elsewhere it is an approximation that is accurate at short times. TRPMD (Rossi, Ceriotti and Manolopoulos
 2014) also thermostats the internal modes, `gamma_k = 2 lambda omega_k` with `lambda = 0.5`, and leaves the
-centroid free; it removes the spurious internal-mode peaks of RPMD spectra.
+centroid free; it removes the spurious internal-mode peaks of RPMD spectra. Both run Trotter springs only:
+`rpmd` and `rpmd_rate` refuse `path_integral="eco"`.
 
 ```python
 from turbomace.pimd import rpmd
@@ -520,7 +573,9 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   configuration (`turbomace.pimd.config.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses,
   thermostat, seed, structure ids, cadence).
 - **Refused changes:** a restart refuses a configuration that would change the ensemble, the dynamics or the
-  noise (for example another temperature, thermostat or model). The run length and output intervals may change.
+  noise (for example another temperature, thermostat, model, `path_integral` or `omega_max`). The run length and
+  output intervals may change. An Eco run continues on the frequency tables saved in its checkpoint; it does not
+  fit them again.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
   it, so a crash leaves the previous checkpoint in force.
 - **Frames on disk:** with `trajectory_interval`, each walker's frames (positions, radii of gyration, per-atom
