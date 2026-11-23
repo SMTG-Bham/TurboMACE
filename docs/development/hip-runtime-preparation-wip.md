@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # HIP runtime preparation: local completion and GPU handoff
 
 Draft PR279 implements experimental #208/#220/#209 paths on merged main `87c2308`.

@@ -572,6 +572,11 @@ class TurboMACE:
         arrays again, so they can be freed (about 20 bytes per edge, the largest part of large-system memory
         outside the engine). The engine keeps the indices as int8 when they fit (3 bytes per edge).
 
+        On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
+        the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
+        (resident MPS calls) or in float64 on the host. :meth:`prepare_graph_search` builds the graph with the GPU
+        neighbour search instead.
+
         Parameters
         ----------
         species, system : torch.Tensor
@@ -588,11 +593,6 @@ class TurboMACE:
             CUDA: float64 ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (16384) the engine then orders
             the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
             ordered input (#109; ``TM_MORTON=0`` off). Results change at rounding level only.
-
-        On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
-        the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
-        (resident MPS calls) or in float64 on the host. :meth:`prepare_graph_search` builds the graph with the GPU
-        neighbour search instead.
         """
         if self.is_hip:
             from ._hip_torch import prepare_graph

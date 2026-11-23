@@ -1,7 +1,7 @@
 # Energies, forces and stress
 
-HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 Qualified on MI210 (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
@@ -151,7 +151,7 @@ the normal arena planner (`TM_PLAN=0` disables checkpoint replay). Automatic dec
 are cached for an unchanged graph size; setting `auto_checkpoint` again or calling
 `release_workspace()` refreshes the decision after external memory use changes. This trades
 recomputation for a smaller live node arena, while graph and exact-radial buffers still need
-device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
+device memory. The [MI210 checkpoint report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md)
 records the replay cost and the memory saved on synthetic cases (not whole-device VRAM savings); the default-off
 warm 3% gate passes. MI210 speed figures are left out of these pages until they are measured again (#366).
 

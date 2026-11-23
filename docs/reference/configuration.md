@@ -42,7 +42,7 @@ HIP spline-table construction uses the C++ host compiler's OpenMP runtime when
 `TURBOMACE_OPENMP=ON` and OpenMP is found, including GNU hosts. `OMP_NUM_THREADS`
 sets its thread count; one thread or an OpenMP-disabled build keeps construction serial.
 Numerical qualification is scoped in {doc}`../accuracy`, including the unresolved trained-model findings.
-The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+The [MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
 
 HIP Vibrations and Phonons accept native HIP models through the host force workflow. Their `max_atoms` and
@@ -207,7 +207,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)
   requires the selected CPU extension to have host dispersion compiled, and adds the correction after HIP output
   readback. `TM_PROFILE=1` reports its host stages; `TM_EEQ_MAX_BYTES` also limits host D4 for a HIP model. No
   resident correction or silent fallback is provided.
-- Qualification on the MI210: [integrated report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+- Qualification on the MI210: [integrated report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 ## Environment variables
 

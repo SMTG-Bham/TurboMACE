@@ -20,14 +20,14 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
   several engines are serialised); batched vibrations and phonons; automatic native-memory budgets for `compute`
   batches (20% of free memory reserved; `max_atoms` sets a lower target).
 - **Reports:** the 3% gates, wall times, atom-steps/s, owned device peaks and host RSS of these changes are in their
-  reports under `bench/baselines/`: [controlled baseline](../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md),
-  [host workflows](../bench/baselines/hip-host-workflows-2026-11/REPORT.md),
-  [host uploads](../bench/baselines/hip-host-uploads-2026-11/REPORT.md),
-  [autograd wrapper](../bench/baselines/hip-autograd-2026-11/REPORT.md),
-  [multi-GPU](../bench/baselines/hip-multigpu-2026-11/REPORT.md),
-  [table preparation](../bench/baselines/hip-host-tables-2026-11/REPORT.md),
-  [checkpointing](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) and the
-  [integrated qualification](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+  reports under `bench/baselines/`: [controlled baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-mi210-controlled-2026-11/REPORT.md),
+  [host workflows](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md),
+  [host uploads](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-uploads-2026-11/REPORT.md),
+  [autograd wrapper](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md),
+  [multi-GPU](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-multigpu-2026-11/REPORT.md),
+  [table preparation](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md),
+  [checkpointing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) and the
+  [integrated qualification](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 - **Speed figures:** the MI210 cannot be reached from the cluster used for the other figures on this page, so its
   speeds are left out until they are measured again on the present engine (#366).
 

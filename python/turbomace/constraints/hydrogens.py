@@ -17,15 +17,15 @@ import numpy as np
 def hydrogen_bonds(atoms, scale: float = 1.2):
     """Pairs ``(x, h)`` of each hydrogen ``h`` and the heavy atom ``x`` it is bonded to, sorted by ``h``.
 
+    Use them as rigid bonds with ``FixBondLengths(hydrogen_bonds(atoms))`` (SHAKE/RATTLE in MD), typically together
+    with :func:`turbomace.md.repartition_masses`, to run larger time steps.
+
     Parameters
     ----------
     atoms : ase.Atoms
         The structure (positions, cell and periodicity are used; it is not modified).
     scale : float
         Bond cutoff as a multiple of the sum of the covalent radii (default 1.2).
-
-    Use them as rigid bonds with ``FixBondLengths(hydrogen_bonds(atoms))`` (SHAKE/RATTLE in MD), typically together
-    with :func:`turbomace.md.repartition_masses`, to run larger time steps.
     """
     from ase.data import covalent_radii
     from ase.neighborlist import neighbor_list
