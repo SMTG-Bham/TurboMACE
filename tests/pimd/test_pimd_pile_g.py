@@ -153,3 +153,36 @@ def test_configuration_and_refusals():
     with pytest.raises(ValueError, match="global"):
         pimd(hydrogens(1, 2)[0], HarmonicTrap(K), beads=2, steps=1, thermostat=g,
              constrain_centroid=(DistanceCV([(0, 1)]), 0.3))
+
+
+@pytest.mark.slow
+def test_liquid_diffusion_is_closer_to_the_unthermostatted_value():
+    """LJ liquid argon (108 atoms, 110 K, P = 4): with tau = 50 fs the centroid diffusion coefficient under PILE-G stays
+    within errors of the one without a centroid thermostat, while PILE-L lowers it several-fold."""
+    from ase.build import bulk
+
+    from support.relax_helpers import LJModel
+
+    liq = bulk("Ar", "fcc", a=5.9, cubic=True) * (3, 3, 3)
+    liq.rattle(0.05, seed=1)
+    kw = dict(beads=4, temperature=110.0, timestep=4.0)
+    eq = pimd([liq.copy() for _ in range(4)], LJModel(), steps=1500, seed=1, thermostat=PILE(tau=100.0),
+              log_interval=100, init="free", **kw)
+    starts = [r.beads for r in eq]
+
+    def diffusion(thermostat):
+        res = pimd([liq.copy() for _ in range(4)], LJModel(), steps=2500, seed=2, thermostat=thermostat,
+                   initial_beads=starts, trajectory_interval=5, log_interval=100, **kw)
+        lags = np.arange(25, 201, 25)
+        ds = []
+        for r in res:
+            x = r.trajectory
+            msd = [np.mean(np.sum((x[k:] - x[:-k]) ** 2, -1)) for k in lags]
+            ds.append(np.polyfit(lags * 20.0, msd, 1)[0] / 6)
+        return np.mean(ds), np.std(ds, ddof=1) / np.sqrt(len(ds))
+
+    free, e0 = diffusion(PILE(tau=None))
+    glob, eg = diffusion(PILE(tau=50.0, centroid="global"))
+    local, el = diffusion(PILE(tau=50.0))
+    assert abs(glob - free) < 4 * np.hypot(eg, e0), (glob, free)
+    assert local < 0.3 * free

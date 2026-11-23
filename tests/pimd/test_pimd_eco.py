@@ -18,8 +18,8 @@ from ase import Atoms
 
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after, state_from
 from turbomace import units
-from turbomace.pimd import DistanceCV, DistanceRestraint, PILE, isotope_fep, isotope_free_energy, pimd, rpmd, \
-    rpmd_rate
+from turbomace.pimd import (DistanceCV, DistanceRestraint, PILE, isotope_fep, isotope_free_energy, mean_and_error,
+                            pimd, rpmd, rpmd_rate)
 from turbomace.pimd.config import PIMDConfig
 from turbomace.pimd.eco import MAX_ITERATIONS, RMS_TARGET, _inverse_rg2, eco_fit, reduced_cutoff
 from turbomace.pimd.estimators import estimators, takahashi_imada
@@ -475,3 +475,25 @@ def test_one_bead_is_the_classical_run():
             if name != "ti_correction":
                 np.testing.assert_array_equal(x.log[name], y.log[name])
         assert np.isnan(y.log["ti_correction"]).all()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("free_ring, splitting", [("exact", "obabo"), ("exact", "bcocb"), ("cayley", "obabo"),
+                                                  ("cayley", "bcocb")])
+def test_timestep_series_of_every_integrator(free_ring, splitting):
+    """Trapped hydrogens with Eco springs (P = 16, 300 K) at 0.25, 0.5 and 1 fs for each free-ring step and splitting:
+    the centroid-virial kinetic energy stays within 0.3% of its exact finite-P value and the potential within its
+    errors; the primitive estimator's timestep error stays below 5% at 1 fs."""
+    T, P, n, W = 300.0, 16, 8, 8
+    beta = 1.0 / (units.kB * T)
+    exact = 3 * n * 0.5 * K_TRAP * np.sum(1.0 / (beta * MH * (K_TRAP / MH + eco_wk(P, T) ** 2)))
+    for dt in (0.25, 0.5, 1.0):
+        res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=dt, steps=int(6000 / dt),
+                   seed=3, init="free", thermostat=PILE(tau=20.0), log_interval=max(1, int(2.5 / dt)),
+                   path_integral="eco", omega_max=W_MAX, free_ring=free_ring, splitting=splitting)
+        for name, tol in (("kinetic_cv", 0.003), ("potential", None), ("kinetic_prim", 0.05)):
+            stats = [mean_and_error(r.log[name], skip=len(r.log) // 6) for r in res]
+            mean = np.mean([s[0] for s in stats])
+            err = np.sqrt(np.sum([s[1] ** 2 for s in stats])) / W
+            bound = 4 * err if tol is None else max(tol * exact, 4 * err)
+            assert abs(mean - exact) < bound, (dt, name, mean, exact, err)
