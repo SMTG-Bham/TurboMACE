@@ -506,6 +506,22 @@ r.delta_f, r.error, r.quantum_excess
   per atom and frame): `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
   series for errors of site averages. One run then gives every site of a liquid or a molecule, which is what
   fractionation needs (`examples/pimd/water_fractionation.py`).
+- **Thermodynamic estimator** (`method="td"`, #528; Ceriotti and Markland 2013): at fixed bead positions the
+  mass enters only through the spring energy (linear in it, for Trotter and Eco springs) and the kinetic prefactor,
+  so `F(m1) - F(m0) = -(d P/2) kB T sum ln(m1/m0) - kB T ln <exp(-(beta/P) sum_i (m1_i/m0_i - 1) U_i)>`, with
+  `U_i` atom `i`'s spring energy and `d` its free Cartesian components. It needs no potential evaluations, so
+  `per_atom=True` is free too. Its variance grows quickly with `P` and the mass ratio, because the average cancels
+  the large prefactor term: for H -> D at P = 8 its error is several times the scaled-coordinate one's, and its
+  finite-sample bias becomes visible. Use it for small mass changes (a few tens of percent), or as a cheap check;
+  it weights the spring-energy distribution, which is more sensitive to the timestep than the potential. Checked
+  against the exact harmonic substitution free energy with Trotter and Eco springs (a 25% mass change, P = 8) and
+  classical at `P = 1`.
+- **Fractionation between sites** (#528): `r.fractionation(a, b)` (with `per_atom=True`) returns
+  `F(a substituted) - F(b substituted)` and its error from the one run, with either estimator: the direct estimator
+  of Cheng and Ceriotti (J. Chem. Phys. 141, 244112 (2014)). The value is `delta_f_atoms[a] - delta_f_atoms[b]`;
+  the error accounts for the correlation of the two exponential averages over the same frames. The heavy isotope's
+  fractionation factor between `b` and `a` is `exp(value / (kB T))`. Checked against the exact value for two
+  trapped sites of different stiffness.
 - **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
   polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
   up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
