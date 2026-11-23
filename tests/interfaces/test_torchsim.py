@@ -318,6 +318,119 @@ def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_
     np.testing.assert_allclose(out["energy"].numpy(), [direct["energy"]], rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_polar_outputs_match_compute(polar_model, precision):
+    """A polar model's charges, atomic dipoles and total dipole are in the output dict on every call, as ``compute``
+    returns them; ``per_atom_energies`` adds the per-atom energies; per-atom stresses are refused (#477)."""
+    tm = polar_model if precision == "fp64" else load(polar_model.program, radial="exact", precision="fp32")
+    fields = [[.1, .05, 0.], [0., 0., .2]]
+    atoms = [_water(f) for f in fields]
+    atoms[1].positions += [0.3, -0.2, 0.1]
+    direct = tm.compute(atoms, node_energy=True)
+    out = TorchSimModel(tm, per_atom_energies=True)(_polar_state(atoms, fields))
+    tol = 1e-10 if precision == "fp64" else 1e-5
+    for k in ("charges", "dipoles", "dipole", "node_energy"):
+        got = out["energies" if k == "node_energy" else k]
+        assert got.dtype == torch.float64
+        np.testing.assert_allclose(got.numpy(), direct[k], rtol=0, atol=tol, err_msg=k)
+    assert out["dipole"].shape == (2, 3) and out["dipoles"].shape == (6, 3) and out["charges"].shape == (6,)
+    plain = TorchSimModel(tm)(_polar_state(atoms, fields))
+    assert "energies" not in plain and "charges" in plain
+    with pytest.raises(ValueError, match="not available for polar models"):
+        TorchSimModel(tm, per_atom_stresses=True)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_per_atom_energies_and_stresses(models, precision):
+    """``per_atom_energies`` and ``per_atom_stresses`` (#477, torch-sim's names): ``"energies"`` sum to ``"energy"``
+    and equal ``compute``'s ``node_energy``; ``"stresses"`` sum to ``"stress"`` and equal ``compute``'s
+    ``atom_virial`` over the volume; the other outputs are bit-identical to a model without them."""
+    model, _ = models
+    tm = load(export_model(model), radial="exact", precision=precision)
+    ats = sample_structures(zs=(1, 6, 8))[:2]  # periodic: torch-sim's SimState takes one pbc for the batch
+    counts = [len(a) for a in ats]
+    sys_of = torch.as_tensor(np.repeat(np.arange(len(ats)), counts))
+    state = torch_sim.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
+    plain = TorchSimModel(tm, skin=0.5)(state)
+    ours = TorchSimModel(tm, skin=0.5, per_atom_energies=True, per_atom_stresses=True)
+    out = ours(state)
+    assert set(plain) == {"energy", "forces", "stress"}
+    for k in ("energy", "forces", "stress"):
+        assert torch.equal(out[k], plain[k]), k
+    assert out["energies"].shape == (sum(counts),) and out["stresses"].shape == (sum(counts), 3, 3)
+    tol = 1e-10 if precision == "fp64" else 1e-5
+    e_sum = torch.zeros(len(ats), dtype=torch.float64).index_add_(0, sys_of, out["energies"])
+    np.testing.assert_allclose(e_sum.numpy(), out["energy"].numpy(), rtol=0, atol=tol)
+    s_sum = torch.zeros((len(ats), 3, 3), dtype=torch.float64).index_add_(0, sys_of, out["stresses"])
+    scale = max(1e-3, float(out["stress"].abs().max()))
+    np.testing.assert_allclose(s_sum.numpy(), out["stress"].numpy(), rtol=0, atol=1e-11 * scale)
+    ref = tm.compute(ats, node_energy=True, atom_virial=True)
+    np.testing.assert_allclose(out["energies"].numpy(), ref["node_energy"], rtol=0, atol=tol)
+    vol = np.array([a.get_volume() for a in ats])
+    np.testing.assert_allclose(out["stresses"].numpy(), ref["atom_virial"] / vol[sys_of.numpy()][:, None, None],
+                               rtol=0, atol=(1e-12 if precision == "fp64" else 1e-5) * scale)
+    if precision == "fp64":
+        from torch_sim.models.interface import validate_model_outputs
+
+        validate_model_outputs(ours, torch.device("cpu"), torch.float64)
+
+
+def test_per_atom_stresses_are_zero_where_the_stress_is(models):
+    """In a batch of mixed periodicity, the atoms of a system without stress get zero per-atom stresses (#477)."""
+    from types import SimpleNamespace
+
+    _, tm = models
+    ats = sample_structures(zs=(1, 6, 8))  # a crystal, a small triclinic cell and an open molecule
+    state = SimpleNamespace(
+        positions=torch.tensor(np.concatenate([a.positions for a in ats])),
+        row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
+        pbc=torch.tensor(np.stack([a.pbc for a in ats])),
+        atomic_numbers=torch.tensor(np.concatenate([a.numbers for a in ats])),
+        system_idx=torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+    out = TorchSimModel(tm, skin=0.5, per_atom_stresses=True)(state)
+    n0, n1 = len(ats[0]), len(ats[0]) + len(ats[1])
+    assert not out["stresses"][n1:].any() and not out["stress"][2].any()
+    assert out["stresses"][:n1].abs().max() > 1e-6
+    for s, (lo, hi) in enumerate(((0, n0), (n0, n1))):
+        torch.testing.assert_close(out["stresses"][lo:hi].sum(0), out["stress"][s], rtol=0, atol=1e-13)
+
+
+def test_polar_outputs_are_passed_through_without_the_oracle(models, monkeypatch):
+    """Needs no graph_longrange: an engine call that returns polar outputs (a stand-in for a polar model) has them in
+    the output dict, cast to ``dtype``; a polar model refuses per-atom stresses (#477)."""
+    model, _ = models
+    tm = load(export_model(model), radial="exact")
+    real = tm.compute_torch
+    extra = {}
+
+    def stand_in(*args, **kwargs):
+        tm.is_polar = False  # the stand-in has no polar ops: evaluate it as an ordinary model
+        try:
+            res = real(*args, **{k: v for k, v in kwargs.items()
+                                 if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+        finally:
+            tm.is_polar = True
+        n, s = res["forces"].shape[0], res["energy"].shape[0]
+        extra.update(charges=torch.linspace(-1, 1, n, dtype=torch.float64),
+                     dipoles=torch.arange(3 * n, dtype=torch.float64).reshape(n, 3) / 7,
+                     dipole=torch.arange(3 * s, dtype=torch.float64).reshape(s, 3) / 3)
+        return {**res, **extra}
+
+    monkeypatch.setattr(tm, "compute_torch", stand_in)
+    monkeypatch.setattr(tm, "is_polar", True)
+    state = torch_sim.io.atoms_to_state(sample_structures()[:2], device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(2, dtype=torch.float64)
+    out = TorchSimModel(tm, per_atom_energies=True)(state)
+    for k in ("charges", "dipoles", "dipole"):
+        assert torch.equal(out[k], extra[k]), k
+    assert "energies" in out
+    out32 = TorchSimModel(tm, dtype=torch.float32)(state)
+    for k in ("charges", "dipoles", "dipole"):
+        assert out32[k].dtype == torch.float32 and torch.equal(out32[k], extra[k].float()), k
+    with pytest.raises(ValueError, match="not available for polar models"):
+        TorchSimModel(tm, per_atom_stresses=True)
+
+
 def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
     """Needs no graph_longrange: a stub engine call records the polar keywords the TorchSim wrapper passes."""
     _, tm = models

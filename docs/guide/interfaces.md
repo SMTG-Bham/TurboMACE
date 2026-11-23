@@ -21,9 +21,19 @@ print(atoms.get_stress())                  # Voigt 6-vector, eV/Å³
 print(atoms.get_potential_energies()[:3])  # per-atom energies, eV
 ```
 
-The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom), and for polar
-models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers, filters, MD integrators, NEB,
-phonons.
+The calculator provides `energy`, `free_energy`, `forces`, `stress`, `energies` (per-atom) and `stresses`
+(per-atom), and for polar models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers,
+filters, MD integrators, NEB, phonons.
+
+**Per-atom stresses.** `atoms.get_stresses()` returns ASE's per-atom stress, shape `(N, 6)` in Voigt order,
+eV/Å³: each atom's share of the virial divided by the cell volume, so the atoms sum to `atoms.get_stress()`. This is
+the convention of ASE's Lennard-Jones calculator and of mace-torch's `stresses`. Each bond's virial
+`vec ⊗ dE/dvec` (symmetrised) goes half to each of its two atoms, as in LAMMPS `compute stress/atom`; any such split
+is a choice, so only the sum is physical. They are computed only when asked for, and only for structures periodic
+in all three directions (otherwise ASE raises its "property not implemented" error). Polar models (the long-range
+strain terms belong to no atom), models with a dispersion correction and Metal and HIP models do not list
+`stresses`. The same values come from `compute(atoms, atom_virial=True)["atom_virial"]` divided by the volume
+({doc}`compute`).
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -104,10 +114,27 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder by the ASE calculator's names: `"native"`, `"vesin"` or `"cuda"` (CUDA models only) |
 | `neighbor_list_fn` | the `neighbor_backend` default | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`). torch-sim 0.5's `torchsim_nl` falls back, without vesin's torch module or a working nvalchemiops, to a list that misses the periodic images of slabs and wires |
+| `per_atom_energies` | `False` | Also return per-atom energies as `"energies"` |
+| `per_atom_stresses` | `False` | Also return per-atom stresses as `"stresses"` (CPU and CUDA; polar models and dispersion raise `ValueError`, Metal `NotImplementedError`) |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
 Stress is zero for systems that are not periodic in all three directions.
+
+The output dictionary holds:
+
+| Key | Shape | Unit | When |
+| --- | --- | --- | --- |
+| `energy` | `(S,)` | eV | always |
+| `forces` | `(N, 3)` | eV/Å | `compute_forces` |
+| `stress` | `(S, 3, 3)` | eV/Å³ | `compute_stress` |
+| `energies` | `(N,)` | eV | `per_atom_energies`; sum to `energy` per system |
+| `stresses` | `(N, 3, 3)` | eV/Å³ | `per_atom_stresses`; each atom's virial share over its system's volume, summing to `stress` per system (zero where `stress` is), as the ASE calculator's `stresses` |
+| `charges`, `dipoles`, `dipole` | `(N,)`, `(N, 3)`, `(S, 3)` | e, e Å | polar models, on every call (the engine reads them back on every call anyway); as `compute` returns them ({doc}`polar`) |
+
+torch-sim's `ModelInterface` documents only `energy`, `forces` and `stress` (and "model-specific outputs");
+`energies`, `stresses`, `per_atom_energies` and `per_atom_stresses` are the names its own pair-potential models use.
+The extra outputs cost nothing unless asked for.
 
 ### Species-swap Monte Carlo
 

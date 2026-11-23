@@ -51,6 +51,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** |
+| Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477) | **partial**: polar models and dispersion corrections raise `ValueError` | **partial**: as on the CPU | **no**: `NotImplementedError` | **no**: `NotImplementedError`; the ASE calculator does not list `stresses` |
 | Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) |
 | Path-integral MD | **yes** | **yes** | **no**: `NotImplementedError`: not qualified on AMD (#269) | **yes**: state on the host; polar models rejected on every backend |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |

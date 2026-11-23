@@ -365,6 +365,43 @@ def test_ipi_client_arguments():
         main(["--help"])
 
 
+def test_ipi_stress_is_the_name_and_virial_its_alias(monkeypatch):
+    """``serve(stress=)`` is ``compute``'s name for the option; ``virial=`` stays as an alias, and the two may not
+    disagree (#477)."""
+    import ase.calculators.socketio as socketio
+    from ase import Atoms
+
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.ipi import serve
+
+    seen = []
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        def irun(self, atoms, use_stress):
+            seen.append(use_stress)
+            return iter(())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socketio, "SocketClient", Client)
+    tm = load(export_model(make_model()), radial="exact")
+    box = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]], cell=[5, 5, 5], pbc=True)
+    for kw, expected in (({}, True), ({"stress": False}, False), ({"virial": False}, False),
+                         ({"stress": True, "virial": True}, True)):
+        serve(tm, box, unixsocket="x", **kw)
+        assert seen[-1] is expected, kw
+    serve(tm, Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), unixsocket="x")
+    assert seen[-1] is False  # not periodic
+    with pytest.raises(ValueError, match="disagree"):
+        serve(tm, box, unixsocket="x", stress=True, virial=False)
+
+
 def test_pimd_auto_skin_is_the_default_skin():
     """``pimd(skin="auto")`` takes the same type as every other front end and gives the bead-aware 1.0 (#476)."""
     from turbomace.pimd import pimd

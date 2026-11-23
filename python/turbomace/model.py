@@ -56,6 +56,8 @@ def _cuda_gpu_list(atoms_list) -> bool:
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
+# compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set (#477)
+_ATOM_VIRIAL_SET = object()
 # The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
 # SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
@@ -868,7 +870,7 @@ class TurboMACE:
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
                       cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
-                      external_fields=None, out=None):
+                      external_fields=None, out=None, atom_virial: bool = False):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -943,6 +945,9 @@ class TurboMACE:
             ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
             Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested;
             it currently uses eager execution, not HIP graph capture.
+        atom_virial : bool, keyword-only, optional
+            Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
+            #477). Not together with ``out``.
 
         Returns
         -------
@@ -960,6 +965,11 @@ class TurboMACE:
                 Shape ``(N,)``, eV, in input atom order, summing to ``"energy"`` per system
                 (only if ``node_energy``). Resident MPS node values round separately, so their
                 sum can differ from the compensated system total.
+            ``"atom_virial"``
+                Shape ``(N, 3, 3)``, eV, float64, in input atom order (only if ``atom_virial``): each atom's share of
+                ``"dE_dstrain"``, half of every edge's symmetrised ``vec_e (x) dE/dvec_e`` at each of its two atoms
+                (LAMMPS ``compute stress/atom`` and mace-torch's atomic stresses, times the volume). The atoms of a
+                system sum to its ``"dE_dstrain"``.
             ``"charges"``, ``"dipoles"``, ``"dipole"``
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total
                 dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
@@ -974,7 +984,10 @@ class TurboMACE:
             If a tensor is on the wrong device, is not contiguous and strided, has unresolved
             negative or conjugate bits or the wrong shape; if ``n_systems`` is negative, too
             large, or zero for a nonempty system; or if the atom or edge count exceeds the int32
-            range. Invalid embedding features also raise ``ValueError``.
+            range. Invalid embedding features also raise ``ValueError``. With ``atom_virial``: a polar model, a
+            dispersion correction or ``out``.
+        NotImplementedError
+            ``atom_virial`` on a Metal or HIP model.
         RuntimeError
             If checked geometry is invalid. Positive distances whose squared norm underflows
             or whose consumed radius/inverse radius cannot be represented in the backend's
@@ -983,6 +996,18 @@ class TurboMACE:
         """
         import torch
 
+        if atom_virial:  # opt-in (#477): the same call with the engine's per-atom virial output set
+            if out is not None:
+                raise ValueError("atom_virial cannot be combined with out=")
+            if not isinstance(positions, torch.Tensor):
+                raise TypeError("positions must be a torch.Tensor")
+            return self._with_atom_virial(
+                lambda: self.compute_torch(positions, species, system, sender, receiver, shifts, n_systems, version,
+                                           forces, True, features, node_energy, check_geometry=check_geometry,
+                                           cells=cells, pbc=pbc, atomic_numbers=atomic_numbers,
+                                           total_charges=total_charges, total_spins=total_spins,
+                                           external_fields=external_fields),
+                positions.shape[0] if positions.ndim == 2 else 0, virial)
         if self.is_cuda and getattr(torch.version, "hip", None):
             raise RuntimeError("ROCm tensors cannot enter the NVIDIA backend; load with device='hip'")
         if self.is_hip and isinstance(positions, torch.Tensor) and positions.device.type == "cuda":
@@ -1213,11 +1238,43 @@ class TurboMACE:
             self.engine.node_output(self._rho_id, p, _DIPOLE_COLS)
         return q, p
 
+    def _check_atom_virial(self):
+        """Raise unless this model can return per-atom virials (``atom_virial=True``, #477)."""
+        if self.is_hip or self.is_metal:
+            raise NotImplementedError("per-atom virials are not implemented on the HIP and Metal backends; use a CPU "
+                                      "or CUDA model")
+        if self.is_polar:  # the engines' own refusal, raised before any state is set
+            raise ValueError("per-atom virials are not available for polar models: the long-range strain terms "
+                             "belong to no atom")
+        if self.dispersion is not None:
+            raise ValueError("per-atom virials are not available with a dispersion correction: the D3/D4 code "
+                             "returns no per-atom virials, so the atoms would not sum to the virial")
+
+    def _with_atom_virial(self, run, n_atoms, virial, numpy=False):
+        """``run()`` (an evaluation with the virial on) with the engine's per-atom virial output set to a fresh
+        ``(n_atoms, 3, 3)`` float64 buffer on the model's device, unset afterwards also on error. The result gains
+        ``"atom_virial"`` (NumPy if ``numpy``) and keeps ``"dE_dstrain"`` only if ``virial``. The engine fills the
+        buffer in its backward pass, which the forced virial makes it run."""
+        import torch
+
+        self._check_atom_virial()
+        dev = torch.device(self.device) if self.is_cuda else torch.device("cpu")
+        buf = torch.zeros((n_atoms, 3, 3), dtype=torch.float64, device=dev)
+        self.engine.set_atom_virial_output(buf.data_ptr() if n_atoms else 0)
+        try:
+            res = run()
+        finally:
+            self.engine.set_atom_virial_output(0)
+        if not virial:
+            res.pop("dE_dstrain", None)
+        res["atom_virial"] = buf.cpu().numpy() if numpy else buf
+        return res
+
     @_hip_serialized
     def compute_graph(self, g: Graph, forces: bool = True, virial: bool = True,
                       node_energy: bool = False, features=None, *, cells=None, pbc=None,
                       atomic_numbers=None, total_charges=None, total_spins=None,
-                      external_fields=None) -> Dict[str, np.ndarray]:
+                      external_fields=None, atom_virial: bool = False) -> Dict[str, np.ndarray]:
         """Evaluate the model on a prebuilt neighbour graph.
 
         Parameters
@@ -1237,6 +1294,8 @@ class TurboMACE:
             ``cells`` and ``pbc`` are required when dispersion is configured and for polar models.
         total_spins, external_fields : array_like, optional
             Polar models' spin multiplicities and external fields, as in :meth:`compute_torch`.
+        atom_virial : bool, keyword-only, optional
+            Also return per-atom virials (default ``False``), as in :meth:`compute_torch`.
 
         Returns
         -------
@@ -1253,23 +1312,39 @@ class TurboMACE:
                 edge ``e``.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"atom_virial"``
+                Shape ``(N, 3, 3)``, eV (only if ``atom_virial``): each atom's share of ``"dE_dstrain"``, as in
+                :meth:`compute_torch`.
             ``"charges"``, ``"dipoles"``, ``"dipole"``
                 Polar models: atomic charges, atomic dipoles and total dipoles, as in :meth:`compute_torch`.
 
         Raises
         ------
         ValueError
-            If the input arrays are invalid; on CUDA, see :meth:`compute_torch`.
+            If the input arrays are invalid; on CUDA, see :meth:`compute_torch`. ``atom_virial`` with a polar model
+            or a dispersion correction.
+        NotImplementedError
+            ``atom_virial`` on a Metal or HIP model.
         RuntimeError
             If positions or shifts are nonfinite, atoms coincide along an edge, or the squared
             edge distance underflows or overflows. CUDA geometry is checked after the existing
             output transfer to the host.
         """
+        if atom_virial and atom_virial is not _ATOM_VIRIAL_SET:
+            # opt-in (#477): the same call with the engine's per-atom virial output set (the marker keeps that call
+            # off the packed CUDA transfers, as node_energy does)
+            return self._with_atom_virial(
+                lambda: self.compute_graph(g, forces, True, node_energy, features, cells=cells, pbc=pbc,
+                                           atomic_numbers=atomic_numbers, total_charges=total_charges,
+                                           total_spins=total_spins, external_fields=external_fields,
+                                           atom_virial=_ATOM_VIRIAL_SET),
+                len(g.positions), virial, numpy=True)
         if self.is_cuda:
             import torch
 
             dev = torch.device(self.device)
-            if _cuda_io.enabled() and self.dispersion is None and not node_energy and not self.is_polar:
+            if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.is_polar
+                    and not atom_virial):
                 # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
                 io = self._io()
                 pos, sp, sy, sn, rc, sh = io.stage([
@@ -1400,7 +1475,7 @@ class TurboMACE:
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
-                node_energy: bool = False, max_atoms: Optional[int] = None):
+                node_energy: bool = False, max_atoms: Optional[int] = None, atom_virial: bool = False):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
@@ -1434,6 +1509,9 @@ class TurboMACE:
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
             CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
+        atom_virial : bool, optional
+            Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
+            #477).
 
         Returns
         -------
@@ -1452,6 +1530,13 @@ class TurboMACE:
                 or whose cell volume is below ``1e-10`` Angstrom^3.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
+            ``"atom_virial"``
+                Shape ``(N, 3, 3)``, eV (only if ``atom_virial``), in the order of the concatenated atoms: each
+                atom's share of its structure's ``dE/dstrain``, half of every bond's symmetrised
+                ``vec (x) dE/dvec`` at each of its two atoms (the convention of LAMMPS ``compute stress/atom`` and of
+                mace-torch's atomic stresses, times the volume). The atoms of a structure sum to its ``"stress"``
+                times the cell volume when it is periodic in all three directions; for other structures they are
+                still returned and sum to ``dE/dstrain``.
             ``"charges"``, ``"dipoles"``, ``"dipole"``
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
                 ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
@@ -1464,7 +1549,10 @@ class TurboMACE:
         ------
         ValueError
             If a structure contains an element the model does not support, or the model needs an
-            input feature that is missing or invalid.
+            input feature that is missing or invalid. ``atom_virial`` with a polar model (the long-range strain
+            terms belong to no atom) or a dispersion correction.
+        NotImplementedError
+            ``atom_virial`` on a Metal or HIP model.
         torch.cuda.OutOfMemoryError
             On a CUDA model, if a single structure does not fit in GPU memory.
         RuntimeError
@@ -1474,14 +1562,18 @@ class TurboMACE:
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if atom_virial:
+            self._check_atom_virial()  # before any neighbour list is built
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and _cuda_gpu_list(atoms_list):
-            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
+            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
+                                      atom_virial=atom_virial)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
-        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
+                                   atom_virial=atom_virial)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
         """Host-neighbour HIP batches, with typed OOM backoff and reactive species groups."""
@@ -1578,7 +1670,7 @@ class TurboMACE:
                 result[key] = restored
         return result
 
-    def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms):
+    def _compute_cuda(self, atoms_list, forces, stress, node_energy, single, max_atoms, atom_virial=False):
         """:meth:`compute` on a CUDA model: GPU neighbour list, chunks under an atom budget.
 
         Consecutive structures are grouped into chunks of at most ``max_atoms`` atoms (a structure
@@ -1601,7 +1693,8 @@ class TurboMACE:
                 n += len(atoms_list[stop])
                 stop += 1
             try:
-                parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
+                parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy,
+                                                      atom_virial))
             except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
                 if not _is_device_oom("cuda", exc) or stop - start == 1:
                     raise
@@ -1614,7 +1707,7 @@ class TurboMACE:
         pbcs = [np.asarray(a.pbc, dtype=bool) for a in atoms_list]
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
-    def _compute_chunk_cuda(self, atoms_list, forces, stress, node_energy):
+    def _compute_chunk_cuda(self, atoms_list, forces, stress, node_energy, atom_virial=False):
         """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs.
 
         A call that took the counts-only graph because the last call used the host offload (``_counts_graph``, #105
@@ -1625,7 +1718,7 @@ class TurboMACE:
         """
         self._counts_after_offload = False
         try:
-            return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+            return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy, atom_virial)
         except RuntimeError as exc:
             if not (self._counts_after_offload and _is_oom(exc)):
                 raise
@@ -1639,9 +1732,9 @@ class TurboMACE:
         if env_set("TM_DEBUG"):
             print("compute: out of device memory with the counts-only graph after a host-offload call; repeating with "
                   "the stored list (and from now on)", file=sys.stderr)
-        return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+        return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy, atom_virial)
 
-    def _compute_chunk_cuda_once(self, atoms_list, forces, stress, node_energy):
+    def _compute_chunk_cuda_once(self, atoms_list, forces, stress, node_energy, atom_virial=False):
         """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs."""
         import torch
 
@@ -1727,7 +1820,7 @@ class TurboMACE:
             # D4 and polar charges reconciled as on the other paths (DR3: the polar charges used to replace the D4
             # ones here without the check)
             extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.is_polar))
-        if packed and not node_energy and self.dispersion is None and not self.is_polar:
+        if packed and not node_energy and not atom_virial and self.dispersion is None and not self.is_polar:
             views = io.outputs(len(pos_np), S, forces, stress)
             self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                features=features_from_atoms(self.program, atoms_list),
@@ -1741,14 +1834,15 @@ class TurboMACE:
             return out
         res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                  features=features_from_atoms(self.program, atoms_list),
-                                 node_energy=node_energy, **extra)
+                                 node_energy=node_energy, atom_virial=atom_virial, **extra)
         marks("engine")
         out = {k: v.cpu().numpy() for k, v in res.items()}
         marks("results")
         marks.report()
         return out
 
-    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, features=None):
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, features=None,
+                       atom_virial=False):
         """Evaluate a graph built for ``atoms_list`` and convert the result like :meth:`compute` (``features``: those
         of ``atoms_list`` when the caller has read them already)."""
         from .embedding import features_from_atoms
@@ -1758,7 +1852,7 @@ class TurboMACE:
         if features is None:
             features = features_from_atoms(self.program, atoms_list)
         res = self.compute_graph(g, forces=forces, virial=stress, features=features,
-                                 node_energy=node_energy, cells=cells, pbc=pbcs, **inputs)
+                                 node_energy=node_energy, cells=cells, pbc=pbcs, atom_virial=atom_virial, **inputs)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
     def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):
@@ -1775,7 +1869,7 @@ class TurboMACE:
                 if np.all(pbc) and vol > 1e-10:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
-        for k in ("charges", "dipoles", "dipole"):  # polar models
+        for k in ("charges", "dipoles", "dipole", "atom_virial"):  # polar models; atom_virial when asked (#477)
             if k in res:
                 out[k] = res[k]
         if single:
