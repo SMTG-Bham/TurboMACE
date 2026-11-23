@@ -25,6 +25,7 @@ Not part of the top-level namespace (#101); import them from their submodules.
    eco.EcoFit
    eco.reduced_cutoff
    thermostats.thermostat_from_dict
+   barostat.barostat_from_dict
    config.PIMDConfig
    checkpoint.latest
    estimators.FIELDS

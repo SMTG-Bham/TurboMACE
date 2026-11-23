@@ -32,6 +32,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
+| `trajectory_cells` | With a barostat: the cell `(frames, 3, 3)` at the trajectory frames; `atoms` then has the final cell. `None` otherwise |
 | `kinetic_cv_tensors` | With `kinetic_cv_tensors=True`: the centroid-virial kinetic-energy tensor of every atom `(frames, N, 3, 3)` (eV, symmetric), at the trajectory frames; its trace is `kinetic_cv_atoms` (below, "Kinetic-energy tensors"). `None` otherwise |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
@@ -62,6 +63,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
 | `kinetic_cv_tensors` | `False` | Also keep every atom's centroid-virial kinetic-energy tensor in the frames (needs `trajectory_interval`) |
 | `log_stress` | `False` | Also log the centroid-virial pressure and stress tensor of fully periodic walkers (GPa; below, "Pressure and stress") |
+| `barostat` | `None` | `CentroidBarostat(pressure, compressibility, tau)`: isotropic constant pressure (below, "Constant pressure") |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
 | `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
 | `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
@@ -71,7 +73,8 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 
 Units follow ASE (Å, eV, amu; bead momenta in ASE's momentum unit), with timesteps, relaxation times and
 equilibration (`discard`) in fs.
-Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed. Of ASE's constraints,
+Structures must be isolated (no periodic direction) or fully periodic. The cell is fixed unless a barostat is given
+(below, "Constant pressure"). Of ASE's constraints,
 `FixAtoms` and `FixCartesian` are supported (below, "Fixed atoms"); any other raises `NotImplementedError`
 (remove it with `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
@@ -355,6 +358,7 @@ Every field is per walker (eV unless noted):
 | `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
 | `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below; NaN with Eco springs) |
 | `pressure_cv` | Only with `log_stress=True` (the log is then `LOG_STRESS_DTYPE`): the centroid-virial pressure (GPa) of a fully periodic walker (below); NaN for an isolated one |
+| `volume` | Only with a barostat (the log is then `LOG_NPT_DTYPE`, with the pressure and stress fields too): the cell's volume (A^3) |
 | `stress_cv_xx`, ..., `stress_cv_xy` | Only with `log_stress=True`: the Voigt components `xx, yy, zz, yz, xz, xy` of the centroid-virial stress (GPa, ASE's sign: `-trace/3` is `pressure_cv`); NaN for an isolated walker |
 
 The kinetic estimators and `temperature` count three degrees of freedom per atom, less its fixed components
@@ -426,6 +430,54 @@ the mean pressure at P = 8 and 300 K matches `-dF/dV` of the exact finite-P free
 of 0.5%, with Trotter and with Eco springs, far from the classical value. At P = 1 the first logged stress is the
 engine's stress less `N kB T/V` (a MACE model, to 1e-9 GPa). A contraction to all `P` beads gives the full model's
 stress, and isolated walkers log NaN.
+
+### Constant pressure
+
+`barostat=CentroidBarostat(pressure, compressibility, tau)` samples the isothermal-isobaric ensemble of fully periodic
+walkers with an isotropic cell (#65), by first-order stochastic cell rescaling (Bernetti and Bussi, J. Chem. Phys.
+153, 114107 (2020)) applied to the centroids:
+
+```python
+from turbomace.pimd import CentroidBarostat, pimd
+
+res = pimd(ice, model, beads=32, temperature=100, timestep=0.25, steps=40000,
+           barostat=CentroidBarostat(pressure=0.0, compressibility=0.1, tau=1000))   # GPa, 1/GPa, fs
+res.log["volume"], res.log["pressure_cv"], res.trajectory_cells
+```
+
+- **What scales:** a volume change scales the cell and the centroids; every bead of an atom moves with its centroid,
+  and the internal displacements and all momenta are unchanged. With that choice the instantaneous centroid-virial
+  pressure `pressure_cv` (see "Pressure and stress") is exactly the generalised force on the volume (derived in
+  `turbomace.pimd.barostat`; Martyna, Hughes and Tuckerman, J. Chem. Phys. 110, 3275 (1999) treat constant-pressure
+  path integrals with the same estimator).
+- **The step**, once per step before the thermostat and kicks:
+  `d eps = -(beta_T/tau) (P0 - P_cv) dt + sqrt(2 kB T beta_T dt / (V tau)) xi`, `eps = ln V`, then
+  `cell -> mu cell` and `qbar -> mu qbar` with `mu = exp(d eps / 3)`. It is overdamped Langevin dynamics of `ln V` in
+  the joint density `exp(-beta P0 V) V^(N+1) exp(-beta H_P / P)`; the Ito term of the volume-dependent diffusion
+  cancels its `kB T / V` (the derivation is in `turbomace.pimd.barostat`). `xi` is one counter-based normal per
+  walker and step, so restarts and batching do not change a trajectory. As in `turbomace.md.CRescale`, the forces of
+  the scaled configuration are not recomputed; the next force call, after the free ring-polymer step, is at the new
+  cell.
+- **Parameters:** any positive `compressibility` (`beta_T`, 1/GPa) and `tau` (fs) give the same ensemble; they set
+  how fast the volume relaxes. One step changes the volume by about `sqrt(2 kB T beta_T dt / (V tau))`, which
+  should stay well below 1%.
+- **Outputs:** the log is `LOG_NPT_DTYPE`, with the volume and the pressure and stress fields; the frames keep their
+  cells (`trajectory_cells`, and `read_trajectory`'s `cells`); `atoms` has the final cell. The model's strain
+  derivative is evaluated at every step. The neighbour lists keep integer images and are rebuilt when the strain
+  since the last rebuild uses up the skin.
+- **Not with:** Metal models, isolated walkers, fixed atoms, `freeze_centroid`, `constrain_centroid`, biases, `Contraction`,
+  Takahashi-Imada reweighting, or the RPMD and isotope drivers (they refuse it). Anisotropic cells are not
+  supported. `conserved` does not include the barostat's exchange of energy, so it is not conserved under the
+  barostat.
+- **Checked:** an ideal gas (P = 2) has the exact gamma-distributed volume (mean `(N+1) kB T / P0` and its variance)
+  and the free ring polymer's spread while the box breathes; in an LJ argon crystal at P = 4 the mean
+  `pressure_cv` equals the target (0.199 +- 0.003 GPa against 0.2) while the lists are rebuilt; at one bead the
+  volume's mean and variance agree with `turbomace.md.CRescale` (mean 1214.7 +- 1.3 against 1213.2 +- 1.8 A^3); a
+  crystal compressed on the C++ engine (a synthetic MACE model, in one call and in microbatches) and an LJ crystal
+  have final logged potentials equal to fresh evaluations of their final beads in their final cells; restarts and
+  runs extended from a
+  checkpoint continue bit for bit (without neighbour lists; to rounding with them, as above); speculative chunks
+  give the single-step bits.
 
 ### Kinetic-energy tensors
 
@@ -753,7 +805,8 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   configuration (`turbomace.pimd.config.PIMDConfig`: model fingerprint, beads, temperatures, timestep, masses,
   thermostat, seed, structure ids, cadence).
 - **Refused changes:** a restart refuses a configuration that would change the ensemble, the dynamics or the
-  noise (for example another temperature, thermostat, model, `path_integral`, `omega_max` or fixed atoms). The run length and
+  noise (for example another temperature, thermostat, model, `path_integral`, `omega_max`, fixed atoms or the
+  barostat). A barostat run's checkpoint keeps its cells and the last strain derivative. The run length and
   output intervals may change. An Eco run continues on the frequency tables saved in its checkpoint; it does not
   fit them again.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
