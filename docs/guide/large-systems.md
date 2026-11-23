@@ -181,6 +181,11 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, domains="auto
   domain.
 - The ensemble and its state (thermostat chains, barostat) are saved in `ensemble.json`;
   `turbomace.md.checkpoint_ensemble("ckpt")` returns it. Resuming with a different ensemble warns.
+- The temperature schedule is saved there too (a `Ramp`'s start, end, hold and resolved `steps`, or the constant
+  temperature). Resuming with another ramp, or a ramp where a constant was saved or the reverse, raises
+  `ValueError`; a constant temperature may change. A `Ramp(steps=None)` spans the total `steps`, so a run extended
+  past them needs the saved length given explicitly. Checkpoints written before the schedule was stored resume
+  unchecked.
 - A checkpoint directory is also a structure: `restart("ckpt", grid, rank, device)` returns
   `(DistributedAtoms, step)`.
 

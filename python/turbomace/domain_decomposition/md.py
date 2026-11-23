@@ -194,7 +194,7 @@ class _DomainMDRun:
             raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
         if self.balance is not None and not (math.isfinite(self.balance) and self.balance >= 1):
             raise ValueError("balance must be a threshold >= 1 (max / mean of the ranks' compute time)")
-        from ..md.schedule import is_schedule, resolve, warn_unfollowed
+        from ..md.schedule import checkpoint_record, is_schedule, resolve, warn_unfollowed
 
         temp = self.temperature
         if not is_schedule(temp) and np.ndim(temp) != 0:
@@ -205,6 +205,7 @@ class _DomainMDRun:
         # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
         (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
         warn_unfollowed(t1 != t0, self.ensemble)
+        self.schedule = checkpoint_record((t0, t1, hold, length))  # saved with checkpoints, checked on resume (#519)
         self.temperature = float(t0)
         self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
@@ -224,6 +225,10 @@ class _DomainMDRun:
             resume_dir=self.checkpoint_dir,
             constraints=self.constraints,
         )
+        # resumed: the saved ensemble.json, after checking that the run keeps the saved temperature schedule
+        saved = None
+        if step0 and self.checkpoint_dir is not None:
+            saved = _resumed_ensemble(self.checkpoint_dir, self.schedule)
         if at_in is not None:
             self.ensemble.check_structure(0, at_in.pbc)
         cat = constraint_structure(self.constraints, at_in, self.dom.atoms, n_total, self.comm)
@@ -289,7 +294,6 @@ class _DomainMDRun:
             self.st.constraints.adjust_positions(self.st, self.st.pos.clone(), self.st.pos)
             self.st.constraints.project(self.st, self.st.vel, self.st.pos)
         if step0 and self.checkpoint_dir is not None:  # resumed: the saved ensemble and its per-system state
-            saved = read_checkpoint_ensemble(self.checkpoint_dir)
             if saved is not None:
                 if saved["ensemble"] != self.ensemble.to_dict():
                     warnings.warn(
@@ -485,7 +489,7 @@ class _DomainMDRun:
                 self.dom,
                 self.checkpoint_dir,
                 step,
-                files={ENSEMBLE_FILE: {"ensemble": self.ensemble.to_dict(), "state": sys_state}},
+                files={ENSEMBLE_FILE: _ensemble_file(self.ensemble, sys_state, self.schedule)},
             )
         finally:
             self.at.extra = {}
@@ -498,6 +502,24 @@ class _DomainMDRun:
             if k.isdigit() and name:
                 out[(int(k), name)] = v
         return out
+
+
+def _ensemble_file(ensemble, sys_state, schedule):
+    """The ``ensemble.json`` of a checkpoint: the ensemble, its per-system state and the run's temperature schedule
+    (:func:`turbomace.md.schedule.checkpoint_record`, #519)."""
+    return {"ensemble": ensemble.to_dict(), "state": sys_state, "temperature": schedule}
+
+
+def _resumed_ensemble(directory, schedule):
+    """The ``ensemble.json`` of the latest checkpoint in ``directory`` (or ``None``). Raises ``ValueError`` when the
+    resuming run's temperature ``schedule`` differs from the saved one and either moves
+    (:func:`turbomace.md.schedule.check_resumed`); checkpoints written before #519 hold none and are not checked."""
+    from ..md.schedule import check_resumed
+
+    saved = read_checkpoint_ensemble(directory)
+    if saved is not None:
+        check_resumed(saved.get("temperature"), schedule, directory)
+    return saved
 
 
 def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_steps, gathering, log_dtype,

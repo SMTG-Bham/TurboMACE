@@ -1,6 +1,7 @@
 """A target-temperature ramp (#127) over domains, also resumed from a checkpoint in the middle of the ramp: two gloo
 ranks (sharing the GPUs, one is enough) against the single-GPU run with counter-based noise. The domain driver installs
-the same schedule from the step number, so the trajectories agree to rounding and the logged targets are equal."""
+the same schedule from the step number, so the trajectories agree to rounding and the logged targets are equal. The
+checkpoint stores the schedule, and resuming it with another ramp raises (#519)."""
 
 import os
 
@@ -38,11 +39,20 @@ def _worker(rank, size, port, model_path, out_dir):
     ck = os.path.join(out_dir, "ck")
     MD(tm, domains="auto", **cfg).run(water_lattice(), **dict(run, steps=15), checkpoint_dir=ck, checkpoint_interval=10)
     rr = MD(tm, domains="auto", **cfg).run(water_lattice(), **run, checkpoint_dir=ck, checkpoint_interval=10)
+    # the checkpoint stores the schedule (#519): resuming it with another ramp is refused on every rank
+    from turbomace.md import Ramp
+
+    other = dict(run, temperature=Ramp(300.0, 900.0, steps=20, hold=5))
+    try:
+        MD(tm, domains="auto", **cfg).run(water_lattice(), **other, checkpoint_dir=ck)
+        refused = ""
+    except ValueError as exc:
+        refused = str(exc)
     if rank == 0:
         np.savez(os.path.join(out_dir, "ramp.npz"), x=r.atoms.positions, v=r.atoms.get_velocities(),
                  target=r.log["target_temperature"], step=r.log["step"], temp=r.log["temperature"],
                  rx=rr.atoms.positions, rv=rr.atoms.get_velocities(), rtarget=rr.log["target_temperature"],
-                 rstep=rr.log["step"])
+                 rstep=rr.log["step"], refused=refused)
     dist.destroy_process_group()
 
 
@@ -74,3 +84,4 @@ def test_ramp_over_domains_matches_one_gpu(tmp_path):
     assert np.array_equal(got["rtarget"], ref.log["target_temperature"][ref.log["step"] >= 20])
     assert np.abs(got["rx"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["rv"] - ref.atoms.get_velocities()).max() < 1e-8
+    assert "written with temperature Ramp(300.0, 600.0, steps=20, hold=5)" in str(got["refused"])
