@@ -36,7 +36,8 @@ from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
 from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
 from .barostat import CentroidBarostat
-from .bias import CentroidBias
+from .bias import CentroidBias, DistanceRestraint
+from .exchange import ReplicaExchange
 from .forces import BeadForces, ContractedForces, Contraction
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
@@ -113,6 +114,9 @@ class PIMDResult:
     trajectory_cells : numpy.ndarray or None
         With a barostat, the cell ``[frames, 3, 3]`` at the trajectory frames (``None`` otherwise); ``atoms`` then
         has the final cell (#65).
+    exchanges : tuple of int or None
+        With replica exchange, ``(attempts, accepted)`` of the swaps between this walker and the next one up its
+        group (by temperature or window centre; ``(0, 0)`` for the last), across restarts (#526).
     steps : int
         Steps completed.
     failed : bool
@@ -141,6 +145,7 @@ class PIMDResult:
     structure_id: Optional[int] = None
     kinetic_cv_tensors: Optional[np.ndarray] = None
     trajectory_cells: Optional[np.ndarray] = None
+    exchanges: Optional[tuple] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -288,6 +293,44 @@ def _path_integral(path_integral, omega_max):
     return number("omega_max", omega_max)
 
 
+def _exchange_plan(exchange, items, mlist, temps, ids, bias, refused):
+    """``(kind, groups)`` of ``pimd``'s replica exchange (#526): ``"temperature"`` or ``"window"``, and every group's
+    structure ids in ladder order (by temperature, or by window centre)."""
+    if not isinstance(exchange, ReplicaExchange):
+        raise TypeError(f"exchange must be a turbomace.pimd.ReplicaExchange or None, got {exchange!r}")
+    bad = [name for name, v in refused.items() if v is not None]
+    if bad:
+        raise ValueError(f"replica exchange is not supported with {', '.join(bad)}")
+    W = len(items)
+    groups = exchange.groups or [list(range(W))]
+    if any(not 0 <= i < W for g in groups for i in g):
+        raise ValueError(f"exchange groups must index the {W} structures")
+    window = bias is not None
+    if window and not isinstance(bias, DistanceRestraint):
+        raise ValueError("replica exchange of umbrella windows needs a DistanceRestraint bias (one centre per walker)")
+    centres = np.broadcast_to(bias.at, (W,)) if window else None
+    out = []
+    for g in groups:
+        ref = items[g[0]]
+        for i in g[1:]:
+            a = items[i]
+            if (len(a) != len(ref) or not np.array_equal(a.numbers, ref.numbers)
+                    or not np.array_equal(mlist[i], mlist[g[0]]) or not np.array_equal(a.cell.array, ref.cell.array)
+                    or not np.array_equal(a.pbc, ref.pbc)):
+                raise ValueError("replica exchange needs walkers with the same atoms, masses and cell in a group")
+        t = temps[list(g)]
+        if window:
+            if not np.all(t == t[0]):
+                raise ValueError("umbrella windows exchange at one temperature")
+            order = sorted(g, key=lambda i: centres[i])
+        else:
+            if len(set(t.tolist())) != len(g):
+                raise ValueError("a temperature ladder needs a different temperature for every walker of a group")
+            order = sorted(g, key=lambda i: temps[i])
+        out.append([int(ids[i]) for i in order])
+    return ("window" if window else "temperature"), out
+
+
 def _temperatures(temperature, W):
     """One temperature (K) per structure, as :meth:`turbomace.md.MD.run` checks them (positive here)."""
     temps = np.asarray(temperature, dtype=np.float64)
@@ -404,7 +447,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None):
+         log_stress: bool = False, barostat=None, exchange=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -478,6 +521,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         :mod:`turbomace.pimd.barostat`): the cells change, the log gets the pressure, stress and ``volume``
         (:data:`LOG_NPT_DTYPE`) and the frames their cells. Fully periodic walkers only; not with fixed atoms,
         ``freeze_centroid``, ``constrain_centroid``, a bias or ``contraction``.
+    exchange : ReplicaExchange, optional
+        Replica exchange between walkers of one structure (#526, :mod:`turbomace.pimd.exchange`): a temperature
+        ladder (walkers at different temperatures, no bias), or umbrella windows (one temperature, a
+        :class:`~turbomace.pimd.bias.DistanceRestraint` with one centre per walker). Every ``interval`` steps
+        neighbours swap their paths; each walker keeps its temperature or window. Not with a barostat, fixed atoms,
+        ``freeze_centroid``, ``constrain_centroid`` or ``contraction``.
     checkpoint_dir : path, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -546,7 +595,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
         ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, ``log_stress`` with fixed atoms,
         ``freeze_centroid`` or ``constrain_centroid``, or a barostat with an isolated walker, fixed atoms,
-        ``freeze_centroid``, ``constrain_centroid``, a bias or ``contraction``.
+        ``freeze_centroid``, ``constrain_centroid``, a bias or ``contraction``, or replica exchange between
+        walkers that differ in atoms, masses or cell, with repeated temperatures (or windows at different
+        temperatures), with a bias other than a ``DistanceRestraint``, or with the features it refuses.
     TypeError
         For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
         :class:`~turbomace.pimd.bias.CentroidBias`, a ``barostat`` that is not a
@@ -631,6 +682,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                                         ("contraction", contraction)) if v is not None]
         if refused:
             raise ValueError(f"a barostat is not supported with {', '.join(refused)}")
+    ex_plan = None
+    if exchange is not None:
+        ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, dict(
+            barostat=barostat, fixed=fixed, freeze_centroid=freeze_centroid, constrain_centroid=constrain_centroid,
+            contraction=contraction))
     cons = None
     if constrain_centroid is not None:
         if fixed is not None:
@@ -668,10 +724,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
         path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors),
         fixed=None if fixed is None else array_digest(*[fixed[int(i)] for i in ids]), log_stress=bool(log_stress),
-        barostat=None if barostat is None else barostat.to_dict())
+        barostat=None if barostat is None else barostat.to_dict(),
+        exchange=None if exchange is None else {"interval": exchange.interval, "kind": ex_plan[0],
+                                                "groups": ex_plan[1]})
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, barostat=barostat,
+               exchange=None if exchange is None else (exchange.interval,) + ex_plan,
                contraction=None if contraction is None else (full_tm, contraction.beads))
     try:
         results = run.execute()
@@ -757,7 +816,7 @@ class _Run:
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None,
-                 barostat=None):
+                 barostat=None, exchange=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
@@ -767,6 +826,9 @@ class _Run:
         self.log_dtype = LOG_NPT_DTYPE if barostat is not None else LOG_STRESS_DTYPE if self.virial else LOG_DTYPE
         self.Wv = None  # its last value, dE/dstrain [P, W, 3, 3] (a buffer of the run's own, set in _setup)
         self.cell_frames = {i: [] for i in [int(w) for w in state.walker_ids]}
+        self.exchange = exchange  # (interval, kind, [[walker ids in group order], ...]) or None (#526)
+        self.ex_attempts = {int(w): 0 for w in state.walker_ids}
+        self.ex_accepted = {int(w): 0 for w in state.walker_ids}
         self.constraint = constraint  # (cv, walker id -> value), or None
         self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
@@ -1217,6 +1279,9 @@ class _Run:
         self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
         if self.virial and "strain" in arrays:
             self.Wv.copy_(torch.as_tensor(arrays["strain"], device=dev))
+        if self.exchange is not None and "ex_counts" in arrays:
+            for w, (na, nk) in zip(st.walker_ids, arrays["ex_counts"]):
+                self.ex_attempts[int(w)], self.ex_accepted[int(w)] = int(na), int(nk)
         self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
         for p in self._traj_files():  # frames written after the checkpoint, in files it did not know (#102)
@@ -1372,6 +1437,9 @@ class _Run:
         if self.virial:
             arrays["strain"] = self.Wv  # the barostat's next step needs the last configuration's (#65)
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
+        if self.exchange is not None:
+            arrays["ex_counts"] = np.array([[self.ex_attempts[int(w)], self.ex_accepted[int(w)]]
+                                            for w in st.walker_ids], dtype=np.int64)
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)
         for wid, (_, qf, pf) in self.failed.items():  # a failed walker's last paths survive a restart (#96)
             if qf is not None:
@@ -1409,6 +1477,8 @@ class _Run:
         k = min(k, self.kmax, cfg.steps - st.step)
         if self.dir is not None and cfg.checkpoint_interval:  # end chunks on checkpoint steps
             k = min(k, cfg.checkpoint_interval - st.step % cfg.checkpoint_interval)
+        if self.exchange is not None:  # an exchange step is a single step of its own
+            k = min(k, self.exchange[0] - 1 - st.step % self.exchange[0])
         return max(1, k)
 
     def _after_sync(self, s, bound):
@@ -1443,7 +1513,100 @@ class _Run:
             return
         self._post()
         self._bias_commit(n)
+        if self.exchange is not None and n % self.exchange[0] == 0:
+            self._exchange(n)
         self._end_of_step(n, self._record(n))
+
+    # ------------------------------------------------------------------ replica exchange (#526)
+    def _hamiltonian(self):
+        """``H_P`` (plus ``P B``) of every walker ``[W]``, in normal modes with the walkers' own springs."""
+        st = self.state
+        Pm = to_modes(self.C, st.p, self.blocks)
+        Q = to_modes(self.C, st.q, self.blocks)
+        h = st.walker_sum(0.5 * (Pm * Pm).sum(-1).sum(0) / st.masses
+                          + 0.5 * st.masses * (self.omega * self.omega * (Q * Q).sum(-1)).sum(0)) + self.E.sum(0)
+        return h if self.bias is None else h + self.P * self.B
+
+    def _exchange(self, n):
+        """Swap paths between neighbours of every group (:mod:`turbomace.pimd.exchange`) at step ``n``."""
+        import torch
+
+        from .exchange import uniforms
+
+        st = self.state
+        interval, kind, groups = self.exchange
+        attempt = n // interval
+        where = {int(w): i for i, w in enumerate(st.walker_ids)}
+        pairs = []  # (key, lower walker position, upper walker position, lower walker id)
+        for g, ids in enumerate(groups):
+            alive = [w for w in ids if w in where]
+            for m in range((attempt - 1) % 2, len(alive) - 1, 2):
+                pairs.append(((g << 32) + m, where[alive[m]], where[alive[m + 1]], alive[m]))
+        if not pairs:
+            return
+        dev = st.device
+        u = uniforms(torch.as_tensor([k for k, *_ in pairs], dtype=torch.int64, device=dev), attempt,
+                     self.config.seed)
+        wa = torch.as_tensor([a for _, a, _, _ in pairs], dtype=torch.int64, device=dev)
+        wb = torch.as_tensor([b for _, _, b, _ in pairs], dtype=torch.int64, device=dev)
+        aperm = np.arange(st.A)  # the atom each atom's new path comes from
+        wperm = np.arange(st.W)
+        for _, a, b, _ in pairs:
+            ra, rb = np.arange(st.offsets[a], st.offsets[a + 1]), np.arange(st.offsets[b], st.offsets[b + 1])
+            aperm[ra], aperm[rb] = rb, ra
+            wperm[a], wperm[b] = b, a
+        aperm = torch.as_tensor(aperm, device=dev)
+        wperm = torch.as_tensor(wperm, device=dev)
+        h_old = self._hamiltonian()
+        q0, p0, E0, F0 = st.q.clone(), st.p.clone(), self.E.clone(), self.F.clone()
+        W0 = None if self.Wv is None else self.Wv.clone()
+        kt = st.kt_atom()
+        beta = 1.0 / st.kt()
+        if kind == "temperature":  # move each path onto its new temperature, then evaluate it there
+            Q = to_modes(self.C, st.q, self.blocks)
+            w2 = self.omega * self.omega
+            scale = torch.ones_like(w2)
+            scale[1:] = torch.sqrt((w2[1:, aperm] / kt[aperm]) / (w2[1:] / kt))
+            st.q.copy_(from_modes(self.C, Q[:, aperm] * scale[..., None], self.blocks))
+            p_new = p0[:, aperm] * torch.sqrt(kt / kt[aperm])[None, :, None]
+            self._evaluate(True)
+            v0, v1 = E0.sum(0), self.E.sum(0)
+            delta = beta[wa] / self.P * (v0[wa] - v1[wa]) + beta[wb] / self.P * (v0[wb] - v1[wb])
+        else:  # umbrella windows: the restraints alone decide
+            r, at = self.bias.distances(st), self.bias.centres()
+            k = self.bias.kappa
+            cross = 0.5 * k * ((r[wb] - at[wa]) ** 2 + (r[wa] - at[wb]) ** 2)
+            own = 0.5 * k * ((r[wa] - at[wa]) ** 2 + (r[wb] - at[wb]) ** 2)
+            delta = -beta[wa] * (cross - own)
+            st.q.copy_(q0[:, aperm])
+            p_new = p0[:, aperm]
+            self.E.copy_(E0[:, wperm])
+            self.F.copy_(F0[:, aperm])
+            if W0 is not None:
+                self.Wv.copy_(W0[:, wperm])
+        accept = (torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))).tolist()
+        self.syncs += 1
+        keep_atoms = np.ones(st.A, dtype=bool)  # atoms whose walker takes the swap
+        keep_walkers = np.ones(st.W, dtype=bool)
+        for (_, a, b, wid), ok in zip(pairs, accept):
+            self.ex_attempts[wid] += 1
+            self.ex_accepted[wid] += int(ok)
+            if not ok:
+                for w in (a, b):
+                    keep_atoms[st.offsets[w]:st.offsets[w + 1]] = False
+                    keep_walkers[w] = False
+        ka = torch.as_tensor(keep_atoms, device=dev)
+        kw = torch.as_tensor(keep_walkers, device=dev)
+        st.q.copy_(torch.where(ka[None, :, None], st.q, q0))
+        st.p.copy_(torch.where(ka[None, :, None], p_new, p0))
+        self.E.copy_(torch.where(kw[None, :], self.E, E0))
+        self.F.copy_(torch.where(ka[None, :, None], self.F, F0))
+        if W0 is not None:
+            self.Wv.copy_(torch.where(kw[None, :, None, None], self.Wv, W0))
+        self.forces.rebuild(st)  # the lists of the walkers' new (or restored) paths
+        if self.bias is not None:
+            self._bias_eval(n, False)
+        self.heat_atom_base = self.heat_atom_base + (h_old - self._hamiltonian())  # conserved stays continuous
 
     def _host_bias_checks(self, n):
         """Force call and bias of step ``n`` with a host-side bias, in one transfer when the skin rule allows.
@@ -1620,6 +1783,7 @@ class _Run:
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
                 trajectory_cells=fr.get("cells"),
+                exchanges=None if self.exchange is None else (self.ex_attempts[wid], self.ex_accepted[wid]),
                 steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 

@@ -261,3 +261,18 @@ def test_cuda_barostat_follows_the_cpu_engine(synthetic):
     np.testing.assert_allclose(gpu.log["volume"], cpu.log["volume"], rtol=1e-9)
     np.testing.assert_allclose(gpu.beads, cpu.beads, rtol=0, atol=1e-7)
     assert np.ptp(cpu.log["volume"]) > 0
+
+
+def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
+    """A temperature ladder with replica exchange (#526) on CUDA makes the same swaps as on the CPU."""
+    from turbomace import load
+    from turbomace.pimd import ReplicaExchange
+
+    mol = _walkers()[1]
+    kw = dict(beads=4, temperature=[250.0, 300.0, 360.0], timestep=0.25, steps=40, seed=1, log_interval=5,
+              init="free", thermostat=PILE(tau=50.0), exchange=ReplicaExchange(interval=10))
+    cpu = pimd([mol.copy() for _ in range(3)], load(synthetic), **kw)
+    gpu = pimd([mol.copy() for _ in range(3)], load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        assert b.exchanges == a.exchanges
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-7)

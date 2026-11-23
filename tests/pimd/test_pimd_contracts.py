@@ -320,7 +320,8 @@ def test_top_level_namespace_is_the_user_api():
         "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "isotope_fep",
         "IsotopeFEP", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
         "replica_mean", "CartesianCV", "DistanceCV", "spectrum", "kinetic_isotope_effect", "KineticIsotopeEffect",
-        "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess"}
+        "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess",
+        "ReplicaExchange"}
     assert all(hasattr(tp, name) for name in tp.__all__)
     for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
                  "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict",

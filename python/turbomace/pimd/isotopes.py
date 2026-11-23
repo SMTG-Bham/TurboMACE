@@ -170,7 +170,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
 
     from .driver import pimd
 
-    for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat"):
+    for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_free_energy does not accept {key!r}")
     if int(points) < 1 or int(replicas) < 1:
@@ -359,7 +359,7 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
 
     from .driver import pimd
 
-    for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "initial_masses"):
+    for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "initial_masses", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"quantum_excess_free_energy does not accept {key!r}")
     if int(points) < 1 or int(replicas) < 1:
@@ -460,7 +460,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     from .driver import pimd
 
     for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "beads_in_trajectory", "masses",
-                "barostat"):
+                "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_fep does not accept {key!r}")
     if int(replicas) < 1:

@@ -25,6 +25,7 @@ from .analysis import PMF, free_energy_profile, read_colvar
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .cv import CartesianCV, DistanceCV
+from .exchange import ReplicaExchange
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
 from .isotopes import IsotopeFEP, IsotopeTI, QuantumExcess, isotope_fep, isotope_free_energy, quantum_excess_free_energy
 from .kie import KineticIsotopeEffect, kinetic_isotope_effect
@@ -37,7 +38,7 @@ from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
 __all__ = ["CartesianCV", "CentroidBarostat", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP",
            "IsotopeTI", "KineticIsotopeEffect", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF",
-           "PlumedBias", "QuantumExcess", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile",
-           "isotope_fep", "isotope_free_energy", "kinetic_isotope_effect", "mean_and_error", "pimd",
-           "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory", "replica_mean", "rpmd",
+           "PlumedBias", "QuantumExcess", "RPMDCorrelation", "RPMDRate", "ReplicaExchange", "UmbrellaWindows",
+           "free_energy_profile", "isotope_fep", "isotope_free_energy", "kinetic_isotope_effect", "mean_and_error",
+           "pimd", "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory", "replica_mean", "rpmd",
            "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]
