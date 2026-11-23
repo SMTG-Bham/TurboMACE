@@ -123,6 +123,8 @@ tables, forward and backward) and put back afterwards, so other models, NumPy an
 own. Results are the same bits as a process started with `OMP_NUM_THREADS` equal to it. The neighbour search of
 `model.compute` and the host dispersion correction still follow `OMP_NUM_THREADS`. Leaving it unset changes nothing.
 
+The CPU engine's results do not depend on the thread count: energies, forces, virials, node energies and, for polar models, charges and dipoles are the same bits at 1, 2, 4, 8 and 16 threads (measured on Ice Lake, #494: conv, attention and polar models, fp64 and fp32, `TM_ISA` auto/base/v3, exact and spline radial). The tests that pin it are in `tests/backends/test_kernel_attention.py`, `tests/backends/cpu/test_cpu_linear_tasks.py`, `tests/backends/cpu/test_cpu_exact_radial.py` and `tests/backends/cpu/test_cpu_blas_threads.py` (polar).
+
 The BLAS library the engine calls (linear layers of the baseline x86-64 build and of other architectures, the exact
 radial network, the spline table build, attention and polar models) must not start threads of its own inside the
 engine's. TurboMACE identifies the library at run time from the file that provides `cblas_dgemm`
