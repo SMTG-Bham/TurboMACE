@@ -609,6 +609,20 @@ nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x
   (3657 -> 3528 cm^-1) and 140 +- 6 cm^-1 in band mean. Rossi et al. (2014) find about 50 cm^-1 for q-TIP4P/F,
   which was fitted to reproduce infrared frequencies in quantum simulations; a potential fitted to DFT keeps more of
   the stretch's anharmonicity.
+- **Thermostat broadening** (#531): a Langevin thermostat broadens every line of a velocity spectrum. A harmonic
+  mode at `w0` under friction `gamma` has the spectrum `(kB T/m) 2 gamma w^2 / ((w0^2 - w^2)^2 + gamma^2 w^2)`, a
+  resonance of width `gamma` with the same area. `turbomace.pimd.rpmd.deconvolve(nu, power, friction)` removes it:
+  it inverts that kernel (`rpmd.langevin_kernel`) for a non-negative spectrum by image space reconstruction
+  (`f <- f K^T y / K^T K f`, as Rossi, Kapil and Ceriotti, J. Chem. Phys. 148, 102301 (2018) use for thermostatted
+  spectra) and returns the residual after every iteration. More iterations sharpen the lines towards the input's own
+  resolution and amplify noise, so stop where the residual stops falling. It applies where every degree of freedom
+  feels the same friction: classical `turbomace.md` with `Langevin(friction)`, and the centroid of a PILE-L run
+  (`friction = 1/tau`), exactly for harmonic modes and approximately otherwise. It does not apply to TRPMD (its
+  friction acts on the internal modes and reaches the centroid only through their anharmonic coupling, so there is
+  no kernel to invert; use RPMD with a long `tau`, or TRPMD with a small `trpmd_lambda`, instead), nor to PILE-G or
+  Bussi, which rescale globally and barely broaden lines. Checked: hydrogens in a 1642 cm^-1 trap under a 20 fs
+  Langevin thermostat have a 295 cm^-1 wide line; deconvolved it is 91 cm^-1 wide at 1646 cm^-1, against 84 cm^-1
+  without a thermostat (the width of a 400 fs correlation).
 - **Dense systems:** pass `rpmd(..., init="classical")` (see "Isotope free energies": free ring-polymer starting
   paths can put a light atom's bead onto another atom).
 - **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140).

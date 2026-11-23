@@ -37,6 +37,8 @@ Not part of the top-level namespace (#101); import them from their submodules.
    umbrella.PROTON_TRANSFER_TEMPLATE
    isotopes.mass_path
    rpmd.autocorrelation
+   rpmd.langevin_kernel
+   rpmd.deconvolve
    noise.stage_seed
 
 turbomace.units
