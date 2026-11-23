@@ -34,7 +34,8 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
           "log_stress",  # the model's strain derivative at every step (#524)
           "barostat",  # the path-integral barostat (#65)
-          "exchange")  # replica exchange: its interval, kind and groups (#526)
+          "exchange",  # replica exchange: its interval, kind and groups (#526)
+          "fix_com")  # the structure ids with a fixed centroid centre of mass (FixCom; #527)
 # ``frequencies`` (the Eco tables a run fitted) is not compared: a restart takes the saved tables instead of fitting
 # again, since a refit need not reproduce them bit for bit on another machine (turbomace.pimd.eco)
 
@@ -120,6 +121,7 @@ class PIMDConfig:
     log_stress: bool = False
     barostat: Optional[dict] = None
     exchange: Optional[dict] = None
+    fix_com: Optional[list] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)

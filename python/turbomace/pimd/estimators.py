@@ -35,7 +35,10 @@ sym[(q_si - qbar_i)_a F_si,b]`` (the outer product where ``K_i`` takes a dot pro
 
 All estimators are per walker and computed on the device. They count three degrees of freedom per atom, less its
 fixed Cartesian components (``FixAtoms``, ``FixCartesian``; #527): a fixed coordinate is classical and immobile,
-with no kinetic energy, bead spread or Takahashi-Imada term. A biased run's averages are biased-ensemble averages and
+with no kinetic energy, bead spread or Takahashi-Imada term. A walker with ``FixCom`` (#527) has a fixed centroid
+centre of mass: its kinetic estimators lose the centre of mass's ``(3/2) kB T`` (each atom its mass share
+``m_i/M``), so that they give the kinetic energy of the motion relative to the centre of mass, and its temperature
+counts three fewer bead momenta. A biased run's averages are biased-ensemble averages and
 need reweighting.
 """
 
@@ -71,29 +74,35 @@ def radius_of_gyration(state, free=None):
     return (d * d).sum(-1).mean(0).sqrt()
 
 
-def kinetic_cv_atoms(state, forces, free=None):
+def kinetic_cv_atoms(state, forces, free=None, com=None):
     """Per-atom centroid-virial kinetic energy ``[A]`` (eV), from the potential's own forces ``[P, A, 3]``. With
     fixed coordinates (#527), ``free`` ``[A, 3]`` is 1 for the free ones: each counts ``kB T/2``, a fixed one
-    nothing."""
+    nothing. With a fixed centroid centre of mass (FixCom, #527), ``com`` ``[A]`` is each atom's mass share
+    ``m_i/M`` of its walker (0 for walkers without): atom ``i`` loses that share of the centre of mass's
+    ``(3/2) kB T``."""
     virial_atom = (_spread(state, free) * forces).sum(-1).sum(0)
     if free is None:
-        return 1.5 * state.kt_atom() - virial_atom / (2 * state.P)
-    return 0.5 * free.sum(-1) * state.kt_atom() - virial_atom / (2 * state.P)
+        k = 1.5 * state.kt_atom() - virial_atom / (2 * state.P)
+    else:
+        k = 0.5 * free.sum(-1) * state.kt_atom() - virial_atom / (2 * state.P)
+    return k if com is None else k - 1.5 * state.kt_atom() * com
 
 
-def kinetic_cv_tensors(state, forces, free=None):
+def kinetic_cv_tensors(state, forces, free=None, com=None):
     """Per-atom centroid-virial kinetic-energy tensor ``[A, 3, 3]`` (eV), from the potential's own forces
     ``[P, A, 3]`` (#525): ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s sym[(q_si - qbar_i)_a F_si,b]``, symmetrised.
     Its trace is :func:`kinetic_cv_atoms`; with ``free`` (as there) the rows and columns of fixed coordinates are
-    zero."""
+    zero, and with ``com`` (as there) the diagonal loses ``(kB T/2) m_i/M``."""
     import torch
 
     v = torch.einsum("sia,sib->iab", _spread(state, free), forces)
     eye = torch.eye(3, dtype=v.dtype, device=v.device)
     if free is None:
-        return 0.5 * state.kt_atom()[:, None, None] * eye - (v + v.transpose(1, 2)) / (4 * state.P)
-    v = v * free[:, None, :]
-    return 0.5 * state.kt_atom()[:, None, None] * eye * free[:, None, :] - (v + v.transpose(1, 2)) / (4 * state.P)
+        k = 0.5 * state.kt_atom()[:, None, None] * eye - (v + v.transpose(1, 2)) / (4 * state.P)
+    else:
+        v = v * free[:, None, :]
+        k = 0.5 * state.kt_atom()[:, None, None] * eye * free[:, None, :] - (v + v.transpose(1, 2)) / (4 * state.P)
+    return k if com is None else k - (0.5 * state.kt_atom() * com)[:, None, None] * eye
 
 
 def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None):
@@ -134,7 +143,7 @@ def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None
     return np.einsum("fab,fbc,fdc->fad", R, t[:, atom], R)
 
 
-def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, stress=None, volume=None):
+def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, stress=None, volume=None, com=None):
     """Dictionary of per-walker tensors ``[W]`` (see the module docstring).
 
     ``energy`` ``[P, W]`` and ``forces`` ``[P, A, 3]`` are the potential's own (without bias); ``heat`` ``[W]`` the
@@ -142,8 +151,10 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
     for Trotter springs, or ``(C, omega, blocks)`` (the normal-mode transform, the mode frequencies ``[P, A]`` and the
     walkers' atom ranges, as the integrator uses them) for any other circulant springs. ``free``: ``None``, or
     ``[A, 3]`` with 1 for free and 0 for fixed coordinates (#527): the kinetic estimators and the temperature count
-    the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term.
-    ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524), giving the
+    the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term. ``com``:
+    ``None``, or each atom's mass share ``m_i/M`` of a walker whose centroid centre of mass is fixed (FixCom, #527;
+    0 elsewhere) ``[A]``: the kinetic estimators lose the centre of mass's ``(3/2) kB T`` and the temperature its
+    three centroid momenta. ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524), giving the
     :data:`STRESS_LOG_FIELDS` too (GPa; NaN for isolated walkers), or ``None``. ``volume`` ``[W]`` (A^3): the
     cells' volumes of a run with a barostat (#65), logged as ``volume``."""
     import torch
@@ -163,7 +174,7 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
         Q = to_modes(C, state.q, blocks)
         spring_atom = 0.5 * m * (omega * omega * (Q * Q).sum(-1)).sum(0)  # [A]
     spring = state.walker_sum(spring_atom)
-    kinetic_cv = state.walker_sum(kinetic_cv_atoms(state, forces, free))
+    kinetic_cv = state.walker_sum(kinetic_cv_atoms(state, forces, free, com))
     potential = energy.mean(0)
     kinetic_md = state.walker_sum(0.5 * (state.p * state.p).sum(-1).sum(0) / m)
     b = torch.zeros_like(potential) if bias is None else bias
@@ -178,6 +189,11 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
         rg = state.walker_sum(radius_of_gyration(state, free)) / state.walker_sum((free.sum(-1) > 0).to(m.dtype))
         ff = forces * free
         f2m = state.walker_sum((ff * ff).sum(-1).sum(0) / m)
+    momenta = dof * P  # the bead momenta's degrees of freedom
+    if com is not None:  # FixCom (#527): 1 for a walker with it
+        on = state.walker_sum(com)
+        kinetic_prim = kinetic_prim - 1.5 * on * kt
+        momenta = momenta - 3.0 * on
     eps_hbar = units.hbar / (P * kt)  # eps hbar = beta hbar / P per walker
     ti = eps_hbar * eps_hbar * f2m / (24.0 * P)
     if springs is not None:  # derived for Trotter springs only
@@ -189,7 +205,8 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
         "energy": kinetic_cv + potential,
         "spring": spring,
         "kinetic_md": kinetic_md,
-        "temperature": 2.0 * kinetic_md / (dof * P * P * units.kB),
+        "temperature": 2.0 * kinetic_md / (dof * P * P * units.kB) if com is None else
+        2.0 * kinetic_md / (momenta * P * units.kB),
         "conserved": kinetic_md + spring + energy.sum(0) + P * b + heat,
         "bias": b,
         "bias_ext": P * b,

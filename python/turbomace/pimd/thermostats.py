@@ -17,9 +17,10 @@ temperature ``T`` stays the physical one). The driver splits a step as O(dt/2) B
 thermostats, and each walker's centroid momenta are rescaled together by stochastic velocity rescaling (Bussi,
 Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007), eq. A7) with ``c = exp(-delta/tau)``, on the centroid
 kinetic energy of its ``N_f`` free centroid coordinates (``3n``, less fixed components and frozen centroid
-coordinates) with target ``N_f P kB T/2`` in normal-mode momenta. Its normal and chi-square variate come from the
-centroid mode's counter-based normals of the same O step, which a local thermostat would use (one normal of the
-walker's first free coordinate and the squares of the others), so a walker's noise does not depend on the batch.
+coordinates, and less three with ``FixCom``) with target ``N_f P kB T/2`` in normal-mode momenta. Its normal and
+chi-square variate come from the centroid mode's counter-based normals of the same O step, which a local thermostat
+would use (one normal of the walker's first free coordinate and the squares of the others; with ``FixCom`` not those
+of its last atom), so a walker's noise does not depend on the batch.
 A global thermostat disturbs each atom's centroid velocity far less than a local one, so dynamics of the sampling run
 stay closer to the unthermostatted ones.
 """

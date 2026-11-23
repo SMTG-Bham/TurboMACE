@@ -163,8 +163,9 @@ def test_kinetic_tensors_of_fixed_coordinates():
 
 
 def test_combinations_and_refusals():
-    """``freeze_centroid`` combines with fixed atoms; ``constrain_centroid``, ``rpmd_rate`` and constraints other
-    than ``FixAtoms`` and ``FixCartesian`` are refused; ``rpmd`` keeps fixed atoms at rest."""
+    """``freeze_centroid`` combines with fixed atoms; ``constrain_centroid``, ``rpmd_rate`` and ``FixCom`` are
+    refused with them, and constraints other than ``FixAtoms``, ``FixCartesian`` and ``FixCom`` always; ``rpmd`` keeps
+    fixed atoms at rest."""
     frozen = np.zeros((6, 3), dtype=bool)
     frozen[0, 0] = True
     r = pimd(slab_like(), HarmonicTrap(K), beads=4, temperature=300.0, timestep=0.5, steps=20, seed=1, init="free",
@@ -175,11 +176,14 @@ def test_combinations_and_refusals():
         pimd(slab_like(), HarmonicTrap(K), beads=4, steps=1, constrain_centroid=(DistanceCV([(0, 1)]), 0.3))
     with pytest.raises(ValueError, match="fixed atoms"):
         rpmd_rate(slab_like(), HarmonicTrap(K), atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=4)
-    for c in (FixBondLengths([(0, 1)]), FixCom()):
-        a = slab_like()
-        a.set_constraint(c)
-        with pytest.raises(NotImplementedError, match="FixAtoms and FixCartesian"):
-            pimd(a, HarmonicTrap(K), beads=4, steps=1)
+    a = slab_like()
+    a.set_constraint(FixBondLengths([(0, 1)]))
+    with pytest.raises(NotImplementedError, match="FixAtoms, FixCartesian and FixCom only"):
+        pimd(a, HarmonicTrap(K), beads=4, steps=1)
+    a = slab_like()
+    a.set_constraint([FixAtoms(indices=[4, 5]), FixCom()])
+    with pytest.raises(ValueError, match="FixCom with fixed atoms"):
+        pimd(a, HarmonicTrap(K), beads=4, steps=1)
     corr = rpmd(slab_like(), HarmonicTrap(K), beads=4, trajectories=2, steps=20, equilibration=20, max_lag=5,
                 select=[4, 5])
     for run in corr.runs:

@@ -60,6 +60,16 @@ def _classical(atoms, m0, m1, temperature):
     return -0.5 * (3 - fixed[0].sum(1)) * kt * np.log(m1 / m0)
 
 
+def _refuse_com(atoms, name):
+    """The isotope drivers' estimators and classical parts count every atom's centre-of-mass motion: not with
+    ``FixCom`` (#527)."""
+    from .driver import com_fixed
+
+    if com_fixed([atoms]) is not None:
+        raise ValueError(f"{name} does not support FixCom (a fixed centre of mass); remove it with "
+                         "atoms.set_constraint() or keep only FixAtoms and FixCartesian")
+
+
 def _mode_frequencies(config, P: int, temperature: float):
     """The free ring-polymer frequencies ``omega_k`` ``[P]`` (internal units) of a run's configuration: Trotter, or
     the Eco table it recorded for ``temperature`` (#373)."""
@@ -173,6 +183,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_free_energy does not accept {key!r}")
+    _refuse_com(atoms, "isotope_free_energy")
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
@@ -362,6 +373,7 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
     for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "initial_masses", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"quantum_excess_free_energy does not accept {key!r}")
+    _refuse_com(atoms, "quantum_excess_free_energy")
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
@@ -463,6 +475,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
                 "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_fep does not accept {key!r}")
+    _refuse_com(atoms, "isotope_fep")
     if int(replicas) < 1:
         raise ValueError("replicas must be positive")
     if method not in ("sc", "td"):

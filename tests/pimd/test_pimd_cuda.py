@@ -276,3 +276,25 @@ def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
     for a, b in zip(cpu, gpu):
         assert b.exchanges == a.exchanges
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-7)
+
+
+def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
+    """A fixed centroid centre of mass (FixCom, #527) on CUDA, with PILE-G in the captured half steps: the centre of
+    mass stays put and the run follows the CPU run."""
+    from ase.constraints import FixCom
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint(FixCom())
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"), trajectory_interval=5)
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        m = w.get_masses()[:, None]
+        com = (m * b.trajectory).sum(1) / m.sum()
+        np.testing.assert_allclose(com, np.broadcast_to(w.get_center_of_mass(), com.shape), atol=1e-10)
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
