@@ -21,6 +21,9 @@ Not part of the top-level namespace (#101); import them from their submodules.
    normal_modes.frequencies
    normal_modes.free_ring_coefficients
    normal_modes.free_ring_step
+   eco.eco_fit
+   eco.EcoFit
+   eco.reduced_cutoff
    thermostats.thermostat_from_dict
    config.PIMDConfig
    checkpoint.latest
