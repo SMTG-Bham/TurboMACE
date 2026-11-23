@@ -61,6 +61,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
 | `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
 | `kinetic_cv_tensors` | `False` | Also keep every atom's centroid-virial kinetic-energy tensor in the frames (needs `trajectory_interval`) |
+| `log_stress` | `False` | Also log the centroid-virial pressure and stress tensor of fully periodic walkers (GPa; below, "Pressure and stress") |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
 | `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
 | `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
@@ -329,6 +330,8 @@ Every field is per walker (eV unless noted):
 | `bias`, `bias_ext` | The physical centroid bias `B` and `P B` (zero without a bias) |
 | `rgyr` | Mean radius of gyration of the walker's ring polymers (Å) |
 | `ti_correction` | Takahashi-Imada correction `dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F_si|^2/m_i`, `eps = beta/P`, from the potential's forces (see below; NaN with Eco springs) |
+| `pressure_cv` | Only with `log_stress=True` (the log is then `LOG_STRESS_DTYPE`): the centroid-virial pressure (GPa) of a fully periodic walker (below); NaN for an isolated one |
+| `stress_cv_xx`, ..., `stress_cv_xy` | Only with `log_stress=True`: the Voigt components `xx, yy, zz, yz, xz, xy` of the centroid-virial stress (GPa, ASE's sign: `-trace/3` is `pressure_cv`); NaN for an isolated walker |
 
 The kinetic estimators and `temperature` count three degrees of freedom per atom, less its fixed components
 (see "Fixed atoms"). The centroid is not kept at rest; it
@@ -372,6 +375,33 @@ forces.
 - The temperature defaults to the walker's sampling temperature.
   Logs written before `ti_correction` existed read it as NaN, and `reweight="ti"` refuses them.
 - The correction is derived for Trotter springs: Eco runs log it as NaN and `reweight="ti"` refuses them.
+
+### Pressure and stress
+
+With `log_stress=True` the log (then `turbomace.pimd.driver.LOG_STRESS_DTYPE`, which `read_log` reads back) gets the
+centroid-virial pressure and stress of every fully periodic walker
+(Martyna, Hughes and Tuckerman, J. Chem. Phys. 110, 3275 (1999)), in GPa like `turbomace.md`'s:
+
+`Pi = (1/V) [2 K_cv + (1/P) sum_s W_s]`, `pressure_cv = trace(Pi)/3`, `stress = -Pi`,
+
+with `K_cv` the walker's centroid-virial kinetic-energy tensor (the sum of `kinetic_cv_tensors`, symmetrised) and
+`W_s = -dE_s/dstrain` the model's virial of bead `s` (periodic images included, no unwrapping). It follows from the
+volume derivative of the path-integral partition function: the primitive tensor
+`(1/V) [N P kB T delta - (2/P) S + (1/P) sum_s W_s]`, with `S` the spring tensor, becomes the centroid-virial one
+by equipartition over the internal modes, whose spring energy is quadratic in them for Trotter and Eco springs
+alike. At `P = 1` it is the classical `(N kB T delta + W)/V`, with `N kB T` in place of the instantaneous
+kinetic tensor of `turbomace.md`'s pressure (the same mean).
+
+The model's strain derivative is then evaluated at every step: about 1% more time per step on the CPU
+(synthetic model, 64 atoms, and MACE-MP-0 medium, 32 Cu atoms, P = 8). A centroid bias's virial is left out, as its
+forces are left out of `kinetic_cv`. With `Contraction` the contracted difference's strain derivative is included.
+Fixed atoms, `freeze_centroid` and `constrain_centroid` are refused with it, and a restart refuses to change it.
+
+Checked: for a periodic Einstein crystal whose spring constant depends on the volume (`k(V) = k0 (V0/V)^gamma`),
+the mean pressure at P = 8 and 300 K matches `-dF/dV` of the exact finite-P free energy within its standard error
+of 0.5%, with Trotter and with Eco springs, far from the classical value. At P = 1 the first logged stress is the
+engine's stress less `N kB T/V` (a MACE model, to 1e-9 GPa). A contraction to all `P` beads gives the full model's
+stress, and isolated walkers log NaN.
 
 ### Kinetic-energy tensors
 
