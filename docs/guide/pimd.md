@@ -47,7 +47,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `temperature` | `300` | Physical temperature (K), one value or one per walker |
 | `timestep` | `0.5` | Time step (fs) |
 | `steps` | `1000` | Total steps (a restart continues up to this step) |
-| `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), or `None` for constant `H_P` |
+| `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), `PILE(tau, centroid="global")` for PILE-G (below), or `None` for constant `H_P` |
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
@@ -265,6 +265,30 @@ So `free_ring="cayley", splitting="bcocb"` runs water at three times the timeste
 five times within 2%. Momentum-dependent estimators (the primitive kinetic energy) are better with OBABO, and RPMD
 and TRPMD dynamics do not depend on the splitting (no O step, or the internal modes only). The defaults stay
 `"exact"` and `"obabo"`, so existing runs are unchanged.
+
+### PILE-G
+
+`PILE(tau, centroid="global")` is PILE-G (Ceriotti et al. 2010, #530): the internal modes keep their Langevin
+thermostats, and each walker's centroid momenta are rescaled together by stochastic velocity rescaling (Bussi,
+Donadio and Parrinello 2007) with relaxation time `tau`. The centroid kinetic energy stays canonical and the static
+averages are PILE-L's, but each atom's centroid velocity is disturbed far less, so diffusion and other dynamics of
+the sampling run stay closer to the unthermostatted ones:
+
+```python
+res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
+           thermostat=PILE(tau=100, centroid="global"))
+```
+
+- **Degrees of freedom:** the rescaled kinetic energy counts each walker's free centroid coordinates: three per
+  atom, less fixed components (`FixAtoms`, `FixCartesian`) and `freeze_centroid` coordinates.
+- **Noise:** the rescaling's normal and chi-square variate come from the centroid mode's counter-based normals of the
+  same O step (the ones PILE-L would use), so a walker's trajectory does not depend on the batch, and restarts
+  continue bit for bit. The rescaling's energy goes into the heat and so into `conserved`.
+- **Limits:** `tau=None` is `PILE(tau=None)` exactly. `constrain_centroid` is refused with it.
+- **Checked:** in a harmonic trap (P = 8, `tau` = 10 fs) the centroid kinetic energy has the canonical mean and
+  variance of its 24 coordinates and the kinetic and potential energies are exact. For free particles the centroid
+  velocity autocorrelation keeps more than 80% of its value after two relaxation times (PILE-L: about `exp(-2)`).
+  Fixed atoms and frozen coordinates are left out of the count. A huge `tau` follows `PILE(tau=None)`.
 
 ### Economised path integrals
 
