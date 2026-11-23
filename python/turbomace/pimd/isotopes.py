@@ -41,6 +41,7 @@ import numpy as np
 
 from .. import units
 from .state import check_mass_elements, resolve_masses
+from .normal_modes import transform
 from .statistics import mean_and_error
 
 __all__ = ["IsotopeFEP", "IsotopeTI", "isotope_fep", "isotope_free_energy", "mass_path"]
@@ -56,6 +57,18 @@ def _classical(atoms, m0, m1, temperature):
     if fixed is None:
         return -1.5 * kt * np.log(m1 / m0)
     return -0.5 * (3 - fixed[0].sum(1)) * kt * np.log(m1 / m0)
+
+
+def _mode_frequencies(config, P: int, temperature: float):
+    """The free ring-polymer frequencies ``omega_k`` ``[P]`` (internal units) of a run's configuration: Trotter, or
+    the Eco table it recorded for ``temperature`` (#373)."""
+    from .normal_modes import frequencies
+
+    wP = P * units.kB * float(temperature) / units.hbar
+    if config.get("path_integral", "trotter") == "trotter":
+        return frequencies(P) * wP
+    table = [e for e in config["frequencies"] if e["temperature"] == float(temperature)]
+    return np.asarray(table[0]["ratios"], dtype=np.float64) * wP
 
 
 def mass_path(m0, m1, lam):
@@ -215,7 +228,9 @@ class IsotopeFEP:
     delta_f_classical : float
         ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (``kB T/2`` per free component of an atom with fixed components).
     delta_v : list of numpy.ndarray
-        ``dV`` at every frame after ``discard``, one array per replica (eV).
+        ``dV`` at every frame after ``discard``, one array per replica (eV): the bead-averaged potential change of the
+        scaled paths (``method="sc"``), or ``(1/P) sum_i (m1_i/m0_i - 1) U_i`` with ``U_i`` atom ``i``'s spring
+        energy (``method="td"``).
     m0, m1 : numpy.ndarray
         Initial and target masses ``[n]``.
     results : list of PIMDResult
@@ -227,6 +242,10 @@ class IsotopeFEP:
     delta_v_atoms : list of numpy.ndarray or None
         With ``per_atom=True``: ``dV`` of each changed atom alone, one ``[frames, changed atoms]`` array per replica
         (for errors of site averages from the spread over replicas).
+    method : str
+        ``"sc"`` (scaled coordinates) or ``"td"`` (thermodynamic, #528).
+    temperature : float or None
+        The temperature (K).
     """
 
     delta_f: float
@@ -239,11 +258,34 @@ class IsotopeFEP:
     delta_f_atoms: Optional[np.ndarray] = None
     error_atoms: Optional[np.ndarray] = None
     delta_v_atoms: Optional[list] = None
+    method: str = "sc"
+    temperature: Optional[float] = None
 
     @property
     def quantum_excess(self) -> float:
         """``delta_f - delta_f_classical``: the nuclear quantum contribution (eV)."""
         return self.delta_f - self.delta_f_classical
+
+    def fractionation(self, a: int, b: int):
+        """``(F(a substituted) - F(b substituted), error)`` (eV), from one run at ``m0`` (#528): the direct
+        fractionation estimator of two sites (Cheng and Ceriotti, J. Chem. Phys. 141, 244112 (2014)), with the
+        thermodynamic or the scaled-coordinate perturbation of this run. The value is
+        ``delta_f_atoms[a] - delta_f_atoms[b]``; its error accounts for the correlation of the two exponential
+        averages over the same frames, ``-kB T ln(<w_a>/<w_b>)`` linearised as the mean of
+        ``-kB T (w_a/<w_a> - w_b/<w_b>)``. The fractionation factor of the heavy isotope between ``b`` and ``a`` is
+        ``exp(value / (kB T))``. Needs ``per_atom=True``."""
+        if self.delta_v_atoms is None:
+            raise ValueError("fractionation needs the per-atom perturbations of isotope_fep(..., per_atom=True)")
+        changed = list(np.flatnonzero(self.m1 != self.m0))
+        if a not in changed or b not in changed or a == b:
+            raise ValueError(f"atoms {a} and {b} must be two different substituted atoms (changed: {changed})")
+        ka, kb = changed.index(a), changed.index(b)
+        kt = units.kB * float(self.temperature)
+        w = [[np.exp(-(d[:, k] - d[:, k].min()) / kt) for d in self.delta_v_atoms] for k in (ka, kb)]
+        means = [np.mean([x.mean() for x in wk]) for wk in w]
+        errs = [mean_and_error(-kt * (wa / means[0] - wb / means[1]))[1] for wa, wb in zip(*w)]
+        return float(self.delta_f_atoms[a] - self.delta_f_atoms[b]), float(np.sqrt(np.sum(np.square(errs))) /
+                                                                           len(errs))
 
 
 def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
@@ -277,7 +319,8 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
 
 def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, replicas: int = 1,
                 steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10, initial_masses=None,
-                init: str = "free", run_dir=None, per_atom: bool = False, **pimd_kwargs) -> IsotopeFEP:
+                init: str = "free", run_dir=None, per_atom: bool = False, method: str = "sc",
+                **pimd_kwargs) -> IsotopeFEP:
     """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by free-energy perturbation from one
     run at ``m0`` (see the module docstring).
 
@@ -285,7 +328,14 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     ``m0``; every ``trajectory_interval`` steps after ``discard`` (fs) a frame's beads are scaled and evaluated.
     ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (#144 conventions).
     ``per_atom=True`` also substitutes every changed atom on its own (one more evaluation of the beads per changed
-    atom and frame) and fills ``delta_f_atoms``.
+    atom and frame) and fills ``delta_f_atoms``; :meth:`IsotopeFEP.fractionation` then compares two sites.
+
+    ``method="td"`` uses the thermodynamic perturbation instead (#528; Ceriotti and Markland, J. Chem. Phys. 138,
+    014112 (2013)): at fixed bead positions the mass enters only through the spring energy, linear in it for Trotter
+    and Eco springs, and the kinetic prefactor ``(m1/m0)^(d P/2)`` (``d`` free Cartesian components), so
+    ``F(m1) - F(m0) = -(d P/2) kB T ln(m1/m0) - kB T ln <exp(-(beta/P) sum_i (m1_i/m0_i - 1) U_i)>``. It needs no
+    potential evaluations (``per_atom`` is free), but its variance grows with ``P`` and the mass ratio, since the
+    large prefactor term is cancelled by the average; prefer ``"sc"`` for large ``P`` or mass ratios.
     """
     import inspect
 
@@ -296,6 +346,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
             raise ValueError(f"isotope_fep does not accept {key!r}")
     if int(replicas) < 1:
         raise ValueError("replicas must be positive")
+    if method not in ("sc", "td"):
+        raise ValueError(f"method must be 'sc' (scaled coordinates) or 'td' (thermodynamic), got {method!r}")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
     if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
         raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
@@ -325,8 +377,19 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     kt = 1.0 / beta
     max_atoms = pimd_kwargs.get("max_atoms")
     dvs, dv_atoms = [], []  # per replica: [F]; [F, changed]
+    if method == "td":
+        omega2 = _mode_frequencies(results[0].config, int(beads), temperature) ** 2  # [P]
+        C = transform(int(beads))
+        scale = (m1 / m0 - 1.0) / int(beads)  # [n]
     for r in results:
         q = r.trajectory[r.trajectory_steps * timestep >= discard]  # [F, P, n, 3]
+        if method == "td":  # each atom's spring energy, in normal modes (Trotter or Eco)
+            Q = np.einsum("sk,fsia->fkia", C, q)
+            u = 0.5 * m0[None, :] * np.einsum("k,fki->fi", omega2, (Q * Q).sum(-1))  # [F, n]
+            dvs.append(u @ scale)
+            if per_atom:
+                dv_atoms.append(u[:, changed] * scale[changed])
+            continue
         qc = q.mean(1, keepdims=True)
         e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
         dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
@@ -346,14 +409,15 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
         return shift - kt * np.log(mean), kt * err / mean
 
     classical_atoms = _classical(atoms, m0, m1, temperature)
+    prefactor = classical_atoms * (int(beads) if method == "td" else 1)  # td: the kinetic prefactor of P beads
     excess, error = perturb(dvs)
     f_atoms = e_atoms = None
     if per_atom:
         f_atoms, e_atoms = np.full(len(m0), np.nan), np.full(len(m0), np.nan)
         for k, i in enumerate(changed):
             f, e = perturb([d[:, k] for d in dv_atoms])
-            f_atoms[i], e_atoms[i] = classical_atoms[i] + f, e
+            f_atoms[i], e_atoms[i] = prefactor[i] + f, e
     classical = float(classical_atoms.sum())
-    return IsotopeFEP(delta_f=classical + excess, error=error, delta_f_classical=classical, delta_v=dvs, m0=m0,
-                      m1=m1, results=results, delta_f_atoms=f_atoms, error_atoms=e_atoms,
-                      delta_v_atoms=dv_atoms if per_atom else None)
+    return IsotopeFEP(delta_f=float(prefactor.sum()) + excess, error=error, delta_f_classical=classical, delta_v=dvs,
+                      m0=m0, m1=m1, results=results, delta_f_atoms=f_atoms, error_atoms=e_atoms,
+                      delta_v_atoms=dv_atoms if per_atom else None, method=method, temperature=temperature)
