@@ -332,8 +332,12 @@ A thin or skewed cell with a large cutoff spans many periodic images: the search
 a candidate point. Before it allocates anything, the CPU search raises
 `RuntimeError: neighbour list: periodic image count exceeds ...` when the image count does not fit int32
 (`... integer range`) or when images times atoms exceeds 2^31 - 1 candidate points (`... the enumeration limit`,
-up to 40 bytes per point). `TM_NL_MAX_POINTS` raises the limit (a smaller value is ignored). The GPU searches
-(CUDA, Metal) do not enumerate images; they refuse more than 2^20 images along a direction.
+up to 40 bytes per point). `TM_NL_MAX_POINTS` raises the limit (a smaller value is ignored). The limit is a
+guard against counts no machine can hold, not a memory budget: below it a search can still need more memory than
+the machine has (2^31 points are 86 GB on the earlier path, `TM_NL_PAR=0`; the default path keeps only the points
+inside the search box, the atoms' extent plus the cutoff). The GPU searches (CUDA, Metal) scan bins around each
+atom instead of listing image points; they refuse more than 2^20 images along a direction and, since #490, more
+than 2^31 - 1 bin offsets per atom (`... integer range`).
 
 ### Metal prepared graphs and the GPU neighbour search
 

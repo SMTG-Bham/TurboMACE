@@ -130,6 +130,25 @@ def test_native_refuses_huge_image_enumeration_before_allocating(monkeypatch):
     assert len(i) > 0 and 4990 < np.abs(S[:, 2]).max() <= 5000
 
 
+def test_gpu_bin_table_refuses_more_bin_offsets_than_int32(monkeypatch):
+    """#490: the GPU searches (CUDA, Metal) scan (2 reach + 1) bins per direction around each atom; the Metal kernel
+    counts those offsets in int. A cell with 1e-4 A plane spacings along a and b and a 5 A cutoff is within the 2^20
+    limit per direction (reach 5e4) but has 1e5 x 1e5 x 5 = 5e10 offsets: the host bin table refuses it (numpy code
+    and, in CUDA builds, ``_core.nl_table``), with the per-direction limit's message. 1e-3 A (5e8 offsets) is
+    admitted."""
+    from turbomace.neighbors import _nl_table, _nl_table_numpy, _search_frames
+
+    z, used, pbc = np.zeros((1, 3)), np.ones(1, dtype=bool), np.ones((1, 3), dtype=bool)
+    tables = [_nl_table_numpy] + ([_nl_table] if hasattr(_core, "nl_table") else [])
+    for table in tables:
+        frame, cinv = _search_frames(np.diag([1e-4, 1e-4, 10.0])[None], pbc)
+        with pytest.raises(RuntimeError, match="periodic image count exceeds integer range"):
+            table(frame, cinv, pbc, z, z, used, 5.0, 1)
+        frame, cinv = _search_frames(np.diag([1e-3, 1e-3, 10.0])[None], pbc)
+        tab, _ = table(frame, cinv, pbc, z, z, used, 5.0, 1)
+        assert tab["reach"].tolist() == [[5000, 5000, 2]]
+
+
 def test_native_point_limit_only_rises(monkeypatch):
     """TM_NL_MAX_POINTS raises the admission limit; a smaller or malformed value leaves the default."""
     monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)

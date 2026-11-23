@@ -1304,6 +1304,11 @@ void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   DBuf<int32_t>& tile_snd = b ? tile_snd1 : this->tile_snd;  // (the edge set this call fills)
   DBuf<int32_t>& tile_sh = b ? tile_sh1 : this->tile_sh;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  // the regeneration keeps tile-local int32 edge ids and its segmented sort takes int counts (#490: a counts-only
+  // graph has no int32 bound on its edges, so one tile could exceed it); checked before anything is launched
+  if (ne >= int64_t(std::numeric_limits<int32_t>::max()))
+    throw std::invalid_argument("a tile has " + std::to_string(ne) + " edges, more than its regenerated edge lists "
+                                "can index with int32 ids: use smaller tiles (tile_rows)");
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   tile_snd.ensure(cap);
   tile_sh.ensure(3 * cap);
@@ -1334,11 +1339,6 @@ void CudaEngineImpl::tile_edges(const Tile& t, int b) {
     k_regen_seg<<<nblocks(nt + 1, 256), 256, 0, stream>>>(nt, g.row_ptr.p, n0, e0, rg_seg.p);
   }
   if (ne) {
-    // the segmented sort takes int item and segment counts (#490: a counts-only graph has no int32 bound on its
-    // edges, so a single tile could exceed it; one compare per tile)
-    if (ne >= int64_t(std::numeric_limits<int32_t>::max()))
-      throw std::invalid_argument("a tile has " + std::to_string(ne) + " edges, more than its regenerated edge lists "
-                                  "can index with int32 ids: use smaller tiles (tile_rows)");
     size_t tb = 0;
     const int bits = 21 + key_bits(g.N);
     CK(cub::DeviceSegmentedRadixSort::SortPairs(nullptr, tb, rg_key.p, rg_key2.p, rg_val.p, rg_val2.p, int(ne), int(nt),

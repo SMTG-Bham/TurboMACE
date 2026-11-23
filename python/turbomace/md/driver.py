@@ -1733,10 +1733,15 @@ def _rejected_of(b, pos, cell, r_list):
             cinv[ok] = np.linalg.inv(cell_h[ok])
         reach = r_list * np.linalg.norm(cinv, axis=1)  # list cutoff / plane spacing, per lattice direction
     collapsed = ok & (pbc_h & ~(reach <= limit)).any(1)
+    if dev.type != "cpu":  # the GPU table also refuses more than 2^31 - 1 bin offsets per atom (#490; a lower bound here)
+        with np.errstate(all="ignore"):
+            scan = np.where(pbc_h, 2.0 * np.maximum(np.ceil(reach), 1.0) + 1.0, 3.0).prod(axis=1)
+        collapsed |= ok & (scan > 2**31 - 1)
     if collapsed.any():
         bad = torch.as_tensor(collapsed, device=dev)
+        gpu = "" if dev.type == "cpu" else ", or more than 2^31 - 1 bin offsets in all"
         return bad, (f"the cell collapsed: the list cutoff spans more than {limit} periodic images (a plane spacing "
-                     f"below {r_list / limit:.3g} A)")
+                     f"below {r_list / limit:.3g} A){gpu}")
     if dev.type == "cpu":  # the CPU list also admits at most _cpu_point_limit() image points (images x atoms, #490)
         n_at = np.diff(np.asarray(b.offsets, dtype=np.float64))
         with np.errstate(all="ignore"):
