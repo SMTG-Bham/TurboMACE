@@ -391,6 +391,38 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.attr("has_metal") = false;
 #endif
   m.def("num_threads", &tm_max_threads);
+  // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
+  // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
+  // the engine calls (the BLAS is not touched: neither of them calls it). n <= 0 or a build without OpenMP: nothing.
+  struct OmpThreads {
+    int want, saved = 0;
+    bool set = false;
+    explicit OmpThreads(int n) : want(n) {}
+  };
+  nb::class_<OmpThreads>(m, "OmpThreads")
+      .def(nb::init<int>(), nb::arg("n"))
+      .def(
+          "__enter__",
+          [](OmpThreads& s) -> OmpThreads& {
+#ifdef TURBOMACE_OPENMP
+            if (s.want > 0 && !s.set) {
+              s.saved = omp_get_max_threads();
+              if (s.saved != s.want) omp_set_num_threads(s.want);
+              s.set = true;
+            }
+#endif
+            return s;
+          },
+          nb::rv_policy::reference)
+      .def("__exit__", [](OmpThreads& s, nb::args) {
+#ifdef TURBOMACE_OPENMP
+        if (s.set) {
+          if (omp_get_max_threads() != s.saved) omp_set_num_threads(s.saved);
+          s.set = false;
+        }
+#endif
+        return false;
+      });
   // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
   m.def("blas_info", [] {
     const turbomace::blas::Info i = turbomace::blas::info();

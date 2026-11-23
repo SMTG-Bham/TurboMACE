@@ -26,6 +26,7 @@ from . import _cuda_io
 from ._env import env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
+from ._threads import omp_threads
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, lower
 from .program import Program
@@ -423,8 +424,12 @@ class TurboMACE:
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
         calling thread for each call and restored afterwards, so other models, NumPy and torch keep their own.
         Results are the same bits as a process started with ``OMP_NUM_THREADS`` equal to it. It covers the engine
-        call (graph build, spline tables, forward and backward), not the neighbour search of :meth:`compute` nor
-        dispersion, which follow ``OMP_NUM_THREADS``. CPU models only.
+        call (graph build, spline tables, forward and backward) and, since #505, the host neighbour search of
+        :meth:`compute` and of the ASE calculator and drivers, and the host dispersion. The neighbour list (edges,
+        their order, image indices) is the same at every thread count. The D3/D4 sums of the dispersion add their
+        per-thread partial results in thread order (the ATM term and the EEQ gradient), so they are the same bits
+        as a process with ``OMP_NUM_THREADS`` equal to ``num_threads``, and agree with other thread counts to
+        rounding only. CPU models only.
         """
         return int(getattr(self.engine, "num_threads", 0))
 
@@ -1393,8 +1398,9 @@ class TurboMACE:
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges)
-        state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
-                       energy, F, W, NE)
+        with omp_threads(self):  # the model's num_threads (#505)
+            state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
+                           energy, F, W, NE)
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
@@ -1478,7 +1484,8 @@ class TurboMACE:
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
-        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
+        with omp_threads(self):  # the model's num_threads (#505)
+            g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):

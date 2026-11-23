@@ -120,8 +120,15 @@ model = turbomace.load("model.tmace", num_threads=8)  # or later: model.num_thre
 
 The count is per model, not per process: it is set on the calling thread for each engine call (graph build, spline
 tables, forward and backward) and put back afterwards, so other models, NumPy and torch in the same process keep their
-own. Results are the same bits as a process started with `OMP_NUM_THREADS` equal to it. The neighbour search of
-`model.compute` and the host dispersion correction still follow `OMP_NUM_THREADS`. Leaving it unset changes nothing.
+own. Results are the same bits as a process started with `OMP_NUM_THREADS` equal to it. Since #505 the host
+neighbour search (`model.compute`, the ASE calculator, the MD and relaxation drivers) and the host D3/D4 dispersion
+correction of that model run on its count too (the same scope, `turbomace._core.OmpThreads`; the BLAS is not involved
+in either). The neighbour list (edges, their order, image indices) is the same bits at every thread count (tested at
+1, 2, 3 and 7 threads on 512 atoms). The dispersion is not: its ATM term and EEQ gradient add per-thread partial sums
+in thread order, so a model set to `n` threads gives the same bits as a process started with `OMP_NUM_THREADS=n`, and
+agrees with another thread count to rounding. Leaving `num_threads` unset changes nothing. Other callers of the
+search (PIMD, the preconditioner of `relax`, the close-contact check of `md`, `electrostatics`) still follow
+`OMP_NUM_THREADS`.
 
 The CPU engine's results do not depend on the thread count: energies, forces, virials, node energies and, for polar models, charges and dipoles are the same bits at 1, 2, 4, 8 and 16 threads (measured on Ice Lake, #494: conv, attention and polar models, fp64 and fp32, `TM_ISA` auto/base/v3, exact and spline radial). The tests that pin it are in `tests/backends/test_kernel_attention.py`, `tests/backends/cpu/test_cpu_linear_tasks.py`, `tests/backends/cpu/test_cpu_exact_radial.py` and `tests/backends/cpu/test_cpu_blas_threads.py` (polar).
 
@@ -217,7 +224,8 @@ Set these before starting Python (they are read once per process).
 
 | Variable | Effect |
 | --- | --- |
-| `OMP_NUM_THREADS` | CPU threads (a model's `num_threads` overrides it for that model's engine calls). |
+| `OMP_NUM_THREADS` | CPU threads (a model's `num_threads` overrides it for that model's engine calls, host neighbour search and host dispersion). |
+| `TM_ASE_CHECK=0` | ASE calculator: use ASE's own `check_state` comparison instead of the cheaper equivalent one (#505). For A/B. |
 | `TM_BLAS_SCOPE=0` | CPU: the rule before #314 for the BLAS library's own threads: `openblas_set_num_threads(1)` once for the whole process at the first OpenBLAS GEMM, nothing for other libraries and no notice. Default: see "Threads" above. For A/B. |
 | `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. On the CPU it also turns on the engine's time record (`model.engine.profile()`, see {doc}`../performance`). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
