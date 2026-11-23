@@ -1699,13 +1699,21 @@ _IMAGE_LIMIT = {"cpu": 2**31 - 2}
 _IMAGE_LIMIT_GPU = 2**20
 
 
+def _cpu_point_limit() -> int:
+    """The CPU list's admission limit on image points per structure (images x atoms; ``_core.nl_point_limit``, #490)."""
+    from .. import _core
+
+    return int(_core.nl_point_limit()) if hasattr(_core, "nl_point_limit") else 2**31 - 1
+
+
 def _rejected_of(b, pos, cell, r_list):
     """``(bad, reason)`` after an evaluation of the batch at ``pos``/``cell`` failed in the neighbour search or the
     engine's geometry check, or ``(None, None)`` when no structure is to blame.
 
     First, from one host copy of the cells: structures whose cell collapsed so far that the list cutoff spans more
     periodic images than the search on this device takes (it raises "periodic image count exceeds integer range"
-    then; a search of such a cell with a smaller cutoff could not tell). Otherwise every structure is searched
+    then; a search of such a cell with a smaller cutoff could not tell), or, on the CPU, more image points (images x
+    atoms) than its admission limit (#490, "... exceeds the enumeration limit"). Otherwise every structure is searched
     alone with the cutoff ``_CLOSE_DIST``, on the batch's device and with the batch's own search: one that raises
     (a singular or non-finite cell, a periodic wrap or image shift beyond int32, coincident atoms, also through a
     periodic image) or finds a pair (atoms closer than ``_CLOSE_DIST``, a distance the engines may refuse) is
@@ -1729,6 +1737,17 @@ def _rejected_of(b, pos, cell, r_list):
         bad = torch.as_tensor(collapsed, device=dev)
         return bad, (f"the cell collapsed: the list cutoff spans more than {limit} periodic images (a plane spacing "
                      f"below {r_list / limit:.3g} A)")
+    if dev.type == "cpu":  # the CPU list also admits at most _cpu_point_limit() image points (images x atoms, #490)
+        n_at = np.diff(np.asarray(b.offsets, dtype=np.float64))
+        with np.errstate(all="ignore"):
+            images = np.where(pbc_h, 2.0 * np.ceil(reach) + 1.0, 1.0).prod(axis=1)
+        point_limit = _cpu_point_limit()
+        over = ok & (n_at > 0) & ((images > 2**31 - 1) | (images * n_at > point_limit))
+        if over.any():
+            j = int(np.argmax(over))
+            return torch.as_tensor(over, device=dev), (
+                f"the cell collapsed: the list cutoff spans {images[j]:.3g} periodic images of {int(n_at[j])} atoms, "
+                f"more than the CPU search admits ({point_limit} image points)")
     bad = np.zeros(S, dtype=bool)
     reasons = []
     pbc = torch.as_tensor(pbc_h, device=dev)

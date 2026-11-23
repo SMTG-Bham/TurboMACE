@@ -89,6 +89,58 @@ def test_native_rejects_periodic_image_count_overflow():
         _core.neighbor_list(np.zeros((1, 3)), np.eye(3), [True] * 3, 1e20)
 
 
+def _search_error(monkeypatch, pos, cell, cutoff):
+    """The message of the native search on both paths (TM_NL_PAR=1, 0) and of the batch binding, checked equal."""
+    msgs = []
+    for flag in ("1", "0"):
+        monkeypatch.setenv("TM_NL_PAR", flag)
+        with pytest.raises(RuntimeError) as info:
+            _core.neighbor_list(pos, cell, [True] * 3, cutoff)
+        msgs.append(str(info.value))
+        with pytest.raises(RuntimeError) as info:
+            _core.neighbor_list_batch(pos, cell[None], np.ones((1, 3), dtype=np.uint8), cutoff,
+                                      np.array([0, len(pos)], dtype=np.int64))
+        msgs.append(str(info.value))
+    assert len(set(msgs)) == 1, msgs
+    return msgs[0]
+
+
+def test_native_rejects_total_image_count_beyond_int32(monkeypatch):
+    """#490: 1000 images on each side of every direction fit int, but 2001^3 = 8.0e9 images overflow the search's int32
+    image index (and its 2 nrep + 1 products before): refused before anything is allocated (the image table alone
+    would have been 96 GB)."""
+    msg = _search_error(monkeypatch, np.zeros((1, 3)), np.eye(3), 999.5)
+    assert msg == "neighbour list: periodic image count exceeds integer range"
+
+
+def test_native_refuses_huge_image_enumeration_before_allocating(monkeypatch):
+    """#490: a valid thin cell (plane spacing 1e-3 A along c, cutoff 5 A) spans 3 x 3 x 10001 images; with 30000 atoms
+    that is 2.7e9 candidate points (108 GB at the earlier path's 40 bytes per point), above the 2^31 - 1 limit. The
+    search refuses it with a clear error before it allocates: had it tried, the earlier path's reservation would have
+    raised std::bad_alloc (or the job run out of memory) instead of this message."""
+    pos = np.zeros((30000, 3))
+    pos[:, 0] = np.linspace(0.0, 9.0, 30000)
+    msg = _search_error(monkeypatch, pos, np.diag([10.0, 10.0, 1e-3]), 5.0)
+    assert msg.startswith("neighbour list: periodic image count exceeds the enumeration limit: the cutoff spans 90009 "
+                          "periodic images (3 x 3 x 10001) of 30000 atoms, 2.7e+09 candidate points"), msg
+    assert msg.endswith(f"more than {2**31 - 1}; the cell is too thin or too skewed for this cutoff "
+                        "(TM_NL_MAX_POINTS raises the limit)"), msg
+    # the same cell with fewer atoms is within the limit and searched as before
+    i, j, S = _core.neighbor_list(pos[:2], np.diag([10.0, 10.0, 1e-3]), [True] * 3, 5.0)
+    assert len(i) > 0 and 4990 < np.abs(S[:, 2]).max() <= 5000
+
+
+def test_native_point_limit_only_rises(monkeypatch):
+    """TM_NL_MAX_POINTS raises the admission limit; a smaller or malformed value leaves the default."""
+    monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
+    assert _core.nl_point_limit() == 2**31 - 1
+    monkeypatch.setenv("TM_NL_MAX_POINTS", str(2**40))
+    assert _core.nl_point_limit() == 2**40
+    for v in ("1000", "-5", "abc", "1e12", ""):
+        monkeypatch.setenv("TM_NL_MAX_POINTS", v)
+        assert _core.nl_point_limit() == 2**31 - 1, v
+
+
 def test_native_rejects_nonfinite_search_extent():
     with pytest.raises(RuntimeError, match="finite search box"):
         _core.neighbor_list(np.array([[-1e308, 0.0, 0.0], [1e308, 0.0, 0.0]]),

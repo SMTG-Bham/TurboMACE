@@ -12,8 +12,10 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -148,7 +150,12 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
     s.n_edges = E;
   }
   const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
-  const int64_t cap = std::max<int64_t>({ns, nr, 1}) * std::max<int64_t>(chunk, 1);
+  // `chunk` comes from the C API unclamped (#490): rows x columns x element bytes is checked before it sizes the
+  // buffers, so a product that wraps cannot allocate a small buffer the engine then fills to `cap` (a few compares)
+  const int64_t halo_rows = std::max<int64_t>({ns, nr, 1}), halo_cols = std::max<int64_t>(chunk, 1);
+  if (halo_cols > std::numeric_limits<int64_t>::max() / int64_t(esz) / halo_rows)
+    throw std::overflow_error("halo exchange: rows x columns (chunk) x element size exceeds the integer range");
+  const int64_t cap = halo_rows * halo_cols;
   s.sendbuf.ensure(size_t(cap) * esz);
   if (s.n_self == s.n_peers) {
     // only images of own rows: send and receive layouts are the same, so one buffer is both and the engine's

@@ -324,7 +324,16 @@ tensors in float64, int32 indices; on Metal also float32 `mps` tensors). For gra
 PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
-non-finite positions and singular periodic cells with a `RuntimeError`.
+non-finite positions and singular periodic cells with a `RuntimeError`. A periodic cell must also be
+invertible as a whole when only some directions are periodic (a slab needs a non-zero c vector).
+
+A thin or skewed cell with a large cutoff spans many periodic images: the search takes
+`ceil(cutoff / plane spacing)` images on each side of each periodic direction, and every atom in every image is
+a candidate point. Before it allocates anything, the CPU search raises
+`RuntimeError: neighbour list: periodic image count exceeds ...` when the image count does not fit int32
+(`... integer range`) or when images times atoms exceeds 2^31 - 1 candidate points (`... the enumeration limit`,
+up to 40 bytes per point). `TM_NL_MAX_POINTS` raises the limit (a smaller value is ignored). The GPU searches
+(CUDA, Metal) do not enumerate images; they refuse more than 2^20 images along a direction.
 
 ### Metal prepared graphs and the GPU neighbour search
 

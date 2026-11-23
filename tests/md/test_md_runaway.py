@@ -180,6 +180,16 @@ def test_collapsed_cell_image_count_fails_alone(monkeypatch, sync):
     assert "the cell collapsed" in msg and "periodic image count exceeds integer range" in msg, msg
 
 
+def test_collapsed_cell_point_limit_fails_alone(monkeypatch):
+    """#490: squashed to a 1.05e-6 A plane spacing, the cell spans about 1.7e7 images along c, within the CPU search's
+    per-direction and total image limits, but 32 atoms in 9 x 1.7e7 images are about 5e9 candidate points, beyond its
+    admission limit of 2^31 - 1. The search refuses it before allocating (it ran out of memory before) and the
+    structure fails alone with that reason."""
+    msg = _collapse_run(1e-7, monkeypatch, "1")
+    assert "the cell collapsed" in msg and "more than the CPU search admits" in msg, msg
+    assert "periodic image count exceeds the enumeration limit" in msg, msg
+
+
 @pytest.mark.parametrize("image", [False, True])
 def test_coincident_atoms_fail_alone(image):
     """Two atoms on the same point (or on each other's periodic image) fail their structure, which the neighbour

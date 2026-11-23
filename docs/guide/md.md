@@ -445,7 +445,9 @@ A structure fails when
 - an evaluation gives a non-finite energy or force;
 - its positions are non-finite or farther than 1e7 Å from the origin, so the neighbour search fails;
 - its cell collapses (NpT): it becomes singular (`|det| <= 1e-12`) or so thin that the list cutoff spans more
-  periodic images than the neighbour search takes (2^20 on GPUs, 2^31 on the CPU), so the search fails;
+  periodic images than the neighbour search takes (2^20 along a direction on GPUs; on the CPU 2^31 along a
+  direction, 2^31 in all, and 2^31 - 1 image points, images times the structure's atoms, see
+  {doc}`compute`), so the search fails;
 - two of its atoms coincide, also through a periodic image, or come closer than 1e-6 Å, so the neighbour
   search or the engine's geometry check rejects it;
 - a thermostat or barostat raises on it: a structure whose virial or cell is not finite, or whose cell is
@@ -472,9 +474,9 @@ structure is checked on its own: its cell on the host (the image count), then a 
 structure alone with a 1e-6 Å cutoff on the batch's device. Those that fail it are stopped, and the
 warning quotes the search's message (for example `neighbour list: singular cell`, or the two coincident
 atoms by their index in the structure). This runs only after an evaluation has failed; normal steps do
-no extra work. An error that no structure explains is raised as before. Not covered: a cell thin enough
-that the CPU search would enumerate an enormous number of images, but not more than its 2^31 limit,
-makes the search run out of memory instead.
+no extra work. An error that no structure explains is raised as before. A cell thin enough that the CPU
+search would enumerate an enormous number of images is refused before the search allocates anything
+(#490), so it fails its structure too instead of running out of memory.
 
 Without a barostat the structures that go on agree with a run without the failed structure to
 rounding. With `CRescale` they agree only approximately: in an argon test with a structure dropped at

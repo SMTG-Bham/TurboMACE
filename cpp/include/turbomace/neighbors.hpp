@@ -45,4 +45,13 @@ void neighbor_list(int64_t N, const double* pos, const double* cell, const bool*
 void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* pos, const double* cells,
                          const uint8_t* pbc, double cutoff, NlVec& sender, NlVec& receiver, NlVec& shift,
                          std::vector<int64_t>& edge_off);
+
+// Resource admission of the image enumeration (#490). The search takes every periodic image within the cutoff
+// (ceil(cutoff / plane spacing) on each side of each periodic direction) of every atom as a candidate point. Before
+// it allocates anything it raises std::runtime_error ("neighbour list: periodic image count exceeds ...") when the
+// image count does not fit int32 ("... integer range") or images x atoms exceeds nl_point_limit() ("... the
+// enumeration limit"; up to 40 bytes per point): kNlMaxPoints, or TM_NL_MAX_POINTS when that is larger (read at
+// every call; smaller values are ignored).
+constexpr int64_t kNlMaxPoints = (int64_t(1) << 31) - 1;
+int64_t nl_point_limit();
 }  // namespace turbomace
