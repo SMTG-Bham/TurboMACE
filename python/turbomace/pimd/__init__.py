@@ -22,6 +22,7 @@ spring frequencies of ``pimd(path_integral="eco")``), :mod:`~turbomace.pimd.ther
 """
 
 from .analysis import PMF, free_energy_profile, read_colvar
+from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .cv import CartesianCV, DistanceCV
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
@@ -34,10 +35,9 @@ from .statistics import mean_and_error, replica_mean, statistical_inefficiency, 
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
-__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP", "IsotopeTI",
-           "KineticIsotopeEffect", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias",
-           "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile", "isotope_fep",
+__all__ = ["CartesianCV", "CentroidBarostat", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP",
+           "IsotopeTI", "KineticIsotopeEffect", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF",
+           "PlumedBias", "RPMDCorrelation", "RPMDRate", "UmbrellaWindows", "free_energy_profile", "isotope_fep",
            "isotope_free_energy", "kinetic_isotope_effect", "mean_and_error", "pimd", "read_colvar", "read_log",
-           "read_trajectory",
-           "replica_mean", "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella",
-           "umbrella_pmf"]
+           "read_trajectory", "replica_mean", "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample",
+           "umbrella", "umbrella_pmf"]

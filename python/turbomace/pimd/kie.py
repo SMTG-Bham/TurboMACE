@@ -118,7 +118,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     from .state import check_mass_elements, resolve_masses
 
     for key in ("bias", "checkpoint_dir", "freeze_centroid", "constrain_centroid", "initial_beads", "structure_ids",
-                "beads_in_trajectory", "masses"):
+                "beads_in_trajectory", "masses", "barostat"):
         if key in pimd_kwargs:
             raise ValueError(f"kinetic_isotope_effect does not accept {key!r}")
     if atoms.pbc.any():

@@ -155,7 +155,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     from .cv import CartesianCV, CentroidCV
 
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "freeze_centroid",
-                "constrain_centroid", "log_interval"):
+                "constrain_centroid", "log_interval", "barostat"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
     from .rpmd import check_trotter

@@ -282,7 +282,8 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
 
     from .noise import stage_seed
 
-    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval"):
+    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval",
+                "barostat"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
     check_trotter("rpmd", pimd_kwargs)

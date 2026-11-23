@@ -244,3 +244,20 @@ def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
     for a, b in zip(cpu, gpu):
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
         np.testing.assert_allclose(b.log["conserved"], a.log["conserved"], rtol=1e-9)
+
+
+def test_cuda_barostat_follows_the_cpu_engine(synthetic):
+    """Constant-pressure runs (#65) on CUDA, with the barostat's step inside the captured half steps and the cell
+    changing under the neighbour lists, follow the CPU run."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+    from turbomace.pimd import CentroidBarostat
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=40, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), barostat=CentroidBarostat(pressure=1.0, compressibility=0.5, tau=100.0))
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    np.testing.assert_allclose(gpu.log["volume"], cpu.log["volume"], rtol=1e-9)
+    np.testing.assert_allclose(gpu.beads, cpu.beads, rtol=0, atol=1e-7)
+    assert np.ptp(cpu.log["volume"]) > 0

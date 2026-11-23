@@ -59,9 +59,14 @@ class BeadForces:
         atom of the walkers (state order) for a per-atom feature (#431)
         (:func:`turbomace.embedding.driver_features`). Every bead of a walker gets its walker's row. Required for a
         model with a joint embedding whose walkers are not at the default charge and spin.
+    fixed_cell : bool
+        The cells never change (default). ``False`` for a barostat (#65): the lists keep integer images, whose
+        Cartesian shifts follow the cells at every call, the skin bound adds the strain since the last rebuild, and
+        :meth:`set_cells` updates the cells; the shared centroid lists are not used.
     """
 
-    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None):
+    def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None,
+                 fixed_cell: bool = True):
         import torch
 
         from ..model import resolve_potential
@@ -85,7 +90,8 @@ class BeadForces:
             raise ValueError(f"skin must be non-negative and finite, got {skin!r}")
         self.skin = float(skin)
         self.r_list = float(tm.r_max) + self.skin
-        self.centroid_lists = os.environ.get("TM_PIMD_CENTROID", "") == "1"
+        self.fixed_cell = bool(fixed_cell)
+        self.centroid_lists = os.environ.get("TM_PIMD_CENTROID", "") == "1" and self.fixed_cell
         self._centroid = None
         P, A, W = state.P, state.A, state.W
         self.P, self.A, self.W, self.S = P, A, W, P * W
@@ -146,6 +152,13 @@ class BeadForces:
     def n_parts(self) -> int:
         return len(self.parts)
 
+    def set_cells(self, cells):
+        """Take the walkers' cells ``[W, 3, 3]`` (a barostat's, #65) into every bead system, in place: the
+        microbatches hold views of this buffer."""
+        if self.fixed_cell:
+            raise RuntimeError("this adapter was built for fixed cells")
+        self.cells.copy_(cells.repeat(self.P, 1, 1))
+
     # ------------------------------------------------------------------ model inputs
     def wrap(self, state):
         """Choose ``state.image``: the lattice translation that brings each atom's centroid into its cell."""
@@ -180,8 +193,8 @@ class BeadForces:
         if any(p["graph"] is None for p in self.parts):
             return torch.full((), float("inf"), dtype=torch.float64, device=self.device)
         x = self.inputs(state)
-        bounds = [skin_bound(x[p["r"][0]:p["r"][1]], p["cells"], p["graph"]["ref"], self.r_list, fixed_cell=True)
-                  for p in self.parts]
+        bounds = [skin_bound(x[p["r"][0]:p["r"][1]], p["cells"], p["graph"]["ref"], self.r_list,
+                             fixed_cell=self.fixed_cell) for p in self.parts]
         return torch.stack(bounds).amax()
 
     def rebuild(self, state, wrap: bool = True):
@@ -259,7 +272,7 @@ class BeadForces:
             p["graph"] = self._shared_graph(p, x)
             return
         p["graph"] = build_graph(self.tm, x[r0:r1].contiguous(), p["cells"], p["pbc"], p["system"], s1 - s0,
-                                 self.r_list, fixed_cell=True)
+                                 self.r_list, fixed_cell=self.fixed_cell)
 
     # ------------------------------------------------------------------ evaluation
     def _call(self, p, x, virial):

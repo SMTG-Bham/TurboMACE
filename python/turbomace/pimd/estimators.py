@@ -134,7 +134,7 @@ def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None
     return np.einsum("fab,fbc,fdc->fad", R, t[:, atom], R)
 
 
-def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, stress=None):
+def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, stress=None, volume=None):
     """Dictionary of per-walker tensors ``[W]`` (see the module docstring).
 
     ``energy`` ``[P, W]`` and ``forces`` ``[P, A, 3]`` are the potential's own (without bias); ``heat`` ``[W]`` the
@@ -144,7 +144,8 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
     ``[A, 3]`` with 1 for free and 0 for fixed coordinates (#527): the kinetic estimators and the temperature count
     the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term.
     ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524), giving the
-    :data:`STRESS_LOG_FIELDS` too (GPa; NaN for isolated walkers), or ``None``."""
+    :data:`STRESS_LOG_FIELDS` too (GPa; NaN for isolated walkers), or ``None``. ``volume`` ``[W]`` (A^3): the
+    cells' volumes of a run with a barostat (#65), logged as ``volume``."""
     import torch
 
     P = state.P
@@ -199,6 +200,8 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
         out["pressure_cv"] = stress.diagonal(dim1=1, dim2=2).sum(1) / (3.0 * units.GPa)
         for name, a, b in STRESS_FIELDS:  # ASE's sign: -trace/3 is the pressure
             out[name] = -stress[:, a, b] / units.GPa
+    if volume is not None:
+        out["volume"] = volume
     return out
 
 
