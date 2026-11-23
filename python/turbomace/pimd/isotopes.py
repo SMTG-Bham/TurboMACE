@@ -44,7 +44,8 @@ from .state import check_mass_elements, resolve_masses
 from .normal_modes import transform
 from .statistics import mean_and_error
 
-__all__ = ["IsotopeFEP", "IsotopeTI", "isotope_fep", "isotope_free_energy", "mass_path"]
+__all__ = ["IsotopeFEP", "IsotopeTI", "QuantumExcess", "isotope_fep", "isotope_free_energy", "mass_path",
+           "quantum_excess_free_energy"]
 
 
 def _classical(atoms, m0, m1, temperature):
@@ -298,6 +299,111 @@ def exponential_average(series, beta: float):
     mean = float(np.mean([m for m, _, _ in stats]))
     err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
     return shift - kt * np.log(mean), kt * err / mean
+
+
+@dataclass
+class QuantumExcess:
+    """Result of :func:`quantum_excess_free_energy` (energies in eV).
+
+    Attributes
+    ----------
+    delta_f, error : float
+        ``F_quantum - F_classical`` at the masses ``m``, and its standard error (sampling only).
+    lambdas, weights : numpy.ndarray
+        Gauss-Legendre nodes on ``(0, 1]`` (the masses are ``m / lambda^2``) and weights.
+    integrand, integrand_error : numpy.ndarray
+        ``d (F - F_classical) / d lambda`` at each node and its standard error (replicas combined).
+    masses : numpy.ndarray
+        Masses at the nodes ``[points, n]`` (amu).
+    m : numpy.ndarray
+        The masses ``[n]``.
+    results : list of PIMDResult
+        The walkers, point-major (``points x replicas``).
+    """
+
+    delta_f: float
+    error: float
+    lambdas: np.ndarray
+    weights: np.ndarray
+    integrand: np.ndarray
+    integrand_error: np.ndarray
+    masses: np.ndarray
+    m: np.ndarray
+    results: list
+
+
+def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 300.0, points: int = 6,
+                               replicas: int = 1, steps: int = 20000, discard: float = 1000.0,
+                               trajectory_interval: int = 10, masses=None, init: str = "free", run_dir=None,
+                               **pimd_kwargs) -> QuantumExcess:
+    """The nuclear quantum part of the free energy, ``F_quantum - F_classical``, of ``atoms`` at the masses
+    ``masses`` by mass thermodynamic integration from the classical limit (#535).
+
+    :func:`isotope_free_energy` starts from finite masses; its classical term ``-(3/2) kB T ln(m1/m0)`` diverges for
+    an infinite starting mass. Integrating the excess instead converges: along ``m_i(lambda) = m_i / lambda^2``
+    (``lambda`` = 0 is infinitely heavy, that is classical, and 1 the given masses),
+    ``dF/dlambda = sum_i 2 <K_i> / lambda`` with ``K_i`` the centroid-virial kinetic energy, and the classical part
+    ``sum_i (d_i/2) kB T`` (``d_i`` free Cartesian components) gives
+
+    ``F_q - F_cl = int_0^1 sum_i 2 (<K_i> - (d_i/2) kB T) / lambda d lambda``,
+
+    whose integrand vanishes like ``lambda`` at ``lambda = 0`` (the excess kinetic energy falls as ``1/m``). Gauss-
+    Legendre nodes avoid ``lambda = 0``; every (node, replica) is a walker of one batched run. One bead gives zero
+    exactly. This is the quantum step of a crystal free energy (harmonic reference, classical anharmonic
+    integration, then this), with the classical free energy from elsewhere.
+
+    Parameters are those of :func:`isotope_free_energy`, with ``masses`` the masses at which the excess is wanted
+    (``None``: the structure's) and no target or initial masses.
+    """
+    import inspect
+
+    from .driver import pimd
+
+    for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "initial_masses"):
+        if key in pimd_kwargs:
+            raise ValueError(f"quantum_excess_free_energy does not accept {key!r}")
+    if int(points) < 1 or int(replicas) < 1:
+        raise ValueError("points and replicas must be positive")
+    timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
+    if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
+        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
+    try:
+        temperature = float(temperature)
+    except TypeError:
+        raise ValueError("quantum_excess_free_energy takes one temperature") from None
+    if isinstance(masses, dict):
+        check_mass_elements(masses, [atoms])
+    m = resolve_masses(atoms, masses)
+    lam, wts = gauss_legendre(points)
+    path = np.stack([m / (x * x) for x in lam])  # [points, n]
+    from .driver import fixed_coordinates
+    from .rpmd import _stages
+
+    fixed = fixed_coordinates([atoms])
+    dof = np.full(len(m), 3.0) if fixed is None else 3.0 - fixed[0].sum(1)
+    kt = units.kB * temperature
+    stage = _stages(run_dir, "quantum_excess_free_energy", dict(atoms=atoms, beads=beads, temperature=temperature,
+                                                                points=points, replicas=replicas, steps=steps,
+                                                                trajectory_interval=trajectory_interval,
+                                                                masses=masses, init=init, **pimd_kwargs))
+    walker_masses = [path[j] for j in range(int(points)) for _ in range(int(replicas))]
+    results = pimd([atoms.copy() for _ in walker_masses], model, beads=beads, temperature=temperature, steps=steps,
+                   masses=walker_masses, trajectory_interval=trajectory_interval, init=init,
+                   checkpoint_dir=stage("sampling"), **pimd_kwargs)
+    if any(r.failed for r in results):
+        raise RuntimeError("a walker stopped on a non-finite energy or force; the integrand is incomplete")
+    integrand, error = np.zeros(int(points)), np.zeros(int(points))
+    for j in range(int(points)):
+        means, errs = [], []
+        for r in results[j * int(replicas):(j + 1) * int(replicas)]:
+            excess = (r.kinetic_cv_atoms - 0.5 * dof * kt).sum(1) * (2.0 / lam[j])
+            mean, err, _ = mean_and_error(excess[r.trajectory_steps * timestep >= discard])
+            means.append(mean)
+            errs.append(err)
+        integrand[j] = np.mean(means)
+        error[j] = np.sqrt(np.sum(np.square(errs))) / int(replicas)
+    return QuantumExcess(delta_f=float(wts @ integrand), error=float(np.sqrt(wts ** 2 @ error ** 2)), lambdas=lam,
+                         weights=wts, integrand=integrand, integrand_error=error, masses=path, m=m, results=results)
 
 
 def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
