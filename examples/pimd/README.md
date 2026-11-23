@@ -8,6 +8,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](../../do
 | `isotope_substitution.py` | H2O against D2O with isotope masses (same potential) |
 | `cayley_bcocb_water.py` | Larger timesteps: the Cayley step with the BCOCB splitting against the exact step at 0.25 fs, and RPMD correlation functions with the Cayley step |
 | `liquid_water.py` | Liquid-water qualification (#146): per-element kinetic energies, bead RDFs, D2O, convergence in P and timestep, throughput |
+| `eco_water.py` | Economised (Eco) against Trotter springs (#373): bead sweeps of liquid water's energies, bead spread and RDFs against a converged Trotter reference, with wall times |
 | `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
 | `water_fractionation.py` | Liquid-vapour D/H fractionation of water from one run per phase, every H substituted on its own by free-energy perturbation (`isotope_fep(..., per_atom=True)`), against experiment |
 | `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
@@ -22,6 +23,7 @@ python examples/pimd/isotope_substitution.py
 python examples/pimd/water_fractionation.py
 python examples/pimd/water_spectra.py
 python examples/pimd/liquid_water.py --out liquid_water.json
+python examples/pimd/eco_water.py --out eco_water.json
 PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
 ```
 
