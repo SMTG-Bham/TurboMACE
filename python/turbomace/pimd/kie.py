@@ -22,7 +22,22 @@ For a reactant bound in a well (``reactant="bound"``) the rate is ``(2 pi beta m
 F(x_b))) dx``: the light isotope's profile comes from the mean centroid force on a grid (trapezoid), the heavy one's
 from it plus ``dF`` at every node, and the ratio of the two integrals replaces the exponential above.
 
-The coordinate is held as :func:`~turbomace.pimd.rpmd_rate` holds it, by removing its centroid momentum
+For a general collective variable ``xi(q_c)`` (``cv=DistanceCV(...)``, for example a bond-distance difference of a
+proton transfer) the reactant and barrier ensembles are held by RATTLE on the centroid, as in
+:func:`~turbomace.pimd.rpmd_rate`, which samples the surface with the blue-moon weight ``Z^(1/2)``,
+``Z = sum_i |grad_i xi|^2 / m_i`` at ``m0``. Every average is then reweighted by ``Z_m0^(-1/2)``: the exponential
+averages of ``dF``, the mean force of a bound reactant's profile (with the Jacobian term), and the flux factor. The
+mass-scaled paths keep their centroids, so the heavy isotope's averages at fixed ``xi`` are the light isotope's
+weighted by ``exp(-beta dV)``. The prefactor ``sqrt(m1_a / m0_a)`` becomes the ratio of the flux factors
+``<Z^(1/2)>`` on the dividing surface, each in its isotope's ensemble:
+
+``<Z_m0^(1/2)>_m0 / <Z_m1^(1/2)>_m1``, with ``<Z_m0^(1/2)>_m0 = 1 / <Z_m0^(-1/2)>_c`` and
+``<Z_m1^(1/2)>_m1 = <Z_m0^(-1/2) Z_m1^(1/2) exp(-beta dV)>_c / <Z_m0^(-1/2) exp(-beta dV)>_c``
+
+(``<>_c`` the constrained runs' averages). For one distance ``Z = 1/m_i + 1/m_j`` is constant and the prefactor is
+``sqrt(mu_1 / mu_0)`` of the reduced masses. The error is then a bootstrap over the replicas at every point.
+
+A Cartesian coordinate is held as :func:`~turbomace.pimd.rpmd_rate` holds it, by removing its centroid momentum
 (``pimd(..., freeze_centroid=...)``). Two sets of replicas, at ``x_r`` and ``x_b``, run as walkers of one batched
 call; each keeps its beads (``beads_in_trajectory``), which are evaluated scaled and unscaled after ``discard``.
 """
@@ -50,7 +65,9 @@ class KineticIsotopeEffect:
         ``F_m1 - F_m0`` with the coordinate held at ``x_reactant`` and at ``x_barrier``, less the classical kinetic
         term common to both, and their standard errors.
     prefactor : float
-        ``sqrt(m1_a / m0_a)`` of the coordinate's atom: the classical kinetic isotope effect.
+        The flux factors' ratio: ``sqrt(m1_a / m0_a)`` of a Cartesian coordinate's atom, or for a collective
+        variable ``<Z_m0^(1/2)>_m0 / <Z_m1^(1/2)>_m1`` on the dividing surface (module docstring). With one bead it
+        is the classical kinetic isotope effect.
     m0, m1 : numpy.ndarray
         The masses ``[n]``.
     results : list of PIMDResult
@@ -77,14 +94,15 @@ class KineticIsotopeEffect:
     delta_f_profile: object = None
 
 
-def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, x_barrier: float, atom: int,
-                           axis: int, temperature: float = 300.0, replicas: int = 8, steps: int = 10000,
+def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, x_barrier: float, atom: int = None,
+                           axis: int = None, temperature: float = 300.0, replicas: int = 8, steps: int = 10000,
                            discard: float = 500.0, trajectory_interval: int = 10, initial_masses=None,
                            init: str = "classical", seed: int = 0, run_dir=None, reactant: str = "unbound",
-                           points: int = 12,
+                           points: int = 12, cv=None,
                            **pimd_kwargs) -> KineticIsotopeEffect:
     """The kinetic isotope effect ``k(m0) / k(m1)`` of the centroid quantum transition-state rate along
-    ``xi = q_c[atom, axis]`` for a reactant unbound along ``xi`` (module docstring), from one batched run at ``m0``.
+    ``xi = q_c[atom, axis]`` (or ``cv``) for a reactant unbound or bound along ``xi`` (module docstring), from one
+    batched run at ``m0``.
 
     Parameters
     ----------
@@ -97,9 +115,10 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     beads : int
         ``P``.
     x_reactant, x_barrier : float
-        The coordinate's reactant point (where the reactant is free along ``xi``) and the dividing surface (A).
+        The coordinate's reactant point (where the reactant is free along ``xi``) and the dividing surface (A, or
+        the unit of ``cv``).
     atom, axis : int
-        The coordinate: one Cartesian component of one atom's centroid.
+        The coordinate: one Cartesian component of one atom's centroid. Left out with ``cv``.
     temperature : float
         K.
     replicas : int
@@ -121,6 +140,9 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         over the replicas at every node.
     points : int
         Nodes of a bound reactant's grid (at least 3).
+    cv : CartesianCV or DistanceCV, optional
+        A collective variable of the centroid instead of ``atom`` and ``axis``, held by RATTLE with the blue-moon
+        reweighting (module docstring). A ``CartesianCV`` is the same as its ``atom`` and ``axis``.
     **pimd_kwargs
         Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``max_atoms``, ``path_integral``,
         ...). ``bias``, ``checkpoint_dir``, ``freeze_centroid``, ``constrain_centroid``, ``initial_beads``,
@@ -129,11 +151,15 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     Raises
     ------
     ValueError
-        For refused keyword arguments, a periodic or constrained structure, a bad ``atom`` or ``axis``,
-        ``x_barrier == x_reactant``, non-positive ``replicas`` or a ``discard`` outside the run.
+        For refused keyword arguments, a periodic or constrained structure, a bad ``atom`` or ``axis``, both or
+        neither of ``atom``/``axis`` and ``cv``, ``x_barrier == x_reactant``, non-positive ``replicas`` or a
+        ``discard`` outside the run.
+    TypeError
+        For a ``cv`` that is not a :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
     """
     import inspect
 
+    from .cv import CartesianCV, CentroidCV
     from .driver import pimd
     from .isotopes import bead_energies, exponential_average
     from .rates import _set_coordinate
@@ -148,7 +174,20 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         raise ValueError("kinetic_isotope_effect needs an isolated structure")
     if atoms.constraints:
         raise ValueError("kinetic_isotope_effect does not support constraints (atoms.constraints)")
-    if not (0 <= int(atom) < len(atoms) and int(axis) in (0, 1, 2)):
+    general = None  # the collective variable, unless the coordinate is Cartesian
+    if cv is not None:
+        if atom is not None or axis is not None:
+            raise ValueError("give either atom and axis or cv, not both")
+        if not isinstance(cv, CentroidCV):
+            raise TypeError(f"cv must be a turbomace.pimd CartesianCV or DistanceCV, got {cv!r}")
+        cv.check(len(atoms))
+        if isinstance(cv, CartesianCV):
+            atom, axis = cv.atom, cv.axis
+        else:
+            general = cv
+    elif atom is None or axis is None:
+        raise ValueError("kinetic_isotope_effect needs atom and axis, or cv")
+    if general is None and not (0 <= int(atom) < len(atoms) and int(axis) in (0, 1, 2)):
         raise ValueError("atom must index the structure and axis must be 0, 1 or 2")
     if x_barrier == x_reactant:
         raise ValueError("x_barrier must differ from x_reactant")
@@ -165,20 +204,35 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
             check_mass_elements(m, [atoms])
     m0 = resolve_masses(atoms, initial_masses)
     m1 = resolve_masses(atoms, masses)
-    atom, axis, R = int(atom), int(axis), int(replicas)
-    stage = _stages(run_dir, "kinetic_isotope_effect",
-                    dict(atoms=atoms, masses=masses, beads=beads, x_reactant=x_reactant, x_barrier=x_barrier,
-                         atom=atom, axis=axis, temperature=temperature, replicas=R, steps=steps,
-                         trajectory_interval=trajectory_interval, initial_masses=initial_masses, init=init, seed=seed,
-                         reactant=reactant, points=points, **pimd_kwargs))
+    R = int(replicas)
+    record = dict(atoms=atoms, masses=masses, beads=beads, x_reactant=x_reactant, x_barrier=x_barrier)
+    if general is None:
+        atom, axis = int(atom), int(axis)
+        record.update(atom=atom, axis=axis)
+    else:
+        record.update(cv=general)
+    record.update(temperature=temperature, replicas=R, steps=steps, trajectory_interval=trajectory_interval,
+                  initial_masses=initial_masses, init=init, seed=seed, reactant=reactant, points=points, **pimd_kwargs)
+    stage = _stages(run_dir, "kinetic_isotope_effect", record)
     nodes = np.array([x_reactant, x_barrier]) if reactant == "unbound" else np.linspace(x_reactant, x_barrier,
                                                                                          int(points))
-    walkers = [_set_coordinate(atoms, atom, axis, x) for x in nodes for _ in range(R)]
-    mask = np.zeros((len(atoms), 3), dtype=bool)
-    mask[atom, axis] = True
+    if general is None:
+        walkers = [_set_coordinate(atoms, atom, axis, x) for x in nodes for _ in range(R)]
+        mask = np.zeros((len(atoms), 3), dtype=bool)
+        mask[atom, axis] = True
+        hold = dict(freeze_centroid=[mask] * len(walkers))
+    else:
+        placed = [general.place(atoms.positions, m0, x) for x in nodes]
+        walkers = []
+        for x in placed:
+            for _ in range(R):
+                a = atoms.copy()
+                a.positions = x
+                walkers.append(a)
+        hold = dict(constrain_centroid=(general, [x for x in nodes for _ in range(R)]))
     results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=[m0] * len(walkers),
                    trajectory_interval=trajectory_interval, beads_in_trajectory=True, init=init, seed=seed,
-                   freeze_centroid=[mask] * len(walkers), checkpoint_dir=stage("sampling"), **pimd_kwargs)
+                   checkpoint_dir=stage("sampling"), **hold, **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force")
     ratio = np.sqrt(m0 / m1)
@@ -190,6 +244,8 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         qc = q.mean(1, keepdims=True)
         e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
         dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
+    if general is not None:
+        return _general(general, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed)
     prefactor = float(np.sqrt(m1[atom] / m0[atom]))
     if reactant == "unbound":
         f_r, e_r = exponential_average(dvs[:R], beta)
@@ -220,6 +276,52 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
                                 delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
                                 prefactor=prefactor, m0=m0, m1=m1, results=results, nodes=nodes, profile=g0,
                                 delta_f_profile=df - df[-1])
+
+
+def _general(cv, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed):
+    """:func:`kinetic_isotope_effect` along a collective variable held by RATTLE (module docstring): the
+    exponential averages, mean forces and flux factors reweighted by ``Z_m0^(-1/2)``, with a bootstrap over the
+    replicas at every point."""
+    from .rates import _cv_force_and_weight
+
+    kt = 1.0 / beta
+    frames = []  # per walker: dV, the weight Z_m0^(-1/2), Z_m1^(1/2), and the mean-force term
+    for r, dv in zip(results, dvs):
+        keep = r.trajectory_steps * timestep >= discard
+        qc = r.trajectory[keep].mean(1)  # the centroids [F, n, 3]
+        y, w = _cv_force_and_weight(cv, qc, r.centroid_forces[keep], m0, kt)
+        frames.append((dv, w, cv.metric(qc, m1) ** 0.5, y))
+    J = len(nodes)
+
+    def estimate(pick):
+        """``(ratio, prefactor, dF at every point, profile)`` from the replicas ``pick[j]`` of every point."""
+        df, force = np.zeros(J), np.zeros(J)
+        for j in range(J):
+            dv, w, z1, y = (np.concatenate([frames[j * R + i][k] for i in pick[j]]) for k in range(4))
+            a = -beta * dv
+            e = np.exp(a - a.max())
+            df[j] = -(np.log((w * e).sum() / w.sum()) + a.max()) / beta
+            force[j] = (w * y).sum() / w.sum()
+            if j == J - 1:  # the dividing surface: the flux factors' ratio
+                prefactor = (len(w) / w.sum()) / ((w * z1 * e).sum() / (w * e).sum())
+        if reactant == "unbound":
+            return prefactor * float(np.exp(-beta * (df[0] - df[-1]))), prefactor, df, None
+        g0 = _barrier_profile(nodes, force)
+        g1 = g0 + df - df[-1]
+        return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), prefactor, \
+            df, g0
+
+    kie, prefactor, df, g0 = estimate([list(range(R))] * J)
+    rng = np.random.default_rng(int(seed))
+    boot = [estimate([list(rng.integers(0, R, R)) for _ in range(J)]) for _ in range(200)]
+    err = float(np.std([b[0] for b in boot], ddof=1)) if R > 1 else 0.0
+    e_r = float(np.std([b[2][0] for b in boot], ddof=1)) if R > 1 else 0.0
+    e_b = float(np.std([b[2][-1] for b in boot], ddof=1)) if R > 1 else 0.0
+    bound = reactant == "bound"
+    return KineticIsotopeEffect(ratio=float(kie), error=err, delta_f_reactant=float(df[0]), delta_f_reactant_error=e_r,
+                                delta_f_barrier=float(df[-1]), delta_f_barrier_error=e_b, prefactor=float(prefactor),
+                                m0=m0, m1=m1, results=results, nodes=nodes if bound else None,
+                                profile=g0 if bound else None, delta_f_profile=df - df[-1] if bound else None)
 
 
 def _barrier_profile(nodes, force):
