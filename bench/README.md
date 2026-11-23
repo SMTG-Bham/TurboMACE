@@ -4,7 +4,9 @@
 
 `bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
 untiled|tiled|tiled-keep|offload`), `cap_dd.py` (largest system per mode, a search over fresh processes),
-`halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records) and the Slurm scripts of the Sulis runs in
+`halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records), `check_energies.py` (runs of one
+structure must agree in energy on every GPU count, default 1e-8 eV/atom; `--require 1,3,6,9`; exit 1 otherwise; test
+`tests/bench/test_domain_energies.py`) and the Slurm scripts of the Sulis runs in
 `slurm/` (set `TM_ROOT`, `TM_SITES`, `TM_OMAT_TMACE`, pass `--account`, and create `build/domain/logs` first). The
 results are in `baselines/sulis-dd-2026-11`.
 

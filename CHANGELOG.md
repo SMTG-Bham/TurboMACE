@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#120): `bench/domain/check_energies.py` checks that domain-decomposed runs of one structure give the same potential energies on every GPU count (records from `collect.py` or job logs; each run against the 1-GPU run of its structure, at most 1e-8 eV/atom at every logged step; `--require 1,3,6,9` also needs one structure run on all of those). The Sulis set passes: 2.0M atoms on 1, 3, 6 and 9 A100s (NCCL, fp32, 1-3 nodes) agree to 5.8e-10 eV/atom, every structure and mode to 2.9e-9. `tests/bench/test_domain_energies.py` runs it on that set and on a 5e-8 eV/atom error, which fails.
+
 Unreleased: `TODO.md` is retired. Each of its open items is now a GitHub issue (new: #480-#522; existing: #47, #65, #67, #120, #135, #140, #143, #198, #199, #202, #203, #209, #369, #373, #477), and the code's `TODO(perf)` comments name theirs (#211, #478, #479). Its text, including the measurements and the experiments tried and not kept that code comments and reports cite, is frozen in `bench/baselines/todo-records-2026-11-22/RECORDS.md`, with a table from each former item to its issue. Open work goes to issues from now on.
 
 Unreleased (#463): `compute()` with D3 dispersion and a PolarMACE model no longer raises "the D4 total charge and the polar model's total charge differ" on every call. D3 gives no charges and the check compared against `None`; the batched drivers already ran.

@@ -134,7 +134,10 @@ ids, so the trajectories match up to rounding. Strong 345k, potential energy (eV
 | 40 | −2,742,093.624318 | .624282 | .624236 | .624328 | 9.2e-5 |
 
 The three repeats of every case are bit-identical, across jobs and nodes. The GPU counts differ by summation order
-only, with no drift over 40 steps.
+only, with no drift over 40 steps. Checked over every record with
+`python bench/domain/check_energies.py bench/baselines/sulis-dd-2026-11/records.jsonl --require 1,3,6,9`
+(limit 1e-8 eV/atom): 2,026,120 atoms on 1, 3, 6 and 9 GPUs agree to 5.8e-10 eV/atom, every structure and mode to
+2.9e-9.
 
 ## Where the remaining gap goes (job 2292645, 3 GPUs on one node)
 
