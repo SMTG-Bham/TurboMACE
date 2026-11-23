@@ -14,8 +14,9 @@ one walker of a single batched :func:`~turbomace.pimd.pimd` call.
 
 **Target.** The result is the substitution free energy ``F(m1) - F(m0)`` of one system at fixed temperature,
 including the classical kinetic part ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (which depends only on the masses and is
-reported separately as ``delta_f_classical``). The quantum part is ``quantum_excess``. An exchange or fractionation
-equilibrium is a difference of two substitutions, for example D in site A versus site B:
+reported separately as ``delta_f_classical``; an atom with fixed Cartesian components, ``FixAtoms`` or
+``FixCartesian``, counts ``kB T/2`` per free one, #527). The quantum part is ``quantum_excess``. An exchange or
+fractionation equilibrium is a difference of two substitutions, for example D in site A versus site B:
 ``Delta Delta F = Delta F_A - Delta F_B`` (the classical parts cancel when the same atoms change), and the
 fractionation factor is ``alpha = exp(-Delta Delta F / (kB T))``. Each substitution is one call.
 
@@ -45,6 +46,18 @@ from .statistics import mean_and_error
 __all__ = ["IsotopeFEP", "IsotopeTI", "isotope_fep", "isotope_free_energy", "mass_path"]
 
 
+def _classical(atoms, m0, m1, temperature):
+    """The classical substitution free energy of every atom, ``-(d_i/2) kB T ln(m1_i/m0_i)`` with ``d_i`` its free
+    Cartesian components (3, less those fixed by ``FixAtoms`` or ``FixCartesian``, #527) (eV)."""
+    from .driver import fixed_coordinates
+
+    kt = units.kB * float(temperature)
+    fixed = fixed_coordinates([atoms])
+    if fixed is None:
+        return -1.5 * kt * np.log(m1 / m0)
+    return -0.5 * (3 - fixed[0].sum(1)) * kt * np.log(m1 / m0)
+
+
 def mass_path(m0, m1, lam):
     """Masses at ``lambda`` (linear in ``m^(-1/2)``); ``m0``, ``m1`` arrays of amu, ``lambda`` in ``[0, 1]``."""
     m0, m1 = np.asarray(m0, dtype=np.float64), np.asarray(m1, dtype=np.float64)
@@ -66,7 +79,8 @@ class IsotopeTI:
     delta_f, error : float
         ``F(m1) - F(m0)`` and its standard error (sampling only; the quadrature error is not included).
     delta_f_classical : float
-        The exact classical value ``-(3/2) kB T sum_i ln(m1_i/m0_i)``.
+        The exact classical value ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (``kB T/2`` per free component of an
+        atom with fixed components).
     lambdas, weights : numpy.ndarray
         Quadrature nodes and weights on ``[0, 1]``.
     integrand, integrand_error : numpy.ndarray
@@ -185,9 +199,8 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
             errs.append(err)
         integrand[j] = np.mean(means)
         error[j] = np.sqrt(np.sum(np.square(errs))) / replicas
-    kt = units.kB * temperature
     return IsotopeTI(delta_f=float(wts @ integrand), error=float(np.sqrt(wts ** 2 @ error ** 2)),
-                     delta_f_classical=float(-1.5 * kt * np.log(m1 / m0).sum()), lambdas=lam, weights=wts,
+                     delta_f_classical=float(_classical(atoms, m0, m1, temperature).sum()), lambdas=lam, weights=wts,
                      integrand=integrand, integrand_error=error, masses=path, m0=m0, m1=m1, results=results)
 
 
@@ -200,7 +213,7 @@ class IsotopeFEP:
     delta_f, error : float
         ``F(m1) - F(m0)`` and its standard error.
     delta_f_classical : float
-        ``-(3/2) kB T sum_i ln(m1_i/m0_i)``.
+        ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (``kB T/2`` per free component of an atom with fixed components).
     delta_v : list of numpy.ndarray
         ``dV`` at every frame after ``discard``, one array per replica (eV).
     m0, m1 : numpy.ndarray
@@ -332,7 +345,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
         err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
         return shift - kt * np.log(mean), kt * err / mean
 
-    classical_atoms = -1.5 * kt * np.log(m1 / m0)
+    classical_atoms = _classical(atoms, m0, m1, temperature)
     excess, error = perturb(dvs)
     f_atoms = e_atoms = None
     if per_atom:

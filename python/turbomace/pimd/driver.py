@@ -301,20 +301,45 @@ def _per_structure_masses(masses, items, single):
     return list(masses)
 
 
+def fixed_coordinates(items):
+    """The fixed coordinates of every structure (``[n, 3]`` booleans, or ``None`` if no structure has constraints):
+    ASE's ``FixAtoms`` and ``FixCartesian`` are supported (#527); other constraints raise ``NotImplementedError``
+    (#97)."""
+    from ..constraints import FixAtoms, FixCartesian, constraints_from_ase
+
+    fixed = [None] * len(items)
+    for i, at in enumerate(items):
+        if not at.constraints:
+            continue
+        names = ", ".join(sorted({type(c).__name__ for c in at.constraints}))
+        refusal = (f"structure {i} has ASE constraints ({names}); path-integral runs support FixAtoms and "
+                   "FixCartesian only (remove the others with atoms.set_constraint())")
+        try:
+            converted = constraints_from_ase(at, i)
+        except ValueError:
+            raise NotImplementedError(refusal) from None
+        mask = np.zeros((len(at), 3), dtype=bool)
+        for c in converted:
+            if not isinstance(c, (FixAtoms, FixCartesian)):
+                raise NotImplementedError(refusal)
+            data = c.bind(at)
+            mask[data["idx"]] |= True if isinstance(c, FixAtoms) else np.asarray(c.mask, dtype=bool)
+        fixed[i] = mask
+    if all(m is None for m in fixed):
+        return None
+    return [np.zeros((len(at), 3), dtype=bool) if m is None else m for m, at in zip(fixed, items)]
+
+
 def _check_inputs(items):
-    """Refuse ASE constraints and warn once about input momenta (#97)."""
+    """:func:`fixed_coordinates`, after warning once about input momenta."""
     import warnings
 
     from .._warn import TurboMACEWarning
 
-    for i, at in enumerate(items):
-        if at.constraints:
-            names = ", ".join(sorted({type(c).__name__ for c in at.constraints}))
-            raise NotImplementedError(f"structure {i} has ASE constraints ({names}), which path-integral runs do not "
-                                      "support; remove them with atoms.set_constraint() to run it unconstrained")
     if any(at.has("momenta") and np.any(at.get_momenta() != 0) for at in items):
         warnings.warn("pimd ignores the input momenta: the bead momenta are drawn at P T from the seed (use "
                       "checkpoint_dir to continue a path-integral run)", TurboMACEWarning, stacklevel=3)
+    return fixed_coordinates(items)
 
 
 def _constraint(constrain_centroid, freeze_centroid, items, ids):
@@ -497,7 +522,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``kinetic_cv_tensors`` that is not a boolean, or a ``constrain_centroid`` variable that is not a
         :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
-        For a structure with ASE constraints or a polar model.
+        For a structure with ASE constraints other than ``FixAtoms`` and ``FixCartesian``, or a polar model.
     """
     import torch
 
@@ -509,7 +534,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
               max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors)
     omega_max = _path_integral(path_integral, omega_max)
-    _check_inputs(items)
+    fixed_list = _check_inputs(items)
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
@@ -539,6 +564,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             if x.shape != (int(beads), len(at), 3) or not np.isfinite(x).all():
                 raise ValueError(f"initial_beads[{i}] must be finite with shape ({int(beads)}, {len(at)}, 3), "
                                  f"got {x.shape}")
+            if fixed_list is not None and not np.array_equal(x[:, fixed_list[i]],
+                                                             np.broadcast_to(at.positions, x.shape)[:, fixed_list[i]]):
+                raise ValueError(f"initial_beads[{i}] moves fixed atoms: every bead of a fixed coordinate must be at "
+                                 "its input position")
             q0.append(x)
         state.q.copy_(torch.as_tensor(np.concatenate(q0, axis=1), device=dev))
         init = "beads"
@@ -554,8 +583,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             freeze[int(ids[i])] = mk
     if splitting not in ("obabo", "bcocb"):
         raise ValueError(f"splitting must be 'obabo' or 'bcocb', got {splitting!r}")
+    fixed = None if fixed_list is None else {int(ids[i]): m for i, m in enumerate(fixed_list)}
     cons = None
     if constrain_centroid is not None:
+        if fixed is not None:
+            raise ValueError("constrain_centroid cannot be combined with fixed atoms (FixAtoms, FixCartesian)")
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
     full_tm = None
@@ -584,10 +616,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         constrain_centroid=None if cons is None else
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
         contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
-        path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors))
+        path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors),
+        fixed=None if fixed is None else array_digest(*[fixed[int(i)] for i in ids]))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
-               freeze=freeze, callback=callback, constraint=cons,
+               freeze=freeze, callback=callback, constraint=cons, fixed=fixed,
                contraction=None if contraction is None else (full_tm, contraction.beads))
     try:
         results = run.execute()
@@ -672,10 +705,11 @@ class _Run:
     the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
-                 bias=None, freeze=None, callback=None, constraint=None, contraction=None):
+                 bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
+        self.fixed = fixed  # walker id -> [n, 3] bool (fixed coordinates, #527), or None
         self.constraint = constraint  # (cv, walker id -> value), or None
         self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
@@ -761,6 +795,12 @@ class _Run:
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
         self.fmask = None if self.freeze is None else torch.as_tensor(
             np.concatenate([self.freeze[int(i)] for i in st.walker_ids]).astype(np.float64), device=st.device)
+        self.free = self.qfix = None  # fixed atoms (#527): 1 for free coordinates, and the fixed ones' positions
+        if self.fixed is not None:
+            mask = np.concatenate([self.fixed[int(i)] for i in st.walker_ids])
+            x0 = np.concatenate([self.items[self.all_ids.index(int(i))].positions for i in st.walker_ids])
+            self.free = torch.as_tensor((~mask).astype(np.float64), device=st.device)
+            self.qfix = torch.as_tensor(np.where(mask, x0, 0.0), device=st.device)
         self.cv = None if self.constraint is None else self.constraint[0]
         if self.cv is not None:
             self.cv_base = torch.as_tensor(st.offsets[:-1], dtype=torch.int64, device=st.device)
@@ -817,6 +857,8 @@ class _Run:
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
         Pm.mul_(c).addcmul_(normals_tagged(self.keys, tag, THERMOSTAT), sigma)
+        if self.free is not None:
+            Pm.mul_(self.free)  # the fixed coordinates' noise is drawn and discarded
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
         p.copy_(from_modes(self.C, Pm, self.blocks))
 
@@ -827,6 +869,7 @@ class _Run:
             self._kick(q, p, F, Fb)
             mg = None if self.cv is None else self._cv_project(q, p)
             free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
+            self._hold(q, p)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             if self.ocoeff is not None:
@@ -835,6 +878,7 @@ class _Run:
                 p.sub_(self.fmask * p.mean(0))
             mg = None if self.cv is None else self._cv_project(q, p)
             free_ring_step(self.C, q, p, self.coeff_half, self.blocks)
+            self._hold(q, p)
             if mg is not None:
                 self._cv_shake(q, p, mg)
             return
@@ -847,14 +891,24 @@ class _Run:
             p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
         mg = None if self.cv is None else self._cv_project(q, p)
         free_ring_step(self.C, q, p, self.coeff, self.blocks)
+        self._hold(q, p)
         if mg is not None:
             self._cv_shake(q, p, mg)
 
+    def _hold(self, q, p):
+        """Fixed coordinates (#527) back at their input positions on every bead, with zero momenta: the free ring
+        step leaves them in place up to rounding (and moves them by any kick they got since the last hold)."""
+        if self.free is not None:
+            q.mul_(self.free).add_(self.qfix)
+            p.mul_(self.free)
+
     def _kick(self, q, p, F, Fb):
-        """B(dt/2), then no centroid momentum along frozen coordinates."""
+        """B(dt/2), then no momentum along fixed coordinates and no centroid momentum along frozen ones."""
         p.add_(F, alpha=self.h)
         if self.bias is not None:
             p.add_(Fb[None], alpha=self.h)
+        if self.free is not None:
+            p.mul_(self.free)
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))
 
@@ -868,6 +922,8 @@ class _Run:
         p.add_(F, alpha=self.h)
         if self.bias is not None:
             p.add_(Fb[None], alpha=self.h)
+        if self.free is not None:
+            p.mul_(self.free)  # before the O step counts the kinetic energy
         if self.ocoeff is not None:
             self._o_fn(p, heat, 2 * n_t + 1)
         if self.fmask is not None:
@@ -993,6 +1049,7 @@ class _Run:
         Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
             torch.sqrt(m * self.P * kt)[None, :, None]
         st.p.copy_(from_modes(self.C, Pm, self.blocks))
+        self._hold(st.q, st.p)
         if self.fmask is not None:
             st.p.sub_(self.fmask * st.p.mean(0))
         if self.cv is not None:
@@ -1077,13 +1134,14 @@ class _Run:
         out = []
         if n % cfg.log_interval == 0 or n == cfg.steps:
             est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B,
-                             springs=self.spring_terms)
+                             springs=self.spring_terms, free=self.free)
             out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
-            out.append((n, "frame", x, radius_of_gyration(st), kinetic_cv_atoms(st, self.F), st.centroid(st.p),
-                        st.centroid(self.F)) + ((kinetic_cv_tensors(st, self.F),) if cfg.kinetic_cv_tensors else ()))
+            out.append((n, "frame", x, radius_of_gyration(st, self.free), kinetic_cv_atoms(st, self.F, self.free),
+                        st.centroid(st.p), st.centroid(self.F))
+                       + ((kinetic_cv_tensors(st, self.F, self.free),) if cfg.kinetic_cv_tensors else ()))
         return out
 
     def _emit(self, records):

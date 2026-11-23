@@ -195,3 +195,24 @@ def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
         np.testing.assert_allclose(b.kinetic_cv_tensors, a.kinetic_cv_tensors, rtol=0, atol=1e-8)
         np.testing.assert_allclose(np.trace(b.kinetic_cv_tensors, axis1=2, axis2=3), b.kinetic_cv_atoms, rtol=1e-12,
                                    atol=1e-14)
+
+
+def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
+    """Fixed atoms (#527) stay at their input positions on every bead of a CUDA run, which agrees with the CPU
+    run."""
+    from ase.constraints import FixAtoms, FixCartesian
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint([FixAtoms([0, 1]), FixCartesian(2, mask=(False, False, True))])
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0))
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        np.testing.assert_array_equal(b.beads[:, :2], np.broadcast_to(w.positions[:2], (4, 2, 3)))
+        np.testing.assert_array_equal(b.beads[:, 2, 2], np.full(4, w.positions[2, 2]))
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)

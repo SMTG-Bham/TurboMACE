@@ -30,7 +30,8 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "constrain_centroid",  # the centroid's collective-variable constraint (#66)
           "contraction",  # ring-polymer contraction of a correction: P2 and the full model (#137)
           "path_integral", "omega_max",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
-          "kinetic_cv_tensors")  # the frame files' kinetic-energy tensors (#525)
+          "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors (#525)
+          "fixed")  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
 # ``frequencies`` (the Eco tables a run fitted) is not compared: a restart takes the saved tables instead of fitting
 # again, since a refit need not reproduce them bit for bit on another machine (turbomace.pimd.eco)
 
@@ -112,6 +113,7 @@ class PIMDConfig:
     omega_max: Optional[float] = None
     frequencies: Optional[list] = None
     kinetic_cv_tensors: bool = False
+    fixed: Optional[str] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)
