@@ -129,12 +129,27 @@ r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).r
 - `FixBondLengths` keeps each pair at its length in the starting structure, so start from a relaxed or
   representative geometry: from a thermal snapshot every X-H bond is frozen at a slightly different length. To
   impose chosen lengths instead, pass them: `FixBondLengths(pairs, bondlengths=[...])`.
+- Default equilibrium lengths: `FixBondLengths(*hydrogen_bonds(system, return_lengths=True))` freezes each bond at
+  a tabulated length, so the start need not be relaxed. The table (`turbomace.constraints.XH_LENGTHS`, by the element
+  of X) holds the AMBER force field's bond parameters (parm99/ff99SB; Cornell et al.,
+  J. Am. Chem. Soc. 117, 5179 (1995); Wang, Cieplak and Kollman, J. Comput. Chem. 21, 1049 (2000)): C-H (sp3,
+  `CT-HC`/`CT-H1`) 1.090 A, N-H 1.010 A, O-H (hydroxyl, `OH-HO`) 0.960 A, S-H (thiol, `SH-HS`) 1.336 A. One value
+  per element: an aromatic C-H (AMBER 1.080 A) and water's O-H (TIP3P 0.9572 A) take the sp3 and hydroxyl values.
+  These are force-field lengths, not the minima of the MACE model, so a relaxation first, or the starting
+  geometry's lengths (the default without `return_lengths`), give bonds that sit closer to the model's own.
+  `lengths={"O": 0.9572}` (element symbol or atomic number of X) overrides the table, and so does
+  `bondlengths=` of `FixBondLengths` for single pairs. An X without a tabulated length (B-H, Si-H, P-H, ...) raises
+  `ValueError`, unless you give its length or pass `missing="current"` (the pair's length in the structure).
+  `hydrogen_bond_lengths(atoms, pairs, lengths=None, missing="error")` gives the lengths of any pair list.
 - `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
   `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
   set is respected), keeps the velocities of a structure that has them (for example the atoms of an earlier run's
   result), and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and `domains=` both
-  take the structure's masses; for `domains=` that means an in-memory `ase.Atoms`, since structures read out of core
-  (`turbomace.domain_decomposition.io.convert`, `read_gro`, `read_pdb`) get per-element masses.
+  take the structure's masses. A structure read out of core (`turbomace.domain_decomposition.io.convert`, `read_gro`,
+  `read_pdb`) gets per-element masses by default; to carry repartitioned ones, pass them per atom, in file order:
+  `read_gro("s.gro", masses=repartitioned.get_masses())` (an array, or the path of a `.npy` file, which is
+  memory-mapped), or `convert(source, "s.tmd", masses=array)`. Repartition a representative in-memory copy of the
+  structure (or compute the masses by your own pass over the bonds) since `repartition_masses` takes an `ase.Atoms`.
 - An explicit `constraints=` list replaces the default `"auto"`, so the structure's own ASE constraints (a
   `FixAtoms` on a slab, say) are dropped unless you add them:
   `constraints=[rigid, *constraints_from_ase(system)]` (`turbomace.constraints.constraints_from_ase`).

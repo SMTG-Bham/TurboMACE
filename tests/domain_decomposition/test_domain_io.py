@@ -93,6 +93,59 @@ def test_pdb_to_blocks(tmp_path):
     assert parts[0].velocities is None
 
 
+def _masses_by_id(directory, L):
+    import torch
+
+    parts = _load_all(directory, np.diag(L), 4, (2, 2, 1))
+    ids = torch.cat([p.ids for p in parts])
+    return torch.cat([p.masses for p in parts])[torch.argsort(ids)].numpy()
+
+
+def test_per_atom_masses_through_the_out_of_core_path(tmp_path):
+    """#514: read_gro, read_pdb and convert take per-atom masses (here hydrogen mass repartitioning of the waters,
+    from an in-memory ase.Atoms, as the docs recommend); the default stays the per-element masses."""
+    from ase import Atoms
+    from ase.data import atomic_masses
+    from ase.io import write
+
+    from turbomace.domain_decomposition.io import convert, read_gro, read_pdb
+    from turbomace.md import repartition_masses
+
+    L, pos, res, names, z, vel = _system()
+    gro = tmp_path / "s.gro"
+    _write_gro(gro, L, pos, res, names, vel)
+    pbc_atoms = Atoms(numbers=z, positions=np.round(pos / 10, 3) * 10, cell=np.diag(L), pbc=True)
+    rep = repartition_masses(pbc_atoms).get_masses()
+    assert (rep == 3.024).sum() > 500 and rep.sum() == pytest.approx(pbc_atoms.get_masses().sum())
+    # default: per-element masses, unchanged
+    convert(read_gro(str(gro), chunk=200), str(tmp_path / "d.tmd"), per_block=100)
+    assert np.array_equal(_masses_by_id(str(tmp_path / "d.tmd"), L), atomic_masses[z])
+    # read_gro(masses=array) over several chunks, and a .npy path (memory-mapped)
+    convert(read_gro(str(gro), chunk=200, masses=rep), str(tmp_path / "a.tmd"), per_block=100)
+    assert np.array_equal(_masses_by_id(str(tmp_path / "a.tmd"), L), rep)
+    np.save(tmp_path / "m.npy", rep)
+    convert(read_gro(str(gro), chunk=130, masses=str(tmp_path / "m.npy")), str(tmp_path / "b.tmd"), per_block=100)
+    assert np.array_equal(_masses_by_id(str(tmp_path / "b.tmd"), L), rep)
+    # convert(masses=array) on a source without masses, and read_pdb(masses=)
+    convert(read_gro(str(gro), chunk=200), str(tmp_path / "c.tmd"), per_block=100, masses=rep)
+    assert np.array_equal(_masses_by_id(str(tmp_path / "c.tmd"), L), rep)
+    write(tmp_path / "s.pdb", pbc_atoms)
+    convert(read_pdb(str(tmp_path / "s.pdb"), chunk=250, masses=rep), str(tmp_path / "p.tmd"), per_block=120)
+    assert np.array_equal(_masses_by_id(str(tmp_path / "p.tmd"), L), rep)
+    # per-element dict still works
+    convert(read_gro(str(gro), chunk=200), str(tmp_path / "e.tmd"), per_block=100, masses={1: 2.014})
+    assert np.array_equal(_masses_by_id(str(tmp_path / "e.tmd"), L), np.where(z == 1, 2.014, atomic_masses[z]))
+    # errors: wrong length, bad values, both kinds at once
+    with pytest.raises(ValueError, match="values for"):
+        convert(read_gro(str(gro), chunk=200, masses=rep[:-1]), str(tmp_path / "x.tmd"), per_block=100)
+    with pytest.raises(ValueError, match="values for"):
+        convert(read_gro(str(gro), chunk=200, masses=np.append(rep, 1.0)), str(tmp_path / "x.tmd"), per_block=100)
+    with pytest.raises(ValueError, match="positive"):
+        convert(read_gro(str(gro), chunk=200, masses=rep * 0), str(tmp_path / "x.tmd"), per_block=100)
+    with pytest.raises(ValueError, match="per-element"):
+        convert(read_gro(str(gro), chunk=200, masses=rep), str(tmp_path / "x.tmd"), per_block=100, masses={1: 2.0})
+
+
 @pytest.mark.parametrize("res,name,sym", [("ALA", "CA", "C"), ("CA", "CA", "Ca"), ("SOL", "HW1", "H"),
                                           ("TIP3", "OH2", "O"), ("SOD", "SOD", "Na"), ("CLA", "CLA", "Cl"),
                                           ("LYS", "1HZ", "H"), ("ARG", "NE", "N"), ("LIG", "CL1", "Cl"),

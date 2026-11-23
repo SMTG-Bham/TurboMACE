@@ -35,9 +35,10 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
 
     Hydrogens with no heavy neighbour (H2, isolated H atoms) keep their mass. ``ValueError`` if a heavy atom would be
     left lighter than ``hydrogen_mass`` (e.g. a light atom carrying many hydrogens). The returned structure works with
-    ``MD(...).run`` and ``MD(..., domains=...)``, which take ``atoms.get_masses()``; structures read out of core for
-    ``domains=`` (``turbomace.domain_decomposition.io.convert``, ``read_gro``, ``read_pdb``) take per-element masses,
-    so repartitioning needs the in-memory ``ase.Atoms`` there.
+    ``MD(...).run`` and ``MD(..., domains=...)``, which take ``atoms.get_masses()``. Structures read out of core for ``domains=``
+    (``turbomace.domain_decomposition.io.convert``, ``read_gro``, ``read_pdb``) take per-element masses by default
+    or per-atom ones: pass ``masses=repartitioned.get_masses()`` (an array in file order, or a ``.npy`` path) to
+    ``read_gro``/``read_pdb``/``convert``. Repartitioning itself needs the structure in memory.
     """
     from ..constraints.hydrogens import hydrogen_bonds
 
