@@ -167,3 +167,28 @@ def test_restarts_and_refusals(tmp_path):
         pimd(atoms.copy(), model_of(atoms), constrain_centroid=(DistanceCV([(0, 1)]), 2.5), **short)
     with pytest.raises(TypeError, match="log_stress"):
         pimd(atoms.copy(), model_of(atoms), beads=2, steps=1, log_stress="yes")
+
+
+def test_checkpoints_written_before_the_new_fields_restart(tmp_path):
+    """A checkpoint whose configuration predates ``kinetic_cv_tensors``, fixed atoms and ``log_stress`` (#525, #527,
+    #524) reads them as off and restarts, continuing the uninterrupted run bit for bit."""
+    import json
+
+    from turbomace.pimd.checkpoint import latest
+    from turbomace.pimd.config import PIMDConfig
+
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, seed=2, init="free", thermostat=PILE(tau=20.0),
+              log_interval=5)
+    ref = pimd(atoms.copy(), HarmonicTrap(1.0), steps=40, **kw)
+    d = tmp_path / "run"
+    pimd(atoms.copy(), HarmonicTrap(1.0), steps=20, checkpoint_dir=d, **kw)
+    meta_path = latest(d) / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    for key in ("kinetic_cv_tensors", "fixed", "log_stress"):
+        meta["config"].pop(key)
+    meta_path.write_text(json.dumps(meta))
+    old = PIMDConfig.from_dict(meta["config"])
+    assert (old.kinetic_cv_tensors, old.fixed, old.log_stress) == (False, None, False)
+    again = pimd(atoms.copy(), HarmonicTrap(1.0), steps=40, checkpoint_dir=d, **kw)
+    np.testing.assert_array_equal(again.beads, ref.beads)
