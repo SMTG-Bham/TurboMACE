@@ -133,7 +133,7 @@ class TurboMACECalculator(Calculator):
         props = list(type(self).implemented_properties)
         try:  # per-atom stresses: CPU and CUDA models without polar terms or dispersion (#477)
             self.model._check_atom_virial()
-        except (ValueError, NotImplementedError):
+        except (AttributeError, ValueError, NotImplementedError):  # AttributeError: a stand-in without the check
             props.remove("stresses")
         if getattr(self.model, "is_polar", False):
             props += ["charges", "dipole"]
@@ -245,8 +245,8 @@ class TurboMACECalculator(Calculator):
                                                 features=features)
         if res is None:
             g, cells, pbcs = self.neighbors(self.atoms)
-            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
-                                            want_energies, True, features=features, atom_virial=want_stresses)
+            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress, want_energies, True,
+                                            features=features, **({"atom_virial": True} if want_stresses else {}))
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
         if want_energies:

@@ -134,7 +134,8 @@ The output dictionary holds:
 
 torch-sim's `ModelInterface` documents only `energy`, `forces` and `stress` (and "model-specific outputs");
 `energies`, `stresses`, `per_atom_energies` and `per_atom_stresses` are the names its own pair-potential models use.
-The extra outputs cost nothing unless asked for.
+`energies` and `stresses` cost nothing unless asked for; a polar model's outputs are always returned, since the
+engine call reads them back anyway (with a `dtype` other than float64 they are cast like the other outputs).
 
 ### Species-swap Monte Carlo
 
