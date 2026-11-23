@@ -32,6 +32,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
+| `kinetic_cv_tensors` | With `kinetic_cv_tensors=True`: the centroid-virial kinetic-energy tensor of every atom `(frames, N, 3, 3)` (eV, symmetric), at the trajectory frames; its trace is `kinetic_cv_atoms` (below, "Kinetic-energy tensors"). `None` otherwise |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |
@@ -59,6 +60,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `seed` | `0` | Seed of the initial momenta and the thermostat noise |
 | `log_interval`, `trajectory_interval` | `10`, `0` | Log every this many steps (at least 1; the first and last steps are always logged); keep frames every this many steps (`0`: none) |
 | `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
+| `kinetic_cv_tensors` | `False` | Also keep every atom's centroid-virial kinetic-energy tensor in the frames (needs `trajectory_interval`) |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
 | `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
 | `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
@@ -334,6 +336,34 @@ forces.
   Logs written before `ti_correction` existed read it as NaN, and `reweight="ti"` refuses them.
 - The correction is derived for Trotter springs: Eco runs log it as NaN and `reweight="ti"` refuses them.
 
+### Kinetic-energy tensors
+
+With `kinetic_cv_tensors=True` (and `trajectory_interval`) the frames also keep every atom's centroid-virial
+kinetic-energy tensor, `PIMDResult.kinetic_cv_tensors` `(frames, N, 3, 3)` (eV):
+`K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s sym[(q_si - qbar_i)_a F_si,b]`, the outer product where
+`kinetic_cv_atoms` takes a dot product, symmetrised. Its trace is `kinetic_cv_atoms`. It resolves the quantum
+kinetic energy along and across a bond, which is what studies of anisotropic proton momentum distributions (for
+example from deep-inelastic neutron scattering) compare with.
+
+In the laboratory frame the tensor of a rotating molecule averages to an isotropic one.
+`turbomace.pimd.estimators.bond_frame` turns an atom's tensors into a frame that moves with a bond: axis 1 along
+the bond, axis 2 perpendicular to it in the plane of a third atom, axis 3 perpendicular to both. Pass `cell` if the
+input positions were wrapped into the cell (the centroid paths are continuous, so a molecule given whole stays
+whole). For the first hydrogen of a water molecule (atoms O, H, H):
+
+```python
+from turbomace.pimd.estimators import bond_frame
+
+res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000, trajectory_interval=10,
+           kinetic_cv_tensors=True)
+k = bond_frame(res.kinetic_cv_tensors, res.trajectory, atom=1, bonded=0, plane=2)
+print(k[200:].mean(0).diagonal())   # along O-H, in the molecular plane, out of it (eV)
+```
+
+Checked: in an anisotropic harmonic trap each principal component matches the exact finite-P kinetic energy of
+its one-dimensional oscillator (P = 8, standard errors of 0.1-0.2%), the off-diagonal components average to zero,
+and the traces equal `kinetic_cv_atoms` and sum to the logged `kinetic_cv`.
+
 ## Isotopes
 
 Masses change the springs, the propagation, the momentum distribution and the thermostat noise; the atomic numbers
@@ -583,7 +613,7 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   instead of being held in memory. The result's per-frame arrays are read from them at the end and cover the whole
   run across restarts. `turbomace.pimd.read_trajectory(checkpoint_dir, structure_id)` reads them later, and with
   `mmap=True` maps them without loading them.
-  `beads_in_trajectory` cannot change on a restart.
+  `beads_in_trajectory` and `kinetic_cv_tensors` (which adds a tensor file) cannot change on a restart.
 - **Truncated output:** a restart cuts every walker's log and frame files back to their sizes at the checkpoint,
   so rows and frames written after the checkpoint are not repeated. `turbomace.pimd.read_log(checkpoint_dir,
   structure_id)` reads a whole log.

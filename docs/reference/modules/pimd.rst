@@ -28,6 +28,8 @@ Not part of the top-level namespace (#101); import them from their submodules.
    config.PIMDConfig
    checkpoint.latest
    estimators.FIELDS
+   estimators.kinetic_cv_tensors
+   estimators.bond_frame
    analysis.mbar
    analysis.wham
    analysis.overlap_matrix
