@@ -26,6 +26,7 @@ Not part of the top-level namespace (#101); import them from their submodules.
    eco.reduced_cutoff
    thermostats.thermostat_from_dict
    barostat.barostat_from_dict
+   instanton.bead_hessians
    config.PIMDConfig
    checkpoint.latest
    estimators.FIELDS

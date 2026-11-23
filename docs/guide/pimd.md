@@ -32,6 +32,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
 | `rgyr` | Radius of gyration of every atom's ring polymer `(frames, N)` (Å), at the trajectory frames |
 | `kinetic_cv_atoms` | Centroid-virial kinetic energy of every atom `(frames, N)` (eV), at the trajectory frames; each row sums to the log's `kinetic_cv` at that step |
+| `exchanges` | With replica exchange: `(attempts, accepted)` of the swaps with the next walker up the group, across restarts. `None` otherwise |
 | `trajectory_cells` | With a barostat: the cell `(frames, 3, 3)` at the trajectory frames; `atoms` then has the final cell. `None` otherwise |
 | `kinetic_cv_tensors` | With `kinetic_cv_tensors=True`: the centroid-virial kinetic-energy tensor of every atom `(frames, N, 3, 3)` (eV, symmetric), at the trajectory frames; its trace is `kinetic_cv_atoms` (below, "Kinetic-energy tensors"). `None` otherwise |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
@@ -64,6 +65,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `kinetic_cv_tensors` | `False` | Also keep every atom's centroid-virial kinetic-energy tensor in the frames (needs `trajectory_interval`) |
 | `log_stress` | `False` | Also log the centroid-virial pressure and stress tensor of fully periodic walkers (GPa; below, "Pressure and stress") |
 | `barostat` | `None` | `CentroidBarostat(pressure, compressibility, tau)`: isotropic constant pressure (below, "Constant pressure") |
+| `exchange` | `None` | `ReplicaExchange(interval, groups)`: swaps between walkers on a temperature ladder or between umbrella windows (below, "Replica exchange") |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
 | `callback` | `None` | Called with a `PIMDFrame` (step, input indices, structure ids, log rows, centroids) at every log step, as `md`'s |
 | `return_stats` | `False` | Also return `PIMDStats`: steps, rebuilds, host syncs, speculative chunks and replays, and stage times |
@@ -291,7 +293,9 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
 - **Checked:** in a harmonic trap (P = 8, `tau` = 10 fs) the centroid kinetic energy has the canonical mean and
   variance of its 24 coordinates and the kinetic and potential energies are exact. For free particles the centroid
   velocity autocorrelation keeps more than 80% of its value after two relaxation times (PILE-L: about `exp(-2)`).
-  Fixed atoms and frozen coordinates are left out of the count. A huge `tau` follows `PILE(tau=None)`.
+  Fixed atoms and frozen coordinates are left out of the count. A huge `tau` follows `PILE(tau=None)`. In LJ liquid
+  argon (108 atoms, 110 K, P = 4, `tau` = 50 fs) the centroid diffusion coefficient is 32.8 +- 1.8 x 1e-5 A^2/fs
+  under PILE-G and 4.1 +- 0.1 under PILE-L, against 36.2 +- 2.1 without a centroid thermostat (slow test).
 
 ### Economised path integrals
 
@@ -338,8 +342,11 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
   Takahashi-Imada reweighting is Trotter's only (an Eco run logs `ti_correction` as NaN).
 - **Checked:** the trend of the paper's Fig. 1, and in the harmonic trap the exact finite-`P` Eco values for every
   free-ring step and splitting, the substitution free energy, the spring energy against the bead-space circulant
-  matrix, and restarts on the saved tables (`tests/pimd/test_pimd_eco.py`). Trained-model bead sweeps and
-  CUDA runs are not yet archived (#373).
+  matrix, and restarts on the saved tables (`tests/pimd/test_pimd_eco.py`). A timestep series (0.25, 0.5 and
+  1 fs, P = 16) for each free-ring step and splitting keeps `kinetic_cv` within 0.1% of its exact value and the
+  potential within its error (0.5%); the primitive estimator's timestep error reaches 3.4% at 1 fs with the exact
+  step and OBABO, 2.6% with the Cayley step and OBABO, and 0.7-0.9% with BCOCB (slow test). Trained-model bead sweeps and CUDA runs
+  are not yet archived (#373).
 
 ## Log fields
 
@@ -430,6 +437,44 @@ the mean pressure at P = 8 and 300 K matches `-dF/dV` of the exact finite-P free
 of 0.5%, with Trotter and with Eco springs, far from the classical value. At P = 1 the first logged stress is the
 engine's stress less `N kB T/V` (a MACE model, to 1e-9 GPa). A contraction to all `P` beads gives the full model's
 stress, and isolated walkers log NaN.
+
+### Replica exchange
+
+`exchange=ReplicaExchange(interval, groups)` lets walkers of one structure (same atoms, masses and cell; `groups`
+of input indices, default all) swap their paths every `interval` steps (#526). Each walker keeps its temperature or
+window, so its log, frames and estimators stay those of that temperature or window. Attempts alternate between the
+pairs `(0, 1), (2, 3), ...` and `(1, 2), (3, 4), ...` of each group, and the decisions are counter-based, so
+restarts and batching repeat them.
+
+```python
+from turbomace.pimd import ReplicaExchange, pimd
+
+ladder = pimd([atoms.copy() for _ in range(8)], model, beads=32, temperature=[200, 220, 242, 266, 293, 322, 354, 390],
+              steps=40000, exchange=ReplicaExchange(interval=100))
+ladder[0].exchanges            # (attempts, accepted) with the next temperature up
+```
+
+- **Temperature ladder** (walkers at different temperatures, no bias): the spring frequencies depend on the
+  temperature, so a plain swap of paths carries a spring term that grows with `P` and the system size (four
+  trapped hydrogens, 300 to 330 K: acceptance 0.70 at P = 8, 0.37 at P = 32). The swap therefore keeps each path's
+  centroid and scales every internal mode onto the new temperature, `Q_k -> s_k Q_k` with
+  `s_k^2 = beta_old omega_k(T_old)^2 / (beta_new omega_k(T_new)^2)` (per mode with Eco springs), which leaves
+  `(beta/P) U_T` unchanged; the two Jacobians cancel. The acceptance then needs only the bead-sum potentials of
+  the moved paths, `D = (beta_i/P)(V(q_a) - V(q_a')) + (beta_j/P)(V(q_b) - V(q_b'))`: one force call per attempt,
+  whose forces the accepted walkers keep. Momenta are scaled by `sqrt(T_new/T_old)`. With it the same ladder
+  accepts 82-90% of swaps at both P = 8 and P = 32.
+- **Umbrella windows** (one temperature, a `DistanceRestraint` with one centre per walker): the potential and springs
+  are the same in every window, so a plain swap is decided by the restraints alone,
+  `D = -beta [B_a(x_b) + B_b(x_a) - B_a(x_a) - B_b(x_b)]`, with no force call.
+- **Bookkeeping:** each swap's jump of `H_P` (plus `P B`) goes into the thermostat's heat, so `conserved` stays
+  continuous. An exchange step is a single step of its own (speculative chunks end before it), and the neighbour
+  lists are rebuilt after it.
+- **Not with:** a barostat, fixed atoms, `freeze_centroid`, `constrain_centroid`, `Contraction`, a bias other
+  than `DistanceRestraint` (PLUMED umbrella windows), or the RPMD and isotope drivers.
+- **Checked:** on a harmonic ladder (P = 8 and 32, two groups of four temperatures) every temperature's potential
+  and `kinetic_cv` are its exact finite-P values, also with Eco springs; eight windows across a double well give the
+  same MBAR centroid PMF with and without exchange; without a thermostat `conserved` stays continuous across swaps;
+  restarts, runs extended from a checkpoint and speculative chunks repeat the run bit for bit.
 
 ### Constant pressure
 
@@ -559,6 +604,30 @@ print(ti.quantum_excess)               # the nuclear quantum part
   the same arguments resumes and gives the uninterrupted result. See "Restartable drivers" below.
 - **Not supported:** a `bias` (it changes the ensemble).
 
+### Quantum excess free energy
+
+`quantum_excess_free_energy` gives the nuclear quantum part of the free energy, `F_quantum - F_classical`, at the
+structure's masses (or `masses=`), by mass thermodynamic integration from the classical limit (#535). It is the
+quantum step of a crystal free energy (harmonic reference, classical anharmonic integration, then this), and the
+classical free energy comes from elsewhere:
+
+```python
+from turbomace.pimd import quantum_excess_free_energy
+
+r = quantum_excess_free_energy(crystal, model, beads=32, temperature=300, points=6, replicas=4, steps=20000)
+r.delta_f, r.error             # F_q - F_cl (eV)
+```
+
+- **Path:** masses `m / lambda^2`, from infinitely heavy (`lambda = 0`, classical) to the given masses
+  (`lambda = 1`). `isotope_free_energy`'s classical term diverges for an infinite starting mass, so the excess is
+  integrated instead: `F_q - F_cl = int_0^1 sum_i 2 (<K_i> - (d_i/2) kB T) / lambda d lambda`, with `d_i` the free
+  Cartesian components of atom `i`. The integrand vanishes like `lambda` at the classical end, and Gauss-Legendre
+  nodes avoid it. Every (node, replica) is a walker of one batched run; `run_dir` resumes it.
+- **Checked:** for trapped hydrogens (P = 8) the excess matches the exact finite-P value at the hydrogen and the
+  deuterium mass; one bead gives exactly zero; a fixed atom adds nothing.
+- **Not yet:** the classical anharmonic integration from a harmonic reference (Frenkel-Ladd) and a crystal free-
+  energy workflow chaining the three steps, nor constant pressure for the mass integration (a barostat is refused).
+
 ### Free-energy perturbation
 
 `isotope_fep` gives the same `F(m1) - F(m0)` from one run at the initial masses, with no mass path:
@@ -674,7 +743,9 @@ nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x
   no kernel to invert; use RPMD with a long `tau`, or TRPMD with a small `trpmd_lambda`, instead), nor to PILE-G or
   Bussi, which rescale globally and barely broaden lines. Checked: hydrogens in a 1642 cm^-1 trap under a 20 fs
   Langevin thermostat have a 295 cm^-1 wide line; deconvolved it is 91 cm^-1 wide at 1646 cm^-1, against 84 cm^-1
-  without a thermostat (the width of a 400 fs correlation).
+  without a thermostat (the width of a 400 fs correlation). Classical water (MACE-OFF23 small, 32 molecules): the O-H band under a 50 fs Langevin thermostat is 382 cm^-1
+  wide against 319 cm^-1 unthermostatted; deconvolved, 333 cm^-1, with its centre within 10 cm^-1: the anharmonic band
+  keeps part of the broadening.
 - **Dense systems:** pass `rpmd(..., init="classical")` (see "Isotope free energies": free ring-polymer starting
   paths can put a light atom's bead onto another atom).
 - **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140).
@@ -774,6 +845,38 @@ r.ratio, r.error              # k_H / k_D
 - **Checked:** H against D on the Eckart barrier at 600 K (P = 16) gives 1.681 +- 0.004 against the exact quantum
   ratio 1.729 and the classical 1.414, and the ratio of two `rpmd_rate` QTST calculations is 1.676 +- 0.019; one
   bead gives the prefactor exactly.
+
+### Instanton rates
+
+Below the crossover temperature `instanton_rate` gives the ring-polymer instanton rate (#143; Richardson and
+Althorpe, J. Chem. Phys. 131, 214106 (2009)), where RPMD rates of deep tunnelling become less reliable:
+
+```python
+from turbomace.pimd import instanton_rate
+
+r = instanton_rate(ts, model, beads=64, temperature=150, reactant="unbound", reactant_atoms=far)
+r.k, r.crossover, r.path          # A/fs here (per unit reactant density); 1/fs for a bound reactant
+```
+
+- **Method:** the instanton is the first-order saddle point of the ring-polymer potential
+  `U_N = sum_i [m/(2 beta_N^2 hbar^2) |x_i - x_(i+1)|^2 + V(x_i)]`, `beta_N = beta/N`, found by eigenvector-following
+  Newton steps from a ring spread along the transition state's unstable mode, with the Hessians of the potential
+  from finite differences of the forces (all beads' displaced geometries in one batched call). The rate is Eq. 22 of
+  Richardson, J. Chem. Phys. 144, 114106 (2016):
+  `k Z_r = (1/(beta_N hbar)) sqrt(B_N / (2 pi beta_N hbar^2)) prod'_k 1/(beta_N hbar |eta_k|) exp(-beta_N U_N)`,
+  in mass-weighted coordinates, the prime leaving out the instanton's zero mode.
+- **Reactant:** `"bound"` (the ring collapsed at the reactant minimum, harmonic in `U_N`), or `"unbound"` (a single
+  atom free along the reaction direction, per unit length, as `rpmd_rate` reports such rates). Translations along
+  which the potential is invariant are projected out of both and cancel; rotational zero modes (free molecules) are
+  refused.
+- **Crossover:** at or above `T_c = hbar omega_b / (2 pi kB)` the ring collapses and the rate is refused. Converge the
+  rate in `beads` (more at lower temperatures).
+- **Checked:** on the Eckart barrier the rate converges in the bead number (64 against 128 within 2%) and is 0.91
+  (H, 200 K), 0.88 (H, 150 K), 0.94 (D, 150 K) and 0.91 (D, 100 K) of the exact quantum rate, far above classical
+  transition-state theory; the finite-difference Hessians match the analytic curvature; a bound double well's rate
+  converges and exceeds the harmonic transition-state rate several-fold.
+- **Not yet:** tunnelling splittings, rotational zero modes, unbound reactants of several atoms (relative motion of
+  fragments), and bead-number continuation.
 
 ## Restartable drivers
 
