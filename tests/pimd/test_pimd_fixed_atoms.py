@@ -14,7 +14,8 @@ from ase.constraints import FixAtoms, FixBondLengths, FixCartesian, FixCom
 
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
-from turbomace.pimd import PILE, DistanceCV, mean_and_error, pimd, rpmd, rpmd_rate
+from turbomace.pimd import PILE, DistanceCV, DistanceRestraint, mean_and_error, pimd, rpmd, rpmd_rate
+from turbomace.pimd.forces import Contraction
 from turbomace.pimd.normal_modes import frequencies
 
 torch.set_default_dtype(torch.float64)
@@ -212,3 +213,19 @@ def test_isotope_drivers_count_the_free_components():
     assert abs(fep.delta_f - exact) < 4 * fep.error and fep.error < 0.01 * abs(fep.quantum_excess)
     assert fep.delta_f_classical == pytest.approx(classical, rel=1e-12)
     np.testing.assert_allclose(fep.delta_f_atoms[4:], 0.0, atol=1e-12)
+
+
+def test_bias_contraction_and_reweighting_with_fixed_atoms():
+    """A centroid restraint between a fixed and a free atom and a contraction to all beads (the full model, to
+    rounding) run with the fixed atoms in place; Takahashi-Imada reweighting is refused."""
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=40, seed=1, init="free", log_interval=10,
+              thermostat=PILE(tau=20.0))
+    biased = pimd(slab_like(), HarmonicTrap(K), bias=DistanceRestraint(0, 4, 0.8, 2.0), **kw)
+    np.testing.assert_array_equal(biased.beads[:, 4:], np.broadcast_to(FIXED_AT, (4, 2, 3)))
+    assert np.isfinite(biased.log["bias"]).all() and biased.log["bias"].max() > 0
+    full = pimd(slab_like(), HarmonicTrap(1.5), **kw)
+    contracted = pimd(slab_like(), HarmonicTrap(1.0), contraction=Contraction(HarmonicTrap(1.5), beads=4), **kw)
+    np.testing.assert_allclose(contracted.beads, full.beads, rtol=0, atol=1e-10)
+    np.testing.assert_array_equal(contracted.beads[:, 4:], np.broadcast_to(FIXED_AT, (4, 2, 3)))
+    with pytest.raises(ValueError, match="fixed atoms"):
+        full.mean("potential", reweight="ti")

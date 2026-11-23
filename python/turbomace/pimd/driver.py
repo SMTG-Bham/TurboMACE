@@ -158,6 +158,8 @@ class PIMDResult:
                              f"path_integral={scheme!r}")
         if self.config.get("bias") is not None:
             raise ValueError("Takahashi-Imada reweighting needs an unbiased run")
+        if self.config.get("fixed") is not None:
+            raise ValueError("Takahashi-Imada reweighting is not validated with fixed atoms (FixAtoms, FixCartesian)")
         if self.config.get("freeze_centroid") is not None or self.config.get("constrain_centroid") is not None:
             raise ValueError("Takahashi-Imada reweighting needs unconstrained centroids")
         correction = self.config.get("contraction")
