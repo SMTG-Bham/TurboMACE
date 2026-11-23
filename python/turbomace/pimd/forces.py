@@ -331,7 +331,9 @@ class Contraction:
     contracted beads, the path's ``P2`` lowest normal modes (:func:`~turbomace.pimd.normal_modes.contraction`). The
     contracted potential ``sum_s V_model(q_s) + (P/P2) sum_s' dV(q'_s')`` has exact forces, so ``H_P`` stays
     conserved; ``P2 = P`` is the uncontracted ``full`` (to rounding), ``P2 = 1`` evaluates the difference at the
-    centroid. Fixed-cell runs (no virial) only.
+    centroid. Fixed-cell runs; with ``pimd(..., log_stress=True)`` the strain derivative of the difference on the
+    ``P2`` beads is added like its energy (the contraction is linear in the positions, so it commutes with a strain,
+    #524).
 
     Parameters
     ----------
@@ -437,14 +439,14 @@ class ContractedForces:
         self.fast.rebuild(self.st2, wrap=False)
 
     def __call__(self, state, virial: bool = False, rebuild: bool = False):
-        if virial:
-            raise NotImplementedError("contracted path-integral runs do not give a virial yet (fixed cell only)")
         if rebuild or any(p["graph"] is None for a in (self.main, self.full, self.fast) for p in a.parts):
             self.rebuild(state)
-        energy, forces, _ = self.main(state)
+        energy, forces, strain = self.main(state, virial=virial)
         self._follow(state)
-        e_full, f_full, _ = self.full(self.st2)
-        e_fast, f_fast, _ = self.fast(self.st2)
+        e_full, f_full, w_full = self.full(self.st2, virial=virial)
+        e_fast, f_fast, w_fast = self.fast(self.st2, virial=virial)
         forces.add_(expand_forces(self.T, f_full - f_fast, self.blocks))
         energy.add_((e_full - e_fast).sum(0, keepdim=True) / self.P2)  # [P, W] += the mean difference per walker
-        return energy, forces, None
+        if virial:  # the contraction is linear in the bead positions, so it commutes with a strain (#524)
+            strain.add_((w_full - w_fast).sum(0, keepdim=True) / self.P2)
+        return energy, forces, strain

@@ -43,11 +43,16 @@ from __future__ import annotations
 
 from .. import units
 
-__all__ = ["FIELDS", "TI_FIELDS", "bond_frame", "estimators", "kinetic_cv_atoms", "kinetic_cv_tensors",
-           "radius_of_gyration", "takahashi_imada"]
+__all__ = ["FIELDS", "STRESS_FIELDS", "STRESS_LOG_FIELDS", "TI_FIELDS", "bond_frame", "estimators", "kinetic_cv_atoms",
+           "kinetic_cv_tensors", "radius_of_gyration", "takahashi_imada"]
 
 FIELDS = ("potential", "kinetic_cv", "kinetic_prim", "energy", "spring", "kinetic_md", "temperature", "conserved",
           "bias", "bias_ext", "rgyr", "ti_correction")
+#: The Voigt components of the logged stress (#524), with their tensor indices.
+STRESS_FIELDS = (("stress_cv_xx", 0, 0), ("stress_cv_yy", 1, 1), ("stress_cv_zz", 2, 2), ("stress_cv_yz", 1, 2),
+                 ("stress_cv_xz", 0, 2), ("stress_cv_xy", 0, 1))
+#: The log fields of a run with ``log_stress=True`` (#524), after :data:`FIELDS`.
+STRESS_LOG_FIELDS = ("pressure_cv",) + tuple(name for name, _, _ in STRESS_FIELDS)
 
 #: Log fields with a Takahashi-Imada estimator, and the multiple of ``ti_correction`` each adds (#136).
 TI_FIELDS = {"potential": 2.0, "kinetic_prim": 1.0, "energy": 3.0, "rgyr": 0.0}
@@ -129,7 +134,7 @@ def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None
     return np.einsum("fab,fbc,fdc->fad", R, t[:, atom], R)
 
 
-def estimators(state, energy, forces, heat, bias=None, springs=None, free=None):
+def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, stress=None):
     """Dictionary of per-walker tensors ``[W]`` (see the module docstring).
 
     ``energy`` ``[P, W]`` and ``forces`` ``[P, A, 3]`` are the potential's own (without bias); ``heat`` ``[W]`` the
@@ -137,7 +142,9 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None):
     for Trotter springs, or ``(C, omega, blocks)`` (the normal-mode transform, the mode frequencies ``[P, A]`` and the
     walkers' atom ranges, as the integrator uses them) for any other circulant springs. ``free``: ``None``, or
     ``[A, 3]`` with 1 for free and 0 for fixed coordinates (#527): the kinetic estimators and the temperature count
-    the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term."""
+    the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term.
+    ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524), giving the
+    :data:`STRESS_LOG_FIELDS` too (GPa; NaN for isolated walkers), or ``None``."""
     import torch
 
     P = state.P
@@ -174,7 +181,7 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None):
     ti = eps_hbar * eps_hbar * f2m / (24.0 * P)
     if springs is not None:  # derived for Trotter springs only
         ti = torch.full_like(ti, float("nan"))
-    return {
+    out = {
         "potential": potential,
         "kinetic_cv": kinetic_cv,
         "kinetic_prim": kinetic_prim,
@@ -188,6 +195,11 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None):
         "rgyr": rg,
         "ti_correction": ti,
     }
+    if stress is not None:
+        out["pressure_cv"] = stress.diagonal(dim1=1, dim2=2).sum(1) / (3.0 * units.GPa)
+        for name, a, b in STRESS_FIELDS:  # ASE's sign: -trace/3 is the pressure
+            out[name] = -stress[:, a, b] / units.GPa
+    return out
 
 
 def takahashi_imada(log, name: str, temperature: float):

@@ -216,3 +216,18 @@ def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
         np.testing.assert_array_equal(b.beads[:, 2, 2], np.full(4, w.positions[2, 2]))
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
         np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+
+
+def test_cuda_pressure_follows_the_cpu_engine(synthetic):
+    """The centroid-virial pressure and stress (#524) of an fp64 CUDA run of a periodic crystal agree with the CPU
+    run's."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), log_stress=True)
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    for name in ("pressure_cv", "stress_cv_xx", "stress_cv_yz"):
+        np.testing.assert_allclose(gpu.log[name], cpu.log[name], rtol=1e-7, atol=1e-6)

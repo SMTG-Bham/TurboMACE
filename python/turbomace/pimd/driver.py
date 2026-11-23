@@ -33,7 +33,7 @@ from ..embedding import driver_features, select_features
 from ..neighbors import check_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
-from .estimators import FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
+from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
 from .bias import CentroidBias
 from .forces import BeadForces, ContractedForces, Contraction
 from .noise import (INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys, normals,
@@ -43,12 +43,15 @@ from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_
 from .state import RingPolymerState, resolve_masses
 from .thermostats import PILE, check_thermostat, mode_frequencies
 
-__all__ = ["LOG_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log", "read_trajectory"]
+__all__ = ["LOG_DTYPE", "LOG_STRESS_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log",
+           "read_trajectory"]
 
 #: Below this effective sample fraction of the Takahashi-Imada weights, ``PIMDResult.mean(..., reweight="ti")``
 #: warns (#136; 32 waters at P = 8 and 300 K give 0.003, at P = 16 0.17).
 TI_MIN_SAMPLE_FRACTION = 0.1
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
+#: The log of a run with ``log_stress=True``: :data:`LOG_DTYPE` and the pressure and stress fields (#524).
+LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [(f, "f8") for f in STRESS_LOG_FIELDS])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 #: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
 #: beads move about ``sqrt(P)`` times faster than atoms.
@@ -78,7 +81,8 @@ class PIMDResult:
         Final bead positions and momenta ``[P, n, 3]`` (continuous paths, not wrapped); for a failed walker, the
         positions at which the model (or the bias) returned a non-finite value.
     log : numpy.ndarray
-        One row per log step (:data:`LOG_DTYPE`); with a checkpoint directory, the whole run's log across restarts.
+        One row per log step (:data:`LOG_DTYPE`, or :data:`LOG_STRESS_DTYPE` with ``log_stress=True``); with a
+        checkpoint directory, the whole run's log across restarts.
     trajectory, trajectory_steps : numpy.ndarray or None
         Centroid positions ``[frames, n, 3]`` (bead positions ``[frames, P, n, 3]`` with ``beads_in_trajectory``)
         and their steps, every ``trajectory_interval`` steps; ``None`` without frames, as in
@@ -225,7 +229,8 @@ class PIMDStats:
 
 
 def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_tensors=False):
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_tensors=False,
+              log_stress=False):
     from .._batching import _validate_batch_limits
     from .._validation import count, number
 
@@ -245,7 +250,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
     if checkpoint_dir is None and (checkpoint_interval or keep != 1):
         raise ValueError("checkpoint_interval and keep need checkpoint_dir")
     for name, v in (("beads_in_trajectory", beads_in_trajectory), ("return_stats", return_stats),
-                    ("kinetic_cv_tensors", kinetic_tensors)):
+                    ("kinetic_cv_tensors", kinetic_tensors), ("log_stress", log_stress)):
         if not isinstance(v, (bool, np.bool_)):
             raise TypeError(f"{name} must be a boolean, got {v!r}")
     if kinetic_tensors and not trajectory_interval:
@@ -385,7 +390,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          checkpoint_dir=None, checkpoint_interval: int = 0, keep: int = 1, structure_ids=None, bias=None,
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
-         contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False):
+         contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
+         log_stress: bool = False):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -449,6 +455,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     kinetic_cv_tensors : bool
         Also keep each atom's centroid-virial kinetic-energy tensor at the trajectory frames
         (``PIMDResult.kinetic_cv_tensors``, #525); needs ``trajectory_interval``.
+    log_stress : bool
+        Also log the centroid-virial pressure and stress tensor (GPa) of fully periodic walkers (``pressure_cv``,
+        ``stress_cv_xx`` ... ``stress_cv_xy``, in :data:`LOG_STRESS_DTYPE`; NaN for isolated walkers, #524). The
+        model's strain derivative is then evaluated at every step. Not with fixed atoms, ``freeze_centroid`` or
+        ``constrain_centroid``.
     checkpoint_dir : path, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -515,12 +526,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
         ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
         ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
-        ``"trotter"``, or ``kinetic_cv_tensors`` without ``trajectory_interval``.
+        ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, or ``log_stress`` with fixed atoms,
+        ``freeze_centroid`` or ``constrain_centroid``.
     TypeError
         For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
-        :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory``, ``return_stats`` or
-        ``kinetic_cv_tensors`` that is not a boolean, or a ``constrain_centroid`` variable that is not a
-        :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
+        :class:`~turbomace.pimd.bias.CentroidBias`, a ``beads_in_trajectory``, ``return_stats``,
+        ``kinetic_cv_tensors`` or ``log_stress`` that is not a boolean, or a ``constrain_centroid`` variable that is
+        not a :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
         For a structure with ASE constraints other than ``FixAtoms`` and ``FixCartesian``, or a polar model.
     """
@@ -532,7 +544,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if not items:
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
-              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors)
+              max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors, log_stress)
     omega_max = _path_integral(path_integral, omega_max)
     fixed_list = _check_inputs(items)
     thermostat = check_thermostat(thermostat)
@@ -584,6 +596,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if splitting not in ("obabo", "bcocb"):
         raise ValueError(f"splitting must be 'obabo' or 'bcocb', got {splitting!r}")
     fixed = None if fixed_list is None else {int(ids[i]): m for i, m in enumerate(fixed_list)}
+    if log_stress and (fixed is not None or freeze_centroid is not None or constrain_centroid is not None):
+        raise ValueError("log_stress is derived for free atoms: not with fixed atoms (FixAtoms, FixCartesian), "
+                         "freeze_centroid or constrain_centroid")
     cons = None
     if constrain_centroid is not None:
         if fixed is not None:
@@ -617,7 +632,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
         contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
         path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors),
-        fixed=None if fixed is None else array_digest(*[fixed[int(i)] for i in ids]))
+        fixed=None if fixed is None else array_digest(*[fixed[int(i)] for i in ids]), log_stress=bool(log_stress))
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed,
@@ -710,6 +725,9 @@ class _Run:
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
         self.fixed = fixed  # walker id -> [n, 3] bool (fixed coordinates, #527), or None
+        self.virial = bool(config.log_stress)  # the model's strain derivative at every step (#524)
+        self.log_dtype = LOG_STRESS_DTYPE if self.virial else LOG_DTYPE
+        self.Wv = None  # its last value, dE/dstrain [P, W, 3, 3]
         self.constraint = constraint  # (cv, walker id -> value), or None
         self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
@@ -839,6 +857,7 @@ class _Run:
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
         heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
+        Wv = None if self.Wv is None else self.Wv[:, widx].clone()
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
@@ -849,6 +868,7 @@ class _Run:
             self.F.copy_(F)
             self.Fb.copy_(Fb)
             self.B = B
+            self.Wv = Wv
 
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
@@ -1003,7 +1023,9 @@ class _Run:
         t0 = self._tick()
         if rebuild:
             self._note_rebuild(self.state.step + 1)
-        self.forces(self.state, rebuild=rebuild)  # into self.E, self.F
+        out = self.forces(self.state, virial=self.virial, rebuild=rebuild)  # into self.E, self.F
+        if self.virial:
+            self.Wv = out[2]
         self._tock("forces", t0)
 
     def _probe(self):
@@ -1134,7 +1156,8 @@ class _Run:
         out = []
         if n % cfg.log_interval == 0 or n == cfg.steps:
             est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B,
-                             springs=self.spring_terms, free=self.free)
+                             springs=self.spring_terms, free=self.free,
+                             stress=self._pressure_tensor() if self.virial else None)
             out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
@@ -1144,12 +1167,25 @@ class _Run:
                        + ((kinetic_cv_tensors(st, self.F, self.free),) if cfg.kinetic_cv_tensors else ()))
         return out
 
+    def _pressure_tensor(self):
+        """Centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524): ``(2 K_cv + (1/P) sum_s W_s) / V`` with
+        ``K_cv`` the walker's (symmetrised) kinetic-energy tensor and ``W_s = -dE_s/dstrain`` the bead virial; NaN
+        for isolated walkers."""
+        import torch
+
+        st = self.state
+        k = st.walker_sum(kinetic_cv_tensors(st, self.F))
+        volume = torch.linalg.det(st.cells).abs()
+        periodic = torch.as_tensor(st.pbc, dtype=torch.bool, device=st.device)
+        volume = torch.where(periodic, volume, torch.full_like(volume, float("nan")))
+        return (2.0 * k - self.Wv.mean(0)) / volume[:, None, None]
+
     def _emit(self, records):
         """Copy recorded rows and frames to the host, the walkers' logs and log files."""
         st = self.state
         for n, kind, *data in records:
             if kind == "log":
-                rows = np.zeros(st.W, dtype=LOG_DTYPE)
+                rows = np.zeros(st.W, dtype=self.log_dtype)
                 rows["step"] = n
                 rows["time"] = n * self.config.timestep
                 for k, v in data[0].items():
@@ -1209,9 +1245,10 @@ class _Run:
         path = self._log_path(wid)
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("# " + " ".join(LOG_DTYPE.names) + "\n")
+            path.write_text("# " + " ".join(self.log_dtype.names) + "\n")
         with open(path, "a") as f:
-            f.write(" ".join(str(int(row[n])) if n == "step" else repr(float(row[n])) for n in LOG_DTYPE.names) + "\n")
+            f.write(" ".join(str(int(row[n])) if n == "step" else repr(float(row[n])) for n in self.log_dtype.names)
+                    + "\n")
 
     def _checkpoint(self):
         st = self.state
@@ -1442,7 +1479,7 @@ class _Run:
                 energy = float(e[w])
                 a.positions = qb.mean(0)
                 a.set_momenta(pb.mean(0))
-            log = np.array(self.logs[wid], dtype=LOG_DTYPE)
+            log = np.array(self.logs[wid], dtype=self.log_dtype)
             if self.dir is not None and self._log_path(wid).exists():
                 log = read_log(self.dir, wid)
             n = len(at)
@@ -1474,14 +1511,19 @@ def _atom_ids(st):
 
 
 def read_log(checkpoint_dir, structure_id) -> np.ndarray:
-    """The whole log of the walker with id ``structure_id`` of a checkpointed run (:data:`LOG_DTYPE`), across
-    restarts."""
+    """The whole log of the walker with id ``structure_id`` of a checkpointed run (:data:`LOG_DTYPE`, or
+    :data:`LOG_STRESS_DTYPE` for a run with ``log_stress=True``), across restarts. Columns are read by the names in
+    the file's header; fields the file lacks (written before they existed) read as NaN."""
     path = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _LOG_NAME
-    rows = [line.split() for line in path.read_text().splitlines() if line and not line.startswith("#")]
-    out = np.zeros(len(rows), dtype=LOG_DTYPE)
-    for j, r in enumerate(rows):  # fields added since a row was written (at the end) read as NaN
-        out[j] = tuple(int(r[0]) if k == 0 else float(r[k]) if k < len(r) else float("nan")
-                       for k in range(len(LOG_DTYPE.names)))
+    lines = path.read_text().splitlines()
+    header = next((ln[1:].split() for ln in lines if ln.startswith("#")), list(LOG_DTYPE.names))
+    dtype = LOG_STRESS_DTYPE if STRESS_LOG_FIELDS[0] in header else LOG_DTYPE
+    col = {name: k for k, name in enumerate(header)}
+    rows = [ln.split() for ln in lines if ln and not ln.startswith("#")]
+    out = np.zeros(len(rows), dtype=dtype)
+    for j, r in enumerate(rows):
+        out[j] = tuple(int(r[0]) if k == 0 else float(r[col[name]]) if col.get(name, len(r)) < len(r)
+                       else float("nan") for k, name in enumerate(dtype.names))
     return out
 
 
