@@ -69,3 +69,56 @@ def test_restart_and_argument_checks(tmp_path):
     periodic.cell, periodic.pbc = np.eye(3) * 10.0, True
     with pytest.raises(ValueError, match="isolated"):
         kinetic_isotope_effect(periodic, HarmonicTrap(1.0), {"H": MD}, **kw)
+
+
+class DoubleWell(HarmonicTrap):
+    """``0.25 ((x/0.5)^2 - 1)^2`` along x and a weak trap ``(y^2 + z^2)/2`` across: a bound reactant at
+    ``x = -0.5``, the barrier at 0 (the model of the bound-reactant tests of ``rpmd_rate``)."""
+
+    def __init__(self):
+        super().__init__(1.0)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        x = positions[:, 0] / 0.5
+        e = 0.25 * (x * x - 1) ** 2 + 0.5 * (positions[:, 1:] ** 2).sum(1)
+        f = -positions.clone()
+        f[:, 0] = -4 * 0.25 / 0.5 * x * (x * x - 1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": f}
+        if virial:
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(
+                0, system.long(), positions[:, :, None] * (-f)[:, None, :])
+        return out
+
+
+BOUND = dict(x_reactant=-1.0, x_barrier=0.0, atom=0, axis=0, reactant="bound")
+
+
+def test_bound_reactant_classical_and_quantum():
+    """A bound reactant (the double well): at one bead the ratio is the prefactor exactly (the classical profiles
+    are the same); at P = 8 and 300 K tunnelling and zero-point energy raise it above the prefactor, and the profiles
+    are returned on the grid."""
+    one = kinetic_isotope_effect(hydrogen(), DoubleWell(), {"H": MD}, beads=1, temperature=300.0, replicas=1,
+                                 points=11, **BOUND, **dict(KW, steps=200, discard=10.0))
+    assert one.ratio == pytest.approx(np.sqrt(MD / MH), rel=1e-12) and one.error < 1e-12
+    q = kinetic_isotope_effect(hydrogen(), DoubleWell(), {"H": MD}, beads=8, temperature=300.0, replicas=2,
+                               points=11, **BOUND, **dict(KW, steps=3000))
+    assert q.ratio > 1.2 * q.prefactor and q.error < 0.2 * q.ratio
+    assert q.nodes.shape == (11,) and q.profile[-1] == 0.0 and q.delta_f_profile[-1] == 0.0
+    assert q.profile.min() < -0.1  # the reactant well lies below the barrier
+
+
+@pytest.mark.slow
+def test_bound_kie_matches_two_rpmd_rate_calculations():
+    """For the bound double well at 300 K (P = 16) the PI-FEP kinetic isotope effect agrees with the ratio of the
+    centroid QTST rates of two ``rpmd_rate(reactant="bound")`` calculations within their combined errors."""
+    T, P = 300.0, 16
+    r = kinetic_isotope_effect(hydrogen(), DoubleWell(), {"H": MD}, beads=P, temperature=T, replicas=4, points=21,
+                               **BOUND, **dict(KW, steps=4000))
+    rate = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=P, temperature=T, points=21, replicas=4,
+                sampling_steps=4000, discard=250.0, shooting=8, shooting_steps=20, seed=2, reactant="bound")
+    h = rpmd_rate(hydrogen(), DoubleWell(), **rate)
+    d = rpmd_rate(hydrogen(), DoubleWell(), masses={"H": MD}, **rate)
+    ratio = h.k_qtst / d.k_qtst
+    err = ratio * np.hypot(h.k_qtst_error / h.k_qtst, d.k_qtst_error / d.k_qtst)
+    assert abs(r.ratio - ratio) < 4 * np.hypot(err, r.error), (r.ratio, ratio, err, r.error)

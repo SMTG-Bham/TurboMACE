@@ -18,6 +18,10 @@ in which ``c`` cancels. Classically (one bead) ``dV = 0`` and only the prefactor
 this times ``kappa_m0 / kappa_m1``, the transmission coefficients of :func:`turbomace.pimd.rpmd_rate` for each
 isotope (near 1 above the crossover temperature).
 
+For a reactant bound in a well (``reactant="bound"``) the rate is ``(2 pi beta m_a)^(-1/2) / int exp(-beta (F(x) -
+F(x_b))) dx``: the light isotope's profile comes from the mean centroid force on a grid (trapezoid), the heavy one's
+from it plus ``dF`` at every node, and the ratio of the two integrals replaces the exponential above.
+
 The coordinate is held as :func:`~turbomace.pimd.rpmd_rate` holds it, by removing its centroid momentum
 (``pimd(..., freeze_centroid=...)``). Two sets of replicas, at ``x_r`` and ``x_b``, run as walkers of one batched
 call; each keeps its beads (``beads_in_trajectory``), which are evaluated scaled and unscaled after ``discard``.
@@ -50,7 +54,12 @@ class KineticIsotopeEffect:
     m0, m1 : numpy.ndarray
         The masses ``[n]``.
     results : list of PIMDResult
-        The walkers at ``m0``: ``replicas`` at ``x_reactant``, then ``replicas`` at ``x_barrier``.
+        The walkers at ``m0``: ``replicas`` at each point (``x_reactant`` then ``x_barrier``, or the nodes of a
+        bound reactant's grid in order).
+    nodes, profile, delta_f_profile : numpy.ndarray or None
+        For a bound reactant: the grid from ``x_reactant`` to ``x_barrier``, the light isotope's centroid free
+        energy on it relative to the barrier (``F_m0(x) - F_m0(x_b)``, eV) and ``F_m1(x) - F_m0(x)`` relative to
+        its barrier value (``None`` for an unbound reactant).
     """
 
     ratio: float
@@ -63,12 +72,16 @@ class KineticIsotopeEffect:
     m0: np.ndarray
     m1: np.ndarray
     results: list
+    nodes: object = None
+    profile: object = None
+    delta_f_profile: object = None
 
 
 def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, x_barrier: float, atom: int,
                            axis: int, temperature: float = 300.0, replicas: int = 8, steps: int = 10000,
                            discard: float = 500.0, trajectory_interval: int = 10, initial_masses=None,
-                           init: str = "classical", seed: int = 0, run_dir=None,
+                           init: str = "classical", seed: int = 0, run_dir=None, reactant: str = "unbound",
+                           points: int = 12,
                            **pimd_kwargs) -> KineticIsotopeEffect:
     """The kinetic isotope effect ``k(m0) / k(m1)`` of the centroid quantum transition-state rate along
     ``xi = q_c[atom, axis]`` for a reactant unbound along ``xi`` (module docstring), from one batched run at ``m0``.
@@ -98,6 +111,16 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     init, seed, run_dir :
         As for :func:`turbomace.pimd.isotope_fep`; ``run_dir`` checkpoints the sampling under
         ``run_dir/sampling`` and resumes it.
+    reactant : str
+        ``"unbound"`` (a reactant free along the coordinate; the two points above) or ``"bound"`` (a reactant in a
+        well: ``points`` nodes from ``x_reactant``, inside the reactant's wall where the centroid density is
+        negligible, to ``x_barrier``). For a bound reactant ``k = (2 pi beta m_a)^(-1/2) / int exp(-beta (F(x) -
+        F(x_b))) dx`` (:func:`turbomace.pimd.rpmd_rate`), with the light isotope's ``F`` from the mean centroid
+        force at the nodes (trapezoid) and the heavy one's from it plus ``dF`` at every node, so
+        ``k_m0 / k_m1 = sqrt(m1_a/m0_a) int exp(-beta G_m1) / int exp(-beta G_m0)``; the error is a bootstrap
+        over the replicas at every node.
+    points : int
+        Nodes of a bound reactant's grid (at least 3).
     **pimd_kwargs
         Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``max_atoms``, ``path_integral``,
         ...). ``bias``, ``checkpoint_dir``, ``freeze_centroid``, ``constrain_centroid``, ``initial_beads``,
@@ -129,6 +152,10 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         raise ValueError("atom must index the structure and axis must be 0, 1 or 2")
     if x_barrier == x_reactant:
         raise ValueError("x_barrier must differ from x_reactant")
+    if reactant not in ("unbound", "bound"):
+        raise ValueError(f"reactant must be 'unbound' or 'bound', got {reactant!r}")
+    if reactant == "bound" and int(points) < 3:
+        raise ValueError("a bound reactant needs at least 3 points")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
     if int(replicas) < 1 or int(trajectory_interval) < 1 or not 0 <= discard < steps * timestep:
         raise ValueError("replicas and trajectory_interval must be positive and 0 <= discard < steps * timestep (fs)")
@@ -143,13 +170,15 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
                     dict(atoms=atoms, masses=masses, beads=beads, x_reactant=x_reactant, x_barrier=x_barrier,
                          atom=atom, axis=axis, temperature=temperature, replicas=R, steps=steps,
                          trajectory_interval=trajectory_interval, initial_masses=initial_masses, init=init, seed=seed,
-                         **pimd_kwargs))
-    walkers = [_set_coordinate(atoms, atom, axis, x) for x in (x_reactant, x_barrier) for _ in range(R)]
+                         reactant=reactant, points=points, **pimd_kwargs))
+    nodes = np.array([x_reactant, x_barrier]) if reactant == "unbound" else np.linspace(x_reactant, x_barrier,
+                                                                                         int(points))
+    walkers = [_set_coordinate(atoms, atom, axis, x) for x in nodes for _ in range(R)]
     mask = np.zeros((len(atoms), 3), dtype=bool)
     mask[atom, axis] = True
-    results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=[m0] * (2 * R),
+    results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=[m0] * len(walkers),
                    trajectory_interval=trajectory_interval, beads_in_trajectory=True, init=init, seed=seed,
-                   freeze_centroid=[mask] * (2 * R), checkpoint_dir=stage("sampling"), **pimd_kwargs)
+                   freeze_centroid=[mask] * len(walkers), checkpoint_dir=stage("sampling"), **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force")
     ratio = np.sqrt(m0 / m1)
@@ -161,10 +190,47 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         qc = q.mean(1, keepdims=True)
         e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
         dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
-    f_r, e_r = exponential_average(dvs[:R], beta)
-    f_b, e_b = exponential_average(dvs[R:], beta)
     prefactor = float(np.sqrt(m1[atom] / m0[atom]))
-    kie = prefactor * float(np.exp(-beta * (f_r - f_b)))
-    return KineticIsotopeEffect(ratio=kie, error=kie * beta * float(np.hypot(e_r, e_b)), delta_f_reactant=f_r,
+    if reactant == "unbound":
+        f_r, e_r = exponential_average(dvs[:R], beta)
+        f_b, e_b = exponential_average(dvs[R:], beta)
+        kie = prefactor * float(np.exp(-beta * (f_r - f_b)))
+        return KineticIsotopeEffect(ratio=kie, error=kie * beta * float(np.hypot(e_r, e_b)), delta_f_reactant=f_r,
+                                    delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
+                                    prefactor=prefactor, m0=m0, m1=m1, results=results)
+    # bound: the light profile from the mean centroid force, the heavy one shifted by dF at every node
+    forces = [[float(np.mean(r.centroid_forces[r.trajectory_steps * timestep >= discard, atom, axis]))
+               for r in results[j * R:(j + 1) * R]] for j in range(len(nodes))]
+    series = [dvs[j * R:(j + 1) * R] for j in range(len(nodes))]
+
+    def ratio_of(pick):
+        force = np.array([np.mean([forces[j][i] for i in pick[j]]) for j in range(len(nodes))])
+        df = np.array([exponential_average([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
+        g0 = _barrier_profile(nodes, force)
+        g1 = g0 + df - df[-1]
+        return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), g0, df
+    kie, g0, df = ratio_of([list(range(R))] * len(nodes))
+    rng = np.random.default_rng(int(seed))
+    boot = [ratio_of([list(rng.integers(0, R, R)) for _ in nodes])[0] for _ in range(200)]
+    f_r = float(df[0])
+    f_b = float(df[-1])
+    e_r = exponential_average(series[0], beta)[1]
+    e_b = exponential_average(series[-1], beta)[1]
+    return KineticIsotopeEffect(ratio=float(kie), error=float(np.std(boot, ddof=1)), delta_f_reactant=f_r,
                                 delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
-                                prefactor=prefactor, m0=m0, m1=m1, results=results)
+                                prefactor=prefactor, m0=m0, m1=m1, results=results, nodes=nodes, profile=g0,
+                                delta_f_profile=df - df[-1])
+
+
+def _barrier_profile(nodes, force):
+    """``F(x_i) - F(x_b)`` at the nodes from the mean force ``-dF/dx`` along the coordinate (trapezoid)."""
+    g = np.zeros(len(nodes))
+    for i in range(len(nodes) - 2, -1, -1):
+        g[i] = g[i + 1] + 0.5 * (force[i] + force[i + 1]) * (nodes[i + 1] - nodes[i])
+    return g
+
+
+def _boltzmann_integral(nodes, g, beta):
+    """``int exp(-beta g) dx`` over the nodes (trapezoid), in absolute value."""
+    w = np.exp(-beta * (g - g.min()))
+    return float(abs(np.trapezoid(w, nodes))) * float(np.exp(-beta * g.min()))
