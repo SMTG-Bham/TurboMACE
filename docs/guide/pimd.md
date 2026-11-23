@@ -890,11 +890,24 @@ r.ratio, r.error              # k_H / k_D
   (inside the reactant's wall) to `x_barrier`, the heavy one's from it plus `dF` at every node, and the ratio is
   `sqrt(m1_a/m0_a) int exp(-beta G_m1) / int exp(-beta G_m0)`, with a bootstrap error over the replicas.
   `r.nodes`, `r.profile` and `r.delta_f_profile` hold the grid and the profiles.
-- **Limits:** a Cartesian coordinate of one atom (no `cv=` yet). Isolated structures without constraints.
+- **Collective variable** (`cv=DistanceCV(...)` instead of `atom` and `axis`, for example the bond-distance
+  difference `r_OH - r_HN` of a proton transfer): the points are held by RATTLE on the centroid, as in
+  `rpmd_rate(cv=...)`, which samples them with the blue-moon weight `Z^(1/2)`, `Z = sum_i |grad_i xi|^2 / m_i` at
+  the light masses. The exponential averages, the bound profile's mean force (with its Jacobian term) and the flux
+  factor are reweighted by `Z_m0^(-1/2)`, and the prefactor becomes the ratio of the flux factors `<Z^(1/2)>` on the
+  dividing surface, each in its isotope's ensemble (the heavy one's weighted by `exp(-beta dV)`), returned as
+  `r.prefactor`. For one distance `Z` is constant and the prefactor is `sqrt(mu_1/mu_0)` of the reduced masses. The
+  error is a bootstrap over the replicas. `cv=CartesianCV(a, x)` is `atom=a, axis=x`.
+- **Limits:** isolated structures without constraints.
 - **Checked:** H against D on the Eckart barrier at 600 K (P = 16) gives 1.681 +- 0.004 against the exact quantum
   ratio 1.729 and the classical 1.414, and the ratio of two `rpmd_rate` QTST calculations is 1.676 +- 0.019; one
   bead gives the prefactor exactly. For a bound double well at 300 K (P = 16) it gives 4.61 +- 0.04 against
-  4.57 +- 0.14 from two bound-reactant `rpmd_rate` calculations (prefactor 1.41).
+  4.57 +- 0.14 from two bound-reactant `rpmd_rate` calculations (prefactor 1.41). Along a collective variable, one
+  distance at one bead gives `sqrt(mu_D/mu_H)` exactly. Along `r_OH - r_HN` with H in a soft trap off the O-N axis,
+  where `Z` varies with the geometry, one bead gives `<Z_H^(1/2)> / <Z_D^(1/2)>` of the exact Gaussian centroid
+  density on the surface within 0.05% (unweighted, the constrained runs would give 0.2% more). For a proton transfer
+  along it (a double well in `r_OH - r_HN` added, bound, P = 16, 300 K) it gives 2.95 +- 0.06 against
+  3.29 +- 0.47 from two `rpmd_rate(cv=...)` calculations (prefactor 1.40); PI-FEP's error is eight times smaller.
 
 ### Instanton rates
 
