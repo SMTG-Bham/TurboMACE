@@ -839,12 +839,16 @@ r.ratio, r.error              # k_H / k_D
   `k(m0)/k(m1) = sqrt(m1_a/m0_a) exp(-beta (dF(x_r) - dF(x_b)))`. At `P = 1` only the prefactor remains.
 - **RPMD rates:** multiply by `kappa_m0 / kappa_m1`, the transmission coefficients of `rpmd_rate` for each isotope
   (near 1 above the crossover temperature).
-- **Limits:** a Cartesian coordinate of one atom (no `cv=` yet) and a reactant free along it; a bound reactant
-  needs the reactant well's profile for both isotopes, which this does not compute. Isolated structures without
-  constraints.
+- **Bound reactant** (`reactant="bound"`, `points`): `k = (2 pi beta m_a)^(-1/2) / int exp(-beta (F(x) - F(x_b))) dx`
+  as in `rpmd_rate`. The light isotope's profile comes from the mean centroid force on a grid from `x_reactant`
+  (inside the reactant's wall) to `x_barrier`, the heavy one's from it plus `dF` at every node, and the ratio is
+  `sqrt(m1_a/m0_a) int exp(-beta G_m1) / int exp(-beta G_m0)`, with a bootstrap error over the replicas.
+  `r.nodes`, `r.profile` and `r.delta_f_profile` hold the grid and the profiles.
+- **Limits:** a Cartesian coordinate of one atom (no `cv=` yet). Isolated structures without constraints.
 - **Checked:** H against D on the Eckart barrier at 600 K (P = 16) gives 1.681 +- 0.004 against the exact quantum
   ratio 1.729 and the classical 1.414, and the ratio of two `rpmd_rate` QTST calculations is 1.676 +- 0.019; one
-  bead gives the prefactor exactly.
+  bead gives the prefactor exactly. For a bound double well at 300 K (P = 16) it gives 4.61 +- 0.04 against
+  4.57 +- 0.14 from two bound-reactant `rpmd_rate` calculations (prefactor 1.41).
 
 ### Instanton rates
 
