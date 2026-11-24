@@ -125,6 +125,41 @@ def test_hydrogen_bonds_vectorised_pairing_and_ambiguous_hydrogens():
     assert pairs == [(1, 2)]  # Ti 1 at 3.5 is the nearer
 
 
+def test_default_xh_lengths_and_overrides():
+    """#514: tabulated AMBER X-H lengths (C 1.090, N 1.010, O 0.960, S 1.336) for hydrogen_bonds(return_lengths=True);
+    the default call is unchanged; per-element overrides win; elements without a length raise or take the current one."""
+    from turbomace.constraints import XH_LENGTHS, hydrogen_bond_lengths
+
+    assert XH_LENGTHS == {"C": 1.090, "N": 1.010, "O": 0.960, "S": 1.336}
+    w = molecule("H2O")
+    plain = hydrogen_bonds(w)
+    pairs, bl = hydrogen_bonds(w, return_lengths=True)
+    assert pairs == plain and np.array_equal(bl, [0.96, 0.96])
+    # a molecule with C-H, N-H, O-H and S-H bonds, lengths in pair order
+    mol = Atoms("CHNHOHSH", positions=[[0, 0, 0], [1.1, 0, 0], [5, 0, 0], [6.0, 0, 0],
+                                      [10, 0, 0], [10.9, 0, 0], [15, 0, 0], [16.3, 0, 0]], cell=[30.0] * 3)
+    pairs, bl = hydrogen_bonds(mol, return_lengths=True)
+    assert pairs == [(0, 1), (2, 3), (4, 5), (6, 7)] and np.array_equal(bl, [1.090, 1.010, 0.960, 1.336])
+    # explicit lengths override the table, by symbol or atomic number
+    _, bl = hydrogen_bonds(mol, return_lengths=True, lengths={"O": 0.9572, 7: 1.02})
+    assert np.array_equal(bl, [1.090, 1.02, 0.9572, 1.336])
+    # the bound constraint uses them (d2 = length^2), not the starting geometry (1.1, 1.0, 0.9, 1.3 here)
+    data = FixBondLengths(pairs, bondlengths=bl).bind(mol)
+    assert np.allclose(data["d2"], np.array(bl) ** 2, rtol=1e-14)
+    # no table value: error naming the element, or the current length
+    nacl = Atoms("NaH", positions=[[0, 0, 0], [1.9, 0, 0]], cell=[20.0] * 3)
+    nacl_pairs = [(0, 1)]
+    with pytest.raises(ValueError, match="Na"):
+        hydrogen_bond_lengths(nacl, nacl_pairs)
+    assert np.allclose(hydrogen_bond_lengths(nacl, nacl_pairs, missing="current"), [1.9])
+    assert np.allclose(hydrogen_bond_lengths(nacl, nacl_pairs, lengths={"Na": 1.5}), [1.5])
+    for bad in ({"O": -1.0}, {"H": 1.0}):
+        with pytest.raises(ValueError):
+            hydrogen_bond_lengths(w, plain, lengths=bad)
+    with pytest.raises(ValueError):
+        hydrogen_bonds(w, lengths={"O": 1.0})  # needs return_lengths
+
+
 def test_per_structure_rigid_bonds_with_a_structure_without_hydrogen_bonds():
     """A batch where one structure has no X-H bond: FixBondLengths needs pairs, so that structure gets an empty
     list, which the constraints argument accepts per structure."""

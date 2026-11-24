@@ -1383,6 +1383,8 @@ class _BatchedMDRun:
         A rejected move then meets the usual skin test."""
         ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
         res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
+        if b.constraints is not None:  # the restraints' energy at the trial geometry (#514)
+            return res["energy"] + b.constraints.restraint_energy(b, pos, cell)
         return res["energy"]
 
     def record(self, b):
@@ -1962,13 +1964,15 @@ def degrees_of_freedom(n, bound, masses, fix_com):
     return max(dof, 0), com
 
 
-def check_npt_constraints(ensemble, bound):
+def check_npt_constraints(ensemble, bound, domains=False):
     """Refuse the constraint and barostat combinations a barostat cannot handle (``NotImplementedError``):
-    restraints (their forces are not in the virial the barostat reads), and FixSymmetry with barostats whose own
-    per-axis state the group average of the cell would not keep consistent."""
+    a spring to a point (it does not move with the cell, so it has no virial), bond-length and internal-coordinate
+    constraints with ``MonteCarloBarostat`` (scaling the atoms stretches the bonds), and FixSymmetry with barostats
+    whose own per-axis state the group average of the cell would not keep consistent. Atom-pair restraints add their
+    virial (#514) and position constraints hold in the reference frame of the cell."""
     if not ensemble.varies_cell or not any(bound):
         return
-    from ..constraints import ExternalForce, FixSymmetry, Hookean
+    from ..constraints import ExternalForce, FixBondLengths, FixInternals, FixSymmetry, Hookean
     from .barostats import LangevinPiston
     from .melchionna import Melchionna
     from .mtk import MaskedMTK
@@ -1976,13 +1980,26 @@ def check_npt_constraints(ensemble, bound):
     from .montecarlo import MonteCarloBarostat
 
     if any(isinstance(c, MonteCarloBarostat) for c in ensemble.components):
-        raise NotImplementedError("constraints with MonteCarloBarostat are not implemented: volume moves need "
-                                  "a constraint-aware proposal and acceptance Jacobian")
+        for cons in bound:
+            for c, _ in cons:
+                if isinstance(c, (FixBondLengths, FixInternals)):
+                    raise NotImplementedError(
+                        f"{type(c).__name__} with MonteCarloBarostat is not implemented: scaling every atom stretches "
+                        "the bonds, and the exact volume move of rigid molecules scales their centres of mass "
+                        "(molecular scaling, not available); use another barostat")
+                if isinstance(c, FixSymmetry):
+                    raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested with "
+                                              "the volume move); use another barostat")
+    for cons in bound:
+        for c, _ in cons:
+            if domains and isinstance(c, (Hookean, ExternalForce)):
+                raise NotImplementedError(f"{type(c).__name__} with a barostat and domains= is not implemented (its "
+                                          "virial is added on one device only)")
+            if isinstance(c, Hookean) and not c.variable_cell:
+                raise NotImplementedError("Hookean to a point with a barostat is not implemented: the point does not "
+                                          "move with the cell, so its virial depends on the origin; spring two atoms "
+                                          "instead")
     kinds = {type(c) for cons in bound for c, _ in cons}
-    for k in (Hookean, ExternalForce):
-        if k in kinds:
-            raise NotImplementedError(f"{k.__name__} with a barostat is not implemented: its forces are not in the "
-                                      "virial the barostat reads")
     if FixSymmetry in kinds:
         for comp in ensemble.components:
             if (isinstance(comp, LangevinPiston) and comp.anisotropic) or isinstance(comp, MaskedMTK) or \

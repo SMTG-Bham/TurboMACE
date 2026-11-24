@@ -107,6 +107,8 @@ structure must be periodic in all three directions):
 | `MonteCarloBarostat(pressure=0, interval=25, max_dv=0.01, adapt=True)` | Volume | Monte-Carlo volume moves every `interval` steps, accepted by the Metropolis rule; needs no virial, each move costs one energy-only evaluation (plus a force evaluation when accepted). Single device only; the run syncs once per step |
 
 With `MonteCarloBarostat`, CUDA force evaluations compute the virial only for logged pressure and the final stress.
+Position constraints and atom-pair restraints work with it, bond constraints do not
+(see {doc}`constraints`, "`MonteCarloBarostat` with constraints").
 An allocation failure during a trial or its accepted-force evaluation uses the MD driver's normal retry handling,
 restoring the state and random stream from before the step.
 

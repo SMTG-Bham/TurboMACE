@@ -30,6 +30,7 @@ class DomainConstraints:
             [bound], [0], 1, da.device, w, mass
         )  # one structure
         self.has_cell, self.has_bonds = self.full.has_cell, self.full.has_bonds
+        self.has_restraint_virial = self.full.has_restraint_virial
         self.system = torch.zeros(self.n, dtype=torch.int64, device=da.device)
 
     def _batch(self, batch):
@@ -125,4 +126,9 @@ def domain_constraints(constraints, at_in, driver, variable_cell=False):
         driver,
         variable_cell=variable_cell,
     )[0]
+    if variable_cell:
+        for c, _ in bound:
+            if isinstance(c, (cons_mod.Hookean, cons_mod.ExternalForce)):  # their virial is added on one device (#514)
+                raise NotImplementedError(f"{type(c).__name__} with a variable cell and domains= is not implemented "
+                                          "(its virial is added on one device only)")
     return bound, bool(bound)

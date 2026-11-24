@@ -460,14 +460,21 @@ def test_symmetry_dof_with_other_constraints_is_counted_in_the_symmetric_subspac
 
 def test_barostat_refusals():
     from turbomace.constraints import Hookean
-    from turbomace.md import LangevinPiston, MaskedMTK
+    from turbomace.md import LangevinPiston, MaskedMTK, MonteCarloBarostat
 
     at = tetragonal_argon()
-    with pytest.raises(NotImplementedError, match="Hookean"):
+    with pytest.raises(NotImplementedError, match="Hookean"):  # a spring to a point has no virial (#514)
         MD(
             LJModel(),
             ensemble=NPT(Bussi(), CRescale()),
-            constraints=[Hookean(0, 1, 1.0)],
+            constraints=[Hookean(0, at.positions[1] + 0.1, 1.0)],
+        ).run(at, steps=1)
+    MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[Hookean(0, 1, 1.0)]).run(at, steps=1)  # a pair: ok
+    with pytest.raises(NotImplementedError, match="FixSymmetry"):
+        MD(
+            LJModel(),
+            ensemble=NPT(Bussi(), MonteCarloBarostat()),
+            constraints=[FixSymmetry()],
         ).run(at, steps=1)
     with pytest.raises(NotImplementedError, match="FixSymmetry"):
         MD(
