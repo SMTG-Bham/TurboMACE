@@ -247,7 +247,8 @@ bit for bit as before. The periodic vectors themselves must be independent, and 
 three directions still raises. The stress stays zero for such structures (it is defined for cells periodic in all
 three directions only). Paths that sum images along all three cell vectors still need a cell of non-zero volume
 and raise a `RuntimeError` for a singular one: D4's charge model (`D4 ... needs a cell of non-zero volume`,
-{doc}`dispersion`) and the k-space sums of polar models (`polar: system ... has a singular cell`, {doc}`polar`).
+{doc}`dispersion`) and the k-space sums of polar models (`polar: system ... has a singular cell`, {doc}`polar`);
+in a batched `md()` run only those structures fail.
 The torch-sim adapter refuses such a cell with torch-sim's default neighbour list, which returned wrong pairs for
 it ({doc}`interfaces`).
 

@@ -202,6 +202,45 @@ def test_coincident_atoms_fail_alone_beside_an_open_singular_cell():
     assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
 
 
+def _cell_refusing_model(kind):
+    """A synthetic model whose sums take images along all three cell vectors: polar (k-space) or MACE + D4 (charges)."""
+    from turbomace import Dispersion, _core, load
+    from turbomace._testing import make_model, make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    if kind == "polar":
+        try:
+            return load(export_model(make_polar_model(num_interactions=1, recursion_steps=1)), radial="exact")
+        except (ImportError, TypeError) as exc:  # graph_longrange / PolarMACE are optional
+            pytest.skip(f"polar model unavailable ({exc})")
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("needs the host dispersion component")
+    d4 = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    return load(export_model(make_model()), radial="exact", dispersion=d4)
+
+
+@pytest.mark.parametrize("kind", ["polar", "d4"])
+def test_cell_refused_by_the_model_fails_alone(kind):
+    """#490: the searches take a slab whose c vector is zero, but polar k-space and D4's charge model need a cell of
+    non-zero volume and raise. In a batch only that slab fails (as when the search refused it); the proper slab
+    beside it runs to the end exactly as it does alone."""
+    from support.helpers import open_cell_cases
+
+    tm = _cell_refusing_model(kind)
+    bad, _, good = open_cell_cases()["slab_zero_c"]
+    ats = [good.copy(), bad.copy()]
+    for a in ats:
+        a.info.update(total_charge=0.0, total_spin=1.0)
+    md = MD(tm, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=2, seed=3, noise="hash")
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(a cell singular along its non-periodic"):
+        res = md.run(ats, temperature=300.0, steps=6, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 0
+    assert not res[0].failed and res[0].steps == 6
+    (alone,) = md.run(ats[:1], temperature=300.0, steps=6, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
+
+
 @pytest.mark.parametrize("image", [False, True])
 def test_coincident_atoms_fail_alone(image):
     """Two atoms on the same point (or on each other's periodic image) fail their structure, which the neighbour

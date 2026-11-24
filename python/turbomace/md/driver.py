@@ -1328,17 +1328,23 @@ class _BatchedMDRun:
         of the neighbour search or of the engine's geometry check (#493), when its cell collapsed so far that the list
         cutoff spans more periodic images than the search takes, or when a search of that structure alone rejects
         its geometry (a singular cell, a periodic wrap or image shift beyond int32, coincident atoms) or finds atoms
-        closer than ``_CLOSE_DIST``. Runs only on this failure path (no per-step cost): one host copy of the cells
-        and, if needed, one small search per structure."""
+        closer than ``_CLOSE_DIST``. When a polar model's k-space sum or D4's charge model refused a cell
+        (``_CELL_ERRORS``), the structures periodic in some directions only with a singular cell are blamed (#490: the
+        searches take those cells, so a search alone would clear them). Runs only on this failure path (no per-step
+        cost): one host copy of the cells and, if needed, one small search per structure."""
         runaway = _runaway_of(b, pos)
         if bool(runaway.any()):
             b.bad = runaway
             b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
                                f"{type(exc).__name__}: {exc}")
             raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
-        if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS):
+        if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS + _CELL_ERRORS):
             return
-        bad, reason = _rejected_of(b, pos, cell, self.r_list)
+        bad = None
+        if any(s in str(exc) for s in _CELL_ERRORS):  # polar or D4 refused an open singular cell (#490)
+            bad, reason = _cell_refused_of(b, cell)
+        if bad is None:
+            bad, reason = _rejected_of(b, pos, cell, self.r_list)
         if bad is None:
             return
         b.bad = bad
@@ -1697,6 +1703,27 @@ _CLOSE_DIST = 1.0e-6
 # searches' bin table (CUDA, Metal) and the CPU list (int32 repeat counts)
 _IMAGE_LIMIT = {"cpu": 2**31 - 2}
 _IMAGE_LIMIT_GPU = 2**20
+# Errors of the sums that take images along all three cell vectors and so refuse a partially periodic cell that is
+# singular along its open directions, which the searches accept (#490): polar k-space ("polar: system 3 has a singular
+# cell") and D4's charge model ("... needs a cell of non-zero volume"). _cell_refused_of traces them to structures.
+_CELL_ERRORS = ("has a singular cell", "needs a cell of non-zero volume")
+
+
+def _cell_refused_of(b, cell):
+    """``(bad, reason)``: the structures periodic in some directions only whose cell is finite and singular
+    (``|det| <= 1e-12``), after an evaluation raised one of ``_CELL_ERRORS``; ``(None, None)`` if there are none. One
+    host copy of the cells, failure path only (#490)."""
+    cell_h = np.asarray(cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(b.S, 3, 3)
+    pbc_h = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items])
+    with np.errstate(all="ignore"):
+        bad = (pbc_h.any(1) & ~pbc_h.all(1) & np.isfinite(cell_h).all((1, 2))
+               & ~(np.abs(np.linalg.det(cell_h)) > 1e-12))
+    if not bad.any():
+        return None, None
+    return (torch.as_tensor(bad, device=cell.device),
+            "a cell singular along its non-periodic directions, which the neighbour searches take but this model's "
+            "sums over images along all three cell vectors (polar k-space, D4 charges) do not: give the vacuum a "
+            "cell vector")
 
 
 def _rejected_of(b, pos, cell, r_list):
