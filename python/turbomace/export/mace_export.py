@@ -766,6 +766,7 @@ class Exporter:
             # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
             # l >= 1 features are in that frame: the engines do the same
             P.meta["sh_frame"] = "yzx"
+        _flush_subnormal(P)
         return P
 
     def _head_suffixes(self):
@@ -1025,6 +1026,44 @@ def _np_gate(x: np.ndarray, a: Dict) -> np.ndarray:
         g = gates[:, goff: goff + mul]
         y[:, oo[bo]: oo[bo] + mul * d] = (blk * g[:, :, None]).reshape(-1, mul * d)
     return y
+
+
+def _flush_subnormal(prog: Program) -> int:
+    """Set every float64 weight and float attribute of ``prog`` with ``0 < |x| <`` the smallest normal float64 to zero
+    (#505, follow-up of #303). MACE-MPA-0 medium carries 3217 such values; x86 arithmetic on them takes a slow path.
+    Every engine also sets the values that are subnormal in its own precision to zero when it loads a model, so for
+    the engines this changes nothing; it keeps them out of new ``.tmace`` files. ``TM_FLUSH_SUBNORMAL=0`` (any value
+    starting with ``0``, as in the engines) keeps them. Returns the number of values set to zero."""
+    if os.environ.get("TM_FLUSH_SUBNORMAL", "").startswith("0"):
+        return 0
+    tiny = float(np.finfo(np.float64).tiny)
+    n = 0
+    for v in prog.tensors.values():
+        if v.dtype == np.float64:
+            sub = (v != 0) & (np.abs(v) < tiny)
+            c = int(np.count_nonzero(sub))
+            if c:
+                v[sub] = 0.0
+                n += c
+
+    def walk(x):
+        nonlocal n
+        if isinstance(x, float):
+            if x != 0 and abs(x) < tiny:
+                n += 1
+                return 0.0
+            return x
+        if isinstance(x, list):
+            return [walk(y) for y in x]
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items()}
+        return x
+
+    for op in prog.ops:
+        op.attrs = walk(op.attrs)
+    if n:
+        log.info("export: %d float64-subnormal weight values set to zero", n)
+    return n
 
 
 def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None,

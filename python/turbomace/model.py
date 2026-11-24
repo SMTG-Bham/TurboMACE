@@ -109,6 +109,77 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     engine.release_workspace()
 
 
+def _host_free_bytes():
+    """Host memory a new allocation can use, or ``None`` when it cannot be read (not Linux): ``MemAvailable`` of
+    ``/proc/meminfo``, capped by the free part (limit minus usage) of every memory-limited cgroup from this process's
+    own up to the root (cgroup v2 ``memory.max`` / ``memory.current``, v1 ``memory.limit_in_bytes`` /
+    ``memory.usage_in_bytes``), so a batch job's memory request counts, not only the node's."""
+    try:
+        with open("/proc/meminfo") as f:
+            free = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+    try:
+        with open("/proc/self/cgroup") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return free
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        if parts[0] == "0" and parts[1] == "":  # v2
+            root, limit_name, usage_name = "/sys/fs/cgroup", "memory.max", "memory.current"
+        elif "memory" in parts[1].split(","):  # v1
+            root, limit_name, usage_name = "/sys/fs/cgroup/memory", "memory.limit_in_bytes", "memory.usage_in_bytes"
+        else:
+            continue
+        path = parts[2].rstrip("/")
+        while True:
+            try:
+                with open(f"{root}{path}/{limit_name}") as f:
+                    lim = f.read().strip()
+                with open(f"{root}{path}/{usage_name}") as f:
+                    use = int(f.read().strip())
+                if lim != "max" and int(lim) < (1 << 62):
+                    free = min(free, max(0, int(lim) - use))
+            except (OSError, ValueError):
+                pass
+            if not path:
+                break
+            path = path.rsplit("/", 1)[0]
+    return free
+
+
+# The CPU search's peak per edge (#505: SrTiO3 98415 atoms, 7.28M edges, peak RSS +145.5 bytes per edge while the
+# list is built, 65.5 kept; job 62872779), with some margin
+_CPU_LIST_BYTES_PER_EDGE = 160
+
+
+def _release_cpu_for_list(engine, n_atoms):
+    """The MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU (#505): release the engine's workspace before
+    the next neighbour list only when the list (``_CPU_LIST_BYTES_PER_EDGE`` per edge, estimated from the engine's last
+    graph, plus 1 GiB) would not fit in the free host memory beside it (the CUDA rule W2 above). A released arena is
+    faulted in again by the next call: MACE-OMAT-0 medium, SrTiO3 98415 atoms, 72 Ice Lake threads, +212 ms fp32 and
+    +275 ms fp64 (18% and 13% of a call; 25-40 ms per GB of arena, so about 2-3 s per rebuild at 1M atoms; job
+    62872163). ``TM_NL_RELEASE=1`` always releases (the rule before #505); no estimate (not Linux, no graph yet) releases.
+    """
+    if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
+        return
+    if not env_is("TM_NL_RELEASE", "1"):
+        try:
+            rep = engine.memory_report()
+            n_prev, e_prev = int(rep.get("n_nodes", 0)), int(rep.get("n_edges", 0))
+            free = _host_free_bytes()
+            if n_prev > 0 and e_prev > 0 and free is not None:
+                edges = 1.05 * e_prev * n_atoms / n_prev
+                if free >= _CPU_LIST_BYTES_PER_EDGE * edges + (1 << 30):
+                    return
+        except Exception:  # noqa: BLE001 - no estimate: release as before
+            pass
+    engine.release_workspace()
+
+
 # The counts-only search (no edge arrays) of a regen plan peaks at about this many bytes per atom (cell list, bins, sort
 # temporaries, counts; measured 10M atoms), so the engine's workspace is kept beside it when this much is free.
 _COUNTS_SEARCH_BYTES_PER_ATOM = 300

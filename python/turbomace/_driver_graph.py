@@ -29,13 +29,15 @@ def _metal_search(tm):
 
 def _release_for_rebuild(tm, n_atoms, per_atom=0):
     """Free a large engine's workspace so the next neighbour list can fit alongside it."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_for_list
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_cpu_for_list, _release_for_list
 
     if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
         if tm.is_cuda:
             _release_for_list(tm.engine, n_atoms, tm.device, per_atom)  # kept when the list fits beside it (W2)
-        else:
+        elif getattr(tm, "is_hip", False):
             tm.engine.release_workspace()
+        else:
+            _release_cpu_for_list(tm.engine, n_atoms)  # the same rule in host memory (#505)
 
 
 def _release_for_optimizer(tm, n_atoms):

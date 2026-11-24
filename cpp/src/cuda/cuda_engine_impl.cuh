@@ -53,6 +53,7 @@
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
+#include "turbomace/subnormal.hpp"
 
 #ifndef TM_REAL
 #define TM_REAL double
@@ -265,6 +266,7 @@ struct CudaEngineImpl {
       if (n == m) return;
     notices.push_back(m);
   }
+  int64_t subnormal_params = 0;  // subnormal parameter values kept by add_op (TM_FLUSH_SUBNORMAL=0), for the notice
   std::vector<DValue> values;
   std::vector<int> out_values;  // add_output: graph-sized data live to the end of the call
   bool outputs_ready = false;   // the last call's outputs can be read (node_output)
