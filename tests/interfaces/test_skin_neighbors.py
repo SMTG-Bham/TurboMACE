@@ -186,6 +186,51 @@ def test_skin_reuse_matches_fresh_lists_along_a_trajectory_with_cell_changes(mod
     assert ref.neighbors.n_builds == steps
 
 
+def _close(a, b):
+    assert a.keys() == b.keys()
+    for k in a:
+        np.testing.assert_allclose(a[k], b[k], rtol=1e-12, atol=1e-12, err_msg=k)
+
+
+def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
+    """compute(atoms, skin=...) (#507): one list kept by the model, reused while the skin rule holds, rebuilt when
+    an atom moves beyond it, the cell strains, the numbers or the periodic flags change; results agree with fresh
+    lists to rounding throughout, including a two-atom cell with many images."""
+    rng = np.random.default_rng(7)
+    tiny = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.1, 0.3, 0.2]],
+                 cell=[[2.6, 0.1, 0.0], [0.3, 2.4, 0.1], [0.0, 0.2, 2.7]], pbc=True)
+    for at in (periodic_atoms(), tiny):
+        model._skin_nl = None
+        kw = dict(forces=True, stress=True, node_energy=True)
+        _close(model.compute(at, skin=0.5, **kw), model.compute(at, **kw))
+        nl = model._skin_nl
+        assert nl.n_builds == 1
+        for _ in range(5):  # small moves: reused
+            cur = at.copy()
+            cur.positions += rng.normal(scale=0.01, size=cur.positions.shape)
+            _close(model.compute(cur, skin=0.5, **kw), model.compute(cur, **kw))
+        assert nl.n_builds == 1 and model._skin_nl is nl
+        cases = [at.copy(), strained(at, np.diag([1.2] * 3)), at.copy(), at.copy()]
+        cases[0].positions[0] += [0.3, 0.0, 0.0]  # 2 * 0.3 > 0.5
+        cases[2].numbers[0] = 6 if at.numbers[0] != 6 else 8
+        cases[3].pbc = [True, True, False]
+        for k, cur in enumerate(cases):
+            _close(model.compute(cur, skin=0.5, **kw), model.compute(cur, **kw))
+            assert nl.n_builds == 2 + k
+    assert model.compute([tiny], skin=0.5)["energy"].shape == (1,)  # a list of one
+
+
+def test_compute_skin_zero_is_the_fresh_path_and_bad_skins_raise(model):
+    at = periodic_atoms()
+    a, b = model.compute(at), model.compute(at, skin=0.0)
+    assert all(np.array_equal(a[k], b[k]) for k in a)
+    for bad in (-0.1, float("nan"), "auto", True):
+        with pytest.raises(ValueError, match="skin"):
+            model.compute(at, skin=bad)
+    with pytest.raises(ValueError, match="one structure"):
+        model.compute([at, at], skin=0.5)
+
+
 def test_non_periodic_structures_still_work(model):
     mol = sample_structures()[2]
     mol.calc = TurboMACECalculator(model)

@@ -249,6 +249,28 @@ The stress is zero for a structure that is not periodic in all three directions.
 ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
 stress=False)` returns the energy alone.
 
+### Reusing the neighbour list between calls
+
+By default every `compute` call builds a fresh neighbour list within `r_max`. When you evaluate one structure
+over and over with small moves (your own MD or optimisation loop, finite differences), pass a Verlet skin on a CPU
+model:
+
+```python
+for step in range(1000):
+    atoms.positions += ...
+    res = model.compute(atoms, skin=0.5)
+```
+
+The model then keeps the list of the last call, built out to `r_max + skin`, and reuses it while no pair can have
+entered the cutoff (the rule of the ASE calculator: same atomic numbers and periodic flags, and twice the largest
+displacement plus the strain times `r_max + skin` below `skin`). The list and the engine's graph preparation are
+then skipped: with MACE-MP-0 small and a 0.5 Å skin, 4-20% of a call for 2-40 atoms and 1-8% for 216-4096
+atoms at 16 threads, less at one thread (#507). The results agree with `skin=0` to rounding, not bit for bit: pairs
+beyond `r_max` contribute zero, but the edges can come in another order (a 2-atom cell differed by 3.6e-15 eV in fp64).
+Calls on unrelated structures rebuild the wider list every time, which is slower than `skin=0`. The option takes
+one structure (batches build a fresh list per call) and raises on GPU models; there the ASE calculator
+({doc}`interfaces`) and `TorchSimModel` keep skin lists.
+
 ## Compute a batch
 
 ```python

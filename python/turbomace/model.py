@@ -1427,7 +1427,7 @@ class TurboMACE:
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
-                node_energy: bool = False, max_atoms: Optional[int] = None):
+                node_energy: bool = False, max_atoms: Optional[int] = None, skin: float = 0.0):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
@@ -1461,6 +1461,17 @@ class TurboMACE:
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
             CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
+        skin : float, optional
+            Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
+            ``skin > 0`` (one structure on a CPU model; #507) the model keeps the list of the last call, built out to
+            ``r_max + skin``, and reuses it while no pair can have entered the cutoff
+            (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
+            and periodic flags, and ``2u + eps (r_max + skin) < skin`` for the displacement ``u`` and strain
+            ``eps`` since that list was built. This saves the list and the engine's graph build on the reused calls
+            (MACE-MP-0 small, skin 0.5, 16 threads: 4-20% of a call for 2-40 atoms, 1-8% for 216-4096 atoms).
+            Pairs beyond ``r_max`` contribute zero, but the list's edges can be in another order than a fresh list's,
+            so results can differ from ``skin=0`` at rounding level (a 2-atom cell: 3.6e-15 eV in fp64). Calls on
+            unrelated structures rebuild the wider list every time, which is slower than ``skin=0``.
 
         Returns
         -------
@@ -1501,6 +1512,8 @@ class TurboMACE:
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if skin:
+            return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and _cuda_gpu_list(atoms_list):
@@ -1509,6 +1522,26 @@ class TurboMACE:
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads (#505)
             g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+    def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy):
+        """:meth:`compute` with ``skin > 0``: one structure on a CPU model, on a Verlet-skin list kept by the model."""
+        from .neighbors import SkinGraphBuilder, check_skin
+
+        if isinstance(skin, str) or isinstance(skin, bool):
+            raise ValueError("compute(skin=...) takes a finite non-negative number of Angstrom")
+        skin = float(check_skin(float(skin)))
+        if self.is_cuda or self.is_metal or self.is_hip:
+            raise NotImplementedError("compute(skin=...) runs on CPU models; on a GPU use the ASE calculator or "
+                                      "TorchSimModel, which keep skin lists")
+        if len(atoms_list) != 1:
+            raise ValueError("compute(skin=...) takes one structure (a list of one is fine); batches build a fresh "
+                             "list per call")
+        nl = getattr(self, "_skin_nl", None)
+        if nl is None or nl.skin != skin:
+            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin)
+        with omp_threads(self):  # the model's num_threads (#505)
+            g, cells, pbcs = nl(atoms_list[0])
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
