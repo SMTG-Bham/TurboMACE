@@ -16,6 +16,12 @@ from .base import Constraint, _Packed, _cat, _number
 
 # ---------------------------------------------------------------- space-group symmetry
 
+# The most lattice points the lattice-rotation search lists (#490): 2^26, about 7 GB at its peak. The box is
+# (2 n_k + 1) along each lattice direction k, n_k = ceil((longest cell vector + symprec) / plane spacing k): about
+# 3 x 3 x 3 for a compact cell, 669 x 669 x 5 for a 1000 A slab of a 3 A surface cell.
+_MAX_LATTICE_POINTS = 1 << 26
+
+
 def _lattice_rotations(cell, symprec, angle_tolerance=None):
     """Cartesian rotations ``Q`` (orthogonalised) that map the lattice of ``cell`` (rows) onto itself.
 
@@ -25,7 +31,15 @@ def _lattice_rotations(cell, symprec, angle_tolerance=None):
     inv = np.linalg.inv(cell)
     lengths = np.linalg.norm(cell, axis=1)
     rmax = lengths.max() + symprec
-    nmax = np.ceil(rmax * np.linalg.norm(inv, axis=0)).astype(int)  # |n_k| <= |v| |inv[:, k]|
+    reach = np.ceil(rmax * np.linalg.norm(inv, axis=0))  # |n_k| <= |v| |inv[:, k]|
+    # #490: the search lists every lattice point of that box (about 100 bytes each at its peak); a thin or skewed
+    # cell makes it huge. Counted in floats before anything is allocated.
+    points = float(np.prod(2.0 * reach + 1.0))
+    if not points <= _MAX_LATTICE_POINTS:
+        raise ValueError(f"symmetry search: the cell's longest vector spans {points:.3g} lattice points "
+                         f"({' x '.join(f'{2 * r + 1:.0f}' for r in reach)}), more than {_MAX_LATTICE_POINTS}; the "
+                         f"cell is too thin or too skewed: reduce it first (ase.geometry.minkowski_reduce)")
+    nmax = reach.astype(int)
     grid = np.array(np.meshgrid(*[np.arange(-m, m + 1) for m in nmax], indexing="ij")).reshape(3, -1).T
     vecs = grid @ cell
     vlen = np.linalg.norm(vecs, axis=1)

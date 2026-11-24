@@ -202,7 +202,10 @@ print(r.atoms.cell.cellpar())
 directions. A structure that is only nearly symmetric keeps its asymmetric part unchanged; move it onto the
 exact symmetric structure first with `symmetrize`. `angle_tolerance` (degrees) matches the cell angles as
 angles when searching; `rotations` and `translations` (fractional, e.g. from spglib or moyopy, in the
-structure's own cell and atom order) give the operations instead of searching.
+structure's own cell and atom order) give the operations instead of searching. The search lists every
+lattice point within the longest cell vector; a cell so thin or skewed that these exceed 2^26 (a needle of
+1000 Å by 0.1 Å, say) raises `ValueError: symmetry search: ...` before anything is allocated (#490):
+reduce the cell first (`ase.geometry.minkowski_reduce`) or pass the operations.
 
 ### Symmetric MD, a fixed-symmetry anneal
 
