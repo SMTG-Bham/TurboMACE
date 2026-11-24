@@ -187,5 +187,6 @@ rebuild the graph when atoms move far.
 :::{warning}
 Only first derivatives with respect to positions are available. `create_graph=True`, Hessians and
 gradients with respect to the model weights raise `RuntimeError` or are not provided, so the op
-cannot be used for training. For stress, use `compute` or `compute_graph`.
+cannot be used for training. For stress, use `compute` or `compute_graph`. For second derivatives and
+weight gradients, use the (much slower) training path, {doc}`training`.
 :::

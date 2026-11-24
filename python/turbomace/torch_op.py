@@ -6,7 +6,8 @@ inside larger torch computations (e.g. combined potentials, constraints,
 structure optimisation with torch optimisers). Requests to construct a
 derivative graph (``create_graph=True``), including Hessian calculations,
 are rejected because the engine does not provide second derivatives.
-Gradients with respect to model weights are not provided.
+Gradients with respect to model weights are not provided. Both are available,
+on the CPU and much slower, from :class:`turbomace.training.TrainableProgram`.
 """
 
 from __future__ import annotations
@@ -34,7 +35,8 @@ class _Energy(torch.autograd.Function):
             # can silently produce a zero Hessian with strict=False.
             raise RuntimeError(
                 "TurboMACE energy supports only first-order derivatives; "
-                "create_graph=True and higher derivatives are not supported.")
+                "create_graph=True and higher derivatives are not supported. For second derivatives "
+                "or weight gradients (training) use turbomace.training.TrainableProgram.")
         forces, system = ctx.saved_tensors
         g = -forces * grad_e.to(forces.dtype)[system].unsqueeze(-1)
         return (g.to(grad_e.dtype),) + (None,) * 9

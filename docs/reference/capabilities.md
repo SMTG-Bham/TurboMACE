@@ -57,7 +57,8 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |
 | Vibrations with constraints other than FixAtoms, FixCartesian, FixedPlane and FixedLine; constrained Phonons | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free | **no**: `ValueError`: a partial constraint keeps an atom's free directions (#431), others have no per-atom free directions; phonons are the periodic crystal's modes with every atom free |
 | Autograd op `torch_op.energy` (first derivatives) | **yes** | **yes** | **yes**: resident ROCm tensors | **yes**: `mps` tensors in fp32 |
-| Second derivatives (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
+| Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians) | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` | **no**: `RuntimeError` |
+| Training path `training.TrainableProgram` (any-order derivatives, weight gradients) | **partial**: pure torch in float64 with the exact radial MLP, much slower than the engine; no polar models or dispersion | **no**: `ValueError`: CPU tensors only | **no**: `ValueError`: CPU tensors only | **no**: `ValueError`: CPU tensors only |
 | `torch_op` gradients with respect to shifts, cells, total charges or external fields | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters | **no**: `ValueError`: positions only; model weights are not torch parameters |
 | Charge and spin inputs through MD, relaxation, PIMD and `torch_op` | **yes**: read from `atoms.info` as `compute` reads them; `torch_op.energy` takes `features` or `total_charges`/`total_spins` | **yes**: also `domains=`, from the `ase.Atoms` input; a `DistributedAtoms` input has no `info` and gets the defaults (charge 0, spin 1) | **yes**: `torch_op.energy`; HIP has no MD or relaxation drivers | **yes** |
 | torch-sim model | **yes** | **yes** | **no**: `NotImplementedError` | **yes**: `mps` tensors in fp32; the neighbour list is built on the host |
@@ -91,10 +92,12 @@ These are limits of the hardware or of the design, not work waiting to be done.
   ({doc}`../guide/polar`, {doc}`../guide/dispersion`).
 - **LAMMPS on Metal runs on one MPI rank**, because the Metal engine has no exchange of layer features between ranks
   ({doc}`../guide/lammps`).
-- **Second derivatives are not provided on any backend.** `torch_op.energy` has a hand-written first-order VJP;
+- **The engines provide first derivatives only.** `torch_op.energy` has a hand-written first-order VJP;
   `create_graph=True` and Hessians raise `RuntimeError` ({doc}`../guide/compute`). The VJP is with respect to the
   positions only: shifts, cells, total charges and external fields that require gradients raise `ValueError`, and the
-  exported weights are fixed (inference only, not training).
+  exported weights are fixed. Second derivatives and weight gradients (training) come from
+  `turbomace.training.TrainableProgram` ({doc}`../guide/training`), which evaluates the program in plain torch on
+  the CPU, much more slowly than the engines.
 - **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE and PolarMACE, spherical harmonics up to
   l = 6 (the generated native kernels), polar multipoles and field features up to l = 1, and analytic GTO radial
   integrals. Anything else raises at export ({doc}`../guide/export`).
