@@ -1540,7 +1540,8 @@ class TurboMACE:
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
             nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin)
-        g, cells, pbcs = nl(atoms_list[0])
+        with omp_threads(self):  # the model's num_threads (#505)
+            g, cells, pbcs = nl(atoms_list[0])
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
 
     def _compute_hip(self, atoms_list, forces, stress, node_energy, single, max_atoms):
