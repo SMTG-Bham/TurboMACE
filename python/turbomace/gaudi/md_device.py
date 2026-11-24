@@ -310,14 +310,13 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     R = _Resident(model, atoms, skin, "relax_fire")
     rt, N = model.rt, len(atoms)
     R.rebuild(np.asarray(atoms.positions, np.float64))
-    F_addr = model.buf.get("F", 12 * N)
     fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     dt, a, n, fresh = float(opt.dt0), float(opt.astart), 0, True
     k, converged = 0, False
     while True:
         energy = R.forces()
-        f = rt.d2h(F_addr, fbuf).astype(np.float64)
+        f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)  # the force step's buffer (after it ran)
         fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
         if not (np.isfinite(energy) and np.isfinite(fa)):
             break
