@@ -462,7 +462,7 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
   about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
   call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0
   medium fp32 then needs about 54 KB per atom instead of 70.
-- **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on
+- **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 4 GiB on
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
   elements in one structure grow them. On the CPU, models with `apply_cutoff=False`, a distance transform and no

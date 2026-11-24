@@ -108,7 +108,7 @@ def test_spline_budget_defaults_per_device():
     of GPU memory between 512 MiB and 4 GiB (MACE-OMAT-0 medium needs 871 MB in fp32, 1742 MB in fp64)."""
     from turbomace.model import default_spline_budget
 
-    assert default_spline_budget("cpu") == 2 << 30
+    assert default_spline_budget("cpu") == 4 << 30  # #491 (was 2 GiB)
     assert default_spline_budget("metal") == 512 << 20
     b = default_spline_budget("cuda:0")
     assert 512 << 20 <= b <= 4 << 30
