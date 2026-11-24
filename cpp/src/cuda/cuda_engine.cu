@@ -1544,12 +1544,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
   const int nYc = int(E.values[E.Y_id].cols);
-  // TM_ATT_ALIAS (default on, #498): an Att conv's dE/dR shares R's buffer when its receiver pass overwrites R in
+  // TM_ATT_ALIAS=1 (opt-in, #498): an Att conv's dE/dR shares R's buffer when its receiver pass overwrites R in
   // place (CConv::alias_ok), under the same conditions as the gradient overwrite below, and no other op reads R
-  // in its backward
+  // in its backward. It halves the edge MLP's per-edge memory but the NVRTC receiver pass runs about 3.5x slower
+  // writing over the lines it has just read (A100-80, 128 channels: 1.35 -> 4.92 ms at 1080 atoms fp32, the call
+  // +17-29%; streaming stores 4.73 ms), so it is for memory-limited runs only
   std::vector<char> alias(E.values.size(), 0);
   {
-    static const bool alias_on = env_on("TM_ATT_ALIAS");
+    static const bool alias_on = env_flag("TM_ATT_ALIAS");
     static const bool ovw_on = env_on("TM_ATT_OVW");
     if (alias_on && ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on && !E.geo_tiled && !E.y_tiled) {
       for (auto& op : E.ops)

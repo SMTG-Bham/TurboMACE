@@ -155,15 +155,15 @@ np.savez({out!r}, **out)
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_conv_weight_gradient_shares_the_weights_buffer_cuda(tmp_path, precision):
-    """TM_ATT_ALIAS (#498): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
+    """TM_ATT_ALIAS=1 (#498, opt-in): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
     before it writes its gradient, the per-edge dE/dH sender sums never read R), so the edge MLP's two [E, K]
     layers share one buffer each: the same bits as separate buffers (TM_ATT_ALIAS=0) and as the zeroed, added
-    gradient (TM_ATT_OVW=0, which also turns the alias off), with and without graph replay."""
+    gradient (TM_ATT_OVW=0, which also turns the alias off), with and without graph replay; off by default."""
     skip_unless_cuda()
     tests = str(Path(__file__).resolve().parents[1])
     runs = {}
-    for tag, extra in (("alias", {}), ("noalias", {"TM_ATT_ALIAS": "0"}), ("noovw", {"TM_ATT_OVW": "0"}),
-                       ("nograph", {"TM_GRAPH": "0"})):
+    for tag, extra in (("alias", {"TM_ATT_ALIAS": "1"}), ("noalias", {}), ("noovw", {"TM_ATT_ALIAS": "1", "TM_ATT_OVW": "0"}),
+                       ("nograph", {"TM_ATT_ALIAS": "1", "TM_GRAPH": "0"})):
         out = tmp_path / f"alias_{precision}_{tag}.npz"
         env = python_env(dict(extra, TM_ATT_PAIR="0"),
                          remove=("TM_PROFILE", "TM_ATT_MLP", "TM_ATT_OVW", "TM_ATT_ALIAS", "TM_CONV_GHBUF", "TM_GRAPH"))
