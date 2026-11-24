@@ -248,6 +248,45 @@ def test_md_with_mixed_heads_follows_each_heads_trajectory():
         np.testing.assert_array_equal(out[s].atoms.get_velocities(), r.atoms.get_velocities())
 
 
+def test_pimd_with_mixed_heads_follows_each_heads_run():
+    """Batched path-integral MD of walkers with different heads (atoms.info["head"], spread to every bead through the
+    drivers' features): each walker's beads and energy have the bits of its head's single-head program on the same
+    walkers (the noise is keyed per walker, and skin=0 rebuilds the lists every step in both runs)."""
+    from turbomace.pimd import pimd
+
+    model = make_model(heads=["a", "b"])
+    multi, single = export_model(model, heads="all"), {h: export_model(model, head=h) for h in "ab"}
+    structures = [a for a in _structures(["a", "b"]) if a.pbc.all()]
+    assert {_head_of(multi, a) for a in structures} == {"a", "b"}
+    kw = dict(beads=2, steps=6, temperature=300.0, timestep=0.25, skin=0.0, log_interval=3, seed=3)
+    out = pimd(structures, load(multi), **kw)
+    ref = {h: pimd(structures, load(p), **kw) for h, p in single.items()}
+    for s, at in enumerate(structures):
+        h = _head_of(multi, at)
+        other = ref["b" if h == "a" else "a"][s]
+        assert not out[s].failed and out[s].energy != other.energy  # the head matters
+        np.testing.assert_array_equal(out[s].beads, ref[h][s].beads)
+        assert out[s].energy == ref[h][s].energy
+
+
+def test_vibrations_with_mixed_heads_match_each_molecule_alone():
+    """Vibrations of molecules with different heads in one run (their displaced copies batched together): each
+    result has the bits of its molecule's run alone with its head's single-head program."""
+    from turbomace.vibrations import Vibrations
+
+    model = make_model(heads=["a", "b"])
+    multi, single = export_model(model, heads="all"), {h: export_model(model, head=h) for h in "ab"}
+    mols = [a for a in _structures(["a", "b"]) if not a.pbc.any()]
+    assert sorted(_head_of(multi, a) for a in mols) == ["a", "b"]
+    out = Vibrations(load(multi), max_batch=7).run(mols)
+    for at, r in zip(mols, out):
+        h = _head_of(multi, at)
+        alone = Vibrations(load(single[h])).run(at)
+        other = Vibrations(load(single["b" if h == "a" else "a"])).run(at)
+        assert r.energy == alone.energy and r.energy != other.energy
+        np.testing.assert_array_equal(r.to_ase().get_hessian_2d(), alone.to_ase().get_hessian_2d())
+
+
 def test_relax_with_mixed_heads_matches_each_structure_alone():
     """A batched relaxation whose structures have different heads (and finish at different steps, so the batch is
     compacted): each result is that of the structure relaxed alone with its head's single-head program."""

@@ -46,12 +46,14 @@ res = tm.compute([a, b])         # a with pt_head, b with Default, in one engine
 Every structure gets the same bits as the single-head file of its head gives it in the same batch: the program
 computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
 head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
-`atoms.info["head"]` the same way. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
+`atoms.info["head"]` the same way; the torch-sim model reads a `head` attribute of the state (one name or
+index per system, or one for all). The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
 take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
 Such a file runs on the CPU only: loading it on CUDA, HIP or Metal raises `NotImplementedError`, and the
-LAMMPS pair style refuses it (it reads a per-structure input). It is written with format version 2, so older
+LAMMPS pair style refuses it (it reads a per-structure input). `domains=` needs CUDA, so it does not take such a
+file either. It is written with format version 2, so older
 TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export
 one head per file. A single-head file ignores `atoms.info["head"]`.
 

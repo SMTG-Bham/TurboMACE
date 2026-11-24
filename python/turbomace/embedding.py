@@ -260,6 +260,8 @@ def _head_index(names, value):
         if value not in names:
             raise ValueError(f"head {value!r} is not one of this program's heads {names}")
         return names.index(value)
+    if isinstance(value, (float, np.floating)) and np.isfinite(value) and float(value).is_integer():
+        value = int(value)  # an index that went through a float array
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise ValueError(f"a head must be a head name or an integer index into {names}; got {value!r}")
     if not 0 <= int(value) < len(names):
@@ -301,6 +303,10 @@ def head_rows(program, n_systems: int, value=None) -> np.ndarray:
                        dtype=np.int64)
     if arr.shape != (n_systems,):
         raise ValueError(f"heads need one entry per system ({n_systems}); got shape {arr.shape}")
+    if arr.dtype.kind == "f":  # indices that went through a float array (the PIMD drivers tile features as float64)
+        if not (np.isfinite(arr).all() and np.equal(arr, np.floor(arr)).all()):
+            raise ValueError(f"head indices must be integers; got {arr}")
+        arr = arr.astype(np.int64)
     if arr.dtype.kind in "iu":
         if ((arr < 0) | (arr >= len(names))).any():
             raise ValueError(f"head indices must be in [0, {len(names)}) for the heads {names}")

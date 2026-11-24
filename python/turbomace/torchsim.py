@@ -227,11 +227,18 @@ class TorchSimModel(ModelInterface):
                 c["dev_" + k] = c[k].to(self._device)
 
     def _features(self, state):
+        from .embedding import program_heads
+
         spec = self.tm.program.meta.get("embedding")
-        if not spec:
+        heads = bool(program_heads(self.tm.program))
+        if not spec and not heads:
             return None
         out = {}
-        for f in spec["features"]:
+        if heads:  # several heads in one program (#516): state.head, one per system (names or indices) or one
+            v = system_value(state, ("head",))
+            if v is not None:
+                out["head"] = v
+        for f in (spec or {}).get("features", ()):
             name = f["name"]
             # torch-sim names (charge / spin), possibly in extras; an attribute that is None counts as absent
             v = system_value(state, (name, name.replace("total_", "")))
@@ -252,7 +259,9 @@ class TorchSimModel(ModelInterface):
             attributes are used if present; otherwise the defaults apply. A polar model also reads an
             optional ``external_field`` attribute, shape ``(S, 3)`` (or ``(3,)``, applied to every
             system), in the units of :mod:`turbomace.polar`; a missing field is zero. Models without
-            polar inputs do not use it.
+            polar inputs do not use it. A program with several heads (``export_model(..., heads=...)``, #516)
+            reads an optional ``head`` attribute: one head name or program-head index per system (a list or an
+            integer tensor), or one for every system; without it every system takes the default head.
         **_
             Ignored.
 
