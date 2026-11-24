@@ -213,10 +213,10 @@ class MDStepper:
         the bond constraints' virial is added to ``st.W`` (fixed-cell runs keep the unconstrained virial they log)."""
         if st.constraints is not None:
             virial = st.W if self.varies_cell and st.W is not None else None
-            if virial is not None and st.constraints.has_bonds:
+            if virial is not None and (st.constraints.has_bonds or st.constraints.has_restraint_virial):
                 st.W = virial = virial.clone()  # the engine's output stays untouched
-                if getattr(st, "w_shake", None) is not None:  # this step's drift (not consumed: re-evaluations
-                    virial.add_(st.w_shake)                    # of the same step add it again to fresh W)
+                if st.constraints.has_bonds and getattr(st, "w_shake", None) is not None:  # this step's drift (not
+                    virial.add_(st.w_shake)  # consumed: re-evaluations of the same step add it again to fresh W)
             st.constraints.forces(st, st.pos, st.forces, st.energy, virial=virial)
 
     def before_forces(self, st):

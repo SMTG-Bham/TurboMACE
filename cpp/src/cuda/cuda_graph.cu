@@ -13,8 +13,9 @@ namespace {
 
 // Arrays whose values are global edge ids (sender transpose, per-system edge lists, kept tile lists, receiver chunks)
 // are int32: a graph beyond 2^31 edges must run fully tiled with lazy lists, whose ids are tile-local (#112)
+// (#490: Ne == INT32_MAX is refused too, since the callers' cub scans take int(Ne + 1) items)
 void require_int32_edges(int64_t Ne, const char* what) {
-  if (Ne > int64_t(std::numeric_limits<int32_t>::max()))
+  if (Ne >= int64_t(std::numeric_limits<int32_t>::max()))
     throw std::invalid_argument("the graph has " + std::to_string(Ne) + " edges, more than " + what +
                                 " can index with int32 edge ids; such graphs run fully tiled with lazily built "
                                 "tile lists (the default from 2^20 atoms)");
@@ -638,8 +639,9 @@ static __global__ void k_split_key3_counts(int64_t n, int64_t owned, int n_el, c
 bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                                const int32_t* system, const int64_t* counts, const int64_t* ghost_counts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
-  // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112)
-  if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || S > max_index) return false;
+  // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112;
+  // N < INT32_MAX: the row_ptr scan below takes int(N + 1) items, #490)
+  if (N <= 0 || Ne < 0 || S <= 0 || N >= max_index || S > max_index) return false;
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
@@ -1302,6 +1304,11 @@ void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   DBuf<int32_t>& tile_snd = b ? tile_snd1 : this->tile_snd;  // (the edge set this call fills)
   DBuf<int32_t>& tile_sh = b ? tile_sh1 : this->tile_sh;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
+  // the regeneration keeps tile-local int32 edge ids and its segmented sort takes int counts (#490: a counts-only
+  // graph has no int32 bound on its edges, so one tile could exceed it); checked before anything is launched
+  if (ne >= int64_t(std::numeric_limits<int32_t>::max()))
+    throw std::invalid_argument("a tile has " + std::to_string(ne) + " edges, more than its regenerated edge lists "
+                                "can index with int32 ids: use smaller tiles (tile_rows)");
   const size_t cap = size_t(std::max<int64_t>(tile_max_edges, 1));
   tile_snd.ensure(cap);
   tile_sh.ensure(3 * cap);

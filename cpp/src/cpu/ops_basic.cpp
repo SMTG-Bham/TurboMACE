@@ -1190,24 +1190,89 @@ struct ZblOp : Op {
 
 // ---------------------------------------------------------------- energy
 struct EnergyOp : Op {
-  double scale, shift;
+  double scale = 1, shift = 0;
   std::vector<double> e0;
   int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
-  EnergyOp(const Params& p)
-      : scale(p.f("scale")), shift(p.f("shift")), e0(p.reals("e0")),
-        n_scaled(p.i("n_scaled")) {}
+  // Several heads in one program (#516): n_heads > 1, the inputs are each head's n_terms terms (n_scaled scaled,
+  // then the unscaled ones) head after head, and last the head index of every atom; per-head scales, shifts and
+  // e0 [n_heads][n_el]. Each atom takes its head's terms and offsets in the single-head order, so its energy has
+  // the bits of that head's single-head program; the other heads' terms get zero gradient.
+  int64_t n_heads = 1, n_terms = 0;
+  std::vector<double> scales, shifts;
+  EnergyOp(const Params& p) : e0(p.reals("e0")), n_scaled(p.i("n_scaled")) {
+    if (p.has("n_heads")) {
+      n_heads = p.i("n_heads");
+      scales = p.reals("scales");
+      shifts = p.reals("shifts");
+    } else {
+      scale = p.f("scale");
+      shift = p.f("shift");
+    }
+  }
   std::string name() const override { return "energy"; }
   bool may_overwrite(int q) const override {  // each input written once (width 1)
     return std::count(in.begin(), in.end(), in[size_t(q)]) == 1;
   }
-  void bwd_reads(std::vector<int>&) const override {}  // backward reads no forward data
+  void bwd_reads(std::vector<int>& v) const override {  // backward reads no forward data but the heads (#516)
+    if (n_heads > 1) v.push_back(in.back());
+  }
   void declare(Engine& eng) override {
     eng.val(out).kind = Kind::NodeScalar;
     eng.val(out).cols = 1;
+    if (n_heads > 1) {
+      n_terms = (int64_t(in.size()) - 1) / n_heads;
+      if (n_heads < 1 || n_terms * n_heads + 1 != int64_t(in.size()) || n_scaled > n_terms ||
+          int64_t(scales.size()) != n_heads || int64_t(shifts.size()) != n_heads ||
+          int64_t(e0.size()) % n_heads != 0)
+        throw std::runtime_error("energy: inconsistent heads");
+    }
+  }
+  // per atom: its head's terms, offsets and scale (#516); same arithmetic as the single-head forward below
+  void forward_heads(Engine& eng, const Graph& g) {
+    real* o = eng.val(out).data.data();
+    const int64_t NA = g.NA;
+    auto& final = eng.final_node_energy;
+    if (int64_t(final.size()) != g.N) final.resize(size_t(g.N));
+    double* fin = final.data();
+    std::vector<const real*> xs(in.size());
+    for (size_t k = 0; k < in.size(); ++k) xs[k] = eng.val(in[k]).data.data();
+    const real* hx = xs.back();
+    const size_t ns = size_t(n_scaled), nt = size_t(n_terms);
+    const int64_t n_el = int64_t(e0.size()) / n_heads;
+    for (int64_t n = 0; n < NA; ++n) {
+      const real hr = hx[n];
+      const int64_t h = int64_t(hr);
+      if (!(hr >= 0) || h >= n_heads || real(h) != hr)
+        throw std::runtime_error("energy: head index out of range (#516)");
+      const real* const* x = xs.data() + size_t(h) * nt;
+      real acc = 0;
+      for (size_t k = 0; k < ns; ++k) acc += x[k][n];
+      double f = e0[size_t(h * n_el + g.species[n])] + scales[size_t(h)] * double(acc) + shifts[size_t(h)];
+      for (size_t k = ns; k < nt; ++k) f += double(x[k][n]);
+      fin[n] = f;
+      o[n] = real(f);
+    }
+    for (int64_t n = NA; n < g.N; ++n) fin[n] = 0, o[n] = 0;
+  }
+  void backward_heads(Engine& eng, const Graph& g) {
+    const real* go = eng.val(out).grad.data();
+    const real* hx = eng.val(in.back()).data.data();
+    for (size_t k = 0; k + 1 < in.size(); ++k) {
+      Value& v = eng.val(in[k]);
+      if (!v.needs_grad) continue;
+      const int64_t h = int64_t(k) / n_terms;
+      const real f = int64_t(k) % n_terms < n_scaled ? real(scales[size_t(h)]) : real(1);
+      if (ovw(int(k)))
+        for (int64_t n = 0; n < g.NA; ++n) v.grad[n] = int64_t(hx[n]) == h ? f * go[n] : real(0);
+      else
+        for (int64_t n = 0; n < g.NA; ++n)
+          if (int64_t(hx[n]) == h) v.grad[n] += f * go[n];
+    }
   }
   // One pass over the nodes (each node's sums in the order of the inputs, as the separate passes took them).
   // Kept serial: it is under 0.4% of a call (#299), so a parallel region would cost more than it saves.
   void forward(Engine& eng, const Graph& g) override {
+    if (n_heads > 1) return forward_heads(eng, g);
     real* o = eng.val(out).data.data();
     const int64_t NA = g.NA;  // skipped ghost rows (a domain's) carry no energy
     auto& final = eng.final_node_energy;
@@ -1228,6 +1293,7 @@ struct EnergyOp : Op {
     for (int64_t n = NA; n < g.N; ++n) fin[n] = 0, o[n] = 0;
   }
   void backward(Engine& eng, const Graph& g) override {
+    if (n_heads > 1) return backward_heads(eng, g);
     const real* go = eng.val(out).grad.data();
     for (size_t k = 0; k < in.size(); ++k) {
       Value& v = eng.val(in[k]);

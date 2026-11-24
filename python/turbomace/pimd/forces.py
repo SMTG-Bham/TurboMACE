@@ -33,6 +33,7 @@ import numpy as np
 
 from .._batching import _is_cuda_oom
 from .._driver_graph import build_graph, graph_inputs
+from .._threads import omp_threads
 from .normal_modes import contract, contraction, expand_forces
 
 __all__ = ["BeadForces", "ContractedForces", "Contraction"]
@@ -221,8 +222,9 @@ class BeadForces:
         # Round the bound outwards, including the norm/centroid arithmetic at the radius boundary.
         cutoff = np.nextafter(self.r_list + 2 * spread + 1e-12 * max(1.0, self.r_list), np.inf)
         try:
-            return batched_neighbor_list(centre, state.cells, self.pbc[:self.W], cutoff, state.walker, self.W,
-                                         compact=True, trusted_system=True)
+            with omp_threads(self.tm):  # a CPU model's num_threads (#505)
+                return batched_neighbor_list(centre, state.cells, self.pbc[:self.W], cutoff, state.walker, self.W,
+                                             compact=True, trusted_system=True)
         except RuntimeError as exc:
             # Two centroids may coincide even though no actual bead pair does. Let the ordinary search decide.
             if "coincident atoms" not in str(exc):

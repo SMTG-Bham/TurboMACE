@@ -81,5 +81,28 @@ int main() {
   missing.F.erase("norms");
   assert(throws_with(missing, 4, "too many widths"));
   assert(throws_with(missing, 8, "missing norms"));
+
+  // kvectors (#490): a 1e4 A cube at a 1.25 cutoff is in range along each direction (1990 < 2^30) but spans
+  // 1990 x 3980 x 3980 = 3.2e10 integer triplets (about 1.6e10 k-vectors, 700 GB here): refused before anything is
+  // appended. A 10 A cube is enumerated as before.
+  {
+    std::vector<double> k, k2;
+    std::vector<int32_t> n;
+    const double big[9] = {1e4, 0, 0, 0, 1e4, 0, 0, 0, 1e4};
+    std::string what;
+    try {
+      turbomace::polar::kvectors(big, 1.25, k, k2, n, 7);
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    const std::string want = "polar: system 7 needs too many k-vectors: its k-space cutoff spans 3.15e+10 integer "
+                             "triplets (1990 x 3980 x 3980), more than 2^31 - 1";
+    assert(what == want);
+    assert(k.empty() && k2.empty() && n.empty());
+    const double small[9] = {10, 0, 0, 0, 10, 0, 0, 0, 10};
+    const auto c = turbomace::polar::kvectors(small, 1.25, k, k2, n, 0);
+    assert(!k2.empty() && k.size() == 3 * k2.size() && n.size() == 3 * k2.size());
+    assert(c.nmax[0] >= 1 && c.vol == 1000.0);
+  }
   return 0;
 }
