@@ -165,8 +165,29 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   beyond the node's noise (213–238 against 218–269 ms; 814–864 against 789–908 ms; job 2085836). The slow case
   above was seen with 8 workers. Without any shares, two workers running every host thread pool on all of a
   16-CPU job made 2 cards 1.3–3.2× slower than one (job 1657667). One card stops gaining CPUs at about 19 cores.
-- **Scaling** (MP-0 medium, gaudi003, all 8 cards and 152 CPUs, job 1762763; medians of 8 calls, relaxations of
-  3; against one card with 19 cores). Batches of equal structures: 64 × 864 atoms 2.03× on 2 cards, 3.79× on 4,
+- **Scaling** (MP-0 medium, gaudi001, all 8 cards and 152 CPUs, job 2348116, 24 November, `gaudi_dev` cb21adad,
+  after #404 and #406; medians of 8 calls, relaxations of 3; against one card with 19 cores, whose repeat in a
+  second pool agreed within 2%; `build/gaudi/multi/multi_hpu_scale.py`):
+
+  | Batch | 1 card | 2 cards | 4 cards | 8 cards |
+  |---|---|---|---|---|
+  | 64 × 864 atoms | 373 ms | 2.00× | 3.73× | 6.21× (60 ms) |
+  | 16 × 864 | 92.8 ms | 1.91× | 3.46× | 4.87× |
+  | 256 × 108 | 92.1 ms | 1.93× | 3.50× | 5.24× |
+  | 32 × 108 | 14.4 ms | 1.10× | 2.36× | 2.81× |
+  | 24 mixed Cu cells (one-shot) | 232 ms | 1.82× | 3.36× | 5.24× |
+  | 20-step relaxation, 24 mixed Cu | 1.72 s | 1.83× | 2.77× | 4.51× |
+  | 20-step relaxation, 12 mixed Cu | 0.87 s | 1.57× | 2.75× | 2.89× |
+
+  Shares give bitwise the one-card results, or differ at rounding level as described under "Results". With 9
+  cores, as each of 8 workers gets, one card takes 399 ms for 64 × 864, so 8 cards reach 6.6× of a card with the
+  same CPUs. Twice the work per card does not change this: 128 × 864 atoms (16 cells per card) take 201 ms on 4
+  cards and 117 ms on 8 (1.71×), about 6.35× of one 19-core card's 373 ms per 64 cells. What is left is host work
+  per card with half the cores, not the caller. The caller's serial work on 8 cards (pack, send, unpickling replies, reassembly) is 1.0 ms of a 6.9 ms
+  call for 32 × 108 and 1.7 ms of 31.6 ms for 32 × 864 (`build/gaudi/s1121/t_caller406.py`). The 2-card
+  32 × 108 figure is low; on 20 November it was 1.6–1.7×.
+- **Scaling before #404** (gaudi003, all 8 cards and 152 CPUs, job 1762763, 17 November; medians of 8 calls,
+  relaxations of 3; against one card with 19 cores). Batches of equal structures: 64 × 864 atoms 2.03× on 2 cards, 3.79× on 4,
   8.04× on 8 (478 → 60 ms); 16 × 864 2.30×, 4.23×, 6.26×; 256 × 108 2.28×, 3.93×, 5.68×; 32 × 108 1.74×, 2.37×,
   3.10× (14 → 5 ms). 20-step relaxations of 24 mixed Cu cells (256–4,000 atoms, 34k atoms) 1.96×, 3.46×, 6.09×;
   of 12 mixed cells 1.98×, 3.81×, 3.99× (the largest cell is a quarter of the atoms, so 4 cards is the limit).
@@ -180,7 +201,7 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   page-faulted them in again. Since #404 one card runs these batches in proportion to their size (see "Speed and
   accuracy"), so the scaling figures above, all measured before it, overstate the multi-card gain for batches of
   more than about 8 such cells. Rechecked after it (job 2085836, 9 cores for the pool): 16 × 864 atoms 1.61–1.64× on
-  2 cards, 64 × 864 1.68–1.72×, bitwise the one-card results; the 4- and 8-card figures still need a full node.
+  2 cards, 64 × 864 1.68–1.72×, bitwise the one-card results. The full-node recheck is the first table above.
 - **Results.** Each card's share gives bitwise the result it gives on one card when it takes the same paths as the
   whole batch. They differ at rounding level (up to 5e-6 eV, 7e-7 eV/Å) when a share is a single structure (the
   one-structure graph path), falls below `R1_MIN_EDGES` (radial path R0 instead of R1) or below `DGEO_MAX_EDGES`
