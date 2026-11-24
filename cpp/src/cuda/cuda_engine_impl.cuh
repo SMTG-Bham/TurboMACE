@@ -660,6 +660,7 @@ struct CudaEngineImpl {
   DBuf<fp> tile_gr;
   // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
   // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
+  DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV, #502)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
@@ -1209,6 +1210,7 @@ bool conv_loc_env();
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 
 }  // namespace TM_NS
 
