@@ -292,7 +292,11 @@ struct CudaEngineImpl {
   int64_t version = -1;
   int64_t graph_epoch = 0;  // incremented on every graph rebuild (the fused conv sender pass checks symmetry per epoch)
   bool prepared = false;
-  bool poisoned = false;
+  // Why the engine refuses calls (#490; require_usable, checked once per call as before): kFaultContext, a sticky CUDA
+  // error lost this process's CUDA context (only a new process recovers); kFaultHalo, set_halo failed part way (set the
+  // halo again or clear it). Every other failure is rolled back (fail) and leaves 0.
+  enum { kFaultNone = 0, kFaultContext = 1, kFaultHalo = 2 };
+  int fault = kFaultNone;
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
@@ -1007,9 +1011,54 @@ struct CudaEngineImpl {
   int64_t gh_chunk_chosen = 0, gh_rows_chosen = 0;  // choose_ghbuf's for its key
   bool choose_ghbuf(int64_t N, int64_t Ne, bool grads);
 
-  void require_usable() const {
-    if (poisoned)
-      throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
+  static constexpr const char* kContextLostText =
+      "a sticky CUDA error (an illegal address, a failed kernel, ...) lost this process's CUDA context: every later "
+      "CUDA call in the process fails, so the engine is unusable; start a new process (reloading the model in this "
+      "process is not enough)";
+  // call: an evaluation (compute), which also needs a valid halo; set_halo and clear_halo repair that
+  void require_usable(bool call = false) const {
+    if (fault == kFaultNone || (fault == kFaultHalo && !call)) return;
+    if (fault == kFaultContext) throw std::runtime_error(std::string("CUDA engine is unusable: ") + kContextLostText);
+    throw std::runtime_error("CUDA engine has no valid domain halo: an earlier set_halo failed part way; call set_halo "
+                             "again (or clear_halo) before the next call");
+  }
+  // Error path only (never on a successful call), on the engine's device: can CUDA still run work? A sticky error is
+  // returned by every later call, so after clearing the last error a device-wide sync either succeeds or reports it.
+  // A stream being captured by the caller cannot be probed this way (the sync would invalidate the capture): the error
+  // code alone decides then.
+  static bool context_ok(cudaStream_t user) noexcept {
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(user, &capturing) == cudaSuccess && capturing != cudaStreamCaptureStatusNone) {
+      (void)cudaGetLastError();
+      return true;
+    }
+    (void)cudaGetLastError();
+    cudaError_t s = cudaDeviceSynchronize();
+    if (s == cudaSuccess) return true;
+    if (cuda_detail::is_sticky(s)) return false;
+    (void)cudaGetLastError();
+    s = cudaDeviceSynchronize();
+    (void)cudaGetLastError();
+    return s == cudaSuccess;
+  }
+  // Called from inside a catch handler (#490): roll the call back as for an out-of-memory error (abort_compute: no
+  // graph, graph version, prepared tables, plan or memory-based choices survive it, so the next call rebuilds them as a
+  // freshly loaded engine does; grown buffers are kept) and rethrow. The engine stays usable unless the CUDA context is
+  // lost (a sticky code, or CUDA still failing after the rollback): then it refuses every later call and the error says
+  // so. `sticky`: the failure was a sticky error (cuda_detail::ContextLost). Out-of-memory errors and host exceptions
+  // (std::bad_alloc, rejected inputs) take abort_compute alone: they say nothing about the context, and a sticky
+  // error behind them is reported by the next call's first CUDA check.
+  [[noreturn]] void fail(cudaStream_t user, bool sticky = false) {
+    abort_compute(user);
+    if (!sticky && context_ok(user)) throw;
+    fault = kFaultContext;
+    try {
+      throw;
+    } catch (const std::exception& e) {
+      throw cuda_detail::ContextLost(std::string(e.what()) + " (" + kContextLostText + ")");
+    } catch (...) {
+      throw cuda_detail::ContextLost(kContextLostText);
+    }
   }
   // Every choice made from the free device memory (tile rows and host offload, checkpointing, offload at fixed tile
   // rows, keep, tiled geometry, host keep, the conv gH buffer) is decided again on the next call. The choosers cache
