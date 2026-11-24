@@ -599,5 +599,44 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
   m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
   m.def("_nvrtc_library", &cuda_nvrtc_library);
+  // The engines' device allocator (#501): alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
+  // free(pointer), e.g. PyTorch's caching allocator (turbomace.set_cuda_allocator); None, None: cudaMalloc/cudaFree.
+  m.def("_set_device_allocator", [](nb::object alloc, nb::object free) {
+    if (alloc.is_none() || free.is_none()) {
+      cuda_set_device_allocator(nullptr, nullptr);
+      return;
+    }
+    // held for the process lifetime (a block may be freed after the module's objects are gone; see py_free)
+    static nb::object* fa = new nb::object();
+    static nb::object* ff = new nb::object();
+    *fa = alloc;
+    *ff = free;
+    struct T {
+      static void* py_alloc(size_t bytes) {
+        nb::gil_scoped_acquire gil;
+        try {
+          return reinterpret_cast<void*>(nb::cast<uintptr_t>((*fa)(bytes)));
+        } catch (...) {
+          return nullptr;  // (PyTorch's OutOfMemoryError, or anything else: reported as out of memory)
+        }
+      }
+      static void py_free(void* p) {
+        if (!Py_IsInitialized() || tm_py_finalizing()) return;  // (at exit the CUDA context goes with the process)
+        nb::gil_scoped_acquire gil;
+        try {
+          (*ff)(reinterpret_cast<uintptr_t>(p));
+        } catch (...) {
+        }
+      }
+      static bool tm_py_finalizing() {
+#if PY_VERSION_HEX >= 0x030D0000
+        return Py_IsFinalizing();
+#else
+        return _Py_IsFinalizing();
+#endif
+      }
+    };
+    cuda_set_device_allocator(&T::py_alloc, &T::py_free);
+  }, nb::arg("alloc").none(), nb::arg("free").none());
 #endif
 }
