@@ -1140,17 +1140,28 @@ using turbomace::cuda_detail::csr_row;
     if (en && std::string(en) == "0") return;
     const bool wm = !(E.val(in[2]).provider && E.opt.spline);
     if (wm ? (jit_wm_tried || !jit_materialised()) : jit_tried) return;
-    const std::string src = jit_src(E, wm);
+    // kept for build_jit_recv (the same program: generated and hashed once per first call)
+    kept_src[wm] = jit_src(E, wm);
+    kept_arch[wm] = nvrtc_architecture(E.device);
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
-    cuda_detail::NvrtcPrefetch::get().submit(&E, src, "conv_recv.cu", nvrtc_architecture(E.device), &header,
-                                             "receiver kernel");
+    kept_key[wm] = cuda_detail::nvrtc_cache_key(kept_src[wm], "conv_recv.cu", kept_arch[wm], &header);
+    cuda_detail::NvrtcPrefetch::get().submit(&E, kept_src[wm], "conv_recv.cu", kept_arch[wm], &header,
+                                             "receiver kernel", 0, &kept_key[wm]);
   }
+  // prefetch_jit's program per wm (empty: none kept) and its cache key and architecture
+  std::string kept_src[2], kept_arch[2];
+  cuda_detail::kernel_cache::Key kept_key[2] = {};
   void build_jit_recv(CudaEngineImpl& E, bool wm) {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const bool want_fused = !wm && conv_fuse_env() == 1;
     const bool want_gh = E.gh_mode != 0;
-    std::string src = jit_src(E, wm);
+    const std::string arch = nvrtc_architecture(E.device);
+    // prefetch_jit's program of this call (it also set `grp`), else generated here
+    const bool kept = !kept_src[wm].empty() && kept_arch[wm] == arch;
+    std::string src = kept ? std::move(kept_src[wm]) : jit_src(E, wm);
+    const cuda_detail::kernel_cache::Key src_key = kept_key[wm];
+    for (auto& s : kept_src) std::string().swap(s);
     CUfunction& f_gh = wm ? jit_recv_gh_wm : jit_recv_gh;
     static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
@@ -1159,7 +1170,6 @@ using turbomace::cuda_detail::csr_row;
     CUfunction& f_send = wm ? jit_send_wm : jit_send;
     auto& gkw = gk[wm ? 1 : 0];
     const std::string sfx = wm ? "_wm" : "";
-    const std::string arch = nvrtc_architecture(E.device);
     const char* conv_notice =
         "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
         "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
@@ -1189,7 +1199,8 @@ using turbomace::cuda_detail::csr_row;
       }
       return !load_failed;
     };
-    bool built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    bool built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load,
+                                               kept ? &src_key : nullptr);
     // forward kernels that spill under their launch bounds (a register cap below what they need): without bounds
     auto spills = [](CUfunction f) {
       int l = 0;
