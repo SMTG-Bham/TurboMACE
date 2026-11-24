@@ -528,7 +528,9 @@ class Relaxation(_SimulationConfig):
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
         not count) and every step is moved back onto the constraints. With a variable cell only ``FixAtoms``,
         ``FixCom`` and ``FixSymmetry`` (which also symmetrises the cell) are implemented, acting in the reference
-        frame of the cell. With ``domains``, constraint fields are gathered on every rank.
+        frame of the cell, and the atom-pair restraints ``Hookean`` (between two atoms) and ``ExternalForce``, whose
+        virial joins the cell gradient (#514; not with ``domains``). With ``domains``, constraint fields are gathered
+        on every rank.
     """
 
     def __init__(
@@ -1113,14 +1115,19 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
     cons = b.cons
+    w_strain = res["dE_dstrain"] if b.relax_cell else None
     if cons is not None:  # restraint forces and energies, then the forces projected onto the constraints
         energy, forces = energy.clone(), forces.clone()
-        cons.forces(b, pos, forces, energy)
+        if b.relax_cell and cons.has_restraint_virial:  # atom-pair restraints: their virial joins the engine's (#514)
+            w_strain = w_strain.clone()
+            cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell)
+        else:
+            cons.forces(b, pos, forces, energy)
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
                                             "amax", include_self=True)
     relax_cell = b.relax_cell
     if relax_cell:
-        cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, res["dE_dstrain"], b.system)
+        cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, w_strain, b.system)
         if cons is not None and cons.has_cell:
             cell_f = b.cellf.project(cons.cell(b, cell_f))
         fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
@@ -1128,7 +1135,7 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
             fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)
         f_rows = torch.cat([f_atoms, cell_f.reshape(-1, 3)])
         x_rows = torch.cat([b.s, b.x_cell.reshape(-1, 3)])
-        stress = res["dE_dstrain"] / vol.view(-1, 1, 1)
+        stress = w_strain / vol.view(-1, 1, 1)
     else:
         fc = torch.zeros_like(fa)
         f_rows, x_rows = forces, b.s

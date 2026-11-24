@@ -19,6 +19,13 @@ move is followed by a force evaluation at the new geometry (the next half kick n
 below 0.4, as is usual for Monte-Carlo barostats; the adaptation is a small departure from detailed balance while
 it moves, ``adapt=False`` keeps ``d`` fixed).
 
+With position constraints (fixed atoms, components, lines, planes, the centre of mass) and atom-pair
+restraints the move scales every atom about the origin, so the constrained atoms keep their place in the reference
+frame of the cell (the lines and planes scale with it); the restraints' energy is part of ``U'`` and ``U``, and ``N``
+in the rule becomes the position degrees of freedom the constraints leave over three. Bond-length and internal
+coordinate constraints are refused: scaling the atoms stretches the bonds, and the exact move for rigid molecules
+scales their centres of mass (a separate piece of work). ``FixSymmetry`` is refused too (not tested with the move).
+
 Unlike the other barostats it needs no virial, so the force evaluations of the dynamics run without it; each move
 costs one energy-only evaluation (the forward pass) plus, when accepted, one full evaluation.
 """
@@ -85,7 +92,11 @@ class MonteCarloBarostat(Barostat):
         cell_t = st.cell * scale[:, None, None]
         vol_t = st.volume * torch.exp(dln)
         e_t = st.trial_energy(pos_t, cell_t)
-        n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)))  # atoms per system
+        # N of the acceptance rule: the atoms per system, or with position constraints and restraints the position
+        # degrees of freedom they leave over three (each free Cartesian coordinate scales with V^(1/3), a fixed atom,
+        # line or plane coordinate stays at its place in the reference frame of the cell: #514)
+        n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)) if st.constraints is None
+                      else st.constraints.configuration_dof().to(st.mass.dtype) / 3.0)
         w = e_t - st.energy + self.pressure * units.GPa * (vol_t - st.volume) - (n + 1.0) * st.kt * dln
         acc = u[:, 1] < torch.exp(torch.clamp(-w / st.kt, max=0.0))
         acc = acc & torch.isfinite(e_t)

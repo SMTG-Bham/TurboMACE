@@ -163,7 +163,11 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, domains=grid,
 - Atom ids are the input order. Positions are wrapped into the cell with image counters, so molecules stay
   whole in the unwrapped trajectory.
 - Conversion reads the file once and needs about 180 bytes per atom of
-  temporary disk space. Masses are the standard ones unless you pass `masses={Z: mass}`.
+  temporary disk space. Masses are the standard ones unless you pass `masses={Z: mass}` (per element) or one mass
+  per atom in file order: `read_gro("system.gro", masses=m)`, `read_pdb(..., masses=m)` or
+  `convert(source, "system.tmd", masses=m)`, with `m` an array or the path of a `.npy` file (memory-mapped), for
+  example the masses of a hydrogen-mass-repartitioned copy (see {doc}`constraints`). They are stored in the blocks,
+  so every rank restarts with them. Conversion with per-atom masses uses 8 bytes more per atom of temporary disk.
 - Check that the model covers every element in the file before converting.
 
 ## Long runs: checkpoints and restarts

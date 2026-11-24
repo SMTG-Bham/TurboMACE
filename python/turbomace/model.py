@@ -152,9 +152,9 @@ def default_spline_budget(device: str = "cpu") -> int:
     CUDA/HIP: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
-    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0
-    medium, one Ice Lake socket). Metal: 512 MiB."""
+    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (#491; was 2 GiB, which
+    9-10 elements of MACE-OMAT-0 medium in fp64 exceed; host memory is rarely the limit, and over budget the CPU
+    falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0 medium, one Ice Lake socket). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch
@@ -172,7 +172,7 @@ def default_spline_budget(device: str = "cpu") -> int:
         return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
     if device == "metal":
         return 512 * _MiB
-    return 2048 * _MiB
+    return 4096 * _MiB
 
 
 @dataclass
@@ -240,7 +240,7 @@ class TurboMACE:
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
-        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
+        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 4 GiB; Metal: 512 MiB).
         Above it every backend falls back to the exact MLP (with a warning).
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
