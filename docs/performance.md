@@ -465,7 +465,9 @@ after an out-of-memory error, so most runs need no tuning. When a single structu
 - **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 2 GiB on
   the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
   depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
-  elements in one structure grow them. Over budget, every backend falls back to `radial="exact"` with a warning
+  elements in one structure grow them. On the CPU, models with `apply_cutoff=False`, a distance transform and no
+  element-pair inputs in the radial network switch to one table for all pairs (20-35x smaller, somewhat slower per
+  call) when the per-pair tables exceed the budget (`TM_XTABLE`, #491). Otherwise, over budget, every backend falls back to `radial="exact"` with a warning
   (slower; on Metal the exact radial values and r derivatives take 16 bytes per edge per radial output column,
   for every edge of the graph). On CUDA, tiled convolutions and density sums compute radial weights
   per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights

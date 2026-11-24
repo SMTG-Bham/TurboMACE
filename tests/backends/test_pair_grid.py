@@ -5,6 +5,9 @@ Per-pair grids choose the interval counts of every pair table separately (the Ag
 move each pair's rough short-range part to its own r0), so the tables are smaller for the same tolerance
 and the results stay within the spline tolerance of the exact radial MLP. The ZBL early return leaves the
 results bit-identical.
+
+Models with apply_cutoff=False and no element-pair inputs get one CPU table in the transformed distance instead
+(TM_XTABLE, #491): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
 """
 
 import re
@@ -71,6 +74,7 @@ def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd
     err = capfd.readouterr().err
     mb_pair = _table_mb(err)
     assert "per-pair grids" in err
+    assert "x-table" not in err  # apply_cutoff=True: the MLP input carries the envelope (#491)
     assert mb_pair < 0.8 * mb_shared, (mb_pair, mb_shared)
     _, exact = _run(program, device, monkeypatch, {}, radial="exact")
     capfd.readouterr()
@@ -140,3 +144,148 @@ def test_pairs_with_equal_radii_share_a_table(device, monkeypatch, capfd):
         x = np.concatenate([np.ravel(v) for v in outs[0][k]]) if isinstance(outs[0][k], list) else np.ravel(outs[0][k])
         y = np.concatenate([np.ravel(v) for v in outs[1][k]]) if isinstance(outs[1][k], list) else np.ravel(outs[1][k])
         assert np.array_equal(x, y), k
+
+
+# ---------------------------------------------------------------- one table in the transformed distance (#491)
+XZ = (1, 6, 8, 16)  # covalent radii 0.31, 0.76, 0.66, 1.05: ten distinct radius sums
+
+
+def _xstructs(zs=XZ):
+    """sample_structures plus a molecule with every element, so every pair is present."""
+    from ase import Atoms
+    mol = Atoms(numbers=list(zs), positions=[[1.3 * i, 0.2 * (i % 2), 0.0] for i in range(len(zs))],
+                cell=np.eye(3) * 30.0, pbc=False)
+    return sample_structures(zs=zs) + [mol]
+
+
+@pytest.fixture(scope="module", params=["Agnesi", "Soft"])
+def xprogram(request):
+    return export_model(make_model(zs=XZ, distance_transform=request.param, apply_cutoff=False))
+
+
+def _flat(out, k):
+    v = out[k]
+    return np.concatenate([np.ravel(a) for a in v]) if isinstance(v, list) else np.ravel(v)
+
+
+def _xrun(program, monkeypatch, env, precision="fp64", radial="spline", structures=None, num_threads=None,
+          budget=None):
+    for k in ("TM_XTABLE", "TM_PAIR_GRID", "TM_TABLE_HASH"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("TM_DEBUG", "1")
+    m = load(program, precision=precision, radial=radial, num_threads=num_threads, spline_mem_budget=budget)
+    out = m.compute(structures or _xstructs(), forces=True, stress=True)
+    return m, out
+
+
+def _sweep_error(m, spline=True):
+    """Largest radial error over every element pair and 1500 distances in [spline_rmin, r_max): value and 0.1 A x
+    d/dr against the engine's float64 exact MLP, relative to each column's largest |R| (the tables' measure)."""
+    rid = m.value_ids["R"]
+    rs = list(np.linspace(0.4, m.r_max * (1 - 1e-9), 1500))
+    got, ref = [], []
+    for s in range(len(XZ)):
+        for t in range(s, len(XZ)):
+            got.append([np.reshape(a, (len(rs), -1)) for a in m.engine.debug_radial(rid, rs, s, t, spline)])
+            ref.append([np.reshape(a, (len(rs), -1)) for a in m.engine.debug_radial(rid, rs, s, t, False)])
+    colmax = np.max([np.abs(v).max(0) for v, _ in ref], axis=0)
+    colmax = np.maximum(colmax, 1e-6 * colmax.max())
+    worst = 0.0
+    for (gv, gd), (rv, rd) in zip(got, ref):
+        worst = max(worst, (np.abs(gv - rv) / colmax).max(), (0.1 * np.abs(gd - rd) / colmax).max())
+    return worst
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_one_table_in_transformed_distance(xprogram, precision, monkeypatch, capfd):
+    """apply_cutoff=False, no pair inputs, TM_XTABLE=1: one table in x for the ten pair transforms, at least 4x
+    smaller than the per-pair tables, within the same tolerance of the exact radial MLP."""
+    mx, x = _xrun(xprogram, monkeypatch, {"TM_XTABLE": "1"}, precision)
+    err = capfd.readouterr().err
+    assert re.search(r"radial: 1 x-table for 10 pair transform", err), err[-2000:]
+    mb_x = float(re.findall(r"radial: 1 x-table .* ([0-9.]+) MB", err)[-1])
+    mp, pair = _xrun(xprogram, monkeypatch, {}, precision)
+    err = capfd.readouterr().err
+    assert "x-table" not in err  # under the budget the default keeps the per-pair tables
+    mb_pair = _table_mb(err)
+    assert mb_x < 0.25 * mb_pair, (mb_x, mb_pair)
+    _, exact = _xrun(xprogram, monkeypatch, {}, precision, radial="exact")
+    capfd.readouterr()
+    n = np.array([len(a) for a in _xstructs()])
+    tol_e, tol_f = (2e-6, 2e-5) if precision == "fp64" else (2e-5, 2e-4)
+    for ref in (exact, pair):
+        _close(x["energy"] / n, ref["energy"] / n, tol_e)
+        _close(np.concatenate(x["forces"]), np.concatenate(ref["forces"]), tol_f)
+    # the stored-table error sampled in x: at spline_tol in fp64, at the float rounding floor in fp32 as the per-pair
+    # tables' (whose error the engine reports at their own sample points)
+    assert mx.spline_error <= (1e-7 if precision == "fp64" else 1.5 * mp.spline_error), (mx.spline_error,
+                                                                                        mp.spline_error)
+    # the radial functions themselves, every pair at 1500 distances: no worse than the per-pair tables
+    ex, ep = _sweep_error(mx), _sweep_error(mp)
+    assert ex <= 1.1 * ep, (ex, ep)
+
+
+def test_transformed_distance_table_replaces_the_exact_fallback(monkeypatch, capfd):
+    """By default the x-table is built only when the per-pair tables exceed the memory budget, in place of the exact
+    radial MLP; under the budget the default and TM_XTABLE=0 build the same per-pair tables bit for bit."""
+    prog = export_model(make_model(zs=XZ, distance_transform="Agnesi", apply_cutoff=False))
+    _xrun(prog, monkeypatch, {"TM_XTABLE": "1"})
+    mb_x = float(re.findall(r"radial: 1 x-table .* ([0-9.]+) MB", capfd.readouterr().err)[-1])
+    runs, hashes = [], []
+    for env in ({}, {"TM_XTABLE": "0"}):
+        runs.append(_xrun(prog, monkeypatch, dict(env, TM_TABLE_HASH="1"))[1])
+        err = capfd.readouterr().err
+        mb_pair = _table_mb(err)
+        hashes.append(re.findall(r"TABLE_HASH (\w+) rows", err)[-1])
+    assert hashes[0] == hashes[1]
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(_flat(runs[0], k), _flat(runs[1], k)), k
+    budget = int(0.5 * (mb_x + mb_pair) * 1048576)
+    m, out = _xrun(prog, monkeypatch, {}, budget=budget)
+    assert "radial: 1 x-table" in capfd.readouterr().err
+    assert not any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
+    assert any("one table in the transformed distance" in s for s in m.notices), m.notices
+    _, exact = _xrun(prog, monkeypatch, {}, radial="exact")
+    n = np.array([len(a) for a in _xstructs()])
+    _close(out["energy"] / n, exact["energy"] / n, 2e-6)
+    _close(np.concatenate(out["forces"]), np.concatenate(exact["forces"]), 2e-5)
+    m, _ = _xrun(prog, monkeypatch, {"TM_XTABLE": "0"}, budget=budget)
+    assert any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
+    m, _ = _xrun(prog, monkeypatch, {}, budget=int(0.5 * mb_x * 1048576))  # the x-table over the budget too
+    assert any("falling back to the exact radial MLP" in s for s in m.notices), m.notices
+
+
+def test_transformed_distance_table_rebuilds_for_new_elements(monkeypatch):
+    """A graph that adds an element rebuilds the x-table over the new x range: the results are bit-identical to an
+    engine that saw every element at once."""
+    prog = export_model(make_model(zs=XZ, distance_transform="Agnesi", apply_cutoff=False))
+    monkeypatch.delenv("TM_DEBUG", raising=False)
+    monkeypatch.setenv("TM_XTABLE", "1")
+    m = load(prog)
+    m.compute(sample_structures(zs=XZ[:3]))
+    a = m.compute(_xstructs())
+    b = load(prog).compute(_xstructs())
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(_flat(a, k), _flat(b, k)), k
+
+
+def test_transformed_distance_table_is_thread_count_independent(monkeypatch, capfd):
+    prog = export_model(make_model(zs=XZ, distance_transform="Soft", apply_cutoff=False))
+    hashes = []
+    for threads in (1, 4):
+        _xrun(prog, monkeypatch, {"TM_TABLE_HASH": "1", "TM_XTABLE": "1"}, num_threads=threads)
+        hashes.append(re.findall(r"TABLE_HASH (\w+) rows \d+ tables 1 ", capfd.readouterr().err)[-1])
+    assert hashes[0] == hashes[1], hashes
+
+
+@pytest.mark.parametrize("kw", [dict(apply_cutoff=True),
+                                dict(apply_cutoff=False, block="RealAgnosticResidualNonLinearInteractionBlock",
+                                     first_block="RealAgnosticResidualNonLinearInteractionBlock")],
+                         ids=["apply_cutoff", "pair_inputs"])
+def test_transformed_distance_table_only_where_it_serves_every_pair(kw, monkeypatch, capfd):
+    prog = export_model(make_model(zs=XZ, distance_transform="Agnesi", **kw))
+    _xrun(prog, monkeypatch, {"TM_XTABLE": "1"})
+    err = capfd.readouterr().err
+    assert "x-table" not in err and "pair tables" in err, err[-2000:]
