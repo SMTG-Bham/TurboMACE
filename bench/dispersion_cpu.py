@@ -15,12 +15,12 @@ A/B of the host paths (#317), one process per setting: ``TM_ATM_SIMD=0`` (scalar
 
 import argparse
 import json
-import sys
 import time
 
 import numpy as np
 
 from bench.memory_breakdown import perovskite
+from bench.suite import _peak_rss_bytes
 
 CASES = {
     "d3": dict(model="d3", method="pbe", atm=False),
@@ -47,12 +47,8 @@ INFO_KEYS = ("atm_simd", "atm_accepted", "c6_cache_bytes", "eeq_minres", "eeq_it
 
 
 def _maxrss_mb():
-    try:
-        import resource
-    except ImportError:  # not on Windows
-        return float("nan")
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak / 2**20 if sys.platform == "darwin" else peak / 1024
+    peak = _peak_rss_bytes()
+    return float("nan") if peak is None else peak / 2**20  # NaN without the resource module (Windows)
 
 
 def main():

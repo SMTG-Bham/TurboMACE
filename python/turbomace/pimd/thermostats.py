@@ -19,12 +19,12 @@ from __future__ import annotations
 import math
 
 from .. import units
-from .._validation import number, positive
+from .._validation import Params, number, positive
 
 __all__ = ["PILE", "thermostat_from_dict"]
 
 
-class PILE:
+class PILE(Params):
     """Local path-integral Langevin thermostat (PILE-L).
 
     Parameters
@@ -53,18 +53,6 @@ class PILE:
         c = torch.exp(-gamma * delta)
         sigma = torch.sqrt(masses[None, :] * P * kt[None, :] * (1.0 - c * c))
         return c[..., None], sigma[..., None]
-
-    def to_dict(self) -> dict:
-        return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
-
-    def __repr__(self):
-        return f"{type(self).__name__}({', '.join(f'{p}={getattr(self, p)!r}' for p in self.params)})"
-
-    def __eq__(self, other):
-        return type(self) is type(other) and self.to_dict() == other.to_dict()
-
-    def __hash__(self):
-        return hash(repr(self))
 
 
 def thermostat_from_dict(d):

@@ -11,6 +11,7 @@ import pytest
 from support.helpers import make_model, mace_oracle, sample_structures
 from support.model_cases import engine_on_oracle_graph
 from support.process_helpers import python_env, run_python
+from support.devices import requires_metal, skip_unless_cuda
 from turbomace import TurboMACEWarning, load
 from turbomace.export.mace_export import export_model
 
@@ -140,11 +141,8 @@ def test_cpu_conv_any_channel_count_is_not_a_fallback(hidden, precision):
 @pytest.mark.cuda
 def test_cuda_normal_run_is_silent(case):
     """An achievable accuracy target and specialised kernels need no notice."""
-    import torch
-    import turbomace._core as core
 
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     prog, o = case
     for precision in ("fp64", "fp32"):
         with warnings.catch_warnings():
@@ -161,11 +159,8 @@ def test_cuda_normal_run_is_silent(case):
 @pytest.mark.cuda
 def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case):
     """Over the budget CUDA falls back to the exact radial MLP on the GPU (#23) with the CPU's notice."""
-    import torch
-    import turbomace._core as core
 
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     prog, o = case
     tm = load(prog, device="cuda", spline_mem_budget=1)
     with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP") as rec:
@@ -179,17 +174,8 @@ def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case):
 
 
 # ---------------------------------------------------------------- Metal
-def _metal_available():
-    import turbomace._core as core
-
-    return core.has_metal and bool(core.metal_devices())
-
-
-metal_only = pytest.mark.skipif(not _metal_available(), reason="needs a Metal device")
-
-
 @pytest.mark.metal
-@metal_only
+@requires_metal
 def test_metal_normal_run_is_silent(case):
     prog, o = case
     with warnings.catch_warnings():
@@ -201,7 +187,7 @@ def test_metal_normal_run_is_silent(case):
 
 
 @pytest.mark.metal
-@metal_only
+@requires_metal
 def test_metal_symcon_fallback_warns_once_and_stays_correct():
     """A symmetric contraction beyond the specialised-kernel limits (16 components, correlation 4: 968
     stored monomials > 160) runs on the generic Metal kernels, says so once, and agrees with the CPU engine."""
@@ -224,7 +210,7 @@ def test_metal_symcon_fallback_warns_once_and_stays_correct():
 
 
 @pytest.mark.metal
-@metal_only
+@requires_metal
 def test_metal_tm_jit_off_is_a_choice_not_a_fallback(case, monkeypatch):
     prog, o = case
     monkeypatch.setenv("TM_JIT", "0")

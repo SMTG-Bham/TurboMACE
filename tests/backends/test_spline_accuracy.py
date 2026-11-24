@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from support.process_helpers import run_native_test
-from turbomace import Graph, TurboMACEWarning, _core, load
+from support.devices import metal_available, skip_unless_cuda
+from turbomace import Graph, TurboMACEWarning, load
 from turbomace.program import Op, Program
 
 
@@ -84,11 +85,8 @@ def small_graph():
 ])
 def test_interval_cap_notice_is_exposed_once(device, precision):
     if device == "cuda":
-        import torch
-
-        if not (_core.has_cuda and torch.cuda.is_available()):
-            pytest.skip("needs CUDA build and device")
-    elif device == "metal" and not (_core.has_metal and _core.metal_devices()):
+        skip_unless_cuda()
+    elif device == "metal" and not metal_available():
         pytest.skip("needs Metal build and device")
     tm = load(radial_program(), device=device, precision=precision, spline_tol=1e-30)
     graph = small_graph()

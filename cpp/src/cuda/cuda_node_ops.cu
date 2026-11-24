@@ -810,7 +810,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 // MLP). False when it does not apply (fp64, TM_REX_TC=0, engine.tf32, k or n not a multiple of 4, unaligned
 // pointers, more rows than one segment holds); the caller then uses cuBLAS.
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
-  static const bool on = [] { const char* v = std::getenv("TM_REX_TC"); return !(v && std::string(v) == "0"); }();
+  static const bool on = env_on("TM_REX_TC");
   if constexpr (sizeof(fp) != 4) return false;
   if (!on || E.tf32 || m <= 0 || n <= 0 || k % 4 || n % 4 || ldc % 2 || ldc > INT32_MAX || m > INT32_MAX ||
       ((uintptr_t(A) | uintptr_t(B)) & 15) || (uintptr_t(C) & 7))

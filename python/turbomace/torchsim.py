@@ -16,12 +16,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-import numpy as np
 import torch
 
 from ._graph_version import next_graph_version
+from .embedding import system_value
 from .model import TurboMACE, as_model
-from .neighbors import skin_bound, skin_reference
+from .neighbors import check_skin, skin_bound, skin_reference
+from .polar import KEYS as POLAR_KEYS
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -132,9 +133,7 @@ class TorchSimModel(ModelInterface):
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
         self._memory_scales_with = "n_atoms_x_density"
-        self.skin = float(skin)
-        if not np.isfinite(self.skin) or self.skin < 0:
-            raise ValueError("skin must be finite and non-negative")
+        self.skin = check_skin(float(skin))  # a number ("auto" is not accepted here)
         self.r_max = self.tm.r_max
         if neighbor_list_fn is None and self._device.type == "cuda":
             from .neighbors import cuda_neighbor_list
@@ -215,6 +214,8 @@ class TorchSimModel(ModelInterface):
             "numbers_key": self._key(numbers), "system_key": self._key(system),
             "system32": system.to(torch.int32).contiguous(),
             "periodic": bool(torch.as_tensor(pbc).all()),
+            # per-system "periodic along all three axes", on the cell's device; (1,) for one pbc for the whole batch
+            "periodic_rows": torch.as_tensor(pbc).reshape(-1, 3).all(-1).to(cell.device),
             "sender": mapping[0].to(torch.int32).contiguous(),
             "receiver": mapping[1].to(torch.int32).contiguous(),
             "sys_map": sys_map, "shifts_idx": shifts_idx.to(pos.dtype),
@@ -233,9 +234,8 @@ class TorchSimModel(ModelInterface):
         out = {}
         for f in spec["features"]:
             name = f["name"]
-            v = getattr(state, name, None)
-            if v is None:  # torch-sim names (charge / spin), possibly in extras
-                v = getattr(state, name.replace("total_", ""), None)
+            # torch-sim names (charge / spin), possibly in extras; an attribute that is None counts as absent
+            v = system_value(state, (name, name.replace("total_", "")))
             if v is not None:
                 out[name] = v
         return out
@@ -267,8 +267,9 @@ class TorchSimModel(ModelInterface):
             ``"forces"``
                 Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
             ``"stress"``
-                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero unless
-                periodic boundary conditions are enabled in all directions.
+                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
+                that is not periodic in all three directions (per system, also in a batch of mixed
+                periodicity).
 
         Raises
         ------
@@ -292,17 +293,13 @@ class TorchSimModel(ModelInterface):
         c = self._cache
         shifts = compute_cell_shifts(cell, c["shifts_idx"], c["sys_map"]).contiguous()
         dispersion_inputs = {}
-        charge = getattr(state, "total_charge", None)
-        if charge is None:
-            charge = getattr(state, "charge", None)
+        charge = system_value(state, POLAR_KEYS["total_charge"])  # total_charge, else charge
         if self.tm.dispersion is not None:
             dispersion_inputs = {"cells": cell, "pbc": pbc}
             if self.tm.dispersion.model == "d4":
                 dispersion_inputs["total_charges"] = charge
         if getattr(self.tm, "is_polar", False):  # charge and spin multiplicity per system from the state
-            spin = getattr(state, "total_spin", None)
-            if spin is None:
-                spin = getattr(state, "spin", None)
+            spin = system_value(state, POLAR_KEYS["total_spin"])  # total_spin, else spin
             # as mace-torch's torch-sim model: state.spin is the multiplicity, used as given (torch-sim < 0.6's
             # atoms_to_state defaults it to 0; absent, the engine takes 1), with the same warning when every system
             # has 0
@@ -317,7 +314,7 @@ class TorchSimModel(ModelInterface):
                               stacklevel=2)
                 self._warned_spin = True
             # uniform external field per system, as the polar API takes it; absent means zero
-            field = getattr(state, "external_field", None)
+            field = system_value(state, POLAR_KEYS["external_field"])
             dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin,
                                      external_fields=field)
         if mps:
@@ -338,8 +335,12 @@ class TorchSimModel(ModelInterface):
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
+            # per system: stress for a system periodic along all three axes, zero for the others (also within a
+            # mixed batch). A fully periodic batch (the only kind torch-sim's SimState makes) takes no mask: the
+            # per-step device ops stay those of the batch-wide rule.
             vol = torch.linalg.det(cell).abs()
-            periodic = c["periodic"]
             st = res["dE_dstrain"] / vol.clamp_min(1e-12).view(-1, 1, 1)
-            out["stress"] = (st if periodic else torch.zeros_like(st)).to(self._dtype)
+            if not c["periodic"]:
+                st = torch.where(c["periodic_rows"].view(-1, 1, 1), st, torch.zeros_like(st))
+            out["stress"] = st.to(self._dtype)
         return out

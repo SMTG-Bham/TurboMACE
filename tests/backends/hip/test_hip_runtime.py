@@ -7,6 +7,9 @@ import pytest
 
 @pytest.fixture(scope="module")
 def hip_module():
+    from turbomace._hip_backend import _import_torch_first
+
+    _import_torch_first()  # as load_backend does; importing _hip first would leave PyTorch no GPU (#457)
     try:
         return import_module("turbomace._hip")
     except ModuleNotFoundError as error:
@@ -47,3 +50,25 @@ def test_hip_device_discovery(hip_module):
     for invalid in (-1, count):
         with pytest.raises((IndexError, ValueError)):
             hip_module.mem_get_info(invalid)
+
+
+def test_backend_before_torch_shares_one_hip_runtime(hip_module):
+    """#457: loading the backend and using the device before PyTorch initializes must leave PyTorch a GPU."""
+    torch = pytest.importorskip("torch")
+    if not getattr(torch.version, "hip", None):
+        pytest.skip("needs a ROCm PyTorch")
+    if hip_module.device_count() == 0:
+        pytest.skip("an AMD HIP device is required")
+    from support.process_helpers import run_python
+
+    result = run_python(r'''
+from turbomace._hip_backend import load_backend
+count = load_backend().device_count()
+import torch
+torch.cuda.init()
+runtimes = {line.split()[-1] for line in open("/proc/self/maps") if "libamdhip64" in line}
+assert count > 0 and torch.cuda.device_count() > 0, (count, torch.cuda.device_count())
+assert len(runtimes) == 1, runtimes
+print("devices", count, torch.cuda.device_count())
+''')
+    assert "devices" in result.stdout

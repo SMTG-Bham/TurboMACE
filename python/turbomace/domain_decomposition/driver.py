@@ -13,6 +13,8 @@ Also here: atom migration between neighbouring domains (``_migrate``), redistrib
 
 from __future__ import annotations
 
+import contextlib
+import os
 import time
 
 import numpy as np
@@ -22,6 +24,17 @@ from .grid import Grid
 __all__ = ["DomainSystem", "checkpoint", "restart"]
 
 _RELEASE_ATOMS = 1 << 20
+
+
+def _halo_overlap(tm=None) -> bool:
+    """Whether the CUDA engine overlaps its halo exchanges with the work that does not need the ghost rows (#120), so
+    the exchange callback runs on a thread of its own: ``TM_HALO_OVERLAP`` when set (``1``; ``0`` off, ``2`` the
+    overlap's node order without it), else the engine's ``halo_overlap`` (DomainSystem sets 1). Read per exchange, as
+    the engine reads it per call."""
+    v = os.environ.get("TM_HALO_OVERLAP", "").strip()
+    if v:
+        return v == "1"
+    return tm is not None and int(getattr(tm.engine, "halo_overlap", -1)) == 1
 
 
 class DomainSystem:
@@ -47,15 +60,22 @@ class DomainSystem:
         A polar model's ``total_charge`` and ``total_spin`` of the structure (#427): every rank evaluates its atoms with
         them, and the long-range sums over the structure's atoms are all-reduced over the ranks. ``None``: not a polar
         model.
+    halo_overlap : bool, optional
+        CUDA: overlap each layer's halo exchange with the work on the atoms that have no ghost neighbour (default; the
+        engine's ``halo_overlap = 1``). ``TM_HALO_OVERLAP`` overrides it (``0`` off). Results agree with the
+        exchange-first order to rounding.
     """
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
-                 polar=None):
+                 polar=None, halo_overlap: bool = True):
         if not getattr(model, "supports_domains", True):
             raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
         if getattr(model, "is_hip", False):
             raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
         self.tm, self.atoms, self.comm = model, atoms, comm
+        engine = getattr(model, "engine", None)
+        if engine is not None and hasattr(engine, "halo_overlap"):  # (CUDA engines; TM_HALO_OVERLAP still wins)
+            engine.halo_overlap = 1 if halo_overlap else 0
         self.features = features or None
         self.polar = polar
         self.grid: Grid = atoms.grid
@@ -135,19 +155,35 @@ class DomainSystem:
         system = torch.zeros(N, dtype=torch.int64, device=dev)
         mode = int(getattr(tm.engine, "regen_edges", 0))
         cells = {} if (mode == 1 or (mode < 0 and large)) else None
+        # Counts-only graph (#120): when the engine regenerates edges from the cell list anyway, the search keeps only
+        # each atom's degree and no edge arrays (20 bytes per edge in the search, 16 in the engine's build), and the
+        # engine rebuilds every tile's edges (or, for a plan that is not fully tiled, all of them once). TM_DD_COUNTS:
+        # 0 = stored edges (A/B), 1 = always (with the cell list).
+        cmode = os.environ.get("TM_DD_COUNTS", "")
+        use_counts = (getattr(tm, "is_cuda", False) and not getattr(tm, "is_hip", False)
+                      and (cmode == "1" or (cmode != "0" and cells is not None)))
+        if use_counts and cells is None:
+            cells = {}
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell_t, pbc_t, tm.r_max + self.skin, system, 1, compact=True,
-                                                   cells=cells, receiver_limit=n_own)
+                                                   cells=cells, receiver_limit=n_own, counts_only=use_counts)
         del esys
         self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
         self.system32 = system.to(torch.int32)
         self.version = next_graph_version()
         tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them (#40)
-        tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
-        n_edges = int(snd.numel())
-        self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
+        if snd is None:  # counts-only (an empty list falls back to the arrays)
+            tm.prepare_graph_counts(self.species, self.system32, cells, 1, self.version)  # (and its cell list)
+            n_edges = int(cells["n_edges"])
+            self.atom_edges = cells["counts"][:n_own].clone()  # work per owned atom
+            self.counts_graph = True
+        else:
+            tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
+            n_edges = int(snd.numel())
+            self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
+            if cells:
+                tm.set_cell_list(cells)
+            self.counts_graph = False
         del snd, rcv, sh
-        if cells:
-            tm.set_cell_list(cells)
         del cells
         if large and dev.type == "cuda":
             torch.cuda.empty_cache()
@@ -165,8 +201,9 @@ class DomainSystem:
 
     def _release_needed(self, dev) -> bool:
         """Whether the engine's workspace must be freed for the neighbour search and graph build: always on the
-        first build, else when free memory is under about 64 bytes per edge of the previous list. Keeping it
-        saves reallocating tens of GB per rebuild (0.7 s per rebuild at 5M atoms per GPU)."""
+        first build, else when free memory is under about 64 bytes per edge of the previous list (a counts-only graph:
+        256 bytes per atom, the search's cell list and degrees and the engine's node sort). Keeping it saves
+        reallocating tens of GB per rebuild (0.7 s per rebuild at 5M atoms per GPU)."""
         import torch
 
         edges = self.stats.get("edges")
@@ -174,7 +211,11 @@ class DomainSystem:
             return True
         free, _ = torch.cuda.mem_get_info(dev)
         cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
-        return free + cached < 64 * 1.1 * edges + (1 << 30)
+        if getattr(self, "counts_graph", False):
+            need = 256 * (self.stats["owned"] + self.stats["ghosts"])
+        else:
+            need = 64 * 1.1 * edges
+        return free + cached < need + (1 << 30)
 
     def _set_halo(self):
         import torch
@@ -187,9 +228,18 @@ class DomainSystem:
                  torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64)
         cols = width
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
-            per_row = rows * torch.empty(0, dtype=dtype).element_size()
+            # Every rank must exchange the same column chunks: a message round per chunk, and each segment's
+            # size is rows x chunk width on both sides. Chunks sized from this rank's rows alone gave ranks with
+            # more halo rows an extra round, and the run hung in NCCL (#120, 6.0M atoms on 6 GPUs).
+            rows_all = rows
+            if self.comm.size > 1:
+                t = torch.tensor([rows], dtype=torch.int64, device=dev)
+                rows_all = int(self.comm.allreduce(t, "max")[0])
+            per_row = rows_all * torch.empty(0, dtype=dtype).element_size()
             cols = max(1, min(width, int(self.halo_buffer_mb * 2**20 // per_row)))
         need = rows * cols
+        # the engine takes cap // (its rows) columns per round: exactly `cols` on every rank
+        self._halo_cap = need
         if self._bufs is None or self._bufs[0].numel() < need or self._bufs[0].dtype != dtype:
             self._bufs = None
             self._bufs = (torch.empty(need, dtype=dtype, device=dev), torch.empty(need, dtype=dtype, device=dev))
@@ -202,17 +252,27 @@ class DomainSystem:
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
 
-        cuda = dev.type == "cuda"
+        cuda = dev.type == "cuda"  # Gaudi (#178) stages its rows through host tensors: no device to synchronise
+        side = torch.cuda.Stream(device=dev) if cuda and comm.nccl else None
 
         def exchange(kind: int, w: int):
-            if cuda:
+            # TM_HALO_OVERLAP (#120): the engine has waited for its pack only and calls this on a thread of its own
+            # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
+            # thread's current device may be another) and only that stream is waited for (a device synchronisation
+            # would wait for the interior rows too)
+            overlap = cuda and _halo_overlap(tm)
+            if cuda and not overlap:
                 torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
-            if kind == 0:  # owned rows to the neighbours, ghost rows from them
-                comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
-            else:  # ghost rows' gradients back to their owners
-                comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
-            if cuda:
+            on_side = torch.cuda.stream(side) if overlap and side is not None else contextlib.nullcontext()
+            with torch.cuda.device(dev) if cuda else contextlib.nullcontext(), on_side:
+                if kind == 0:  # owned rows to the neighbours, ghost rows from them
+                    comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
+                else:  # ghost rows' gradients back to their owners
+                    comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
+                if overlap:
+                    torch.cuda.current_stream(dev).synchronize()
+            if cuda and not overlap:
                 torch.cuda.synchronize(dev)
             self._wait += time.perf_counter() - t0
 
@@ -316,11 +376,11 @@ class DomainSystem:
         # the halo lives only for this call: the model can be used elsewhere in between
         if getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
             tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
-                               recvbuf, self._exchange)
+                               recvbuf, self._exchange, cap=int(self._halo_cap))
         else:
             tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
-                               self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(),
-                               int(sendbuf.numel()), self._exchange)
+                               self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
+                               self._exchange)
         polar = {}
         if self.polar is not None:  # the long-range sums over the ranks (#427)
             tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
+from .._stress import voigt6
 from ..relax.cell import VOLUME_RANGE
 from ..relax.filters import _LinearCell
 from ..relax.linesearch import BFGSLineSearch, LBFGSLineSearch
@@ -117,10 +118,7 @@ class _DomainRelaxRun:
             raise NotImplementedError(f"domains= does not run the cell filter {self.cellf!r}")
         self.linear = isinstance(self.cellf, _LinearCell)
         self.relax_cell, pressure = self.cellf.variable_cell, self.cellf.pressure
-        if not math.isfinite(self.fmax) or self.fmax <= 0:
-            raise ValueError("fmax must be positive and finite")
-        if not math.isfinite(self.steps) or self.steps <= 0 or int(self.steps) != self.steps:
-            raise ValueError("steps must be a positive integer")
+        # fmax and steps were checked by Relaxation.run (the only caller)
         if not math.isfinite(self.skin) or self.skin <= 0:
             raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
         t_start = time.perf_counter()
@@ -369,9 +367,7 @@ class _DomainRelaxRun:
                 }
                 if self.relax_cell and stress is not None:
                     st3 = stress.cpu().numpy()
-                    props["stress"] = np.array(
-                        [st3[0, 0], st3[1, 1], st3[2, 2], st3[1, 2], st3[0, 2], st3[0, 1]]
-                    )
+                    props["stress"] = voigt6(st3)
                 atoms.calc = SinglePointCalculator(atoms, **props)
         result = RelaxResult(atoms, energy_out, converged, failed, n_steps, self.dom)
         if constrained and atoms is not None:

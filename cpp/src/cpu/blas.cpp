@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 
+#include "turbomace/env.hpp"
 #include "turbomace/parallel.hpp"
 
 #ifdef TURBOMACE_ACCELERATE
@@ -62,10 +63,7 @@ struct Lib {
 };
 
 bool legacy() {
-  static const bool v = [] {
-    const char* e = std::getenv("TM_BLAS_SCOPE");
-    return e && std::string(e) == "0";
-  }();
+  static const bool v = !env_on("TM_BLAS_SCOPE");
   return v;
 }
 

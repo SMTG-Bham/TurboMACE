@@ -9,7 +9,6 @@ is heated by a Langevin thermostat aimed at 3e7 K instead.
 """
 
 import warnings
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,6 +17,8 @@ from ase import Atom, Atoms, units
 
 import turbomace.md.driver as drv
 from support.relax_helpers import LJModel, thermal_argon
+from support.devices import requires_cuda
+from support.stub_model import StubModel
 from turbomace.md import MD, NVE, NVT, Bussi, Langevin
 
 torch.set_default_dtype(torch.float64)
@@ -25,24 +26,17 @@ torch.set_default_dtype(torch.float64)
 SPACING = 6.0  # A between neighbouring sites: no neighbour pairs within r_max + skin
 
 
-class Springs:
+class Springs(StubModel):
     """A TurboMACE stand-in: atom ``i`` of every structure is held at ``(SPACING i, 0, 0)`` by a spring of constant
     ``k[Z]`` (eV/A^2), negative for an element whose atoms run away; no neighbour pairs."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = 0.1
 
     def __init__(self, k):
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.k = torch.zeros(119)
         for z, v in k.items():
             self.k[z] = v
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True, **kw):
@@ -174,7 +168,7 @@ def test_legitimate_hot_runs_do_not_trip(monkeypatch, sync):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_fast_structure_fails_alone(monkeypatch, precision):
     """A MACE engine on CUDA, speculative chunks and step graphs (the defaults): a copy of the structure heated by a

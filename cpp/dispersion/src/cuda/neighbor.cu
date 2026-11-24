@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../common/d3_math.hpp"
+#include "../core/neighbor_reuse.hpp"
 #include "cub_primitives.cuh"
 #include "cuda_check.cuh"
 #include "neighbor.cuh"
@@ -352,22 +353,14 @@ int warp_blocks(int n) { return (n + kWarpsPerBlock - 1) / kWarpsPerBlock; }
 
 }  // namespace
 
+static_assert(kViewCount == kNeighborViews, "the device views are the shared radius bands");
+
 BandSpec make_bands(const std::array<double, kViewCount>& radius) {
+  const RadiusBands shared = make_radius_bands(radius);
   BandSpec bands;
-  std::vector<double> distinct;
-  for (double r : radius) {
-    if (r > 0.0) distinct.push_back(r * r);
-  }
-  std::sort(distinct.begin(), distinct.end());
-  distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
-  bands.n_bands = static_cast<int>(distinct.size());
-  for (int b = 0; b < bands.n_bands; ++b) bands.radius2[b] = distinct[static_cast<std::size_t>(b)];
-  for (int v = 0; v < kViewCount; ++v) {
-    const double r = radius[static_cast<std::size_t>(v)];
-    if (r <= 0.0) continue;
-    bands.view_band[v] = static_cast<int>(
-        std::lower_bound(distinct.begin(), distinct.end(), r * r) - distinct.begin());
-  }
+  bands.n_bands = shared.n;
+  for (int b = 0; b < kViewCount; ++b) bands.radius2[b] = shared.radius2[b];
+  for (int v = 0; v < kViewCount; ++v) bands.view_band[v] = shared.view_band[v];
   return bands;
 }
 

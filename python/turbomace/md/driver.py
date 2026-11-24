@@ -35,12 +35,13 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve
 from .._evaluation import make_evaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device
+from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
+from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVT, as_ensemble
 from .stepper import MDState, MDStepper
-from .schedule import KtSchedule, resolve as resolve_schedule, warn_unfollowed
+from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
 
@@ -86,7 +87,8 @@ class MDResult:
         or an atom moving more than 10 Angstrom in one step (``|v| dt``; finite energies do not save such
         a run). Also set when it alone did not fit in device memory. A warning names the reason.
     steps : int
-        Steps completed.
+        Steps completed (the number of the last step completed: with ``run(..., first_step=N)`` it counts the
+        earlier call's ``N`` too, as after a ``domains=`` resume).
     log : numpy.ndarray
         Structured array with fields ``step``, ``energy`` (potential, eV), ``kinetic`` (eV),
         ``temperature`` (K) and ``pressure`` (GPa, with the kinetic term; NaN unless the
@@ -477,6 +479,7 @@ class MD(_SimulationConfig):
             "checkpoint_interval",
             "trajectory_dir",
             "exchange",
+            "first_step",
         )
     )
 
@@ -493,6 +496,7 @@ class MD(_SimulationConfig):
         checkpoint_interval=0,
         trajectory_dir=None,
         exchange=None,
+        first_step=0,
     ):
         """Run dynamics on fresh inputs using this configuration.
 
@@ -515,10 +519,27 @@ class MD(_SimulationConfig):
             ``start`` to ``end`` with the step number (velocities drawn at ``start``); the log's
             ``target_temperature`` records it. ``conserved`` is not conserved while the target moves.
             ``NoseHooverChain`` and the MTK barostats need a positive ``start`` and ``end``; ``NVE`` has nothing
-            that follows a ramp (warns). Each call starts the ramp at its first step; ``domains=`` runs resumed
-            from a checkpoint continue it when given the same ``Ramp`` and ``steps``.
+            that follows a ramp (warns). The target is a function of the step number: a call with ``first_step``
+            continues the ramp, and a ``domains=`` run resumed from a checkpoint continues it (the checkpoint
+            stores the schedule and refuses another moving one).
         steps : int, optional
             Number of steps (default 1000).
+        first_step : int, optional
+            Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
+            are numbered from ``first_step + 1``, so a :class:`~turbomace.md.Ramp`, counter-based noise
+            (``noise="hash"``), log and trajectory steps and step-interval components continue where the earlier
+            call stopped; ``result.steps`` and the log count from 0 as in one unbroken run (no row for
+            ``first_step`` itself, the earlier call logged it). Pass the earlier call's ``result.atoms``: their
+            velocities are taken as they are (no centre-of-mass removal); structures without velocities get them at
+            the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
+            ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
+            so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
+            barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
+            stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
+            trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
+            momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
+            agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
+            call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
         structure_ids : sequence of int, optional
             The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
             ``0 .. n-1``. Pass the same ids to give a structure the same velocities in another call or
@@ -530,9 +551,11 @@ class MD(_SimulationConfig):
         checkpoint_dir, checkpoint_interval : optional
             With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
             (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
-            the components' per-system state in ``ensemble.json``). If ``checkpoint_dir`` already holds a checkpoint
-            the run resumes from it (any number of ranks) and runs to ``steps`` in total, so the same call can be
-            repeated in a chain of jobs; :func:`turbomace.md.checkpoint_ensemble` reads the saved ensemble.
+            the components' per-system state and the temperature schedule in ``ensemble.json``). If
+            ``checkpoint_dir`` already holds a checkpoint the run resumes from it (any number of ranks) and runs to
+            ``steps`` in total, so the same call can be repeated in a chain of jobs (``ValueError`` if the saved or
+            the given temperature is a moving ``Ramp`` and they differ); :func:`turbomace.md.checkpoint_ensemble`
+            reads the saved ensemble.
         trajectory_dir : str, optional
             With ``domains``: write trajectory frames (every ``trajectory_interval`` steps) to one file per rank
             (:mod:`turbomace.domain_decomposition.traj`) instead of gathering them.
@@ -562,6 +585,11 @@ class MD(_SimulationConfig):
         """
         if not math.isfinite(steps) or int(steps) != steps or steps < 0:
             raise ValueError("steps must be a nonnegative integer")
+        if not math.isfinite(first_step) or int(first_step) != first_step or first_step < 0:
+            raise ValueError("first_step must be a nonnegative integer")
+        first_step = int(first_step)
+        if first_step and exchange is not None:
+            raise ValueError("first_step is not supported with exchange (the replicas' ladder would start again)")
         if exchange is not None:
             from .exchange import ReplicaExchange
 
@@ -582,6 +610,7 @@ class MD(_SimulationConfig):
                 checkpoint_interval=checkpoint_interval,
                 trajectory_dir=trajectory_dir,
                 exchange=exchange,
+                first_step=first_step,
             ),
         )
         if dispatched:
@@ -614,6 +643,10 @@ class MD(_SimulationConfig):
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
             from ..domain_decomposition.md import _DomainMDRun
+
+            if first_step:
+                raise ValueError("first_step is for single-device runs; a domains= run continues from its "
+                                 "checkpoint_dir (the same call resumes it)")
 
             return _DomainMDRun(
                 structures,
@@ -649,7 +682,7 @@ class MD(_SimulationConfig):
             )
         structures, single = _structure_list(structures)
         # a float, a Ramp (#127), or one of either per structure: (start, end, hold, length) per structure
-        sched, ramps = resolve_schedule(temperature, len(structures), int(steps))
+        sched, ramps = resolve_schedule(temperature, len(structures), int(steps), first_step)
         warn_unfollowed(ramps, ensemble)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
@@ -668,19 +701,18 @@ class MD(_SimulationConfig):
         for i, at in enumerate(structures):
             masses = np.asarray(at.get_masses(), dtype=np.float64)
             kt = float(units.kB * temps[i])
+            s0, s1, hold, length = sched[i]
+            schedule = (kt, float(units.kB * s1), hold, length) if s1 != s0 else None
+            if schedule is not None and first_step:  # a continued ramp (#519): the target of step first_step
+                kt = float(units.kB * target_at(sched[i], first_step))
             n = len(at)
-            com = fix_com and not cons_mod.anchors(bound[i])
-            dof = 3 * n - cons_mod.removed_dof(bound[i], masses)
-            if com and not cons_mod.fixes_com(bound[i]):
-                dof -= cons_mod.free_translations(bound[i])
+            dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
-                if com and n:
+                if com and n and not first_step:  # (a continued run takes them as they are, #519)
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
                 vel = integ.maxwell_boltzmann(masses, kt, np.random.default_rng([int(seed), ids[i]]), com)
-            s0, s1, hold, length = sched[i]
-            schedule = (kt, float(units.kB * s1), hold, length) if s1 != s0 else None
             if not (
                 np.isfinite(at.positions).all()
                 and np.isfinite(vel).all()
@@ -698,9 +730,10 @@ class MD(_SimulationConfig):
                     np.array(at.cell.array, dtype=np.float64),
                     np.asarray(at.pbc, dtype=bool).reshape(3),
                     kt,
-                    max(dof, 0),
+                    dof,
                     ids[i],
                     np.array(at.cell.array, dtype=np.float64),
+                    steps_done=first_step,
                     cons=bound[i],
                     com=com,
                     schedule=schedule,
@@ -729,7 +762,7 @@ class MD(_SimulationConfig):
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
-            steps=int(steps),
+            steps=first_step + int(steps),  # the last step's number: steps run from first_step + 1 (#519)
             seed=int(seed),
             fix_com=fix_com,
             skin=skin,  # (a number, or "auto": settled per batch in _BatchedMDRun.run)
@@ -1041,7 +1074,11 @@ class _BatchedMDRun:
                 if self.stateful:
                     b.cs0 = _clone_state(b.comp_state)
                 b.nstep = b.step + 1
-                self.stepper.before_forces(b)
+                try:
+                    self.before_forces(b)
+                except _Runaway:  # a component failed on structures that blew up: drop them, the rest from before
+                    outcome = "bad"
+                    break
                 if self.cfg["skin"] > 0:
                     bound = self.bound_of(b)
                     flag = ~(bound < self.cfg["skin"])
@@ -1168,7 +1205,7 @@ class _BatchedMDRun:
                 for i in range(k):
                     snaps.append(self.snap_of(b))
                     b.nstep = b.step + 1
-                    self.stepper.before_forces(b)
+                    self.before_forces(b)
                     checks += [self.bound_of(b), probe]
                     nxt = b.step + 1
                     log_now = nxt % log_every == 0 or nxt == steps
@@ -1264,18 +1301,13 @@ class _BatchedMDRun:
                 node_energy=node,
             )
         except (RuntimeError, ValueError, OverflowError) as exc:
-            # A structure that blew up (positions non-finite or astronomically far, e.g. too large a time step) makes
-            # the neighbour search fail before any energy exists. Mark those systems in ``b.bad`` and raise
-            # _Runaway: a single step is abandoned and the batch goes on from before it without them (they finish
-            # as failed, with a warning quoting ``exc``); a speculative chunk goes back to its start and takes
-            # single steps up to the failing one. Any other error is raised as before.
-            runaway = _runaway_of(b)
-            if not bool(runaway.any()):
-                raise
-            b.bad = runaway
-            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
-                               f"{type(exc).__name__}: {exc}")
-            raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
+            # A structure that blew up makes the neighbour search (or the engine's geometry check) fail before any
+            # energy exists. blew_up() marks those systems in ``b.bad`` and raises _Runaway: a single step is
+            # abandoned and the batch goes on from before it without them (they finish as failed, with a warning
+            # quoting ``exc``); a speculative chunk goes back to its start and takes single steps up to the failing
+            # one. Any other error is raised as before.
+            self.blew_up(b, b.pos, b.cell, exc)
+            raise
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         b.node_energy = res.get("node_energy") if node else None
@@ -1287,6 +1319,33 @@ class _BatchedMDRun:
             return b.energy.sum() + b.forces.sum() if probe else None
         b.bad = _bad_of(b)
         return None
+
+    def blew_up(self, b, pos, cell, exc):
+        """An evaluation at ``pos``/``cell`` raised ``exc``. If structures blew up, mark them in ``b.bad`` with the
+        reason in ``b.runaway_error`` and raise :class:`_Runaway`; otherwise return (the caller raises ``exc``).
+
+        A structure blew up when its positions are non-finite or beyond ``_RUNAWAY_DIST`` (any error), or, for an error
+        of the neighbour search or of the engine's geometry check (#493), when its cell collapsed so far that the list
+        cutoff spans more periodic images than the search takes, or when a search of that structure alone rejects
+        its geometry (a singular cell, a periodic wrap or image shift beyond int32, coincident atoms) or finds atoms
+        closer than ``_CLOSE_DIST``. Runs only on this failure path (no per-step cost): one host copy of the cells
+        and, if needed, one small search per structure."""
+        runaway = _runaway_of(b, pos)
+        if bool(runaway.any()):
+            b.bad = runaway
+            b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
+                               f"{type(exc).__name__}: {exc}")
+            raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
+        if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS):
+            return
+        bad, reason = _rejected_of(b, pos, cell, self.r_list)
+        if bad is None:
+            return
+        b.bad = bad
+        if str(exc) not in reason:
+            reason = f"{reason}; the evaluation raised {type(exc).__name__}: {exc}"
+        b.runaway_error = reason
+        raise _Runaway("structures blew up (their geometry was rejected)") from exc
 
     def drop_bad(self, b):
         """Finish the structures ``b.bad`` marks as failed and put the others back at the front of the queue from
@@ -1329,10 +1388,9 @@ class _BatchedMDRun:
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
         k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
-        temp = torch.where(b.dof > 0, 2 * k / (b.dof.clamp_min(1) * self.cfg["kB"]), torch.zeros_like(k))
+        temp = integ.temperature(k, b.dof, self.cfg["kB"])
         if b.W is not None:
-            tr = b.W.diagonal(dim1=1, dim2=2).sum(1)
-            pressure = (2 * k - tr) / (3 * b.volume) / self.cfg["GPa"]
+            pressure = integ.pressure(k, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
         ext = self.stepper.extended_energy(b)
@@ -1341,7 +1399,7 @@ class _BatchedMDRun:
         )
         if self.cfg["log_stress"]:
             if b.W is not None:
-                stress = (b.W - 2 * b.kinetic_tensor()) / b.volume[:, None, None] / self.cfg["GPa"]
+                stress = integ.stress(b.W, b.kinetic_tensor(), b.volume[:, None, None]) / self.cfg["GPa"]
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
@@ -1466,7 +1524,7 @@ class _BatchedMDRun:
             stress = None
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
-                stress = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                stress = voigt6(s)
             self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress)
 
     def requeue(self, b, budget_now):
@@ -1475,9 +1533,37 @@ class _BatchedMDRun:
             self.queue.appendleft(it)
         self.budget = budget_now
 
+    def before_forces(self, b):
+        """Pre-step components, half kick and drift (:meth:`MDStepper.before_forces`, see :meth:`components_failed`)."""
+        try:
+            self.stepper.before_forces(b)
+        except (RuntimeError, ValueError) as exc:
+            self.components_failed(b, exc)
+            raise
+
+    def components_failed(self, b, exc):
+        """A thermostat or barostat raised ``exc`` inside a step (#493: a linear-algebra call of an anisotropic
+        barostat on a non-finite virial or cell, an inverse of a singular cell). If structures blew up (a non-finite
+        position, velocity, energy, force or virial, or a periodic cell that is not finite or is singular), mark them
+        in ``b.bad`` and raise :class:`_Runaway`, as :meth:`blew_up` does; otherwise return (the caller raises
+        ``exc``). Failure path only."""
+        if isinstance(exc, _Runaway) or _is_cuda_oom(self.kind, exc):
+            return
+        bad = _broken_of(b)
+        if not bool(bad.any()):
+            return
+        b.bad = bad
+        b.runaway_error = (f"its state is non-finite or its cell singular, and a thermostat or barostat raised "
+                           f"{type(exc).__name__}: {exc}")
+        raise _Runaway("structures blew up (a component failed on their state)") from exc
+
     def after_forces(self, b, log_now):
         """Second half kick and post-step components, including any evaluations they request."""
-        self.stepper.after_forces(b)
+        try:
+            self.stepper.after_forces(b)
+        except (RuntimeError, ValueError) as exc:
+            self.components_failed(b, exc)
+            raise
         pend = getattr(b, "forces_pending", None)
         if pend is not None:  # a component moved some systems (an accepted Monte-Carlo volume move): new forces
             b.forces_pending = None
@@ -1576,7 +1662,7 @@ def _host_row(b, row, atoms, ext, kB):
         host[:, 0] = _system_sums(b, a[1])
     dof = np.array([it.dof for it in b.items], dtype=np.float64)
     host[:, 1] = k
-    host[:, 2] = np.where(dof > 0, 2 * k / (np.maximum(dof, 1) * kB), 0.0)
+    host[:, 2] = integ.temperature(k, dof, kB)
     host[:, 5] = host[:, 0] + k + (0.0 if ext is None else np.asarray(ext.cpu().numpy(), dtype=np.float64))
     return torch.from_numpy(host)
 
@@ -1594,11 +1680,77 @@ class _Runaway(RuntimeError):
 _RUNAWAY_DIST = 1.0e7
 
 
-def _runaway_of(b):
-    """Per system: a position is non-finite or beyond ``_RUNAWAY_DIST``."""
-    p = b.pos
+def _runaway_of(b, pos=None):
+    """Per system: a position (``b.pos`` or ``pos``) is non-finite or beyond ``_RUNAWAY_DIST``."""
+    p = b.pos if pos is None else pos
     far = (~torch.isfinite(p)).any(1) | (p.abs().amax(1) > _RUNAWAY_DIST)
     return integ.system_sum(far.to(p.dtype), b.segments, b.S) > 0
+
+
+# Errors of the neighbour searches ("neighbour list: ...") and of the engines' geometry checks ("geometry: coincident
+# atoms ...", "polar: system 3 has a singular cell"): only these are traced to a structure by _rejected_of (#493).
+_GEOMETRY_ERRORS = ("neighbour list", "geometry:", "singular cell")
+# Two atoms of one structure closer than this (Angstrom) mark it as blown up when an evaluation failed on its geometry
+# (the engines reject a zero or unrepresentably small distance; no stable structure comes near it).
+_CLOSE_DIST = 1.0e-6
+# The most periodic images along a direction (ceil(list cutoff / plane spacing)) that the searches take: the GPU
+# searches' bin table (CUDA, Metal) and the CPU list (int32 repeat counts)
+_IMAGE_LIMIT = {"cpu": 2**31 - 2}
+_IMAGE_LIMIT_GPU = 2**20
+
+
+def _rejected_of(b, pos, cell, r_list):
+    """``(bad, reason)`` after an evaluation of the batch at ``pos``/``cell`` failed in the neighbour search or the
+    engine's geometry check, or ``(None, None)`` when no structure is to blame.
+
+    First, from one host copy of the cells: structures whose cell collapsed so far that the list cutoff spans more
+    periodic images than the search on this device takes (it raises "periodic image count exceeds integer range"
+    then; a search of such a cell with a smaller cutoff could not tell). Otherwise every structure is searched
+    alone with the cutoff ``_CLOSE_DIST``, on the batch's device and with the batch's own search: one that raises
+    (a singular or non-finite cell, a periodic wrap or image shift beyond int32, coincident atoms, also through a
+    periodic image) or finds a pair (atoms closer than ``_CLOSE_DIST``, a distance the engines may refuse) is
+    marked. The searches raise only for the first failing system of a batch, without naming it; alone, each
+    structure answers for itself. Failure path only."""
+    from ..neighbors import batched_neighbor_list
+
+    S, dev = b.S, pos.device
+    cell_h = np.asarray(cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(S, 3, 3)
+    pbc_h = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items])
+    limit = _IMAGE_LIMIT.get(dev.type, _IMAGE_LIMIT_GPU)
+    with np.errstate(all="ignore"):
+        det = np.linalg.det(cell_h)
+        ok = np.isfinite(cell_h).all((1, 2)) & (np.abs(det) > 1e-12)  # else the search names the cell itself
+        cinv = np.zeros_like(cell_h)
+        if ok.any():
+            cinv[ok] = np.linalg.inv(cell_h[ok])
+        reach = r_list * np.linalg.norm(cinv, axis=1)  # list cutoff / plane spacing, per lattice direction
+    collapsed = ok & (pbc_h & ~(reach <= limit)).any(1)
+    if collapsed.any():
+        bad = torch.as_tensor(collapsed, device=dev)
+        return bad, (f"the cell collapsed: the list cutoff spans more than {limit} periodic images (a plane spacing "
+                     f"below {r_list / limit:.3g} A)")
+    bad = np.zeros(S, dtype=bool)
+    reasons = []
+    pbc = torch.as_tensor(pbc_h, device=dev)
+    for j in range(S):
+        lo, hi = int(b.offsets[j]), int(b.offsets[j + 1])
+        if hi == lo:
+            continue
+        try:
+            snd, rcv, _, _ = batched_neighbor_list(pos[lo:hi], cell[j:j + 1], pbc[j:j + 1], _CLOSE_DIST,
+                                                   torch.zeros(hi - lo, dtype=torch.int64, device=dev), 1,
+                                                   compact=True)
+        except (RuntimeError, ValueError) as exc:
+            if any(s in str(exc) for s in _GEOMETRY_ERRORS):  # (anything else: not this structure's geometry)
+                bad[j] = True
+                reasons.append(str(exc))
+            continue
+        if snd.numel():
+            bad[j] = True
+            reasons.append(f"atoms {int(snd[0])} and {int(rcv[0])} closer than {_CLOSE_DIST:g} A")
+    if not bad.any():
+        return None, None
+    return torch.as_tensor(bad, device=dev), "; ".join(dict.fromkeys(reasons))
 
 
 # An atom that moves farther than this (Angstrom) in one step, |v| dt at a step's check, marks a structure that blew up
@@ -1638,6 +1790,21 @@ def _bad_of(b):
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 
 
+def _broken_of(b):
+    """Per system (after a thermostat or barostat raised, #493): a non-finite position, velocity, energy, force or
+    virial, or a periodic cell that is not finite or is singular (``|det| <= 1e-12``, the searches' test). The cells'
+    determinants are taken on the host (failure path only)."""
+    atom = ((~torch.isfinite(b.pos)) | (~torch.isfinite(b.vel)) | (~torch.isfinite(b.forces))).any(1)
+    bad = (integ.system_sum(atom.to(b.pos.dtype), b.segments, b.S) > 0) | ~torch.isfinite(b.energy)
+    if b.W is not None:
+        bad = bad | (~torch.isfinite(b.W)).reshape(b.S, -1).any(1)
+    cell = np.asarray(b.cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(b.S, 3, 3)
+    periodic = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items]).any(1)
+    with np.errstate(all="ignore"):
+        degenerate = periodic & ~(np.isfinite(cell).all((1, 2)) & (np.abs(np.linalg.det(cell)) > 1e-12))
+    return bad | torch.as_tensor(degenerate, device=bad.device)
+
+
 SYNC_DEFAULT = {"cuda": 16, "mps": 16}  # most steps between host syncs (TM_MD_SYNC); 1 = every step
 
 
@@ -1645,15 +1812,7 @@ def _sync_interval(kind):
     """Most MD steps between host syncs: ``TM_MD_SYNC`` if set (any device), else 16 on CUDA and on the Metal state
     (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
     return and a sync costs nothing."""
-    import os
-
-    v = os.environ.get("TM_MD_SYNC", "")
-    if v.strip():
-        n = int(v)
-        if n < 1:
-            raise ValueError("TM_MD_SYNC must be a positive integer")
-        return n
-    return SYNC_DEFAULT.get(kind, 1)
+    return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):
@@ -1762,6 +1921,19 @@ def _plan_safety(n_atoms):
     if v:
         return float(v)
     return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5
+
+
+def degrees_of_freedom(n, bound, masses, fix_com):
+    """``(dof, com)`` of a structure of ``n`` atoms with bound constraints ``bound`` (``[]`` for none): ``3 n`` less
+    what the constraints remove and, when the centre-of-mass motion is removed (``com``: ``fix_com`` unless a
+    constraint anchors the structure), the translations the constraints leave free; at least 0."""
+    from .. import constraints as cons_mod
+
+    com = fix_com and not cons_mod.anchors(bound)
+    dof = 3 * n - cons_mod.removed_dof(bound, masses)
+    if com and not cons_mod.fixes_com(bound):
+        dof -= cons_mod.free_translations(bound)
+    return max(dof, 0), com
 
 
 def check_npt_constraints(ensemble, bound):

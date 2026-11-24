@@ -622,7 +622,7 @@ struct CudaProf {
 using namespace TM_NS;
 
 // ============================================================================ public API
-TM_ENGINE::TM_ENGINE(int n_values, int n_elements, int sh_lmax, double r_max, int device)
+template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_elements, int sh_lmax, double r_max, int device)
     : impl(std::make_unique<CudaEngineImpl>()) {
   auto& E = *impl;
   E.device = device;
@@ -645,14 +645,14 @@ TM_ENGINE::TM_ENGINE(int n_values, int n_elements, int sh_lmax, double r_max, in
   E.values[1].needs_grad = true;
 }
 
-TM_ENGINE::~TM_ENGINE() {
+template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   int previous = -1;
   cudaGetDevice(&previous);
   impl.reset();
   if (previous >= 0) cudaSetDevice(previous);
 }
 
-void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
+template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   CK(cudaSetDevice(impl->device));
   auto op = make_cuda_op(kind, p);
   op->tag = kind;
@@ -666,7 +666,7 @@ void TM_ENGINE::add_op(const std::string& kind, std::vector<int> in, int out, co
   impl->prepared = false;
   impl->drop_graph();
 }
-void TM_ENGINE::set_options(const Options& o) {
+template <class Impl> void CudaEngineT<Impl>::set_options(const Options& o) {
   impl->require_usable();
   o.validate();
   if (o.spline_rmin >= double(impl->r_max))
@@ -676,7 +676,7 @@ void TM_ENGINE::set_options(const Options& o) {
   CK(cudaSetDevice(impl->device));
   impl->drop_graph();
 }
-void TM_ENGINE::set_present_elements(const std::vector<int32_t>& els) {
+template <class Impl> void CudaEngineT<Impl>::set_present_elements(const std::vector<int32_t>& els) {
   impl->require_usable();
   std::vector<int32_t> sorted = els;
   std::sort(sorted.begin(), sorted.end());
@@ -704,7 +704,7 @@ static void prepare_ops(CudaEngineImpl& E) {
 }
 // Prepare for the present elements now instead of in the first compute (load(..., elements=), #115): the spline
 // tables and kernels then cost nothing in the first call. A call whose graph adds an element prepares again.
-void TM_ENGINE::prepare() {
+template <class Impl> void CudaEngineT<Impl>::prepare() {
   auto& E = *impl;
   E.require_usable();
   if (E.prepared) return;
@@ -723,9 +723,9 @@ void TM_ENGINE::prepare() {
     throw;
   }
 }
-double TM_ENGINE::spline_error() const { return impl->spline_err; }
-std::vector<std::string> TM_ENGINE::notices() const { return impl->notices; }
-void TM_ENGINE::set_checkpointing(bool on) {
+template <class Impl> double CudaEngineT<Impl>::spline_error() const { return impl->spline_err; }
+template <class Impl> std::vector<std::string> CudaEngineT<Impl>::notices() const { return impl->notices; }
+template <class Impl> void CudaEngineT<Impl>::set_checkpointing(bool on) {
   impl->require_usable();
   if (impl->ckpt_user == on) return;
   impl->ckpt_user = on;
@@ -733,8 +733,8 @@ void TM_ENGINE::set_checkpointing(bool on) {
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-bool TM_ENGINE::checkpointing() const { return impl->ckpt_user; }
-void TM_ENGINE::set_reserve_external(int64_t bytes) {
+template <class Impl> bool CudaEngineT<Impl>::checkpointing() const { return impl->ckpt_user; }
+template <class Impl> void CudaEngineT<Impl>::set_reserve_external(int64_t bytes) {
   if (bytes < 0) throw std::invalid_argument("reserve_external must be non-negative");
   auto& E = *impl;
   if (E.reserve_ext == bytes) return;
@@ -743,17 +743,17 @@ void TM_ENGINE::set_reserve_external(int64_t bytes) {
   E.forget_choices();
   E.plan_key[0] = -1;
 }
-int64_t TM_ENGINE::reserve_external() const { return impl->reserve_ext; }
-void TM_ENGINE::set_auto_checkpoint(int mode) {
+template <class Impl> int64_t CudaEngineT<Impl>::reserve_external() const { return impl->reserve_ext; }
+template <class Impl> void CudaEngineT<Impl>::set_auto_checkpoint(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("auto_checkpoint must be -1 (auto), 0 or 1");
   impl->ckpt_mode = mode;
   impl->ckpt_key[0] = -1;
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::auto_checkpoint() const { return impl->ckpt_mode; }
-bool TM_ENGINE::checkpoint_active() const { return impl->checkpoint; }
-void TM_ENGINE::set_host_offload(int mode) {
+template <class Impl> int CudaEngineT<Impl>::auto_checkpoint() const { return impl->ckpt_mode; }
+template <class Impl> bool CudaEngineT<Impl>::checkpoint_active() const { return impl->checkpoint; }
+template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("host_offload must be -1 (auto), 0 or 1");
   impl->h_mode = mode;
   impl->choose_key[0] = -1;
@@ -761,18 +761,23 @@ void TM_ENGINE::set_host_offload(int mode) {
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::host_offload() const { return impl->h_mode; }
-bool TM_ENGINE::host_offload_active() const { return !impl->h_list.empty(); }
-void TM_ENGINE::set_conv_ghbuf(int mode) {
+template <class Impl> int CudaEngineT<Impl>::host_offload() const { return impl->h_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_halo_overlap(int mode) {
+  if (mode < -1 || mode > 2) throw std::invalid_argument("halo_overlap must be -1 (default: off), 0, 1 or 2");
+  impl->hx_user = mode;  // (read per call; a change of the node order rebuilds the graph, see `rebuild`)
+}
+template <class Impl> int CudaEngineT<Impl>::halo_overlap() const { return impl->hx_user; }
+template <class Impl> bool CudaEngineT<Impl>::host_offload_active() const { return !impl->h_list.empty(); }
+template <class Impl> void CudaEngineT<Impl>::set_conv_ghbuf(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");
   impl->gh_mode = mode;
   impl->gh_key[0] = -1;
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::conv_ghbuf() const { return impl->gh_mode; }
-bool TM_ENGINE::conv_ghbuf_active() const { return impl->gh_active; }
-void TM_ENGINE::set_tile_rows(int64_t rows) {
+template <class Impl> int CudaEngineT<Impl>::conv_ghbuf() const { return impl->gh_mode; }
+template <class Impl> bool CudaEngineT<Impl>::conv_ghbuf_active() const { return impl->gh_active; }
+template <class Impl> void CudaEngineT<Impl>::set_tile_rows(int64_t rows) {
   impl->require_usable();
   if (rows < 0) throw std::invalid_argument("tile_rows must be non-negative (0 turns tiling off)");
   if (impl->tile_rows == rows) return;
@@ -781,12 +786,12 @@ void TM_ENGINE::set_tile_rows(int64_t rows) {
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-int64_t TM_ENGINE::tile_rows() const { return impl->tile_rows; }
-void TM_ENGINE::set_image_cells(uintptr_t cells) { impl->image_cells = reinterpret_cast<const double*>(cells); }
-void TM_ENGINE::set_order_positions(uintptr_t positions) {
+template <class Impl> int64_t CudaEngineT<Impl>::tile_rows() const { return impl->tile_rows; }
+template <class Impl> void CudaEngineT<Impl>::set_image_cells(uintptr_t cells) { impl->image_cells = reinterpret_cast<const double*>(cells); }
+template <class Impl> void CudaEngineT<Impl>::set_order_positions(uintptr_t positions) {
   impl->order_pos = reinterpret_cast<const double*>(positions);
 }
-void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
+template <class Impl> void CudaEngineT<Impl>::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t sender,
                               uintptr_t receiver, uintptr_t image_shifts, int64_t nl_version, uintptr_t stream) {
   struct Flag {
     bool& f;
@@ -795,28 +800,29 @@ void TM_ENGINE::prepare_graph(int64_t N, int64_t E, int64_t S, uintptr_t species
   impl->graph_only = true;
   compute(N, E, S, 0, species, system, sender, receiver, image_shifts, nl_version, false, false, 0, 0, 0, 0, stream);
 }
-void TM_ENGINE::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system,
-                                      uintptr_t counts, int64_t nl_version, uintptr_t stream) {
+template <class Impl> void CudaEngineT<Impl>::prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system,
+                                      uintptr_t counts, int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts) {
   struct Flag {
     CudaEngineImpl& i;
     ~Flag() {
       i.graph_only = false;
-      i.counts_in = 0;
+      i.counts_in = i.counts_ghost_in = 0;
     }
   } guard{*impl};
   if (!counts || N <= 0) throw std::invalid_argument("prepare_graph_counts needs the search's per-atom degrees");
   impl->graph_only = true;
   impl->counts_in = counts;
+  impl->counts_ghost_in = ghost_counts;
   compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
 }
-bool TM_ENGINE::graph_owned() const { return impl->g.internal_shifts; }
-void TM_ENGINE::set_static_io(bool on) { impl->static_io = on; }
-void TM_ENGINE::release_workspace() {
+template <class Impl> bool CudaEngineT<Impl>::graph_owned() const { return impl->g.internal_shifts; }
+template <class Impl> void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }
+template <class Impl> void CudaEngineT<Impl>::release_workspace() {
   CK(cudaSetDevice(impl->device));
   if (impl->stream) CK(cudaStreamSynchronize(impl->stream));  // no kernel may still use the buffers
   impl->release_workspace();
 }
-void TM_ENGINE::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
+template <class Impl> void CudaEngineT<Impl>::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                                   const double* spin, const double* field) {
   auto copy = [S](const double* x, int64_t w) { return x ? std::vector<double>(x, x + S * w) : std::vector<double>(); };
   auto& in = impl->sysin;
@@ -826,12 +832,12 @@ void TM_ENGINE::set_system_inputs(int64_t S, const double* cells, const double* 
   in.spin = copy(spin, 1);
   in.field = copy(field, 3);
 }
-void TM_ENGINE::set_sh_frame(bool yzx) {
+template <class Impl> void CudaEngineT<Impl>::set_sh_frame(bool yzx) {
   impl->sh_yzx = yzx;
   impl->stale_graph();
 }
-bool TM_ENGINE::long_range() const { return impl->lr; }
-void TM_ENGINE::add_output(int value_id) {
+template <class Impl> bool CudaEngineT<Impl>::long_range() const { return impl->lr; }
+template <class Impl> void CudaEngineT<Impl>::add_output(int value_id) {
   impl->require_usable();
   if (impl->values.at(size_t(value_id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
   auto& o = impl->out_values;
@@ -840,8 +846,8 @@ void TM_ENGINE::add_output(int value_id) {
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
-int64_t TM_ENGINE::value_width(int value_id) const { return impl->values.at(size_t(value_id)).width(); }
-void TM_ENGINE::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const {
+template <class Impl> int64_t CudaEngineT<Impl>::value_width(int value_id) const { return impl->values.at(size_t(value_id)).width(); }
+template <class Impl> void CudaEngineT<Impl>::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const {
   const auto& E = *impl;
   if (!E.outputs_ready)
     throw std::runtime_error("system_sums: no graph (no call since the last graph change or release_workspace)");
@@ -852,7 +858,7 @@ void TM_ENGINE::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t str
       reinterpret_cast<double*>(out));
   CK(cudaGetLastError());
 }
-void TM_ENGINE::node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols) const {
+template <class Impl> void CudaEngineT<Impl>::node_output(int value_id, uintptr_t out, uintptr_t stream, const std::vector<int>& cols) const {
   const auto& E = *impl;
   const auto& o = E.out_values;
   if (std::find(o.begin(), o.end(), value_id) == o.end())
@@ -879,21 +885,21 @@ void TM_ENGINE::node_output(int value_id, uintptr_t out, uintptr_t stream, const
   CK(cudaGetLastError());
 }
 
-void TM_ENGINE::set_auto_tile(bool on) {
+template <class Impl> void CudaEngineT<Impl>::set_auto_tile(bool on) {
   impl->auto_tile = on;
   impl->plan_key[0] = -1;
   impl->choose_key[0] = -1;
 }
-bool TM_ENGINE::auto_tile() const { return impl->auto_tile; }
-void TM_ENGINE::set_keep_tiles(int mode) {
+template <class Impl> bool CudaEngineT<Impl>::auto_tile() const { return impl->auto_tile; }
+template <class Impl> void CudaEngineT<Impl>::set_keep_tiles(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("keep_tiles must be -1 (auto), 0 or 1");
   impl->keep_mode = mode;
   impl->plan_key[0] = -1;
   impl->keep_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::keep_tiles() const { return impl->keep_mode; }
-void TM_ENGINE::set_tf32(bool on) {  // dense layers on TF32 tensor cores (float32 engine; no effect in float64)
+template <class Impl> int CudaEngineT<Impl>::keep_tiles() const { return impl->keep_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_tf32(bool on) {  // dense layers on TF32 tensor cores (float32 engine; no effect in float64)
   auto& E = *impl;
   E.require_usable();
   CK(cudaSetDevice(E.device));
@@ -901,27 +907,27 @@ void TM_ENGINE::set_tf32(bool on) {  // dense layers on TF32 tensor cores (float
   E.tf32 = on;
   E.drop_graph();  // a captured graph holds the old GEMM kernels
 }
-bool TM_ENGINE::tf32() const { return impl->tf32; }
-void TM_ENGINE::set_tile_geometry(int mode) {
+template <class Impl> bool CudaEngineT<Impl>::tf32() const { return impl->tf32; }
+template <class Impl> void CudaEngineT<Impl>::set_tile_geometry(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1 (auto), 0 or 1");
   impl->geo_mode = mode;
   impl->plan_key[0] = -1;
   impl->geo_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::tile_geometry() const { return impl->geo_mode; }
-void TM_ENGINE::set_atom_virial_output(uintptr_t p) { impl->atom_vir_out = reinterpret_cast<double*>(p); }
-bool TM_ENGINE::geometry_tiled() const { return impl->geo_tiled; }
-void TM_ENGINE::set_lazy_tile_lists(int mode) {
+template <class Impl> int CudaEngineT<Impl>::tile_geometry() const { return impl->geo_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_atom_virial_output(uintptr_t p) { impl->atom_vir_out = reinterpret_cast<double*>(p); }
+template <class Impl> bool CudaEngineT<Impl>::geometry_tiled() const { return impl->geo_tiled; }
+template <class Impl> void CudaEngineT<Impl>::set_lazy_tile_lists(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("lazy_tile_lists must be -1 (auto), 0 or 1");
   impl->lazy_mode = mode;
   impl->plan_key[0] = -1;
   impl->tile_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::lazy_tile_lists() const { return impl->lazy_mode; }
-bool TM_ENGINE::tile_lists_lazy() const { return impl->lazy_lists; }
-void TM_ENGINE::set_keep_narrow(int64_t cols) {
+template <class Impl> int CudaEngineT<Impl>::lazy_tile_lists() const { return impl->lazy_mode; }
+template <class Impl> bool CudaEngineT<Impl>::tile_lists_lazy() const { return impl->lazy_lists; }
+template <class Impl> void CudaEngineT<Impl>::set_keep_narrow(int64_t cols) {
   if (cols < 0) throw std::invalid_argument("keep_narrow must be non-negative (0: replay everything)");
   impl->narrow_keep = cols;
   impl->plan_key[0] = -1;
@@ -929,21 +935,21 @@ void TM_ENGINE::set_keep_narrow(int64_t cols) {
   impl->choose_key[0] = -1;
   impl->drop_graph();
 }
-int64_t TM_ENGINE::keep_narrow() const { return impl->narrow_keep; }
-void TM_ENGINE::set_sender_chunk_rows(int64_t rows) {
+template <class Impl> int64_t CudaEngineT<Impl>::keep_narrow() const { return impl->narrow_keep; }
+template <class Impl> void CudaEngineT<Impl>::set_sender_chunk_rows(int64_t rows) {
   if (rows < 0) throw std::invalid_argument("sender_chunk_rows must be non-negative (0: one sender pass)");
   impl->sender_chunk = rows;
   impl->chunk_key[0] = -1;
   impl->drop_graph();
 }
-int64_t TM_ENGINE::sender_chunk_rows() const { return impl->sender_chunk; }
-void TM_ENGINE::set_node_virial(int mode) {
+template <class Impl> int64_t CudaEngineT<Impl>::sender_chunk_rows() const { return impl->sender_chunk; }
+template <class Impl> void CudaEngineT<Impl>::set_node_virial(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("node_virial must be -1 (auto), 0 or 1");
   impl->node_virial = mode;
   impl->drop_graph();
 }
-int TM_ENGINE::node_virial() const { return impl->node_virial; }
-void TM_ENGINE::set_regen_edges(int mode) {
+template <class Impl> int CudaEngineT<Impl>::node_virial() const { return impl->node_virial; }
+template <class Impl> void CudaEngineT<Impl>::set_regen_edges(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("regen_edges must be -1 (auto), 0 or 1");
   impl->regen_mode = mode;
   if (!mode) {  // the cell list is only kept for regeneration
@@ -961,33 +967,33 @@ void TM_ENGINE::set_regen_edges(int mode) {
   impl->tile_key[0] = -1;
   impl->drop_graph();
 }
-int TM_ENGINE::regen_edges() const { return impl->regen_mode; }
-void TM_ENGINE::set_owned_rows(int64_t n_owned, int64_t n_total) {
+template <class Impl> int CudaEngineT<Impl>::regen_edges() const { return impl->regen_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_owned_rows(int64_t n_owned, int64_t n_total) {
   if (n_owned >= 0 && n_owned > n_total) throw std::invalid_argument("set_owned_rows: more owned rows than rows");
   impl->owned_rows = n_owned < 0 ? -1 : n_owned;
   impl->owned_total = n_owned < 0 ? -1 : n_total;
   impl->cover_full = false;
 }
-void TM_ENGINE::set_recompute_inputs(bool on) {
+template <class Impl> void CudaEngineT<Impl>::set_recompute_inputs(bool on) {
   impl->recompute_inputs = on;
   impl->plan_key[0] = -1;
   impl->keep_key[0] = -1;
   impl->choose_key[0] = -1;
   impl->drop_graph();
 }
-bool TM_ENGINE::recompute_inputs() const { return impl->recompute_inputs; }
-void TM_ENGINE::set_regrow_tiles(bool on) {
+template <class Impl> bool CudaEngineT<Impl>::recompute_inputs() const { return impl->recompute_inputs; }
+template <class Impl> void CudaEngineT<Impl>::set_regrow_tiles(bool on) {
   impl->regrow_tiles = on;
   impl->choose_key[0] = -1;
 }
-bool TM_ENGINE::regrow_tiles() const { return impl->regrow_tiles; }
+template <class Impl> bool CudaEngineT<Impl>::regrow_tiles() const { return impl->regrow_tiles; }
 
 static __global__ void k_fill_owned(int64_t n, fp v, fp* y, const uint8_t* __restrict__ ghost) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = ghost[i] ? fp(0) : v;
 }
 
-std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
+template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_report() const {
   const auto& E = *impl;
   std::map<std::string, int64_t> m;
   auto bytes = [](const auto& buf) { return int64_t(buf.n * sizeof(*buf.p)); };
@@ -998,6 +1004,15 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
   // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
   m["node_values"] = bytes(E.arena);
+  // TM_HALO_OVERLAP (#120): exchanges the conv overlapped with its interior rows (counts, not bytes)
+  m["halo_overlap_fwd"] = E.hx_calls[0];
+  m["halo_overlap_bwd"] = E.hx_calls[1];
+  // TM_HALO_TIME (#120): totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
+  E.hxt_drain();
+  m["halo_gap_fwd_us"] = int64_t(1e3 * E.hxt_gap_ms[0]);
+  m["halo_gap_bwd_us"] = int64_t(1e3 * E.hxt_gap_ms[1]);
+  m["halo_cb_us"] = int64_t(1e3 * E.hxt_cb_ms);
+  m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
@@ -1061,10 +1076,10 @@ std::map<std::string, int64_t> TM_ENGINE::memory_report() const {
   (void)cudaGetLastError();
   return m;
 }
-void TM_ENGINE::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {
+template <class Impl> void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n, per_system};
 }
-void TM_ENGINE::check_geometry() const {
+template <class Impl> void CudaEngineT<Impl>::check_geometry() const {
   auto& E = *impl;
   E.require_usable();
   if (!E.geometry_error.p) return;  // no evaluation yet
@@ -1086,7 +1101,7 @@ void TM_ENGINE::check_geometry() const {
                              "search that built the graph, and a symmetric list)");
 }
 
-void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
+template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                          int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
@@ -1128,8 +1143,22 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
+  {  // halo overlap (#120), read per call: TM_HALO_OVERLAP when set, else halo_overlap (default off); 0 off, 1 overlap,
+     // 2 its node order only
+    const char* v = std::getenv("TM_HALO_OVERLAP");
+    E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
+    // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce, #427) from inside the
+    // ops: with the overlap it could run while the transfer thread is in NCCL, and the ranks' collectives would
+    // interleave in different orders. Keep the overlap's order and tiles (mode 2, the same bits) without the overlap.
+    if (E.hx == 1 && E.halo.allreduce) E.hx = 2;
+    E.hx_warm = E.hx_warm || E.hx_ran;  // an earlier call ran in the overlap's order: overlap from now on (warm-up)
+    const char* t = std::getenv("TM_HALO_TIME");  // the exchanges' exposed time (memory_report: halo_gap_*_us)
+    E.hxt = t && *t && std::strcmp(t, "0") != 0;
+    E.hxt_drain();  // the previous call's rounds
+  }
   const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
-                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built;
+                       (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built ||
+                       (E.split_rows(N) && E.hx > 0) != g.split3;
   if (rebuild || !E.prepared) E.stale_graph();
   g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
   if (rebuild) g.counts_only = g.counts_built = false;
@@ -1164,7 +1193,8 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                       reinterpret_cast<const int32_t*>(system),
-                                      reinterpret_cast<const int64_t*>(E.counts_in));
+                                      reinterpret_cast<const int64_t*>(E.counts_in),
+                                      reinterpret_cast<const int64_t*>(E.counts_ghost_in));
     if (!built) throw std::invalid_argument("prepare_graph_counts: invalid species, system or atom count");
   } else if (rebuild && Ne >= device_graph_edges)
     built = build_graph_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
@@ -1193,14 +1223,20 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // owned rows set (#40): sort by (ghost, species); only valid species are keyed (the host build reports others)
     bool split = E.split_rows(N);
     for (int64_t i = 0; split && i < N; ++i) split = sp[size_t(i)] >= 0 && sp[size_t(i)] < E.n_elements;
-    if (split)
+    // TM_HALO_OVERLAP (#120): (interior, boundary, ghost) x species; a boundary row has a ghost sender
+    const bool split3 = split && E.hx > 0;
+    if (split3) {
+      std::vector<uint8_t> bnd(size_t(N), 0);
+      for (int64_t e = 0; e < Ne; ++e) {
+        const int64_t s = sn[size_t(e)], r = rc[size_t(e)];
+        if (s >= E.owned_rows && s < N && r >= 0 && r < E.owned_rows) bnd[size_t(r)] = 1;
+      }
+      for (int64_t i = 0; i < N; ++i) sp[size_t(i)] += E.n_elements * (i >= E.owned_rows ? 2 : bnd[size_t(i)] ? 1 : 0);
+    } else if (split) {
       for (int64_t i = E.owned_rows; i < N; ++i) sp[size_t(i)] += E.n_elements;
-    build_graph_host(E.hg, E.node_perm, E.node_inv, E.edge_perm, split ? 2 * E.n_elements : E.n_elements, N, Ne, S,
-                     sp.data(), sy.data(), sn.data(), rc.data());
-    if (split) {
-      for (auto& v : E.hg.species) v %= E.n_elements;
-      E.hg.n_el = E.n_elements;
     }
+    build_graph_host_split(E.hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, split3 ? 3 : split ? 2 : 1, N,
+                           Ne, S, sp.data(), sy.data(), sn.data(), rc.data());
     // per-system node / edge lists (internal ids) for deterministic reductions
     std::vector<int64_t> snp(S + 1, 0), sep(S + 1, 0);
     for (int64_t j = 0; j < N; ++j) snp[E.hg.system[j] + 1]++;
@@ -1219,7 +1255,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     g.E = Ne;
     g.S = S;
     g.elem_ptr_h = E.hg.elem_ptr;
-    g.n_active = split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_active = split3 ? E.hg.elem_ptr[size_t(2 * E.n_elements)] : split ? E.hg.elem_ptr[size_t(E.n_elements)] : N;
+    g.n_interior = split3 ? E.hg.elem_ptr[size_t(E.n_elements)] : -1;
+    g.split3 = split3;
     g.owned_built = split ? E.owned_rows : -1;
     g.species.upload(E.hg.species);
     g.system.upload(E.hg.system);
@@ -1253,10 +1291,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
     // TM_GRAPH_PREP=0: read the width flag after packing (one more synchronisation) and free edge_perm every rebuild
-    static const bool fast_prep = [] {
-      const char* v = std::getenv("TM_GRAPH_PREP");
-      return !(v && v[0] == '0');
-    }();
+    static const bool fast_prep = env_on_prefix("TM_GRAPH_PREP");
     const int w = fast_prep ? g.shift_width : -1;
     g.shift_width = -1;
     if (rebuild && shifts && Ne && w >= 0) {
@@ -1374,6 +1409,11 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // (not for polar models: their long-range stage reads every node, ghosts included, #427)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
+    // TM_HALO_OVERLAP (#120): instead of one tile of the owned rows, tiles of the interior rows' count, so the first
+    // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is
+    // the larger part); hx_tiled overlaps the exchanges with the interior tile
+    if (skip_ghosts && rows == E.tile_cover() && E.hx > 0 && g.split3 && g.n_interior > 0 && g.n_interior < rows)
+      rows = g.n_interior;
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
@@ -1391,7 +1431,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     // sender count (#123: otherwise kept tile lists, chosen when there is room, held the 8 GiB of stored edges and the
     // 10 GiB of lists that the lazy estimate does not count, and the second MD run at 19.7M atoms ran out of memory)
     // TM_COUNTS_REGEN=0: the earlier rule (only a graph still without edges regenerates by itself; A/B)
-    static const bool counts_regen = [] { const char* v = std::getenv("TM_COUNTS_REGEN"); return !(v && std::string(v) == "0"); }();
+    static const bool counts_regen = env_on("TM_COUNTS_REGEN");
     const bool counts = g.counts_only || (g.counts_built && counts_regen);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
                    E.cells_version == E.version && g.internal_shifts && E.cl_xw.p;
@@ -1594,16 +1634,24 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     E.hk_copied = 0;
     if (E.hk_run) E.hk_events();
   }
+  if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
-      prof.begin("halo forward");
-      E.halo_exchange(hv, false);
-      prof.end();
-    }
+    // TM_HALO_OVERLAP (#120): untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
+    // owned rows), the exchange runs beside the interior tile (below)
+    E.hx_now = E.hx_delegate(i);
+    const bool hx_t = E.hx_tiled(i);
+    if (!E.hx_now && !hx_t)
+      for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
+        prof.begin("halo forward");
+        E.halo_exchange(hv, false);
+        prof.end();
+        if (!E.h_list.empty()) E.h_store_value(hv);  // host offload: the copy once the ghost rows are in
+      }
     if (ti < 0) {
       prof.begin("fwd " + E.ops[size_t(i)]->tag);
       E.ops[size_t(i)]->forward(E);
+      E.hx_now = false;
       prof.end();
       if (!E.h_list.empty()) E.h_store(i);  // conv inputs to host memory (cuda_offload.cu)
       ++i;
@@ -1611,7 +1659,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
     const bool hk = E.hk_run && !ts.hkeep.empty();
-    for (const auto& t : E.tiles) {
+    auto tile_fwd = [&](const auto& t) {
       const size_t tid = size_t(&t - E.tiles.data());
       E.cur_tile = int(tid);
       E.tile_view(t);
@@ -1652,6 +1700,17 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
       }
+    };
+    if (hx_t) {  // TM_HALO_OVERLAP: the interior tiles (no ghost sender) while the ghost rows arrive, then the others
+      size_t k = 0;
+      while (k < E.tiles.size() && E.tiles[k].n1 <= g.n_interior) ++k;
+      E.halo_exchange(E.halo_values(i)[0], false, [&] {
+        for (size_t u = 0; u < k; ++u) tile_fwd(E.tiles[u]);
+      });
+      for (size_t u = k; u < E.tiles.size(); ++u) tile_fwd(E.tiles[u]);
+      if (k) ++E.hx_calls[0];
+    } else {
+      for (const auto& t : E.tiles) tile_fwd(t);
     }
     E.tile_bind(ts, false);
     E.full_view();
@@ -1694,7 +1753,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     flush();
   };
   {
-    static const bool ovw_on = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    static const bool ovw_on = env_on("TM_ATT_OVW");
     for (auto& v : E.values) v.grad_overwrite = false;
     if (ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on)
       for (auto& op : E.ops)
@@ -1778,7 +1837,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
       }
       int tid = 0;
       std::vector<std::pair<fp*, int64_t>> local_grads;
-      for (const auto& t : E.tiles) {
+      auto tile_bwd = [&](const auto& t) {
         const int64_t nt = t.n1 - t.n0;
         const size_t me = size_t(&t - E.tiles.data());
         const bool hk_here = hkk && E.hk_tile(size_t(ti), me);
@@ -1883,11 +1942,35 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
+      };
+      // TM_HALO_OVERLAP (#120): the tiles with boundary rows first (every edge of a ghost sender is in them, so after
+      // them the ghost rows' dE/dH is complete), then the interior tiles, beside the return of those rows (mode 1;
+      // mode 2 keeps this order and returns them after all tiles, the same bits). Otherwise in tile order.
+      bool hx_back = false;
+      if (E.hx_order(ts.first) && hk < 0 && !hkk) {
+        std::vector<size_t> inner, outer;
+        for (size_t u = 0; u < E.tiles.size(); ++u) (E.tiles[u].n1 <= g.n_interior ? inner : outer).push_back(u);
+        for (size_t u : outer) tile_bwd(E.tiles[u]);
+        auto run_inner = [&] {
+          for (size_t u : inner) tile_bwd(E.tiles[u]);
+        };
+        if (E.hx == 1 && !inner.empty()) {
+          E.tile_bind(ts, false);  // (the exchange packs from the graph-sized gradient)
+          E.full_view();
+          E.halo_exchange(E.halo_values(ts.first)[0], true, run_inner);
+          ++E.hx_calls[1];
+          hx_back = true;
+        } else {
+          run_inner();
+        }
+      } else {
+        for (const auto& t : E.tiles) tile_bwd(t);
       }
       E.tile_bind(ts, false);
       E.full_view();
       E.h_bound = -1;
       if (hk >= 0) E.h_end(hk);
+      if (!hx_back)
       for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);
@@ -1906,17 +1989,23 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     COp& op = *E.ops[size_t(i)];
     bool any = false;
     for (int k : op.in) any = any || E.val(k).needs_grad;
+    // TM_HALO_OVERLAP: the conv may return its ghost rows' gradients itself, beside its interior rows (#120)
+    E.hx_done = false;
     if (any) {
       prof.begin("bwd " + op.tag);
       zero(E.zero_before[size_t(i)]);
+      E.hx_now = E.hx_delegate(i);
       op.backward(E);
+      E.hx_now = false;
       prof.end();
     }
-    for (int hv : E.halo_values(i)) {
-      prof.begin("halo reverse");
-      E.halo_exchange(hv, true);
-      prof.end();
-    }
+    if (!E.hx_done)
+      for (int hv : E.halo_values(i)) {
+        prof.begin("halo reverse");
+        E.halo_exchange(hv, true);
+        prof.end();
+      }
+    E.hx_done = false;
   }
   prof.begin("bwd final");
   if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
@@ -2002,10 +2091,7 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
-  static const bool input_graphs = [] {
-    const char* v = std::getenv("TM_INPUT_GRAPH");
-    return !(v && v[0] == '0');
-  }();
+  static const bool input_graphs = env_on_prefix("TM_INPUT_GRAPH");
   const bool graph_eligible =
       graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 && !E.atom_vir_out;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
@@ -2158,5 +2244,9 @@ void TM_ENGINE::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, u
     throw;
   }
 }
+
+// The members defined in this unit, for this unit's feature precision (TM_NS). The halo and cell-list members are
+// instantiated in cuda_graph.cu, which defines them.
+template class CudaEngineT<TM_NS::CudaEngineImpl>;
 
 }  // namespace turbomace

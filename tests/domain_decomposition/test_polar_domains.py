@@ -12,7 +12,7 @@ import os
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
@@ -63,8 +63,7 @@ def test_two_ranks_on_one_gpu_match_one_gpu_for_a_polar_model(tmp_path):
     import torch
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
     try:
         from turbomace._testing import make_polar_model
         from turbomace.export.mace_export import export_model

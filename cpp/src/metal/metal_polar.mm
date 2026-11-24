@@ -12,7 +12,7 @@
 //
 // Every op submits the work encoded so far and waits for it (flush) before it reads the float32 buffers, in the
 // forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded.
-// TODO(perf): one GPU sync per polar op and pass: a two-step model with the local electron energy has 15 polar
+// TODO(perf, #478): one GPU sync per polar op and pass: a two-step model with the local electron energy has 15 polar
 // ops (4 dot_uvu, 3 fukui, 3 node_mlp, 2 lr_feat, 2 scale_uvu, 1 lr_energy), so 15 syncs per energy call and up
 // to 30 with forces. Running dot_uvu / scale_uvu / node_mlp in float32 on the GPU is not an option: the CPU fp32
 // build breached the 2e-5 eV/atom gate that way (charge normalisation amplifies their rounding; docs/accuracy.md).

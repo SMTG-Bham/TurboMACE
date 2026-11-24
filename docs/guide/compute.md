@@ -67,8 +67,10 @@ enable their separately unqualified HIP policies. HIP public atom/edge counts
 still fit int32; CUDA's newer counts-only/int64 graph support is unchanged.
 
 The resident cluster (#207/#217/#234/#233) is qualified on MI210. Warmed untiled cached calls can enqueue asynchronously; new/default-negative topology setup, feature value checks and explicit geometry checks may block. Tiled enqueue/list behavior is outside that asynchronous measurement scope.
-Import and initialize ROCm PyTorch before native HIP model construction. If ROCm Torch is already
-imported, model construction initializes it first; host-only installations do not import or require it.
+Loading the HIP backend imports an installed PyTorch first, so that both use one HIP runtime: with the
+native extension loaded first, a second runtime appears and whichever opens the device first leaves the
+other with no GPU (#457). If ROCm Torch is already imported, model construction initializes it first;
+host-only installations without PyTorch do not need it.
 Native selection stays `hip:N`; ROCm Torch calls the same device `cuda:N`. A Torch `cuda:N` model
 selection maps to HIP when the imported Torch build identifies ROCm. NVIDIA helpers never receive
 ROCm pointers. The native HIP runtime and Torch's compiled ROCm major/minor must agree.
@@ -374,8 +376,12 @@ On CUDA, a structure too large for the GPU is evaluated in tiles of atoms automa
 millions of atoms on one GPU at some cost in speed. For structures larger than one GPU can hold, see
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
 
+Runtime preparation (#208/#220/#209) is experimental (#279). The experimental generated CAdd forward candidate requires TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 vetoes it. Repeated identical preparations share a bounded per-engine code object even without disk, and transient allocation pressure remains retriable for all waiting callers. Defaults remain generic and graph replay is separate. See [preparation contracts](hip-runtime-preparation.md) for cache controls, and its development notes for the MI210 results.
+
 Tiled force and stress calls that build lazy sender lists or receiver sub-blocks during execution need
 host synchronization. They run directly instead of replaying a CUDA graph, including with `TM_GRAPH=1`,
 and issue one notice per model. Host-offload statistics under `TM_DEBUG` have the same restriction.
 The selected memory plan and numerical work are retained; stored-list tiles and energy-only calls remain
 eligible for replay.
+
+Experimental HIP graph replay is separately opt-in with `TM_HIP_EXPERIMENTAL_GRAPH=1`; `TM_GRAPH=0` vetoes it. Only eligible untiled calls without halos, node inputs, profiling or HIPRTC add attempt capture. Defaults and unsupported schedules remain eager. It passes on an MI210 but has not shown a speed-up; see [runtime preparation](hip-runtime-preparation.md).

@@ -101,6 +101,12 @@ def replica_mean(results, name: str, discard: float = 0.0):
     stats = [r.mean(name, discard) for r in results]
     if not stats:
         raise ValueError("no results")
+    return _pooled(stats)
+
+
+def _pooled(stats):
+    """``(mean, standard error)`` of independent replicas from their ``(mean, error, ...)`` tuples: the average of
+    the means, with the errors added in quadrature over the number of replicas."""
     R = len(stats)
-    return float(np.mean([m for m, _, _ in stats])), float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / R)
+    return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] * s[1] for s in stats])) / R)
 

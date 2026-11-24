@@ -63,6 +63,7 @@ inline void recover_orphan(void* pointer) {
 
 inline const char* hipGetErrorString(hipError_t) { return "injected HIP failure"; }
 inline hipError_t hipGetLastError() { return std::exchange(hip_test::last_error, hipSuccess); }
+inline hipError_t hipPeekAtLastError() { return hip_test::last_error; }
 inline hipError_t hipGetDeviceCount(int* count) {
   if (const auto result = hip_test::maybe_fail("hipGetDeviceCount"); result != hipSuccess) return result;
   *count = hip_test::device_count;
@@ -185,6 +186,7 @@ inline hipError_t hipEventSynchronize(hipEvent_t event) {
 }
 inline hipError_t hipStreamWaitEvent(hipStream_t, hipEvent_t event, unsigned) {
   ++hip_test::event_waits;
+  if (const auto result = hip_test::maybe_fail("hipStreamWaitEvent"); result != hipSuccess) return result;
   return hipEventSynchronize(event);
 }
 inline hipError_t hipEventDestroy(hipEvent_t event) {
@@ -196,3 +198,31 @@ inline hipError_t hipMemsetAsync(void* pointer, int value, size_t bytes, hipStre
   std::memset(pointer, value, bytes);
   return hipSuccess;
 }
+// Function declarations only for injected host module-ownership tests.
+struct TestHipModule;
+struct TestHipFunction;
+using hipModule_t = TestHipModule*;
+using hipFunction_t = TestHipFunction*;
+hipError_t hipModuleLoadData(hipModule_t*, const void*);
+hipError_t hipModuleUnload(hipModule_t);
+hipError_t hipModuleGetFunction(hipFunction_t*, hipModule_t, const char*);
+hipError_t hipModuleLaunchKernel(hipFunction_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,hipStream_t,void**,void**);
+
+// Graph ABI declarations for standalone capture ownership/failure tests.
+struct TestHipGraph;
+struct TestHipGraphExec;
+struct TestHipGraphNode;
+using hipGraph_t = TestHipGraph*;
+using hipGraphExec_t = TestHipGraphExec*;
+using hipGraphNode_t = TestHipGraphNode*;
+enum hipStreamCaptureMode { hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed };
+enum hipStreamCaptureStatus { hipStreamCaptureStatusNone, hipStreamCaptureStatusActive, hipStreamCaptureStatusInvalidated };
+enum hipGraphExecUpdateResult { hipGraphExecUpdateSuccess, hipGraphExecUpdateError, hipGraphExecUpdateErrorTopologyChanged };
+hipError_t hipStreamBeginCapture(hipStream_t, hipStreamCaptureMode);
+hipError_t hipStreamEndCapture(hipStream_t, hipGraph_t*);
+hipError_t hipStreamIsCapturing(hipStream_t, hipStreamCaptureStatus*);
+hipError_t hipGraphDestroy(hipGraph_t);
+hipError_t hipGraphExecDestroy(hipGraphExec_t);
+hipError_t hipGraphInstantiate(hipGraphExec_t*, hipGraph_t, hipGraphNode_t*, char*, size_t);
+hipError_t hipGraphExecUpdate(hipGraphExec_t, hipGraph_t, hipGraphNode_t*, hipGraphExecUpdateResult*);
+hipError_t hipGraphLaunch(hipGraphExec_t, hipStream_t);

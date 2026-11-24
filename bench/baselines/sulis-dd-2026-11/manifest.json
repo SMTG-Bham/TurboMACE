@@ -1,0 +1,48 @@
+{
+  "title": "Domain decomposition over many GPUs on Sulis (#120): scaling, halo overlap, host offload, counts-only graph, capacity",
+  "dates": "2026-11-15 to 2026-11-19",
+  "read_by": "hand, into docs/performance.md (multi-GPU section) and docs/guide/large-systems.md; not by bench.report",
+  "hardware": {
+    "cluster": "Sulis (Warwick tier-2 HPC), partitions gpu and gpu-devel",
+    "gpu": "3 x NVIDIA A100-PCIE-40GB per node, no NVLink (pairs SYS in nvidia-smi topo)",
+    "network": "InfiniBand 100 Gb/s (mlx5_0), NCCL NET/IB with GPU Direct RDMA disabled",
+    "nodes": "1 to 3 per job (3, 6 or 9 GPUs at 3 per node)"
+  },
+  "software": {
+    "cuda": "module CUDA/12.6.0",
+    "torch": "2.8.0+cu126 (conda env)",
+    "nccl": "2.27.3+cuda12.9 (torch's)",
+    "transport_settings": "fixed-mode and overlap runs: NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1 (copy-engine P2P inside a node)"
+  },
+  "builds": {
+    "main-env": "sulis-dev at cc3c5ef (first pass, 15-16 Nov, editable install)",
+    "hx-site-w": "the halo overlap, 63998ed = sulis-dev 0fddb1c after the history was split (17-18 Nov runs, fixed-mode scaling)",
+    "ho-site": "host offload with a halo, 5fc345c = sulis-dev 3f2ad90 (offload speed and capacity)",
+    "cg-site": "counts-only graph for domains, sulis-dev b270bf9 (counts-only speed and capacity, untiled capacity)"
+  },
+  "model": "MACE-OMAT-0 medium, fp32",
+  "system": "SrTiO3, 5 n^3 atoms (n = reps), rattled 0.02 A; NVT Langevin 0.01/fs, 2 fs, skin 0.5 A; rate from the step-10 log to the last (rebuilds included)",
+  "harness": "bench/domain/ (dd.py MD rates, cap_dd.py capacity search, halo_rows.py, nccl_probe.py, collect.py; job scripts in bench/domain/slurm/)",
+  "records": "records.jsonl: {job, log, kind, data}; kind DD (rank 0 per run: tag, atoms, gpus, nodes, grid, ms_per_step, engine mode, energies at each log step, stats), DDPROF (per rank, synchronised step split), HALO (per rank, TM_HALO_TIME), MODE (engine choices on every rank), CAP / CAPSEARCH (capacity probes / searches), MEMREP (memory_report of every rank); probe-*.txt: NCCL transport probes",
+  "jobs": {
+    "2285732-2285763": "first pass: strong (29k, 345k, 2.0M) and weak (170k, 1M per GPU) scaling on 1-9 GPUs, automatic engine modes, one run each; 2285756/7 hung (fixed in cc3c5ef)",
+    "2289699, 2289700": "NCCL transport probes inside a node and between nodes",
+    "2289701, 2289702": "weak 1M on 6 and 9 GPUs after the hang fix: main build, overlap off/on/on + copy-engine P2P; capacity search (automatic modes)",
+    "2290052, 2290162, 2290216, 2290224": "halo overlap tests, warm-up and timing (hx worktree)",
+    "2290226": "ghost rows needed (halo_rows.py)",
+    "2290571, 2290572": "capacity baselines, automatic modes, 1 and 3 GPUs",
+    "2292629": "1-3 GPU rerun, automatic modes (partial: time limit)",
+    "2292645": "where the gap goes: step split and memory reports, 1 vs 3 GPUs",
+    "2292630, 2292631": "strong 6.66M atoms, tiled mode, 1-3 GPUs, 3 repeats",
+    "2292731, 2292732": "fixed-mode scaling on 1-3 GPUs (weak 170k untiled, strong 345k untiled, weak 1M tiled-keep), 3 repeats",
+    "2292632, 2292633": "fixed-mode scaling on 6 and 9 GPUs; every 6-GPU case and the 9-GPU weak 170k failed at start-up (rendezvous timeout), reruns 2295043/4",
+    "2293445": "A/B of the fixed tiled mode against the automatic mode, one setting at a time (1M atoms, 1 GPU)",
+    "2293307, 2293317, 2293318": "host offload with a halo against tiled: weak 1M and strong 2.0M on 1/3, 6 and 9 GPUs, bit-identity pair with the overlap off; capacity on 6 and 9 GPUs",
+    "2293308": "capacity, tiled and offload, 1 and 3 GPUs (stored edges)",
+    "2293464, 2293465": "counts-only graph: A100 tests and speed; capacity tiled and offload, 1 and 3 GPUs",
+    "2293544": "tiled-keep fit check (largest system on one GPU) and its 1/3 GPU speed",
+    "2293597": "untiled and untiled-offload capacity, 1 and 3 GPUs",
+    "2295797": "weak 170k untiled on 1-3 GPUs: step split with the overlap off (0) and the order without it (2); one GPU cut into the 2-GPU interior tile (bench/domain/slurm/w170k_prof.slurm)"
+  },
+  "status": "single runs at 6 and 9 GPUs, three repeats at 1-3 GPUs (spread under 2%) for the fixed-mode series; the 6-GPU fixed-mode points are missing until 2295043/4 run"
+}

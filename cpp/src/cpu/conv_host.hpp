@@ -73,15 +73,10 @@ __attribute__((always_inline)) inline Vv in_reg(Vv x) {
 namespace turbomace {
 TM_PREC_BEGIN
 
-inline bool env_flag_zero(const char* n) {
-  const char* v = std::getenv(n);
-  return v && v[0] == '0';
-}
-
 // Materialised weights read in place (#291). TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
 // the unused d/dr row of an edge value) as before; bit-identical, the kernels read the same values.
 inline bool conv_inplace() {
-  static const bool v = !env_flag_zero("TM_CONV_INPLACE");
+  static const bool v = env_on_prefix("TM_CONV_INPLACE");
   return v;
 }
 
@@ -101,7 +96,7 @@ struct WeightSource {
     Value& v = eng.val(id);
     if (v.provider) {
       R = static_cast<const RadialFn*>(v.provider);
-      static const bool skip = !env_flag_zero("TM_CONV_SKIP");
+      static const bool skip = env_on_prefix("TM_CONV_SKIP");
       if (skip) rcut = R->cutoff();
     } else V = &v;
     if (g && conv_inplace()) {
@@ -186,8 +181,7 @@ struct WeightSource {
 // take the chunks of their own node's share of the rows first.
 inline int conv_chunk(int64_t n_nodes) {
   static const int forced = [] {
-    const char* v = std::getenv("TM_CONV_CHUNK");
-    const int x = v ? std::atoi(v) : 0;
+    const int x = int(env_int("TM_CONV_CHUNK", 0));
     return x > 0 ? x : 0;
   }();
   if (forced) return forced;
@@ -265,7 +259,7 @@ inline ConvProf& conv_prof() {
 // Explicit-SIMD conv kernels (TM_CONV_SIMD=0: the previous auto-vectorised sender loops and two horizontal sums
 // per receiver dot product, A/B; results differ at rounding level)
 inline bool conv_simd() {
-  static const bool v = !env_flag_zero("TM_CONV_SIMD");
+  static const bool v = env_on_prefix("TM_CONV_SIMD");
   return v;
 }
 
@@ -297,7 +291,7 @@ inline void send_group(const real* const* gq, const real* t, const real* __restr
 // TM_CONV_SENDN=0: the previous path for those components (the sum formed in a scratch row, one pass over the
 // channels per pair, then a pass that adds it; A/B, bit-identical).
 inline bool conv_sendn() {
-  static const bool v = !env_flag_zero("TM_CONV_SENDN");
+  static const bool v = env_on_prefix("TM_CONV_SENDN");
   return v;
 }
 inline void send_group_n(const real* const* gq, const real* t, int np, const real* __restrict wb,
@@ -382,7 +376,7 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
 // Instruction-level receiver kernel (#287). TM_CONV_RECV=0: one recv_group call per output component and a zero
 // fill of dE/dweights per edge, as before (A/B; results differ at rounding level).
 inline bool conv_recv() {
-  static const bool v = !env_flag_zero("TM_CONV_RECV");
+  static const bool v = env_on_prefix("TM_CONV_RECV");
   return v;
 }
 
@@ -516,7 +510,7 @@ inline RecvFn recv_block_fn(int nh, int np) {
 // scratch row per input component, then one auto-vectorised pass over the channels per output component; A/B,
 // bit-identical).
 inline bool conv_fwd() {
-  static const bool v = !env_flag_zero("TM_CONV_FWD");
+  static const bool v = env_on_prefix("TM_CONV_FWD");
   return v;
 }
 
@@ -702,8 +696,7 @@ inline int conv_tile_mode() {
 }
 inline int conv_tile_edges() {
   static const int v = [] {
-    const char* s = std::getenv("TM_CONV_TILE_EDGES");
-    const int x = s && *s ? std::atoi(s) : 0;
+    const int x = int(env_int("TM_CONV_TILE_EDGES", 0));
     return x > 0 ? std::min(x, 64) : (sizeof(real) == 8 ? 8 : 16);
   }();
   return v;
@@ -959,13 +952,13 @@ struct ConvRevMap {
   bool part_ok = false;            // it has at least one pair
 };
 inline bool conv_revt() {
-  static const bool v = !env_flag_zero("TM_CONV_REVT");
+  static const bool v = env_on_prefix("TM_CONV_REVT");
   return v;
 }
 // Partial fusion (#293). TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
 // separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
 inline bool conv_fuse_part() {
-  static const bool v = !env_flag_zero("TM_CONV_FUSE_PART");
+  static const bool v = env_on_prefix("TM_CONV_FUSE_PART");
   return v;
 }
 
@@ -1554,7 +1547,7 @@ struct ConvOp : Op {
   std::string name() const override { return "conv"; }
   bool may_overwrite(int q) const override {
     if (q == 0) return in[0] != in[1] && in[0] != in[2];
-    static const bool att_ovw = [] { const char* v = std::getenv("TM_ATT_OVW"); return !(v && std::string(v) == "0"); }();
+    static const bool att_ovw = env_on("TM_ATT_OVW");
     if (q != 2 || !att_ovw || !eng_ || !w_cover || in[2] == in[0] || in[2] == in[1]) return false;
     const Value& v = eng_->val(in[2]);
     return !v.provider && v.kind == Kind::Edge && wcol0 == 0 && wncol == v.cols;
@@ -1653,7 +1646,7 @@ struct ConvOp : Op {
   // CHANGELOG #292): the constant is worth 3.4-5.9% at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 and 0.5-1.5%
   // at 192. TM_CONV_CC=0: the run-time count for every model (A/B).
   static bool conv_cc() {
-    static const bool v = !env_flag_zero("TM_CONV_CC");
+    static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
   void forward(Engine& eng, const Graph& g) override {

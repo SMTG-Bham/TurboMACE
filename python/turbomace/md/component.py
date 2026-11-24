@@ -34,7 +34,7 @@ from __future__ import annotations
 import enum
 from typing import Dict
 
-from .._validation import finite, positive  # noqa: F401 - the components import them from here
+from .._validation import Params, finite, positive  # noqa: F401 - the components import finite, positive from here
 
 _REGISTRY: Dict[str, type] = {}
 
@@ -48,7 +48,7 @@ class Stage(enum.Enum):
     POST_STEP = "post_step"
 
 
-class Component:
+class Component(Params):
     """Base of thermostats and barostats.
 
     Subclasses set
@@ -105,9 +105,6 @@ class Component:
         system (Nose-Hoover chains) conserves; components without extended variables return ``None``."""
         return None
 
-    def to_dict(self) -> dict:
-        return {"type": type(self).__name__, **{p: getattr(self, p) for p in self.params}}
-
     @classmethod
     def from_dict(cls, d: dict):
         d = dict(d)
@@ -118,15 +115,6 @@ class Component:
         if not issubclass(target, cls):
             raise ValueError(f"{name} is not a {cls.kind}")
         return target(**d)
-
-    def __repr__(self):
-        return f"{type(self).__name__}({', '.join(f'{p}={getattr(self, p)!r}' for p in self.params)})"
-
-    def __eq__(self, other):
-        return type(self) is type(other) and self.to_dict() == other.to_dict()
-
-    def __hash__(self):
-        return hash(repr(self))
 
 
 class Thermostat(Component):

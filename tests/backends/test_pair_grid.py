@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from support.helpers import make_model, sample_structures
-from turbomace import _core, load
+from support.devices import skip_unless_cuda
+from turbomace import load
 from turbomace.export.mace_export import export_model
 
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)]
@@ -21,10 +22,7 @@ DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)]
 
 def _need(device):
     if device == "cuda":
-        import torch
-
-        if not (_core.has_cuda and torch.cuda.is_available()):
-            pytest.skip("needs CUDA build and device")
+        skip_unless_cuda()
 
 
 KW = {"agnesi_zbl": dict(distance_transform="Agnesi", pair_repulsion=True),

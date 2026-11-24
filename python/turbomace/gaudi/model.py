@@ -2879,7 +2879,7 @@ class GaudiModel:
             sh = torch.round(sh).to(torch.int64)
         self._prepared = (species, system, sender, receiver, sh, int(n_systems), int(version))
 
-    def set_halo(self, send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, exchange) -> None:
+    def set_halo(self, send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, exchange, cap=None) -> None:
         """Exchange ghost rows with the neighbouring domains during the next calls (until :meth:`clear_halo`).
 
         ``send_idx``: owned atoms to send, direction by direction (``send_off`` offsets); ``recv_idx``: the ghost
@@ -2888,7 +2888,10 @@ class GaudiModel:
         ``exchange(0, w)`` must leave the ghosts' rows in ``recvbuf``; after that conv's backward, the ghost rows'
         gradients go into ``sendbuf`` (by ``recv_off``) and ``exchange(1, w)`` must leave the owners' share in
         ``recvbuf`` (by ``send_off``), which is added to the owned rows (the ghost rows are then zeroed).
-        The buffers are float32 host tensors or arrays."""
+        The buffers are float32 host tensors or arrays. ``cap`` (values; default the smaller buffer's size): a round
+        moves ``cap // max(send rows, ghost rows)`` columns. DomainSystem passes its rows across all ranks times the
+        chunk width, so every rank exchanges the same chunks; chunks sized from a rank's own rows gave ranks with
+        more halo rows an extra round, and the exchange hung (#120)."""
         def host(t, dtype):
             return t.detach().cpu().numpy().astype(dtype, copy=False) if hasattr(t, "detach") else np.asarray(t, dtype)
 
@@ -2899,7 +2902,8 @@ class GaudiModel:
         if sb.dtype != np.float32 or rb.dtype != np.float32:
             raise TypeError("set_halo needs float32 exchange buffers")
         self._halo = {"send_idx": host(send_idx, np.int64), "recv_idx": host(recv_idx, np.int64), "sendbuf": sb,
-                      "recvbuf": rb, "exchange": exchange, "send_off": list(send_off), "recv_off": list(recv_off)}
+                      "recvbuf": rb, "exchange": exchange, "send_off": list(send_off), "recv_off": list(recv_off),
+                      "cap": int(min(sb.size, rb.size) if cap is None else min(int(cap), sb.size, rb.size))}
 
     def clear_halo(self) -> None:
         self._halo = None
@@ -2938,7 +2942,8 @@ class GaudiModel:
         h = self._halo
         sb, rb = h["sendbuf"], h["recvbuf"]
         n_out, W = rows_out.shape
-        cw = max(1, min(W, min(sb.size, rb.size) // max(n_out, n_in, 1)))
+        rows = max(h["send_off"][-1], h["recv_off"][-1], 1)  # as DomainSystem sized the cap (not this call's n_out)
+        cw = max(1, min(W, h["cap"] // rows))
         back = np.empty((n_in, W), np.float32)
         for c0 in range(0, W, cw):
             w = min(cw, W - c0)

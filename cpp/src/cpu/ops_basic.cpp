@@ -159,7 +159,7 @@ struct LinearOp : Op {
   };
   TaskList tl_[2];  // [0] backward, [1] forward
   static bool tasks_on() {
-    static const bool on = [] { const char* v = std::getenv("TM_LIN_TASKS"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_LIN_TASKS");
     return on;
   }
   // OpenBLAS path (TM_LIN_FIXED, default on): the tasks are cut as for kSplitThreads threads whatever the thread
@@ -170,7 +170,7 @@ struct LinearOp : Op {
   // count. The packed kernel's results never depend on the split; its tasks still follow the thread count.
   static constexpr int kSplitThreads = 8;  // 8 and 16 measured (job 61776447): 8 costs less at one thread
   static bool fixed_on() {
-    static const bool on = [] { const char* v = std::getenv("TM_LIN_FIXED"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_LIN_FIXED");
     return on;
   }
   const std::vector<LinTask>& tasks(const Graph& g, bool fwd) {
@@ -1113,7 +1113,7 @@ struct ZblOp : Op {
   }
   // TM_ZBL_SKIP=0: evaluate every edge in full (the envelope makes edges beyond the covalent radii sum
   // exactly zero; skipping them first leaves the results bit-identical)
-  const bool skip = [] { const char* v = std::getenv("TM_ZBL_SKIP"); return !(v && std::string(v) == "0"); }();
+  const bool skip = env_on("TM_ZBL_SKIP");
   // energy of one edge and dV/dr
   inline void edge(int si, int ri, double r, double& V, double& dV) const {
     if (r >= r_cut || (skip && r >= radii[si] + radii[ri])) {

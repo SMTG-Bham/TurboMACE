@@ -188,6 +188,13 @@ and you do not need, pass `constraints=[]`. See {doc}`guide/constraints`.
 `constraints="auto"` met an ASE constraint it cannot convert. Pass the constraints explicitly from
 `turbomace.constraints`, or `constraints=[]`.
 
+### A multi-node run stops at start-up: "client socket has timed out"
+
+The ranks of `MD(..., domains=...)` meet at a store that rank 0 hosts. When the first `import torch`/`turbomace` on a
+newly allocated node takes minutes (a slow shared file system), the others used to give up after torch.distributed's
+10 minutes. `init_from_slurm` now waits 30 minutes; raise it with `TM_DD_CONNECT_TIMEOUT` (seconds). Importing once on
+every node before the run (`srun python -c "import turbomace"`) also warms the file system's caches.
+
 ### `RuntimeError`: turbomace was built without CUDA support
 
 The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a machine with the CUDA
@@ -262,3 +269,5 @@ make -C docs html            # output in docs/_build/html
 ```
 
 The documentation builds without compiling TurboMACE: the compiled module is mocked.
+
+HIP runtime compilation and graph replay are experimental, opt-in and not GPU-qualified. Defaults remain generic. A local build or cache hit alone does not prove an optional kernel or graph ran; use actual dispatch counters during hardware validation. See [runtime preparation](guide/hip-runtime-preparation.md) for switches and unsupported combinations.

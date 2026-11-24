@@ -38,3 +38,18 @@ def test_neighbour_images_are_rows_of_three(dims):
         assert (image.astype(np.float64) @ cell).shape == (len(send), 3)
     if grid.P == 1:
         assert image.shape == (0, 3)
+
+
+@pytest.mark.parametrize("dims", [(1, 1, 1), (2, 1, 1)])
+def test_collapsed_cell_is_rejected(dims):
+    """``set_cell`` refuses a cell the neighbour search would reject (#493), also along an axis with one domain,
+    where the halo test does not apply: ``MD(..., domains=)`` then ends as failed (``CellRejected``) instead of
+    raising in the search. The grid keeps its last cell."""
+    cell = np.eye(3) * 70.0
+    grid = Grid(cell, int(np.prod(dims)), 6.5, dims=dims)
+    grid.set_cell(cell * 0.9)  # a healthy NpT step
+    for c, what in ((np.diag([70.0, 70.0, 1e-17]), "singular"), (np.diag([70.0, 70.0, 1e-6]), "collapsed"),
+                    (np.full((3, 3), np.nan), "not finite"), (np.diag([70.0, 70.0, 0.0]), "singular")):
+        with pytest.raises(ValueError, match=what):
+            grid.set_cell(c)
+        np.testing.assert_array_equal(grid.cell, cell * 0.9)

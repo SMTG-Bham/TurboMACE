@@ -4,19 +4,13 @@ Cartesian-shift paths they replace."""
 
 import numpy as np
 import pytest
+import torch
 from ase.build import bulk, molecule
 
 import turbomace._core as core
+from support.devices import requires_cuda
 
-HAS_GPU = False
-try:
-    import torch
-
-    HAS_GPU = bool(core.has_cuda and torch.cuda.is_available())
-except ImportError:  # pragma: no cover
-    pass
-
-pytestmark = [pytest.mark.cuda, pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")]
+pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
 @pytest.fixture(scope="module", params=["fp32"])

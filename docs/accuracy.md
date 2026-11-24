@@ -465,3 +465,5 @@ the CPU and Metal always check.
 {doc}`guide/export` shows a ten-line comparison of a `.tmace` file with mace-torch on your own structures.
 For simulations that depend on fine energy differences, compare a few structures with `radial="exact"` and
 fp64 against the setting you plan to use.
+
+Experimental HIP runtime compilation and graph replay (#208/#220/#209) have local compiler, ownership and failure-path tests only. GPU acceptance must verify actual optional dispatch, unchanged numerical limits, topology/output changes, stream lifetimes and recovery. Offline gfx90a/gfx1100 compilation does not establish MI210 or Radeon execution; see [runtime preparation](guide/hip-runtime-preparation.md).

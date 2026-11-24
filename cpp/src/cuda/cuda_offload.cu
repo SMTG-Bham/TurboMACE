@@ -276,11 +276,29 @@ void CudaEngineImpl::h_release_pinned() {
   h_host_reg = false;
 }
 
+// Ranks of one job sharing this node's host memory: TM_HOST_RANKS, else the launcher's tasks on this node
+// (LOCAL_WORLD_SIZE, SLURM_STEP_TASKS_PER_NODE / SLURM_TASKS_PER_NODE: leading count, e.g. "3(x2)"), else 1.
+static int host_ranks() {
+  for (const char* k : {"TM_HOST_RANKS", "LOCAL_WORLD_SIZE", "OMPI_COMM_WORLD_LOCAL_SIZE", "SLURM_STEP_TASKS_PER_NODE",
+                        "SLURM_TASKS_PER_NODE"})
+    if (const char* e = std::getenv(k); e && *e >= '1' && *e <= '9') return std::max(1, std::atoi(e));
+  return 1;
+}
+
 // Room for `bytes` of pinned host memory (counting what the offload already holds), keeping 4 GiB or a tenth free.
+// With a domain halo the ranks on a node allocate at about the same time from one pool: each takes at most its share
+// (1 / host_ranks) of what was available at its first offload decision, and leaves its share of the floor free.
 bool CudaEngineImpl::h_host_room(int64_t bytes) const {
   const int64_t avail = host_available();
   if (avail < 0) return true;  // unknown: the pinned allocation decides
-  const double room = double(avail) + double(h_host_n * sizeof(fp));
+  const double held = double(h_host_n * sizeof(fp));
+  const double room = double(avail) + held;
+  if (halo.on) {
+    const int r = host_ranks();
+    static const double first = room;  // (per process: before the node's ranks allocate)
+    const double share = first / r, floor = std::max(4.0 * 1073741824.0, 0.1 * first) / r;
+    return double(bytes) + floor <= share && double(bytes) <= room;
+  }
   return double(bytes) + std::max(4.0 * 1073741824.0, 0.1 * room) <= room;
 }
 
@@ -341,24 +359,34 @@ void CudaEngineImpl::h_free_host() {
 // After op's forward (or the tiled block ending at op): an offloaded value whose producer this was is copied to
 // host memory on h_stream, beside the next ops (which only read it); after its last forward reader the compute
 // stream waits for the copy, so the buffer can be reused from there on.
+void CudaEngineImpl::h_copy(size_t k) {
+  const HOff& h = h_list[k];
+  if (!h_stream) h_make_stream();
+  while (h_ev.size() < 2 * h_list.size()) {
+    cudaEvent_t e = nullptr;
+    CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+    h_ev.push_back(e);
+  }
+  CK(cudaEventRecord(h_ev[2 * k], stream));
+  CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
+  CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
+                     size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
+  CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
+}
+
 void CudaEngineImpl::h_store(int op) {
   for (size_t k = 0; k < h_list.size(); ++k) {
     const HOff& h = h_list[k];
-    if (h.from == op) {
-      if (!h_stream) h_make_stream();
-      while (h_ev.size() < 2 * h_list.size()) {
-        cudaEvent_t e = nullptr;
-        CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
-        h_ev.push_back(e);
-      }
-      CK(cudaEventRecord(h_ev[2 * k], stream));
-      CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
-      CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
-                         size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
-      CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
-    }
+    if (h.from == op && !h.late) h_copy(k);
     if (h.after == op) CK(cudaStreamWaitEvent(stream, h_ev[2 * k + 1], 0));
   }
+}
+
+// With a domain halo the ghost rows of a conv input arrive in its layer's forward exchange, after its producer ran:
+// the copy starts once they are in place (the conv's tiles read the value meanwhile; the join stays at `after`).
+void CudaEngineImpl::h_store_value(int v) {
+  for (size_t k = 0; k < h_list.size(); ++k)
+    if (h_list[k].late && h_list[k].v == v) h_copy(k);
 }
 
 void CudaEngineImpl::h_begin(int /*k*/) {
@@ -719,10 +747,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
   const size_t bytes = std::max<size_t>(size_t(elems) * sizeof(fp), 16);
   // The pinned buffer is allocated at once, so the first call keeps (W2 close-out: 10.0M atoms first call 32.9 -> 30.8 s,
   // second call 29.2 -> 27.9 s, no replay while a background thread prepares it); TM_HK_SYNC=0: the background thread
-  static const bool hk_sync_env = [] {
-    const char* v = std::getenv("TM_HK_SYNC");
-    return !(v && v[0] == '0');
-  }();
+  static const bool hk_sync_env = env_on_prefix("TM_HK_SYNC");
   const bool sync = hk_mode == 1 || bytes <= (size_t(4) << 30) || hk_sync_env;
   hk_free_host();  // (too small: given back before the new one is made)
   static const size_t chunk = [] {
@@ -733,10 +758,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
     const long mb = v && *v ? std::atol(v) : 128;
     return size_t(std::max(1L, mb)) << 20;
   }();
-  static const bool progressive = [] {
-    const char* v = std::getenv("TM_HK_PROGRESSIVE");
-    return !(v && v[0] == '0');
-  }();
+  static const bool progressive = env_on_prefix("TM_HK_PROGRESSIVE");
   if (sync && progressive && bytes > 2 * chunk) {  // #115: prepared beside the call, chunk by chunk
     void* p = nullptr;
     if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) {

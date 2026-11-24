@@ -11,13 +11,14 @@ import pytest
 import torch
 
 from turbomace.relax import LBFGS, ExpCell, Relaxation
+from support.devices import requires_cuda
 
 LARGE = 1 << 21
 
 pytestmark = [
     pytest.mark.cuda,
     pytest.mark.slow,
-    pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device"),
+    requires_cuda,
 ]
 
 

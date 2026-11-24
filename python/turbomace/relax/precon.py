@@ -63,7 +63,7 @@ import numpy as np
 import torch
 
 from .._segsum import Segments
-from .optimizers import CURVATURE_EPS, Optimizer, _fraction, _positive, cap_norm
+from .optimizers import CURVATURE_EPS, Optimizer, _fraction, _positive, _two_loop, cap_norm
 
 __all__ = ["Exp", "PreconFIRE", "PreconLBFGS", "Preconditioner"]
 
@@ -509,25 +509,8 @@ class PreconLBFGS(_Precon):
     def _direction(self, st, lay, ctx, gb):
         """``-H gb``: the two-loop recursion with ``P^-1`` as the initial inverse Hessian (eq. 11), newest first
         per system."""
-        m = self.memory
-        q = gb.clone()
-        alphas, slots = [], []
-        for i in range(m):
-            k = (st["head"] - 1 - i) % m              # (S,)
-            kr = k[lay.row_sys]
-            valid = st["valid"].gather(0, k.unsqueeze(0)).squeeze(0)
-            rho = st["rho"].gather(0, k.unsqueeze(0)).squeeze(0)
-            s, y = _hist_get(st["s"], kr), _hist_get(st["y"], kr)
-            a = torch.where(valid, rho * lay.sdot(s, q), 0.0)
-            q = q - lay.rows(a) * y
-            alphas.append(a)
-            slots.append((valid, rho, s, y))
-        r = self.precon.solve(st, lay, ctx, q)
-        for i in reversed(range(m)):
-            valid, rho, s, y = slots[i]
-            b = torch.where(valid, rho * lay.sdot(y, r), 0.0)
-            r = r + lay.rows(alphas[i] - b) * s
-        return -r
+        return -_two_loop(lay, st["s"], st["y"], st["rho"], st["valid"], st["head"], gb,
+                          lambda q: self.precon.solve(st, lay, ctx, q))
 
     def step(self, st, lay, x, f, live, ctx=None):
         if ctx is None:
@@ -634,6 +617,8 @@ class PreconFIRE(_Precon):
         mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / zn) * z
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
+        # ASE's timing, kept deliberately: the count excludes this step, so dt grows one step later than in FIRE
+        # (Guenole et al. Algorithm 1); pinned by test_precon_fire_grows_dt_one_step_after_fire.
         grow = up & (st["n"] > self.n_min)
         st["dt"] = torch.where(grow, torch.clamp(st["dt"] * self.finc, max=self.dtmax), st["dt"])
         st["a"] = torch.where(grow, st["a"] * self.fa, st["a"])

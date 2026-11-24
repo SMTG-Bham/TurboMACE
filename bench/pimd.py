@@ -121,12 +121,9 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
     if tmp is not None:
         tmp.cleanup()
     n_bead_atoms = beads * len(box)
-    try:
-        import resource
+    from bench.suite import _peak_rss_bytes
 
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-    except ImportError:
-        rss = None
+    rss = _peak_rss_bytes()
     return {"molecules": n_mol, "atoms": len(box), "beads": beads, "plumed": plumed, "steps": steps, "skin": skin,
             "ms_per_step": 1e3 * wall / steps, "bead_atom_steps_per_s": n_bead_atoms * steps / wall,
             "classical_replicas_ms_per_step": 1e3 * min(classical) / steps,

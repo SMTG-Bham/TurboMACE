@@ -6,6 +6,7 @@ import pytest
 from ase.build import bulk
 
 from support.helpers import make_model
+from support.devices import metal_available
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
@@ -24,9 +25,7 @@ def _crystal(model, n):
 def _configs():
     out = [("cpu", "fp64", 1e-11, 1e-10), ("cpu", "fp32", 2e-6, 5e-5)]
     try:
-        import turbomace._core as core
-
-        if core.has_metal and core.metal_devices():
+        if metal_available():
             out.append(("metal", "fp32", 2e-6, 5e-5))
     except Exception:
         pass

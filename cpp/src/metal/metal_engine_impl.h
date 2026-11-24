@@ -39,6 +39,7 @@
 #include "../cpu/radial_host.hpp"
 #include "../cpu/symcon_host.hpp"
 #include "../conv_schedule.hpp"
+#include "../graph_metadata.hpp"
 #include "kernels.hpp"
 #include "specialise.hpp"
 #include "sph_msl.hpp"
@@ -58,10 +59,6 @@ inline int pow2_at_least(int x) {
   int p = 32;
   while (p < x) p *= 2;
   return p;
-}
-inline bool env_off(const char* name) {  // switch explicitly set to 0
-  const char* v = std::getenv(name);
-  return v && std::string(v) == "0";
 }
 inline int32_t to_i32(int64_t v, const char* what) {
   if (v < 0 || v > INT32_MAX) fail(std::string(what) + " exceeds the int32 range");
@@ -502,17 +499,17 @@ struct MRadial {
       lt[e] = 0;
       lh[e] = 0;
       if (r >= h.cut_rmax) return;
-      int sg = int(r * h.inv_seg_len);
-      if (sg >= RadialOp::kSeg) sg = RadialOp::kSeg - 1;
-      const double x = (r - sg * h.seg_len) * h.seg_inv_h[sg];
-      int64_t i = int64_t(x);
-      if (i >= h.seg_n[sg]) i = h.seg_n[sg] - 1;
       const int s = hg.species[size_t(hg.sender[size_t(e)])], t = hg.species[size_t(hg.receiver[size_t(e)])];
       const int tab = h.pair_table[size_t(s) * h.n_el + t];
       if (tab < 0) return;
-      lt[e] = float(x - double(i));
-      lh[e] = float(h.seg_inv_h[sg]);
-      li[e] = int32_t(int64_t(tab) * h.n_int + h.seg_start[sg] + i);
+      // the host locate of the CPU engine (Metal keeps the shared grid: per_pair is false); float after the
+      // float64 arithmetic
+      int64_t row;
+      double ts, inv_h;
+      h.spline_locate(tab, r, row, ts, inv_h);
+      lt[e] = float(ts);
+      lh[e] = float(inv_h);
+      li[e] = int32_t(row);
     });
   }
 };
@@ -653,7 +650,7 @@ template <typename Scalar>
 static void validate_geometry(MetalEngineImpl& E, int64_t N, int64_t Ne,
                               const Scalar* positions, const Scalar* shifts, bool float_inverse) {
   auto shift = [shifts](int64_t, int64_t ue, int k) { return shifts[3 * ue + k]; };
-  if (Ne < 4096 || env_off("TM_METAL_HOST_POST")) {
+  if (Ne < 4096 || !env_on("TM_METAL_HOST_POST")) {
     validate_geometry_with(E, N, positions, shift, float_inverse, 0, Ne);
     return;
   }

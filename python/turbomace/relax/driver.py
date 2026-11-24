@@ -57,6 +57,7 @@ from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_wor
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, state_device
+from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
@@ -291,7 +292,7 @@ def _harvest(b: _Batch, which: List[int], dev, structures, results, relax_cell):
             props = {"energy": float(host["e"][j]), "forces": host["f"][offs[k]:offs[k + 1]]}
             if relax_cell:
                 st = host["st"][j]
-                props["stress"] = np.array([st[0, 0], st[1, 1], st[2, 2], st[1, 2], st[0, 2], st[0, 1]])
+                props["stress"] = voigt6(st)
             at.calc = SinglePointCalculator(at, **props)
         results[it.index] = RelaxResult(at, float("nan") if failed else float(host["e"][j]),
                                         bool(host["conv"][j]) and not failed, failed,
@@ -365,7 +366,7 @@ def _flush(pending, structures, results, relax_cell, dev):
                 props = {"energy": float(h["e"][j]), "forces": h["f"][offs[j]:offs[j + 1]]}
                 if relax_cell:
                     st = h["st"][j]
-                    props["stress"] = np.array([st[0, 0], st[1, 1], st[2, 2], st[1, 2], st[0, 2], st[0, 1]])
+                    props["stress"] = voigt6(st)
                 at.calc = SinglePointCalculator(at, **props)
             results[it.index] = RelaxResult(at, float("nan") if failed else float(h["e"][j]),
                                             bool(h["conv"][j]) and not failed, failed, int(h["steps"][j]))

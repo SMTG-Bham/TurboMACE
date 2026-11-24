@@ -1,8 +1,12 @@
 // Host (CPU) D3(BJ), D4/EEQ and ATM: float64, OpenMP over centres.
 //
-// The terms follow the CUDA pipeline (src/cuda) stage by stage and use the
-// same host setup (reference tables, species tables, lattice and Ewald setup,
-// neighbour-reuse rule). Rows of the directed neighbour graph are owned by
+// The terms follow the CUDA pipeline (src/cuda) stage by stage. The setup
+// (reference data, species tables, pair constants, lattice and Ewald setup,
+// neighbour-reuse rule and radius bands) comes from src/core; the neighbour
+// builders, the term loops and the charge solvers are separate host code, so
+// the host-vs-CUDA parity tests compare independent implementations of those
+// (for partial PBC, #428, that parity is the only cross-check). Rows of the
+// directed neighbour graph are owned by
 // their centre: the pair term, coordination numbers and their reverse passes
 // give the centre the full-weight partials and rely on the exact reverse edge
 // for the other endpoint, so these loops need no scatter. ATM visits every
@@ -42,9 +46,12 @@
 
 #include "../common/checked_math.hpp"
 #include "../common/d3_math.hpp"
+#include "../common/env.hpp"
 #include "../core/d4_model.hpp"
 #include "../core/ewald.hpp"
 #include "../core/lattice.hpp"
+#include "../core/neighbor_reuse.hpp"
+#include "../core/pair_constants.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
 
@@ -54,6 +61,7 @@ namespace {
 
 constexpr int kPad = 8;
 constexpr int kBlock = kPad * kPad;
+static_assert(D3SpeciesTables::kPad == kPad && D4SpeciesTables::kPad == kPad, "species tables share the padding");
 
 inline int n_threads() {
 #ifdef _OPENMP
@@ -85,10 +93,7 @@ std::size_t host_memory_bytes() {
 
 // TM_PROFILE=1 (as for the engines): per-stage wall times of each evaluation on stderr.
 bool profiling() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_PROFILE");
-    return v != nullptr && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
-  }();
+  static const bool on = env::flag("TM_PROFILE");
   return on;
 }
 
@@ -122,9 +127,7 @@ class StageTimer {
   std::string note_;
 };
 
-struct PairConst {
-  double rc_cn, kappa, r0_6, r0_8, r0_atm, aux;
-};
+using PairConst = PairConstants;
 
 // Species tables of either model (the host counterpart of cuda::ModelView).
 struct Model {
@@ -145,7 +148,7 @@ struct Edge {
   std::int16_t a, b, c, pad;
 };
 
-constexpr int kViews = 3;  // CN, pair, ATM
+constexpr int kViews = kNeighborViews;  // CN, pair, ATM
 
 // Directed lattice-site edges (i -> j, n) in CSR rows. Each row is ordered by
 // radius band at build time so the CN, pair and ATM views are row prefixes.
@@ -160,30 +163,7 @@ struct Graph {
   }
 };
 
-struct Bands {
-  int n = 0;
-  double radius2[kViews] = {0, 0, 0};
-  int view_band[kViews] = {-1, -1, -1};
-};
-
-Bands make_bands(const std::array<double, kViews>& radius) {
-  std::vector<double> distinct;
-  for (double r : radius) {
-    if (r > 0.0) distinct.push_back(r * r);
-  }
-  std::sort(distinct.begin(), distinct.end());
-  distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
-  Bands bands;
-  bands.n = static_cast<int>(distinct.size());
-  for (int b = 0; b < bands.n; ++b) bands.radius2[b] = distinct[static_cast<std::size_t>(b)];
-  for (int v = 0; v < kViews; ++v) {
-    const double r = radius[static_cast<std::size_t>(v)];
-    bands.view_band[v] = r > 0.0 ? static_cast<int>(std::lower_bound(distinct.begin(), distinct.end(), r * r) -
-                                                    distinct.begin())
-                                 : -1;
-  }
-  return bands;
-}
+using Bands = RadiusBands;
 
 inline int band_of(double r2, const Bands& bands) {
   for (int b = 0; b < bands.n; ++b) {
@@ -203,7 +183,7 @@ constexpr long long kBruteForceLimit = 1LL << 22;
 // Build the band-ordered graph. Returns the smallest r^2 among the edges.
 double build_graph(const Lattice& lattice, const double* x, std::size_t n,
                    const std::array<double, kViews>& radius, Graph& graph, const char** builder) {
-  const Bands bands = make_bands(radius);
+  const Bands bands = make_radius_bands(radius);
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   graph.row_ptr.assign(n + 1, 0);
   graph.edges.clear();
@@ -396,7 +376,7 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   return *std::min_element(min_r2.begin(), min_r2.end());
 }
 
-// The CUDA NeighborCache reuse rule: rebuild unless 2u + eps R < skin, with u
+// The CUDA NeighborCache reuse rule (core/neighbor_reuse.hpp): rebuild unless 2u + eps R < skin, with u
 // measured from the affinely deformed reference positions.
 class NeighborCache {
  public:
@@ -430,39 +410,7 @@ class NeighborCache {
  private:
   bool needs_rebuild(const Geometry& geometry, const Lattice& lattice, const std::array<double, kViews>& radius,
                      double skin) const {
-    if (!valid || positions_.size() != 3 * geometry.n_atoms || pbc_ != geometry.pbc || radius_ != radius ||
-        !(skin > 0.0)) {
-      return true;
-    }
-    for (int k = 0; k < 3; ++k) {
-      if (geometry.pbc[static_cast<std::size_t>(k)] && skin >= 2.0 * lattice.spacing[static_cast<std::size_t>(k)]) {
-        return true;
-      }
-    }
-    double t[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j)
-        for (int k = 0; k < 3; ++k) t[3 * i + j] += inverse_[static_cast<std::size_t>(3 * i + k)] *
-                                                     lattice.basis[static_cast<std::size_t>(3 * k + j)];
-    double norm2 = 0;
-    for (int i = 0; i < 9; ++i) {
-      const double d = t[i] - (i % 4 == 0 ? 1.0 : 0.0);
-      norm2 += d * d;
-    }
-    const double eps = std::sqrt(norm2);
-    double max_d2 = 0.0;
-    for (std::size_t i = 0; i < 3 * geometry.n_atoms; i += 3) {
-      double d2 = 0;
-      for (int c = 0; c < 3; ++c) {
-        const double reference = positions_[i] * t[c] + positions_[i + 1] * t[3 + c] + positions_[i + 2] * t[6 + c];
-        const double d = geometry.positions[i + static_cast<std::size_t>(c)] - reference;
-        d2 += d * d;
-      }
-      if (!std::isfinite(d2)) return true;
-      max_d2 = std::max(max_d2, d2);
-    }
-    const double rmax = std::max({radius[0], radius[1], radius[2]});
-    return !(2 * std::sqrt(max_d2) + eps * rmax < skin);
+    return neighbor_rebuild_needed(valid, positions_, pbc_, radius_, inverse_, geometry, lattice, radius, skin);
   }
 
   std::vector<double> positions_;
@@ -1812,48 +1760,13 @@ struct D3HostContext::Impl {
   }
 
   void build_model() {
-    const std::size_t S = unique.size();
-    m.S = static_cast<int>(S);
-    m.nref.resize(S);
-    m.cnref.assign(S * kPad, 0.0);
-    m.maxmask.assign(S, 0u);
-    m.c6ref.assign(S * S * kBlock, 0.0);
-    for (std::size_t s = 0; s < S; ++s) {
-      const int z = unique[s];
-      const int nref = reference->nref(z);
-      m.nref[s] = nref;
-      double maximum = reference->reference_cn(z, 0);
-      for (int a = 0; a < nref; ++a) {
-        m.cnref[s * kPad + static_cast<std::size_t>(a)] = reference->reference_cn(z, a);
-        maximum = std::max(maximum, reference->reference_cn(z, a));
-      }
-      for (int a = 0; a < nref; ++a) {
-        if (reference->reference_cn(z, a) == maximum) m.maxmask[s] |= 1u << a;
-      }
-    }
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t t = 0; t < S; ++t) {
-        double* block = m.c6ref.data() + (s * S + t) * kBlock;
-        for (int a = 0; a < m.nref[s]; ++a) {
-          for (int b = 0; b < m.nref[t]; ++b) block[a * kPad + b] = reference->c6(unique[s], unique[t], a, b);
-        }
-      }
-    }
-    m.pair.resize(S * S);
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t t = 0; t <= s; ++t) {
-        PairConst value{};
-        value.rc_cn = reference->rcov(unique[s]) + reference->rcov(unique[t]);
-        value.kappa = 3 * reference->r4r2(unique[s]) * reference->r4r2(unique[t]);
-        const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-        const double r0_2 = r0 * r0;
-        value.r0_6 = r0_2 * r0_2 * r0_2;
-        value.r0_8 = value.r0_6 * r0_2;
-        value.r0_atm = D3Parameters::kRs9 * reference->rvdw(unique[s], unique[t]);
-        m.pair[s * S + t] = value;
-        m.pair[t * S + s] = value;
-      }
-    }
+    D3SpeciesTables tables = make_d3_species(*reference, unique);
+    m.S = static_cast<int>(unique.size());
+    m.nref = std::move(tables.nref);
+    m.cnref = std::move(tables.cnref);
+    m.maxmask = std::move(tables.maxmask);
+    m.c6ref = std::move(tables.c6ref);
+    m.pair = make_d3_pair_constants(*reference, unique, parameters);
     m.s6 = parameters.s6;
     m.s8 = parameters.s8;
     m.s9 = parameters.s9;
@@ -2046,8 +1959,6 @@ constexpr double kSqrt2Pi = 0.79788456080286541;  // sqrt(2/pi)
 constexpr double kEpsNorm = 1.4916681462400413e-154;
 constexpr double kEwaldEps = 1.4901161193847656e-08;
 constexpr double kWsTol = 0.01;
-constexpr double kK4 = 4.10451;
-constexpr double kK5 = 19.08857;
 
 inline double erf_count(double rc, double r) { return 0.5 * (1.0 + std::erf(-kKcnD4 * (r - rc) / rc)); }
 
@@ -2056,14 +1967,9 @@ inline double erf_dcount(double rc, double r) {
   return -(kKcnD4 * std::exp(-(exponent * exponent))) / (kSqrtPi * rc);
 }
 
-inline double zeta(double a, double c, double qref, double qmod) {
-  if (qmod < 0.0) return std::exp(a);
-  return std::exp(a * (1.0 - std::exp(c * (1.0 - qref / qmod))));
-}
-
 inline double dzeta(double a, double c, double qref, double qmod) {
   if (qmod <= 0.0) return 0.0;
-  return -a * c * std::exp(c * (1.0 - qref / qmod)) * zeta(a, c, qref, qmod) * qref / (qmod * qmod);
+  return -a * c * std::exp(c * (1.0 - qref / qmod)) * d4_zeta(a, c, qref, qmod) * qref / (qmod * qmod);
 }
 
 // Wigner-Seitz images of the pair (a, b) in upstream mode; 27-bit mask.
@@ -2294,24 +2200,7 @@ struct D4HostContext::Impl {
     m.cnref = t.cnref;
     m.maxmask = t.maxmask;
     m.c6ref = t.c6ref;
-    m.pair.resize(S * S);
-    const double k6 = 2 * std::pow(11.28174, 2.0);
-    for (std::size_t s = 0; s < S; ++s) {
-      for (std::size_t v = 0; v <= s; ++v) {
-        PairConst value{};
-        value.rc_cn = t.rcov[s] + t.rcov[v];
-        value.kappa = 3 * t.r4r2[s] * t.r4r2[v];
-        const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-        const double r0_2 = r0 * r0;
-        value.r0_6 = r0_2 * r0_2 * r0_2;
-        value.r0_8 = value.r0_6 * r0_2;
-        value.r0_atm = r0;
-        const double xx = std::fabs(t.en[s] - t.en[v]) + kK5;
-        value.aux = kK4 * std::exp(-(xx * xx) / k6);
-        m.pair[s * S + v] = value;
-        m.pair[v * S + s] = value;
-      }
-    }
+    m.pair = make_d4_pair_constants(t, parameters);
     m.s6 = parameters.s6;
     m.s8 = parameters.s8;
     m.s9 = parameters.s9;
@@ -2585,7 +2474,7 @@ struct D4HostContext::Impl {
           dgwk = 0.0;
         }
         const double qref = t.qref[s * kPad + static_cast<std::size_t>(a)];
-        const double scale = zeta(parameters.ga, gi, qref, qi);
+        const double scale = d4_zeta(parameters.ga, gi, qref, qi);
         const std::size_t slot = i * kPad + static_cast<std::size_t>(a);
         w[slot] = gwk * scale;
         if (derivatives) {
@@ -2593,7 +2482,7 @@ struct D4HostContext::Impl {
           dwq[slot] = gwk * dzeta(parameters.ga, gi, qref, qi);
         }
         if (atm) {
-          const double scale0 = zeta(parameters.ga, gi, qref, zi);
+          const double scale0 = d4_zeta(parameters.ga, gi, qref, zi);
           w0[slot] = gwk * scale0;
           if (derivatives) dw0[slot] = dgwk * scale0;
         }

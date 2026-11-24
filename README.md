@@ -119,3 +119,5 @@ make -C docs html            # docs/_build/html/index.html
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and
 [CHANGELOG.md](CHANGELOG.md) for changes.
+
+Experimental HIP runtime compilation and graph replay are opt-in development features; generic execution remains the default. Local compilation and failure tests do not qualify GPU accuracy or speed. See [runtime preparation](docs/guide/hip-runtime-preparation.md).

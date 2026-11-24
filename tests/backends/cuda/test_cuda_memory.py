@@ -3,16 +3,14 @@
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
 
 @pytest.mark.parametrize("precision", ["fp32"])
 def test_memory_report_counts_engine_buffers(precision):
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -77,9 +75,7 @@ def test_planned_buffers_are_bit_identical(tmp_path):
     bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
     from support.process_helpers import ROOT, python_env, run_python
 
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     script = PLAN_SCRIPT.replace("NAMES", repr(("three_layers", "density", "agnesi_zbl", "nonlinear", "att",
                                                  "bias_readout_multihead")))
     results = {}
@@ -119,8 +115,7 @@ def test_reserve_external_makes_the_choosers_leave_room(precision):
     to rounding); without automatic checkpointing the tile chooser tiles it by itself (deterministic, same results to
     rounding), and setting it back to 0 returns to the untiled plan with the first call's bits."""
     import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -175,8 +170,7 @@ def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
     2.1M atoms the cache torch held when the engine started grew from the first call to the second; it must not.
     """
     import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from ase.build import bulk
 
     from support.helpers import make_model
@@ -210,9 +204,7 @@ def test_counts_graph_with_host_offload(monkeypatch):
     (#105 round 2: the capacity limit, where it saves the stored list and graph build); TM_COUNTS_OFFLOAD=0 restores the
     earlier rule (decide from the free memory after the count pass)."""
     import types
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from turbomace.model import TurboMACE
 
     class Engine:
@@ -236,9 +228,7 @@ def test_counts_graph_after_offload_falls_back_to_stored_edges(monkeypatch):
     repeated once with the stored rule, and the model keeps to that rule (#105: 25.89M atoms of SrTiO3 with
     MACE-OMAT-0 medium fp32 ran with stored edges only). Other errors, and out of memory on any other path, are raised."""
     import types
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     from turbomace.model import TurboMACE
 
     class Engine:

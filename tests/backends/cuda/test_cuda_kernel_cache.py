@@ -12,12 +12,11 @@ import textwrap
 
 import numpy as np
 import pytest
-import torch
 
 import turbomace._core as core
+from support.devices import requires_cuda
 
-pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
-    not (core.has_cuda and torch.cuda.is_available()), reason="needs CUDA build and device")]
+pytestmark = [pytest.mark.cuda, requires_cuda]
 
 from support.helpers import make_model, sample_structures  # noqa: E402
 from turbomace import load  # noqa: E402

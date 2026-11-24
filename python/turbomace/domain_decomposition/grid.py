@@ -114,11 +114,19 @@ class Grid:
 
     def set_cell(self, cell):
         """A deformed cell (NpT, variable-cell relaxation): the domains keep their fractional bounds; the halo in
-        fractional units follows the new plane spacings. Raises if a domain becomes thinner than the halo."""
+        fractional units follows the new plane spacings. Raises if a domain becomes thinner than the halo, or if the
+        cell is not finite, singular (``|det| <= 1e-12``) or so thin that the cutoff spans more than 2^20 lattice
+        planes, which the neighbour search would reject (#493: a collapsed NpT cell)."""
         cell = np.asarray(cell, dtype=np.float64)
-        cinv = np.linalg.inv(cell)
-        spacing = 1.0 / np.linalg.norm(cinv, axis=0)
-        halo = self.cutoff / spacing
+        with np.errstate(all="ignore"):
+            det = np.linalg.det(cell)
+            if not (np.isfinite(cell).all() and abs(det) > 1e-12):
+                raise ValueError(f"the cell is not finite or singular (determinant {det:.3g})")
+            cinv = np.linalg.inv(cell)
+            spacing = 1.0 / np.linalg.norm(cinv, axis=0)
+            halo = self.cutoff / spacing
+        if not np.all(halo <= 2**20):
+            raise ValueError(f"the cell collapsed: the cutoff spans {halo.max():.3g} lattice planes (at most 2^20)")
         thick = np.array([np.diff(c).min() for c in self.cuts])
         if np.any((thick < halo * (1 - 1e-12)) & ~self.periodic_local):
             raise ValueError("the cell shrank until a domain is thinner than the halo (cutoff plus skin): "

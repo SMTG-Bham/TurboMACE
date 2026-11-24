@@ -6,14 +6,15 @@ import pytest
 from ase import Atoms
 from ase.build import bulk, molecule
 
-from turbomace import _core, load, next_graph_version
+from turbomace import load, next_graph_version
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import batched_neighbor_list, metal_neighbor_list
+from support.devices import requires_metal
 
 torch = pytest.importorskip("torch")
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device"),
+              requires_metal,
               pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")]
 
 R_MAX = 4.5

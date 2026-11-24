@@ -12,30 +12,21 @@ domain-decomposed driver all see the same target at the same step. Initial Maxwe
 ``start``. A constant ``temperature`` keeps today's arithmetic (no schedule is installed).
 
 Components whose masses scale with the target (``NoseHooverChain``'s chain, the MTK barostats' cell and chain masses)
-need a positive ``start`` and ``end``; the other thermostats accept 0 K. A single-device run starts the ramp at its
-first step (a later call starts it again); a ``domains=`` run resumed from a checkpoint continues it when given the
-same ``Ramp`` and the same total ``steps`` (the checkpoint does not store the schedule).
+need a positive ``start`` and ``end``; the other thermostats accept 0 K. A single-device run continues the schedule
+across calls with ``run(..., first_step=N)`` (steps numbered from ``N + 1``; the ramp then needs its ``steps``, #519).
+A ``domains=`` checkpoint stores the resolved schedule (:func:`checkpoint_record`) and a resumed run with another moving
+schedule is refused (:func:`check_resumed`).
 """
 
 from __future__ import annotations
 
 import math
-import numbers
 import warnings
 from typing import Optional
 
-import numpy as np
 import torch
 
-
-def _real(v) -> bool:
-    """A real scalar (Python or NumPy), not a bool."""
-    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_))
-
-
-def _integer(v) -> bool:
-    """An integral scalar (Python or NumPy int, or an integral float), not a bool."""
-    return _real(v) and math.isfinite(float(v)) and float(v).is_integer()
+from .._validation import integral, real
 
 
 class Ramp:
@@ -56,11 +47,11 @@ class Ramp:
 
     def __init__(self, start: float, end: float, steps: Optional[int] = None, hold: int = 0):
         for name, v in (("start", start), ("end", end)):
-            if not _real(v) or not math.isfinite(float(v)) or float(v) < 0:
+            if not real(v) or not math.isfinite(float(v)) or float(v) < 0:
                 raise ValueError(f"Ramp {name} must be a finite, non-negative temperature in K")
-        if steps is not None and (not _integer(steps) or int(steps) < 1):
+        if steps is not None and (not integral(steps) or int(steps) < 1):
             raise ValueError("Ramp steps must be a positive integer or None (the whole run)")
-        if not _integer(hold) or int(hold) < 0:
+        if not integral(hold) or int(hold) < 0:
             raise ValueError("Ramp hold must be a non-negative integer")
         self.start, self.end = float(start), float(end)
         self.steps = None if steps is None else int(steps)
@@ -76,20 +67,26 @@ class Ramp:
 
     def at(self, n: int, run_steps: int) -> float:
         """Target temperature (K) of step ``n`` (1 for the first step) of a run of ``run_steps`` steps."""
-        s, e, hold, length = self.resolved(run_steps)
-        f = min(max((n - hold) / length, 0.0), 1.0)
-        return e if f >= 1.0 else s + (e - s) * f
+        return target_at(self.resolved(run_steps), n)
+
+
+def target_at(entry, n: int) -> float:
+    """Target temperature (K) of step ``n`` of a resolved ``(start, end, hold, length)``."""
+    s, e, hold, length = entry
+    f = min(max((n - hold) / length, 0.0), 1.0)
+    return e if f >= 1.0 else s + (e - s) * f
 
 
 def is_schedule(value) -> bool:
     return getattr(value, "_md_schedule", False)
 
 
-def resolve(temperature, n: int, run_steps: int):
+def resolve(temperature, n: int, run_steps: int, first_step: int = 0):
     """Per structure ``(start, end, hold, length)`` (K, K, steps, steps) and whether any target moves.
 
     ``temperature`` is a float, a :class:`Ramp`, or one of either per structure. Constant structures get
-    ``(T, T, 0, 1)``. Raises ``ValueError`` for a wrong length or invalid temperatures."""
+    ``(T, T, 0, 1)``. Raises ``ValueError`` for a wrong length or invalid temperatures, and for a moving
+    ``Ramp(steps=None)`` continued from ``first_step > 0`` (it would span only this call's steps, #519)."""
     import numpy as np
 
     vals = [temperature] * n if (is_schedule(temperature) or np.ndim(temperature) == 0) else list(temperature)
@@ -99,6 +96,9 @@ def resolve(temperature, n: int, run_steps: int):
     for v in vals:
         if is_schedule(v):
             s, e, hold, length = v.resolved(run_steps)
+            if first_step and v.steps is None and s != e:
+                raise ValueError("a Ramp continued with first_step needs its steps (Ramp(start, end, steps=...)): "
+                                 "steps=None spans the steps of one call")
             ramps = ramps or s != e
             out.append((s, e, hold, length))
         else:
@@ -128,6 +128,37 @@ def check_positive(st, name: str, why: str):
     if not bool(ok.all()):
         tail = " (at the start and the end of a Ramp)" if sch is not None else ""
         raise ValueError(f"{name} needs a positive temperature for every structure{tail}{why}")
+
+
+def checkpoint_record(entry) -> dict:
+    """The resolved schedule ``(start, end, hold, length)`` of a structure as a ``domains=`` checkpoint stores it
+    (``ensemble.json``, key ``"temperature"``, #519): ``{"start", "end"}`` in K, ``{"hold", "steps"}`` in steps.
+    A constant temperature ``T`` is ``(T, T, 0, 1)``."""
+    s, e, hold, length = entry
+    return {"start": float(s), "end": float(e), "hold": int(hold), "steps": int(length)}
+
+
+def _describe(rec) -> str:
+    if rec["start"] == rec["end"]:
+        return f"{rec['start']} K"
+    return f"Ramp({rec['start']}, {rec['end']}, steps={rec['steps']}, hold={rec['hold']})"
+
+
+def check_resumed(saved, current: dict, where) -> None:
+    """``ValueError`` when a run resumed from the checkpoint ``where`` would follow another temperature schedule than
+    the one it was written with (``saved``, a :func:`checkpoint_record`) and either of them moves: the target of every
+    step is a function of the step number and the schedule, so a resumed ramp must be the saved one (for
+    ``Ramp(steps=None)`` that also means the same total ``steps``). A constant temperature may change on resume, as it
+    always could. ``saved`` is ``None`` for a checkpoint written before the schedule was stored: nothing is checked."""
+    if saved is None:
+        return
+    saved = checkpoint_record((saved["start"], saved["end"], saved["hold"], saved["steps"]))
+    moves = saved["start"] != saved["end"] or current["start"] != current["end"]
+    if moves and saved != current:
+        same = ("the same constant temperature" if saved["start"] == saved["end"] else
+                f"the same schedule, {_describe(saved)} (a Ramp with steps=None also needs the same total steps)")
+        raise ValueError(f"checkpoint {where} was written with temperature {_describe(saved)}, but this run has "
+                         f"{_describe(current)}: resume with {same}, or start a new checkpoint_dir")
 
 
 class KtSchedule:

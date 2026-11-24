@@ -14,6 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from ase.md.verlet import VelocityVerlet
 
 from support.relax_helpers import LJCalculator, LJModel, thermal_argon as argon
+from support.devices import requires_cuda
 from turbomace.md import LOG_DTYPE, MD, NPT, NVE, NVT, Bussi, CRescale, Langevin
 
 torch.set_default_dtype(torch.float64)
@@ -225,7 +226,7 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_matches_cpu_and_syncs_less_than_once_per_step(synthetic):
     from support.helpers import sample_structures
     from turbomace import load
@@ -240,7 +241,7 @@ def test_cuda_matches_cpu_and_syncs_less_than_once_per_step(synthetic):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_speculative_chunks_are_bit_identical(synthetic, monkeypatch, precision):
     """TM_MD_SYNC (W4): chunks with rebuilds inside them (a small skin), undone and replayed, give the trajectory of
@@ -284,7 +285,7 @@ def test_cuda_speculative_chunks_are_bit_identical(synthetic, monkeypatch, preci
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_trajectories_repeat_bit_for_bit(synthetic):
     """Two identical batched NpT runs on CUDA give the same trajectory bit for bit: the per-system sums (kinetic
     energy, centre-of-mass momentum, thermostat and barostat terms) have a fixed order (turbomace._segsum; with
@@ -328,7 +329,7 @@ def test_foundation_model_conserves_energy():
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("name,noise", [("langevin", "torch"), ("bussi", "hash")])
 def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     """TM_MD_GRAPH (round 6): the integrator half of the steps of a speculative chunk replayed as CUDA graphs (static
@@ -373,7 +374,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
@@ -401,7 +402,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
     follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
@@ -432,7 +433,7 @@ def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch)
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
     """A speculative chunk keeps a copy of positions, velocities and forces per step (and the step graphs a ring of
     them): ``_snapshot_cap`` limits the chunk length to a quarter of the free memory (16.1M atoms had 1 GiB free and a
@@ -485,7 +486,7 @@ def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@requires_cuda
 @pytest.mark.parametrize("at_call", [1, 6])
 def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call):
     """A batch of one structure that runs out of memory (#114: 15.9M atoms fp32 at its first skin rebuild, 3 GiB free

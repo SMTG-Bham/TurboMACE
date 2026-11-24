@@ -11,12 +11,13 @@ import numpy as np
 import pytest
 from ase.build import bulk
 
-from turbomace import _core, load, next_graph_version
+from turbomace import load, next_graph_version
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
+from support.devices import requires_metal
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")]
+              requires_metal]
 
 OFF = {"TM_METAL_REPLAY": "0", "TM_METAL_FAST_GEMM": "0"}
 MODES = {"off": OFF, "no-replay": {"TM_METAL_REPLAY": "0"}, "no-fast-gemm": {"TM_METAL_FAST_GEMM": "0"}, "on": {}}

@@ -1368,51 +1368,37 @@ bool any_real(const LrGeomC& G) {
   return std::any_of(G.mode.begin(), G.mode.end(), [](int32_t m) { return m == polar::S_REAL; });
 }
 
-void read_basis(const Params& p, const std::string& pre, int lmax, GtoBasis& B) {
-  B.lmax = lmax;
-  const auto& s2 = p.reals(pre + "_sigma2");
-  const auto& pf = p.reals(pre + "_pref");
-  if (s2.size() > size_t(kMaxF / 4)) throw std::runtime_error("polar (CUDA): at most 4 GTO widths");
-  B.nw = int(s2.size());
-  for (int w = 0; w < B.nw; ++w) {
-    B.sigma2[w] = s2[size_t(w)];
-    B.pref[w][0] = pf[size_t(2 * w)];
-    B.pref[w][1] = pf[size_t(2 * w + 1)];
-  }
-}
-
+// the parameters as the CPU reads them (polar_common.hpp), packed into the by-value kernel constants; the
+// per-thread arrays take at most kMaxF / 4 = 4 widths
 LrK read_consts(const Params& p, double& kc, int& handling) {
+  const polar::LrParams q = polar::read_lr_params(p, kMaxF / 4, "polar (CUDA): at most 4 GTO widths");
   LrK K{};
-  K.ld = int(p.i("multipoles_l"));
-  K.lf = int(p.i("field_l"));
-  handling = int(p.i("mode"));
-  kc = p.f("kspace_cutoff");
-  K.C = p.f("field_constant");
-  K.sigma_d = p.f("density_width");
-  read_basis(p, "dens", K.ld, K.dens);
-  read_basis(p, "feat", K.lf, K.feat);
+  K.ld = q.ld;
+  K.lf = q.lf;
+  handling = q.mode;
+  kc = q.kc;
+  K.C = q.C;
+  K.sigma_d = q.sigma_d;
+  K.dens = q.dens;
+  K.feat = q.feat;
   K.nw = K.feat.nw;
   K.nd = (K.ld + 1) * (K.ld + 1);
   K.nf = (K.lf + 1) * (K.lf + 1);
   K.F = K.nw * K.nf;
-  K.field_si = int(p.i("field_si"));
-  K.energy_si = int(p.i("energy_si"));
-  const auto& sf = p.reals("si_feat");
-  for (size_t i = 0; i < sf.size(); ++i) K.si_feat[i / size_t(K.nw)][i % size_t(K.nw)] = sf[i];
-  const auto& se = p.reals("si_energy");
-  for (size_t i = 0; i < se.size() && i < 2; ++i) K.si_energy[i] = se[i];
-  K.rs_off_f = p.f("rs_feat_offset");
-  K.rs_off_e = p.f("rs_energy_offset");
+  K.field_si = int(q.field_si);
+  K.energy_si = int(q.energy_si);
+  for (size_t i = 0; i < q.si_feat.size(); ++i) K.si_feat[i / size_t(K.nw)][i % size_t(K.nw)] = q.si_feat[i];
+  for (size_t i = 0; i < q.si_energy.size() && i < 2; ++i) K.si_energy[i] = q.si_energy[i];
+  K.rs_off_f = q.rs_off_f;
+  K.rs_off_e = q.rs_off_e;
   for (int w = 0; w < K.nw; ++w) {
-    K.rs_l0[w] = p.reals("rs_l0")[size_t(w)];
-    K.rs_l1[w] = p.reals("rs_l1")[size_t(w)];
-    K.rs_tau[w] = p.reals("rs_tau")[size_t(w)];
+    K.rs_l0[w] = q.rs_l0[size_t(w)];
+    K.rs_l1[w] = q.rs_l1[size_t(w)];
+    K.rs_tau[w] = q.rs_tau[size_t(w)];
   }
-  const auto& ext = p.reals("ext_matrix");
-  const auto& nr = p.reals("norms");
   for (int o = 0; o < K.F; ++o) {
-    for (int j = 0; j < 4; ++j) K.ext[o][j] = ext[size_t(4 * o + j)];
-    K.norms[o] = nr[size_t(o)];
+    for (int j = 0; j < 4; ++j) K.ext[o][j] = q.ext[size_t(4 * o + j)];
+    K.norms[o] = q.norms[size_t(o)];
   }
   return K;
 }

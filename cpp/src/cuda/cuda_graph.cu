@@ -5,6 +5,8 @@
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
 
+#include <future>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -185,7 +187,7 @@ static __global__ void k_narrow32(int64_t n, const int64_t* __restrict__ src, in
 static __global__ void k_inv_perm(int64_t N, const int64_t* __restrict__ perm, int32_t* inv);
 static __global__ void k_map_local(int64_t n, const int32_t* __restrict__ inv, int32_t* idx);
 static __global__ void k_mark_ghost(int64_t n, const int32_t* __restrict__ idx, uint8_t* flag);
-void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                          uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                          std::function<void(int, int64_t)> callback) {
   auto& E = *impl;
@@ -218,22 +220,21 @@ void TM_ENGINE::set_halo(const std::vector<int64_t>& send_off, uintptr_t send_id
   E.halo.on = true;
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
-int64_t TM_ENGINE::halo_width() const {  // floats per row of the widest exchanged layer input
+template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
   auto& E = *impl;
-  int64_t w = 0;
-  for (int i = 0; i < int(E.ops.size()); ++i)
-    for (int v : E.halo_values(i, true)) w = std::max(w, E.values[size_t(v)].width());
-  return w;
+  return detail::halo_width(
+      E.ops.size(), [&](size_t i) { return E.halo_values(int(i), true); },
+      [&](int v) { return E.values[size_t(v)].width(); });
 }
-void TM_ENGINE::clear_halo() {
+template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
   impl->drop_graph();
 }
-void TM_ENGINE::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
+template <class Impl> void CudaEngineT<Impl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
   impl->halo.allreduce = std::move(callback);
   impl->halo.lr_first = first;
 }
-void TM_ENGINE::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
+template <class Impl> void CudaEngineT<Impl>::set_cell_list(int64_t N, int64_t S, uintptr_t positions, uintptr_t system, uintptr_t tab, uintptr_t bin_id,
                               uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start, int64_t n_bin_start,
                               double cutoff, bool self_interaction, uintptr_t stream) {
   auto& E = *impl;
@@ -296,10 +297,7 @@ struct GS {
   }
 };
 GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_GRAPH_SCRATCH");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_GRAPH_SCRATCH");
   if (!(on && N <= kScratchEdges && Ne <= kScratchEdges)) return GS{};
   if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
   return GS{&g};
@@ -335,10 +333,7 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
 // the same for keys already sorted (a sort's output): one kernel instead of memset, counting and scan.
 // TM_SORTED_OFFSETS=0 counts with key_offsets instead (A/B, same values)
 void key_offsets_sorted(cudaStream_t st, int64_t n, const int32_t* sorted_key, int64_t K, DBuf<int64_t>& ptr, GS gs = {}) {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_SORTED_OFFSETS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_SORTED_OFFSETS");
   if (!on) return key_offsets(st, n, sorted_key, K, ptr, gs);
   ptr.ensure(size_t(K + 1));
   k_sorted_offsets<<<nblocks(n + 1, 256), 256, 0, st>>>(n, K, sorted_key, ptr.p);
@@ -363,6 +358,20 @@ int64_t CudaEngineImpl::tile_cover() const {
 static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) key[i] = sp[i] + (i >= owned ? n_el : 0);
+}
+// TM_HALO_OVERLAP (#120): an owned receiver with a ghost sender is a boundary row (input order)
+static __global__ void k_mark_boundary(int64_t ne, int64_t owned, const int32_t* __restrict__ snd,
+                                       const int32_t* __restrict__ rcv, uint8_t* flag) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= ne) return;
+  const int32_t r = rcv[e];  // (the index check runs after the build since #118: no write for an invalid index)
+  if (snd[e] >= owned && r >= 0 && r < owned) flag[r] = 1;
+}
+// key = species + n_el * class, class 0 interior owned, 1 boundary owned, 2 ghost
+static __global__ void k_split_key3(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp,
+                                    const uint8_t* __restrict__ boundary, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + n_el * (i >= owned ? 2 : boundary[i] ? 1 : 0);
 }
 static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -490,10 +499,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
   // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
   // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
-  static const bool fold_check = [] {
-    const char* v = std::getenv("TM_GRAPH_CHECK");
-    return !(v && v[0] == '0');
-  }();
+  static const bool fold_check = env_on_prefix("TM_GRAPH_CHECK");
   const bool fold = fold_check && gs.g;
   int* err = nullptr;
   DBuf<int> err_l;
@@ -518,10 +524,19 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   int32_t* inv = gs.get(3, inv_l, size_t(N));
   g.species.ensure(size_t(N));
   const bool split = E.split_rows(N);
-  const int n_keys = split ? 2 * E.n_elements : E.n_elements;
+  const bool split3 = split && E.hx > 0;  // TM_HALO_OVERLAP: (interior, boundary, ghost) x species (#120)
+  const int n_keys = split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements;
   DBuf<int32_t> skey_l;
   int32_t* skey = nullptr;
-  if (split) {
+  if (split3) {
+    skey = gs.get(5, skey_l, size_t(N));
+    DBuf<uint8_t> bnd;
+    bnd.ensure(size_t(N));
+    CK(cudaMemsetAsync(bnd.p, 0, size_t(N), st));
+    if (Ne) k_mark_boundary<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, E.owned_rows, sender, receiver, bnd.p);
+    k_split_key3<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, bnd.p, skey);
+    CK(cudaStreamSynchronize(st));  // (bnd is freed on leaving this block)
+  } else if (split) {
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
@@ -595,7 +610,9 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
     }
     g.shift_width = shifts ? ((h & 16) ? 2 : (h & 8) ? 1 : 0) : -1;
   }
-  g.n_active = split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_active = split3 ? g.elem_ptr_h[size_t(2 * E.n_elements)] : split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_interior = split3 ? g.elem_ptr_h[size_t(E.n_elements)] : -1;
+  g.split3 = split3;
   g.owned_built = split ? E.owned_rows : -1;
   return true;
 }
@@ -609,12 +626,20 @@ static __global__ void k_counts_gather(int64_t N, const int64_t* __restrict__ pe
   if (i < N) o[i] = counts[perm[i]];
   else if (i == N) o[N] = 0;
 }
+// A domain's node keys without edge arrays (#120): ghosts (rows from owned on) after the owned rows; with the halo
+// overlap's three classes, an owned atom with a ghost neighbour (ghost_counts > 0; the pair test is symmetric, so it
+// has a ghost sender) is a boundary row, as k_mark_boundary finds from the stored edges. Without ghost_counts every
+// owned row counts as boundary (no interior rows: the overlap does not split).
+static __global__ void k_split_key3_counts(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp,
+                                           const int64_t* __restrict__ ghost, int32_t* key) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) key[i] = sp[i] + n_el * (i >= owned ? 2 : (!ghost || ghost[i] > 0) ? 1 : 0);
+}
 bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                               const int32_t* system, const int64_t* counts) {
+                               const int32_t* system, const int64_t* counts, const int64_t* ghost_counts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
   // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112)
   if (N <= 0 || Ne < 0 || S <= 0 || N > max_index || S > max_index) return false;
-  if (E.split_rows(N)) throw std::invalid_argument("prepare_graph_counts does not support a domain's owned rows");
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
@@ -633,11 +658,24 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   k_iota32<<<nblocks(N, 256), 256, 0, st>>>(N, iota);
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   g.species.ensure(size_t(N));
-  const int n_keys = E.n_elements;
-  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  // nodes: stable by species; a domain's owned rows (set_owned_rows, #40/#120): by (ghost, species) or, with the halo
+  // overlap, (interior, boundary, ghost) x species, the keys of build_graph_device
+  const bool split = E.split_rows(N);
+  const bool split3 = split && E.hx > 0;
+  const int n_keys = split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements;
+  DBuf<int32_t> skey_l;
+  int32_t* skey = nullptr;
+  if (split3) {
+    skey = gs.get(5, skey_l, size_t(N));
+    k_split_key3_counts<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, ghost_counts, skey);
+  } else if (split) {
+    skey = gs.get(5, skey_l, size_t(N));
+    k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
+  }
+  DBuf<char> mort_l;  // (#109: spatial order within each species; not with a domain's owned rows, morton_wanted)
   int32_t *perm0 = nullptr, *sp0 = nullptr;
-  if (morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
-  sort_pairs(st, N, n_keys - 1, sp0 ? sp0 : species, g.species.p, perm0 ? perm0 : iota, perm, gs);
+  if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
+  sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
   g.node_perm.ensure(size_t(N));
   k_widen<<<nblocks(N, 256), 256, 0, st>>>(N, perm, g.node_perm.p);
   g.system.ensure(size_t(N));
@@ -645,6 +683,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   DBuf<int64_t> elem_l;
   DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
   key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
+  if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   g.sys_nodes.ensure(size_t(N));
   sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
   key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
@@ -681,8 +720,12 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   if (E.row_ptr_h[size_t(N)] != Ne)
     throw std::invalid_argument("prepare_graph_counts: the degrees sum to " + std::to_string(E.row_ptr_h[size_t(N)]) +
                                 " edges, not " + std::to_string(Ne));
-  g.n_active = N;
-  g.owned_built = -1;
+  g.n_active = split3 ? g.elem_ptr_h[size_t(2 * E.n_elements)] : split ? g.elem_ptr_h[size_t(E.n_elements)] : N;
+  g.n_interior = split3 ? g.elem_ptr_h[size_t(E.n_elements)] : -1;
+  g.split3 = split3;
+  g.owned_built = split ? E.owned_rows : -1;
+  if (split && E.row_ptr_h[size_t(g.n_active)] != Ne)
+    throw std::invalid_argument("prepare_graph_counts: a domain's ghost rows must have no edges (counts 0)");
   g.counts_only = g.counts_built = true;
   return true;
 }
@@ -866,10 +909,7 @@ static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // lazy tile lists with tile-local edge ids (GView::send_base = the tile's first edge), so that they stay within int32
 // beyond 2^31 edges (#112); TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
 static bool local_ids() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_TILE_LOCAL_IDS");
-    return !(v && v[0] == '0');
-  }();
+  static const bool on = env_on_prefix("TM_TILE_LOCAL_IDS");
   return on;
 }
 
@@ -1155,7 +1195,20 @@ std::vector<int> CudaEngineImpl::halo_values(int op, bool any) const {
   return detail::halo_values(ops, size_t(op), [](const COp& value) -> const std::string& { return value.tag; });
 }
 
-void CudaEngineImpl::halo_exchange(int v, bool reverse) {
+bool CudaEngineImpl::hx_delegate(int i) const {
+  if (hx != 1 || !hx_warm || !halo.on || !g.split3 || g.n_interior < 0 || tseg_first[size_t(i)] >= 0) return false;
+  const COp& op = *ops[size_t(i)];
+  if (!op.halo_delegate() || op.in.empty()) return false;
+  const std::vector<int> hv = halo_values(i);
+  return hv.size() == 1 && hv[0] == op.in[0];
+}
+bool CudaEngineImpl::hx_order(int i) const {
+  return hx > 0 && halo.on && g.split3 && g.n_interior > 0 && tseg_first[size_t(i)] >= 0 && h_list.empty() &&
+         !hk_run && halo_values(i).size() == 1;
+}
+bool CudaEngineImpl::hx_tiled(int i) const { return hx == 1 && hx_warm && hx_order(i); }
+
+void CudaEngineImpl::halo_exchange(int v, bool reverse, const std::function<void()>& during) {
   const DValue& d = values[size_t(v)];
   HaloBlocks B{};
   int64_t width = 0;
@@ -1179,28 +1232,70 @@ void CudaEngineImpl::halo_exchange(int v, bool reverse) {
   if (rows_max > halo.cap) throw std::runtime_error("halo buffers are too small for one column of this exchange");
   const int64_t chunk = std::min(width, halo.cap / rows_max);  // columns per exchange (the callback gets this width)
   const int64_t N = g.N;
+  // The host waits for the pack, then (first round with `during`) the callback moves the rows on a thread of its own
+  // while this thread queues `during`'s work, which may itself wait for the GPU (tile lists): the transfer does not
+  // wait for it. The callback takes the GIL itself (the engine runs without it).
+  bool ran = false;
+  // TM_HALO_TIME: the round's exposed time on the GPU (event a: the pack, or the end of `during`'s work; event b:
+  // before the unpack) and the callback's wall time
+  auto timed_cb = [&](int kind, int64_t cw) {
+    const auto t0 = std::chrono::steady_clock::now();
+    halo.cb(kind, cw);
+    if (hxt) hxt_cb_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+  auto exchange_round = [&](int kind, int64_t cw, bool first) {
+    HxtPair* tp = hxt ? &hxt_next(kind) : nullptr;
+    if (tp) ++hxt_rounds;
+    if (!(first && during)) {
+      if (tp) CK(cudaEventRecord(tp->a, stream));
+      CK(cudaStreamSynchronize(stream));
+      timed_cb(kind, cw);
+      if (tp) CK(cudaEventRecord(tp->b, stream));
+      return;
+    }
+    if (!hx_ev) CK(cudaEventCreateWithFlags(&hx_ev, cudaEventDisableTiming));
+    CK(cudaEventRecord(hx_ev, stream));
+    CK(cudaEventSynchronize(hx_ev));
+    const int dev = device;
+    auto moved = std::async(std::launch::async, [&, dev] {
+      CK(cudaSetDevice(dev));
+      timed_cb(kind, cw);
+    });
+    try {
+      during();
+    } catch (...) {
+      moved.wait();
+      throw;
+    }
+    ran = true;
+    if (tp) CK(cudaEventRecord(tp->a, stream));
+    moved.get();  // (rethrows the callback's error)
+    if (tp) CK(cudaEventRecord(tp->b, stream));
+  };
+  // the graph-sized buffers, taken now: `during` may bind this value to tile buffers (tiled segments)
+  fp* const v_data = d.data.p;
+  fp* const v_grad = d.grad.p;
   for (int64_t q0 = 0; q0 < width; q0 += chunk) {
     const int64_t cw = std::min(chunk, width - q0);
     if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
-      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, d.data.p,
+      if (ns) k_halo_pack<<<nblocks(ns * cw, 256), 256, 0, stream>>>(ns, halo.send_idx.p, N, B, q0, cw, v_data,
                                                                      halo.sendbuf, false);
-      CK(cudaStreamSynchronize(stream));
-      halo.cb(0, cw);
+      exchange_round(0, cw, q0 == 0);
       if (nr) k_halo_unpack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw,
-                                                                       halo.recvbuf, d.data.p, false);
+                                                                       halo.recvbuf, v_data, false);
     } else {  // ghost rows' gradients back to their owners, added in peer order (a row can be a ghost on several)
-      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, d.grad.p,
+      if (nr) k_halo_pack<<<nblocks(nr * cw, 256), 256, 0, stream>>>(nr, halo.recv_idx.p, N, B, q0, cw, v_grad,
                                                                      halo.sendbuf, true);
-      CK(cudaStreamSynchronize(stream));
-      halo.cb(1, cw);
+      exchange_round(1, cw, q0 == 0);
       for (size_t r = 0; r + 1 < halo.send_off.size(); ++r) {
         const int64_t a = halo.send_off[r], rows = halo.send_off[r + 1] - a;
         if (rows)
           k_halo_unpack<<<nblocks(rows * cw, 256), 256, 0, stream>>>(rows, halo.send_idx.p + a, N, B, q0, cw,
-                                                                      halo.recvbuf + a * cw, d.grad.p, true);
+                                                                      halo.recvbuf + a * cw, v_grad, true);
       }
     }
   }
+  if (during && !ran) during();  // (no columns: the caller's work still runs)
 }
 void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   if (!regen_active) return;
@@ -1535,5 +1630,17 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
     values[size_t(Y_id)].grad.p = tile_gy.p - e0 * nY;
   }
 }
+
+// The CudaEngineT members defined in this unit, for this unit's feature precision (TM_NS); cuda_engine.cu instantiates
+// the rest of the class.
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo(const std::vector<int64_t>&, uintptr_t,
+                                                           const std::vector<int64_t>&, uintptr_t, uintptr_t, uintptr_t,
+                                                           int64_t, std::function<void(int, int64_t)>);
+template void CudaEngineT<TM_NS::CudaEngineImpl>::clear_halo();
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)>, bool);
+template int64_t CudaEngineT<TM_NS::CudaEngineImpl>::halo_width() const;
+template void CudaEngineT<TM_NS::CudaEngineImpl>::set_cell_list(int64_t, int64_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                                                int64_t, double, bool, uintptr_t);
 
 }  // namespace turbomace

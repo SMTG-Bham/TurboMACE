@@ -1,5 +1,15 @@
 # Reproducible benchmarks
 
+## Domain decomposition over many GPUs (#120)
+
+`bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
+untiled|tiled|tiled-keep|offload`), `cap_dd.py` (largest system per mode, a search over fresh processes),
+`halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records), `check_energies.py` (runs of one
+structure must agree in energy on every GPU count, default 1e-8 eV/atom; `--require 1,3,6,9`; exit 1 otherwise; test
+`tests/bench/test_domain_energies.py`) and the Slurm scripts of the Sulis runs in
+`slurm/` (set `TM_ROOT`, `TM_SITES`, `TM_OMAT_TMACE`, pass `--account`, and create `build/domain/logs` first). The
+results are in `baselines/sulis-dd-2026-11`.
+
 ## PIMD neighbour strategy (#138)
 
 ```bash
@@ -775,3 +785,5 @@ Notes for reading the numbers:
 * The calculators' own neighbour handling is included (TurboMACE and symmetrix reuse a Verlet skin; mace-torch builds a
   list every step), as in MD. Timings on a busy laptop vary by up to 2x: use more `--steps` and compare minima.
 
+
+For experimental HIP runtime compilation and graph replay, preserve a generic reference and require positive optional dispatch/replay counters. Compare identical hardware, model, outputs and streams with unchanged accuracy/3% gates; record wall time, atom-steps/s, peak native/Torch/host memory and cold preparation separately. Include cold/warm cache, topology/output changes, caller-stream lifetimes and failure recovery. Local build/fault tests are not GPU benchmark evidence; see [runtime preparation](../docs/guide/hip-runtime-preparation.md).

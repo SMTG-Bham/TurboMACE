@@ -12,15 +12,11 @@ import pytest
 import torch
 from ase.build import bulk
 
-import turbomace._core as core
 from turbomace import neighbors
-
-needs_cuda = pytest.mark.skipif(not (core.has_cuda and torch.cuda.is_available()),
-                                reason="needs CUDA build and device")
-
+from support.devices import requires_cuda
 
 @pytest.mark.cuda
-@needs_cuda
+@requires_cuda
 def test_neighbor_list_and_engine_work_after_engine_oom():
     """The torch-sim memory probe in miniature: the engine runs out of memory on a large batch, memory
     is freed, and the next neighbour list and engine call on a small system give the same results as

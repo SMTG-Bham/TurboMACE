@@ -41,8 +41,7 @@ struct Block {
 // (default: chunk_w).
 constexpr int kWalkMaxDepth = 8;  // CPU walk recursion depth (correlation order); deeper models use the row kernels
 inline bool symcon_dfs_env() {
-  const char* e = std::getenv("TM_SYMCON_DFS");
-  return !(e && std::string(e) == "0");
+  return env_on("TM_SYMCON_DFS");
 }
 // Small-N threading of the CPU symmetric contraction (TM_SYMCON_TASKS=n): every node loop sizes its dynamic grain
 // from the node count (about four chunks per thread, at most the previous 16 nodes), and the depth-first walk,
@@ -67,16 +66,13 @@ inline bool symcon_split_tasks(int64_t n_nodes) {
   return n_nodes < per_thread * int64_t(tm_max_threads());
 }
 inline int symcon_chunk_env() {
-  const char* e = std::getenv("TM_SYMCON_CHUNK");
-  if (!e || !*e) return -1;  // default
-  return std::atoi(e);
+  return int(env_int("TM_SYMCON_CHUNK", -1));  // -1: default
 }
 // Coefficient table of the CPU walk (TM_SYMCON_TABLE, #305): chunk-major [slot][C / W][P_total][W], so that a (node,
 // chunk) task reads its coefficients front to back; 0 = the shared [slot][P_total][C] table (W values per row, a
 // strided read). Same arithmetic in the same order: the same bits either way.
 inline bool symcon_table_env() {
-  const char* e = std::getenv("TM_SYMCON_TABLE");
-  return !(e && std::string(e) == "0");
+  return env_on("TM_SYMCON_TABLE");
 }
 // Register accumulators of the CPU walk's forward pass (TM_SYMCON_REGACC, #306): an op with at most kRegOut output
 // components keeps each component's W-channel sum in registers through the walk and stores it straight to the

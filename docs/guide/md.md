@@ -56,6 +56,7 @@ order (one for a single `ase.Atoms`):
 | `temperature` | `300` | Target temperature (K): one value, a `Ramp`, or one of either per structure (see [Temperature ramps](#temperature-ramps)) |
 | `timestep` | `1.0` | Time step (fs) |
 | `steps` | `1000` | Number of steps |
+| `first_step` | `0` | Steps an earlier call already ran: this call continues it (see [Continuing a run](#continuing-a-run)) |
 | `seed` | `0` | Seed of the initial velocities and the thermostat noise |
 | `log_interval` | `10` | Log every this many steps (and at the first and last) |
 | `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
@@ -138,6 +139,38 @@ of an earlier run) keep their velocities. Others get Maxwell-Boltzmann velocitie
 `temperature`, drawn from `seed` and the structure's position in the list, so they do not depend on
 how the structures are batched.
 
+## Continuing a run
+
+`run(..., first_step=N)` continues a run that has completed `N` steps: pass the earlier call's
+`result.atoms` and the same `temperature`, and this call's steps are numbered `N + 1` to `N + steps`.
+
+```python
+md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, noise="hash")
+ramp = Ramp(300, 1500, steps=20000)
+first = md.run(atoms, temperature=ramp, steps=10000)
+second = md.run(first.atoms, temperature=ramp, steps=10000, first_step=10000)
+```
+
+- Everything keyed by the step continues: a `Ramp` target, counter-based noise (`noise="hash"`), the
+  log and trajectory steps, `result.steps` and step intervals (a Monte Carlo barostat's `interval`).
+  The log has no row for step `N` itself (the earlier call logged it), as after a `domains=` resume.
+- The velocities are taken as they are (their centre-of-mass motion is not removed again).
+  Structures without velocities get them at the target temperature of step `N`.
+- A `Ramp` continued this way needs its `steps`: `steps=None` spans the steps of one call, so
+  `first_step` refuses it.
+- Use `noise="hash"`. The `noise="torch"` generator (the single-device default) is seeded from `seed`
+  for each call, so a continued call draws the first call's noise sequence again.
+- Component state starts again with each call: Nose-Hoover chain and barostat momenta and the Monte Carlo
+  barostat's step size. With `noise="hash"` and a thermostat that
+  has no state (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), two calls of `N` and `M`
+  steps give the trajectory of one call of `N + M` steps. On the CPU it is the same bit for bit when
+  the velocities come back from `result.atoms` unchanged. ASE stores momenta (mass times velocity), so
+  for most masses a velocity can change in the last bit on the way, and the runs then agree to
+  rounding. The logged pressure can differ in the last bit too: its virial is summed over the second
+  call's fresh neighbour list.
+- Single device and `MultiGPU` only, and not with `exchange`. `domains=` runs continue from their
+  `checkpoint_dir` instead (see {doc}`large-systems`).
+
 ## Temperature ramps
 
 To heat or cool during a run (annealing, melt-quench, a gentle warm-up), give a `Ramp` instead of a
@@ -166,10 +199,14 @@ Initial velocities are drawn at `start`.
   constant temperatures. A batch gives each structure the trajectory of its single run, as for
   constant temperatures.
 - The target depends only on the step number, so speculative chunks and CUDA step graphs follow the
-  same schedule. Each single-device `run` starts the ramp at its first step (there is no
-  continuation across calls yet). A `domains=` run resumed from a checkpoint continues the ramp from
-  the saved step when it is given the same `Ramp` and the same total `steps`: the checkpoint does not
-  store the schedule, and a different one is not detected.
+  same schedule. A single-device `run` starts the ramp at its first step; with `first_step=N` it
+  continues it from step `N` (see [Continuing a run](#continuing-a-run); the `Ramp` then needs its
+  `steps`). A `domains=` run resumed from a checkpoint continues the ramp from the saved step: the
+  checkpoint stores the schedule (start, end, hold and the resolved `steps`), and resuming it with
+  another ramp, or a ramp where a constant temperature was saved or the reverse, raises `ValueError`.
+  A `Ramp(steps=None)` resolves against the total `steps`, so extending such a run needs the saved
+  length given explicitly (`Ramp(start, end, steps=..., hold=...)`; the error names it). Checkpoints
+  written before the schedule was stored are resumed unchecked, as before.
 - `conserved` is not conserved while the target moves: the thermostat does work on the system.
 - `Ramp(T, T)` is the constant temperature `T`, bit for bit. On CUDA a moving target runs the
   Langevin step on the general torch kernels instead of the fused one.
@@ -401,11 +438,18 @@ medium on an M1 Max, Langevin NVT, ms per step with the CPU and the GPU state: 1
 ## Failures
 
 A structure that blows up is stopped and returned with `failed=True` (and its input geometry), with a
-warning that names the reason; the other structures of its batch go on from the step before, unchanged.
+warning that names the reason; the other structures of its batch go on from the step before (see below
+for barostats).
 A structure fails when
 
 - an evaluation gives a non-finite energy or force;
 - its positions are non-finite or farther than 1e7 Å from the origin, so the neighbour search fails;
+- its cell collapses (NpT): it becomes singular (`|det| <= 1e-12`) or so thin that the list cutoff spans more
+  periodic images than the neighbour search takes (2^20 on GPUs, 2^31 on the CPU), so the search fails;
+- two of its atoms coincide, also through a periodic image, or come closer than 1e-6 Å, so the neighbour
+  search or the engine's geometry check rejects it;
+- a thermostat or barostat raises on it: a structure whose virial or cell is not finite, or whose cell is
+  singular (the SVD of the anisotropic barostats, the inverse cell of the anisotropic Langevin piston);
 - an atom moves more than 10 Å in one step (`|v| dt`, the velocity read after the first half kick of
   each step and at the end of the run). This catches runs whose energies and forces stay finite while
   the atoms outrun the integrator: 216 water molecules with MACE-MP-0 at 3 fs with hydrogen mass
@@ -422,14 +466,33 @@ them; the cure is a smaller time step. On CUDA the speed is read with the skin c
 sync; a chunk whose last step is too fast is taken again one step at a time from its start, so the
 failing step is the one of `TM_MD_SYNC=1`.
 
+The neighbour searches stop at the first structure of a batch that they cannot handle, without naming
+it. When an evaluation fails with an error of the search or of the engine's geometry check, each
+structure is checked on its own: its cell on the host (the image count), then a search of that
+structure alone with a 1e-6 Å cutoff on the batch's device. Those that fail it are stopped, and the
+warning quotes the search's message (for example `neighbour list: singular cell`, or the two coincident
+atoms by their index in the structure). This runs only after an evaluation has failed; normal steps do
+no extra work. An error that no structure explains is raised as before. Not covered: a cell thin enough
+that the CPU search would enumerate an enormous number of images, but not more than its 2^31 limit,
+makes the search run out of memory instead.
+
+Without a barostat the structures that go on agree with a run without the failed structure to
+rounding. With `CRescale` they agree only approximately: in an argon test with a structure dropped at
+step 1, the survivor differed by 2e-7 Å after 20 steps. The likely cause, read from the code but not
+isolated by measurement, is that the restart re-evaluates the forces at the rescaled cell, while an
+uninterrupted run uses the forces from before the rescaling.
+
 With `domains=` the same limit applies (the same constant): the ranks combine the largest `|v| dt` with
 the neighbour-list skin check they already reduce every step, so every rank stops at the same step,
 before anything of that step is written (checkpoints and trajectory files stay at the last good step).
 `MD(..., domains=)` returns `failed=True` with a warning naming the step and the reason;
 `turbomace.domain_decomposition.run_md` raises `FloatingPointError`, as it does for non-finite
-values. A non-finite energy, force or position, or a cell move the domains cannot follow, also ends a
-`domains=` run as failed. Before this test, the 3 fs box above ran over one and two domains to
-1e13-1e17 K with `failed=False`.
+values. A non-finite energy, force or position also ends a `domains=` run as failed, and so does a cell
+the domains cannot follow, with a warning that names it: a slab thinner than the halo, or a cell that is
+not finite, is singular or has collapsed so far that the search would reject it. Coincident atoms are
+not turned into a failed result there: the neighbour search raises its `RuntimeError`. The run is a
+single structure, so there is no batch to go on with. Before this test, the
+3 fs box above ran over one and two domains to 1e13-1e17 K with `failed=False`.
 
 ## Constraints
 

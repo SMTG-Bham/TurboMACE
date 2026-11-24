@@ -11,7 +11,8 @@ import pytest
 import torch
 
 from support.helpers import make_model, sample_structures
-from turbomace import _core, load
+from support.devices import requires_metal
+from turbomace import load
 from turbomace.embedding import driver_features
 from turbomace.export import export_model
 from turbomace.md import MD, NVE
@@ -224,11 +225,8 @@ def test_domain_decomposition_reads_charge_and_spin(model):
     assert _embedding_features(plain, a) is None  # no joint embedding
 
 
-metal = pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device")
-
-
 @pytest.mark.metal
-@metal
+@requires_metal
 def test_metal_md_and_pimd_keep_features(exported):
     tm = load(exported, device="metal", precision="fp32")
     a = sample_structures()[2]

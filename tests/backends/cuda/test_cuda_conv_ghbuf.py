@@ -12,6 +12,8 @@ The switch is read when the engine is made.
 import numpy as np
 import pytest
 
+from support.devices import skip_unless_cuda
+
 pytestmark = pytest.mark.cuda
 
 NAMES = [("residual", ""), ("att", ""), ("residual", "exact")]
@@ -20,16 +22,12 @@ NAMES = [("residual", ""), ("att", ""), ("residual", "exact")]
 def _setup():
     import os
 
-    from turbomace import _core
-
     if os.environ.get("TM_JIT") == "0":  # the rows come from the NVRTC receiver kernel only
         pytest.skip("TM_CONV_GHBUF needs the NVRTC kernels")
 
     pytest.importorskip("torch")
-    import torch
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
 
 
 def _load(name, radial, precision, mode, monkeypatch):

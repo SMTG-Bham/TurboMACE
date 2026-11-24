@@ -78,6 +78,98 @@ inline F64 require_output(nb::handle obj, std::initializer_list<size_t> shape, c
   return a;
 }
 
+// ---- argument validation of the host-array compute() bindings (CPU, Metal, HIP). The checks run in one order on
+// every backend; what the backends do not share is a parameter: the edge-count limit, HIP's single message for the
+// counts, the energy array (a shape check of the converted F64 argument, or an output written in place when the
+// binding takes it as an object, as HIP does) and HIP's rule that need_forces / need_virial need their output.
+
+// Largest edge count: the CPU engine addresses the [E, 3] shifts with int64; Metal and HIP use int32 edge ids.
+enum class EdgeLimit { Int64Coords, Int32 };
+
+struct ComputeChecks {
+  EdgeLimit edges = EdgeLimit::Int64Coords;
+  bool joint_count_message = false;  // one message for the atom, edge and system counts (HIP)
+  bool require_requested = false;    // need_forces / need_virial require the forces / virial output (HIP)
+};
+
+struct ComputeSizes {
+  size_t N = 0, E = 0, S = 0;
+};
+
+struct ComputeOutputs {
+  F64 energy, forces, virial, node_energy;
+};
+
+inline void require_positions(const F64& pos) {
+  if (pos.ndim() != 2 || pos.shape(1) != 3) throw nb::value_error("positions must have shape [N, 3]");
+}
+
+// The atom, edge and system counts, then species [N] and system [N].
+inline ComputeSizes check_compute_sizes(size_t N, size_t E, int64_t n_systems, const I32& species, const I32& system,
+                                        const ComputeChecks& checks) {
+  const size_t i32 = size_t(std::numeric_limits<int32_t>::max());
+  if (checks.joint_count_message) {
+    if (N > i32 || E > i32 || n_systems < 0 || uint64_t(n_systems) > i32)
+      throw nb::value_error("atom, edge and system counts must be nonnegative and fit int32");
+  } else {
+    if (N > i32) throw nb::value_error("atom count exceeds int32 index range");
+    if (checks.edges == EdgeLimit::Int64Coords) {
+      if (E > size_t(std::numeric_limits<int64_t>::max() / 3))
+        throw nb::value_error("edge count exceeds int64 coordinate range");
+    } else if (E > i32) {
+      throw nb::value_error("edge count exceeds int32 index range");
+    }
+    if (n_systems < 0 || n_systems > std::numeric_limits<int32_t>::max())
+      throw nb::value_error("n_systems must be a nonnegative int32-sized integer");
+  }
+  if (N > 0 && n_systems == 0) throw nb::value_error("n_systems must be positive for nonempty positions");
+  require_shape(species, {N}, "species", "[N]");
+  require_shape(system, {N}, "system", "[N]");
+  return {N, E, size_t(n_systems)};
+}
+
+// energy [S] (converted argument: its shape; object: an output written in place)
+inline F64 compute_energy(const F64& energy, size_t S) {
+  require_shape(energy, {S}, "energy", "[S]");
+  return energy;
+}
+inline F64 compute_energy(nb::handle energy, size_t S) { return require_output(energy, {S}, "energy", "[S]"); }
+
+// energy, then the optional outputs forces [N, 3], virial [S, 3, 3] and node_energy [N], written in place: a
+// converted copy (other dtype, non-contiguous) would receive the results and the caller would see nothing.
+template <class Energy>
+inline ComputeOutputs check_compute_outputs(const ComputeSizes& n, const Energy& energy, nb::handle forces,
+                                            nb::handle virial, nb::handle node_energy, bool need_forces,
+                                            bool need_virial, const ComputeChecks& checks) {
+  ComputeOutputs out;
+  out.energy = compute_energy(energy, n.S);
+  if (checks.require_requested) {
+    if (need_forces && forces.is_none()) throw nb::value_error("need_forces requires a forces output");
+    if (need_virial && virial.is_none()) throw nb::value_error("need_virial requires a virial output");
+  }
+  if (!forces.is_none()) out.forces = require_output(forces, {n.N, 3}, "forces", "[N, 3]");
+  if (!virial.is_none()) out.virial = require_output(virial, {n.S, 3, 3}, "virial", "[S, 3, 3]");
+  if (!node_energy.is_none()) out.node_energy = require_output(node_energy, {n.N}, "node_energy", "[N]");
+  return out;
+}
+
+// Every check of a compute() binding that takes explicit sender, receiver and Cartesian shifts (Metal, HIP).
+template <class Energy>
+inline std::pair<ComputeSizes, ComputeOutputs> validate_compute_args(
+    const F64& pos, const I32& species, const I32& system, const I32& sender, const I32& receiver, const F64& shifts,
+    int64_t n_systems, const Energy& energy, nb::handle forces, nb::handle virial, nb::handle node_energy,
+    bool need_forces, bool need_virial, const ComputeChecks& checks) {
+  require_positions(pos);
+  if (sender.ndim() != 1) throw nb::value_error("sender must have shape [E]");
+  const ComputeSizes n = check_compute_sizes(pos.shape(0), sender.shape(0), n_systems, species, system, checks);
+  require_shape(receiver, {n.E}, "receiver", "[E]");
+  require_shape(shifts, {n.E, 3}, "shifts", "[E, 3]");
+  return {n, check_compute_outputs(n, energy, forces, virial, node_energy, need_forces, need_virial, checks)};
+}
+
+inline const double* data_or_null(const F64& a) { return a.is_valid() ? a.data() : nullptr; }
+inline double* data_or_null(F64& a) { return a.is_valid() ? a.data() : nullptr; }
+
 TM_PREC_BEGIN
 inline void bind_engine(nb::module_& m, const char* name) {
   nb::class_<Engine>(m, name)
@@ -287,8 +379,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
           [](Engine& e, F64 pos, I32 species, I32 system, nb::object sender_o, nb::object receiver_o,
              nb::object shifts_o, int64_t n_systems, int64_t nl_version, bool need_forces, bool need_virial,
              F64 energy, nb::object forces, nb::object virial, nb::object node_energy, nb::object cells_o) {
-            if (pos.ndim() != 2 || pos.shape(1) != 3)
-              throw nb::value_error("positions must have shape [N, 3]");
+            require_positions(pos);
             // sender = receiver = shifts = None: the graph prepare_graph built (cells form the shifts);
             // shifts float64 [E,3] Cartesian, or int32 [E,3] image indices with cells
             const bool owned = sender_o.is_none() && receiver_o.is_none() && shifts_o.is_none();
@@ -325,19 +416,10 @@ inline void bind_engine(nb::module_& m, const char* name) {
                                       "or Cartesian float64 shifts without cells");
               if (sender.ndim() != 1) throw nb::value_error("sender must have shape [E]");
             }
-            const size_t N = pos.shape(0);
-            const size_t E = owned ? size_t(e.graph_edges()) : sender.shape(0);
-            if (N > size_t(std::numeric_limits<int32_t>::max()))
-              throw nb::value_error("atom count exceeds int32 index range");
-            if (E > size_t(std::numeric_limits<int64_t>::max() / 3))
-              throw nb::value_error("edge count exceeds int64 coordinate range");
-            if (n_systems < 0 || n_systems > std::numeric_limits<int32_t>::max())
-              throw nb::value_error("n_systems must be a nonnegative int32-sized integer");
-            if (N > 0 && n_systems == 0)
-              throw nb::value_error("n_systems must be positive for nonempty positions");
-            const size_t S = size_t(n_systems);
-            require_shape(species, {N}, "species", "[N]");
-            require_shape(system, {N}, "system", "[N]");
+            const ComputeChecks checks{EdgeLimit::Int64Coords};
+            const ComputeSizes n = check_compute_sizes(pos.shape(0), owned ? size_t(e.graph_edges()) : sender.shape(0),
+                                                       n_systems, species, system, checks);
+            const size_t N = n.N, E = n.E, S = n.S;
             if (!owned) {
               require_shape(receiver, {E}, "receiver", "[E]");
               if (shifts.is_valid()) require_shape(shifts, {E, 3}, "shifts", "[E, 3]");
@@ -349,22 +431,17 @@ inline void bind_engine(nb::module_& m, const char* name) {
               cells = nb::cast<F64>(cells_o);
               require_shape(cells, {S, 3, 3}, "cells", "[S, 3, 3]");
             }
-            require_shape(energy, {S}, "energy", "[S]");
-            // Outputs are written in place, so they must be the caller's own arrays: a converted copy
-            // (other dtype, non-contiguous) would receive the results and the caller would see nothing.
-            F64 f, v, ne;
-            if (!forces.is_none()) f = require_output(forces, {N, 3}, "forces", "[N, 3]");
-            if (!virial.is_none()) v = require_output(virial, {S, 3, 3}, "virial", "[S, 3, 3]");
-            if (!node_energy.is_none()) ne = require_output(node_energy, {N}, "node_energy", "[N]");
+            ComputeOutputs out =
+                check_compute_outputs(n, energy, forces, virial, node_energy, need_forces, need_virial, checks);
             nb::gil_scoped_release release;
             struct CellsGuard {  // the cells are valid for this call only
               Engine& e;
               ~CellsGuard() { e.set_image_cells(nullptr); }
             } guard{e};
             e.set_image_cells(need_cells ? cells.data() : nullptr);
-            double* fo = f.is_valid() ? f.data() : nullptr;
-            double* vo = v.is_valid() ? v.data() : nullptr;
-            double* no = ne.is_valid() ? ne.data() : nullptr;
+            double* fo = data_or_null(out.forces);
+            double* vo = data_or_null(out.virial);
+            double* no = data_or_null(out.node_energy);
             if (owned)
               e.compute(int64_t(N), int64_t(E), n_systems, pos.data(), species.data(), system.data(), nullptr,
                         nullptr, nullptr, nl_version, need_forces, need_virial, energy.data(), fo, vo, no);

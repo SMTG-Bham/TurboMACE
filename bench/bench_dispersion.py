@@ -14,8 +14,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import resource
-import sys
 import time
 
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -27,11 +25,10 @@ import turbomace as tm
 from turbomace import Dispersion
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
-from .suite import _array_hash, _file_hash, _program_hash, _runtime_metadata, _source_metadata
+from .suite import _array_hash, _file_hash, _peak_rss_bytes, _program_hash, _runtime_metadata, _source_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
-from support.helpers import make_model
+from turbomace._testing import make_model
 
 
 def _check_outputs(actual, expected, max_errors):
@@ -179,7 +176,7 @@ def benchmark(program, kind, repeat, mode, samples, atm, profile=None):
         "memory": {
             "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
             "device_used_snapshot_max_bytes": max(used),
-            "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+            "process_peak_rss_bytes": _peak_rss_bytes(),
             "note": (
                 "Torch peak excludes native workspaces; device snapshots include other "
                 "processes and all benchmark paths, not a per-path peak."

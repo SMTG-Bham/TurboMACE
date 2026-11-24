@@ -1,6 +1,8 @@
 """AMD hardware acceptance for generic HIP inference; never emulated on the CPU."""
 
 from importlib import import_module
+import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,6 +23,68 @@ def hip_native():
     if backend.device_count() == 0:
         pytest.skip("an AMD HIP device is required")
     return backend
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_experimental_generated_add(hip_native, variant_cases, monkeypatch, tmp_path, precision):
+    """Actual engine integration; a cache hit alone cannot satisfy this test."""
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    provider = os.environ.get("TM_HIP_RTC_LIBRARY")
+    if not provider:
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY to qualify optional generated add")
+    assert Path(provider).is_absolute()
+    program, _ = variant_cases("residual")[0]
+    structures = sample_structures()
+    monkeypatch.setenv("TM_HIP_RTC_ADD", "0")
+    generic = load(program, device="hip", precision=precision)
+    expected = generic.compute(structures, node_energy=True)
+    monkeypatch.setenv("TM_HIP_RTC_ADD", "1")
+    monkeypatch.delenv("TM_JIT", raising=False)
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    first = load(program, device="hip", precision=precision)
+    for selection in (structures, structures[:1], structures):
+        actual = first.compute(selection, node_energy=True)
+        reference = generic.compute(selection, node_energy=True)
+        for key in reference:
+            np.testing.assert_array_equal(actual[key], reference[key])
+    stats = first.engine.memory_report()
+    assert stats["rtc_add_preparations"] > 0 and stats["rtc_add_launches"] > 0
+    assert stats["rtc_add_fallbacks"] == 0
+    warm = load(program, device="hip", precision=precision)
+    actual = warm.compute(structures, node_energy=True)
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+    stats = warm.engine.memory_report()
+    assert stats["rtc_add_cache_hits"] == stats["rtc_add_preparations"] > 0
+    assert stats["rtc_add_launches"] > 0
+    monkeypatch.setenv("TM_JIT", "0")
+    disabled = load(program, device="hip", precision=precision)
+    actual = disabled.compute(structures, node_energy=True)
+    assert disabled.engine.memory_report()["rtc_add_launches"] == 0
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+
+
+def test_experimental_add_unavailable_provider_uses_generic(hip_native, variant_cases, monkeypatch, tmp_path):
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    program, _ = variant_cases("residual")[0]
+    structures = sample_structures()
+    monkeypatch.setenv("TM_HIP_RTC_ADD", "0")
+    expected = load(program, device="hip").compute(structures, node_energy=True)
+    monkeypatch.setenv("TM_HIP_RTC_ADD", "1")
+    monkeypatch.delenv("TM_JIT", raising=False)
+    monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(tmp_path / "missing.so"))
+    model = load(program, device="hip")
+    for _ in range(2):
+        actual = model.compute(structures, node_energy=True)
+        for key in expected:
+            np.testing.assert_array_equal(actual[key], expected[key])
+    assert model.engine.memory_report()["rtc_add_launches"] == 0
+    assert sum("HIPRTC add uses generic fallback" in notice for notice in model.engine.notices) == 1
 
 
 @pytest.mark.parametrize("variant,radial,precision", [("embedding", "exact", "fp64"), ("embedding", "spline", "fp32")])
@@ -111,6 +175,7 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
     # mace-torch nor a numerical stand-in for the native AMD implementation.
     from support.helpers import assert_spline_tables_used, load_spline_for_accuracy
     from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+    from support.tolerances import FP32_CONTRACT
     from turbomace import load
 
     for name in VARIANTS:
@@ -132,7 +197,7 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                         assert relative <= 1e-9, (key, relative)
                     check(oracle, actual, *((1e-10, 1e-9, 1e-10) if radial == "exact" else (1e-6, 1e-5, 1e-6)))
                 else:
-                    check(oracle, actual, 2e-5, 2e-4, 2e-5)
+                    check(oracle, actual, *FP32_CONTRACT)
                 repeated = engine_on_oracle_graph(model, oracle, version=19)
                 model.engine.release_workspace()
                 released = engine_on_oracle_graph(model, oracle, version=19)

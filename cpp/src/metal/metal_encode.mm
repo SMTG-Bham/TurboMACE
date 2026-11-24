@@ -610,10 +610,10 @@ struct MConv : MOp {
     }
     if (!jit_tried) {
       jit_tried = true;
-      if (!env_off("TM_JIT")) {
+      if (env_on("TM_JIT")) {
         try {
           jit = E.compile(metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE")), "specialised convolution",
-                          !env_off("TM_FASTMATH"));
+                          env_on("TM_FASTMATH"));
         } catch (const std::exception& ex) {
           fprintf(stderr, "turbomace: %s\n", ex.what());
           E.notify("a convolution layer could not use the model-specialised Metal kernels (see the message on "
@@ -812,7 +812,7 @@ struct MSymcon : MOp {
     }
   }
   void build_jit(Eng& E) {
-    if (env_off("TM_JIT")) return;
+    if (!env_on("TM_JIT")) return;
     // keep the generated code small: very large monomial sets use the generic kernels
     size_t total = 0;
     bool small = host.n_comp <= 64 && host.blocks.size() <= 16;
@@ -838,7 +838,7 @@ struct MSymcon : MOp {
       return;
     }
     try {
-      jit = E.compile(metal_src::gen_symcon_src(host), "specialised symmetric contraction", !env_off("TM_FASTMATH"));
+      jit = E.compile(metal_src::gen_symcon_src(host), "specialised symmetric contraction", env_on("TM_FASTMATH"));
     } catch (const std::exception& ex) {
       fprintf(stderr, "turbomace: %s\n", ex.what());
       E.notify("the symmetric contraction could not use the model-specialised Metal kernels (see the message on "
@@ -1022,8 +1022,8 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times) {
   E.prof_on = prof;
   E.prof_times = &times;
-  E.replay = !env_off("TM_METAL_REPLAY");
-  E.fast_gemm = !env_off("TM_METAL_FAST_GEMM");
+  E.replay = env_on("TM_METAL_REPLAY");
+  E.fast_gemm = env_on("TM_METAL_FAST_GEMM");
   {
     const char* v = std::getenv("TM_METAL_LIN_FUSED");
     E.lin_fused = v && *v ? (std::string(v) == "0" ? 0 : std::string(v) == "1" ? 1 : -1) : -1;

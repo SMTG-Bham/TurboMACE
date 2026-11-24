@@ -28,7 +28,7 @@ import pytest
 
 pytest.importorskip("mace", reason="needs mace-torch (the reference)")
 
-from turbomace import _core  # noqa: E402
+from support.devices import skip_unless_cuda  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = Path(os.environ.get("TM_PARITY_LOG", ROOT / "build" / "parity" / "errors.jsonl"))
@@ -152,10 +152,7 @@ def check_path(feature, precision, model, base, got):
 # ---------------------------------------------------------------------------------------------- fixtures
 
 def _need_cuda():
-    import torch
-
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and device")
+    skip_unless_cuda()
 
 
 def _batch():

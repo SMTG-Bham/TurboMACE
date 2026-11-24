@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from support.process_helpers import ROOT, python_env, run_python
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
@@ -42,10 +43,7 @@ NAMES = [("hidden_l2", ""), ("att", ""), ("residual", "exact")]
 
 def _cuda():
     pytest.importorskip("torch")
-    import torch
-
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+    skip_unless_cuda()
 
 
 def _run(tmp_path, precision, env_extra):

@@ -5,8 +5,6 @@
 relaxation driver runs on it unchanged; ``LJCalculator`` evaluates the same potential for ASE.
 """
 
-from types import SimpleNamespace
-
 import numpy as np
 import torch
 from ase import Atoms
@@ -14,6 +12,7 @@ from ase.build import bulk
 from ase.calculators.calculator import Calculator, all_changes
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
+from support.stub_model import StubModel
 from turbomace.neighbors import batched_neighbor_list
 
 SIGMA, EPS, RC = 3.4, 0.0104, 7.0  # argon-like, Angstrom and eV
@@ -109,22 +108,15 @@ def pair_energy(r):
     return torch.where(r < RC, e, torch.zeros_like(r))
 
 
-class LJModel:
+class LJModel(StubModel):
     """Duck-typed stand-in for a TurboMACE model on the CPU."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = RC
 
     def __init__(self, nan_element=None):
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.nan_element = nan_element  # systems containing this element get a NaN energy (guard tests)
         self.calls = 0
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)  # the potential ignores species
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
                       version=-1, forces=True, virial=True):
