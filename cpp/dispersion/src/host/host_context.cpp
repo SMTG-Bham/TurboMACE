@@ -639,6 +639,50 @@ void build_c6_table(const Model& m, const std::vector<int>& species, const std::
   table.active = true;
 }
 
+// The anchors of each thread for the vector ATM kernel's cost-ordered schedule (kAtmBalance, #512), kept by
+// the context. The kernel writes this call's costs to ``next``; build() assigns the anchors from them (and
+// keeps them in ``cost``) when they or the thread count changed. Every buffer only grows: after the first
+// calls no evaluation allocates for the plan.
+struct AtmPlan {
+  int team = 0;                        // the thread count the plan was built for (0: none yet)
+  std::vector<double> cost, next;      // the anchors' costs the plan was built from; those of this call
+  std::vector<std::int32_t> order;     // anchors by decreasing cost (lowest number first on ties)
+  std::vector<std::int32_t> owner;     // the thread of each anchor
+  std::vector<std::int32_t> anchors;   // the anchors of thread 0, then of thread 1, ..., each increasing
+  std::vector<std::size_t> start;      // [team + 1] offsets of the threads' anchors
+  std::vector<std::size_t> cursor;
+  std::vector<double> busy;
+
+  // Longest first to the least loaded thread (lowest number on ties), then each thread's anchors in
+  // increasing order: the assignment of a stable sort by decreasing cost, without its temporary buffer.
+  void build(int threads) {
+    cost.swap(next);
+    team = threads;
+    const std::size_t n = cost.size(), T = static_cast<std::size_t>(threads);
+    order.resize(n);
+    for (std::size_t i = 0; i < n; ++i) order[i] = static_cast<std::int32_t>(i);
+    std::sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+      const double ca = cost[static_cast<std::size_t>(a)], cb = cost[static_cast<std::size_t>(b)];
+      return ca > cb || (ca == cb && a < b);
+    });
+    busy.assign(T, 0.0);
+    owner.resize(n);
+    for (std::int32_t a : order) {
+      const std::size_t t = static_cast<std::size_t>(std::min_element(busy.begin(), busy.end()) - busy.begin());
+      owner[static_cast<std::size_t>(a)] = static_cast<std::int32_t>(t);
+      busy[t] += cost[static_cast<std::size_t>(a)];
+    }
+    start.assign(T + 1, 0);
+    for (std::size_t i = 0; i < n; ++i) start[static_cast<std::size_t>(owner[i]) + 1] += 1;
+    for (std::size_t t = 0; t < T; ++t) start[t + 1] += start[t];
+    cursor.assign(start.begin(), start.end() - 1);
+    anchors.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      anchors[cursor[static_cast<std::size_t>(owner[i])]++] = static_cast<std::int32_t>(i);
+    }
+  }
+};
+
 // Per-thread scatter targets of the ATM loops for the two non-anchor vertices, and their reduction.
 // ``records`` (#512, the vector kernel): one record of four doubles per atom, the gradient and dE/dCN
 // together (t_grad holds 4 n + 4 doubles and t_records points at its first 32-byte boundary), so that the
@@ -990,8 +1034,8 @@ template <unsigned F>
 AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
                         const std::vector<int>& species, const std::vector<double>& w,
                         const std::vector<double>& dw, const std::vector<double>& u,
-                        const std::vector<double>& du, const C6Table* table, bool derivatives, bool split,
-                        Accum& acc, StageTimer& timer) {
+                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, bool derivatives,
+                        bool split, Accum& acc, StageTimer& timer) {
   using hsimd::vd;
   constexpr int W = hsimd::W;
   constexpr bool split_root = (F & kAtmSplitRoot) != 0;
@@ -1011,8 +1055,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
   const bool profile = timer.on();
   AtmPassTimes total_times;
   AtmScatter scatter(threads, use_records);
-  std::vector<double> plan_cost(balance ? n : 0);
-  std::vector<std::vector<std::int32_t>> plan;  // kAtmBalance: the anchors of each thread
+  bool plan_reused = false;
 #pragma omp parallel
   {
     const int tid = thread_id();
@@ -1520,9 +1563,14 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
       // about all sites at i = 0 to half of the images of i at i = n - 1, so round-robin leaves the threads
       // with the first anchors far behind on small cells. Longest first to the least loaded thread (lowest
       // number on ties); each thread then takes its anchors in increasing order. The plan depends on the
-      // geometry and the thread count only; one thread takes every anchor in order.
+      // anchors' costs and the thread count only, and is kept in ``plan`` (AtmPlan) across calls: the costs
+      // are counted on every call (one pass over the ATM edges, no allocation once the buffers have grown)
+      // and the assignment is rebuilt only when they or the thread count differ from those it was built
+      // from. One thread takes every anchor in order.
       const int team = team_size();
       if (team > 1) {
+#pragma omp single
+        plan.next.resize(n);
 #pragma omp for schedule(static)
         for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
           const std::size_t i = static_cast<std::size_t>(ii);
@@ -1533,31 +1581,18 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
             if (!upper_site(static_cast<int>(i), edge)) continue;
             k += screened(math::norm2(edge_displacement(x, xi, edge, cell)), m.disp3_cutoff2) ? 1 : 0;
           }
-          plan_cost[i] = static_cast<double>(k) * static_cast<double>(k) + 1.0;
+          plan.next[i] = static_cast<double>(k) * static_cast<double>(k) + 1.0;
         }
-      }
 #pragma omp single
-      {
-        plan.assign(static_cast<std::size_t>(team), {});
-        if (team == 1) {
-          plan[0].resize(n);
-          for (std::size_t i = 0; i < n; ++i) plan[0][i] = static_cast<std::int32_t>(i);
-        } else {
-          std::vector<std::int32_t> order(n);
-          for (std::size_t i = 0; i < n; ++i) order[i] = static_cast<std::int32_t>(i);
-          std::stable_sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
-            return plan_cost[static_cast<std::size_t>(a)] > plan_cost[static_cast<std::size_t>(b)];
-          });
-          std::vector<double> busy(static_cast<std::size_t>(team), 0.0);
-          for (std::int32_t a : order) {
-            const std::size_t t = static_cast<std::size_t>(std::min_element(busy.begin(), busy.end()) - busy.begin());
-            plan[t].push_back(a);
-            busy[t] += plan_cost[static_cast<std::size_t>(a)];
-          }
-          for (std::vector<std::int32_t>& mine : plan) std::sort(mine.begin(), mine.end());
+        {
+          plan_reused = plan.team == team && plan.cost == plan.next;
+          if (!plan_reused) plan.build(team);
         }
+        const std::size_t t = static_cast<std::size_t>(tid);
+        for (std::size_t a = plan.start[t]; a < plan.start[t + 1]; ++a) anchor(plan.anchors[a]);
+      } else {
+        for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) anchor(ii);
       }
-      for (std::int32_t ii : plan[static_cast<std::size_t>(tid)]) anchor(ii);
     } else {
 #pragma omp for schedule(static, 1) nowait  // as atm_term: a fixed set of anchors per thread
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) anchor(ii);
@@ -1576,11 +1611,12 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
     char line[512];
     std::snprintf(line, sizeof line,
                   "  atm kernel: sites %.1f screen %.1f gather %.1f root %.1f damping%s %.1f prefactor %.1f main %.1f "
-                  "sums %.1f  [ms summed over threads; %llu triangles of %llu candidates, C6 table %zu bytes]",
+                  "sums %.1f  [ms summed over threads; %llu triangles of %llu candidates, C6 table %zu bytes%s]",
                   s[0] * 1e3, s[1] * 1e3, s[2] * 1e3, s[3] * 1e3, split_root ? "+prefactor" : "", s[4] * 1e3,
                   s[5] * 1e3, s[6] * 1e3, s[7] * 1e3,
                   static_cast<unsigned long long>(total.accepted), static_cast<unsigned long long>(total.candidates),
-                  table != nullptr ? table->bytes() : std::size_t{0});
+                  table != nullptr ? table->bytes() : std::size_t{0},
+                  !balance || threads == 1 ? "" : plan_reused ? "; anchor plan reused" : "; anchor plan built");
     timer.note(line);
   }
   return total;
@@ -1591,8 +1627,8 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
 // HostOptions::atm_kernel = 1), with the C6 table while it fits, or the scalar loop.
 AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
                   const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
-                  const std::vector<double>& u, const std::vector<double>& du, C6Table& table, HostPathInfo& path,
-                  bool derivatives, bool split, Accum& acc, StageTimer& timer) {
+                  const std::vector<double>& u, const std::vector<double>& du, C6Table& table, AtmPlan& plan,
+                  HostPathInfo& path, bool derivatives, bool split, Accum& acc, StageTimer& timer) {
   path = {};
   if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives, split, acc);
   build_c6_table(m, species, w, dw, u, du, derivatives, host.c6_cache_bytes, table);
@@ -1601,15 +1637,16 @@ AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, c
   path.c6_cache_bytes = table.bytes();
   const C6Table* t = table.active ? &table : nullptr;
   if (host.atm_kernel == 1) {
-    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, derivatives, split, acc, timer);
+    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc, timer);
   }
   // A C6 table of at least kAtmPrefetchBytes comes from memory: the kernel with the prefetch (a separate
   // instance, so that the others carry no test for it).
   if (t != nullptr && t->bytes() >= kAtmPrefetchBytes) {
-    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, derivatives, split, acc, timer);
+    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc,
+                                  timer);
   }
-  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, derivatives, split,
-                                                acc, timer);
+  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives,
+                                                split, acc, timer);
 }
 
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
@@ -2201,8 +2238,8 @@ struct D3HostContext::Impl {
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, path, derivatives,
-                                       result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, path,
+                                       derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -2254,6 +2291,7 @@ struct D3HostContext::Impl {
   std::vector<double> w, dw, u, du;
   HostOptions host;
   C6Table c6;
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
   HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
@@ -2858,8 +2896,8 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, path, derivatives,
-                                       result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, path,
+                                       derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -3016,6 +3054,7 @@ struct D4HostContext::Impl {
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
   HostOptions host;
   C6Table c6;
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
   HostPathInfo path;
   PackedEeq packed;
   MinresSetup minres;

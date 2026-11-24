@@ -176,9 +176,12 @@ from turbomace import Dispersion
 data = np.load(sys.argv[1])
 config = Dispersion(model=sys.argv[2], method="pbe", atm=sys.argv[3] == "1",
                     cutoff={"cn": 9, "disp2": 14, "disp3": 9}, skin=0.0)
-out = config.create_context(data["numbers"], device="cpu").evaluate(
-    data["positions"], data["cell"], [True] * 3, True, True, True)
-np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in out})
+context = config.create_context(data["numbers"], device="cpu")
+args = (data["positions"], data["cell"], [True] * 3, True, True, True)
+out = context.evaluate(*args)
+# a second call: the same neighbour list and, on several threads, the ATM anchor plan kept by the context
+again = context.evaluate(*args)
+np.savez(sys.argv[4], **{k: np.asarray(out[k]) for k in out}, **{"again_" + k: np.asarray(again[k]) for k in again})
 """
 
 
@@ -201,6 +204,9 @@ def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
         runs[tag] = _in_process(tmp_path, tag, model, True, geometry, {"OMP_NUM_THREADS": str(threads)})
     _same_bits(runs["t1"], runs["t1b"], KEYS)
     _same_bits(runs["t3"], runs["t3b"], KEYS)
+    # a second call of a context (the anchor plan kept from the first, #512) gives the first call's bits
+    for run in runs.values():
+        _same_bits(run, {key: run["again_" + key] for key in KEYS}, KEYS)
     for tag in ("t3", "t16"):
         _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
         # the energy is summed per anchor, whichever thread takes it

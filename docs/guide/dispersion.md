@@ -177,7 +177,8 @@ out for the processor:
 - each atom's gradient and `dE/dCN` share one per-thread record, updated with one vector add per triangle;
 - a C6 table of at least 32 MiB (about 1200 atoms with forces) is prefetched ahead of the triangles that read it;
 - the anchors are shared between the threads by cost instead of round-robin (the first atoms own far more
-  triangles than the last ones).
+  triangles than the last ones); the context keeps the assignment and reassigns only when the thread count or
+  an anchor's number of sites within the cutoff changes.
 
 On one thread the energies, virials and atomic energies keep their bits; the forces keep them in builds
 without hardware FMA and differ by about `1e-15` of the largest force otherwise (the new kernel adds the
