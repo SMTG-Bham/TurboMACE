@@ -81,7 +81,10 @@ table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anythi
 are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
 instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
 from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
-calls waits for that compile (about 9 s) when it exits. The
+calls waits for that compile (about 9 s) when it exits. `TM_TABLE_DEVICE=1` builds the spline tables on the GPU
+instead (#507; opt-in, tables equal to the host build's to rounding, not bit for bit): the warm first call at 40
+atoms drops to 0.17 s in fp32 and 0.12 s in fp64 (from 0.67 and 0.69 s on an A100-SXM4 node with 16 Ice Lake
+cores; cold cache 1.6 and 1.9 s, then bound by the longest NVRTC program). The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 6 s for MACE-OMAT-0 medium with three elements (same table).
 
