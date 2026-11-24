@@ -66,8 +66,10 @@ radii), the joint embedding's weights (charge and spin features are embedded in 
 
 The density normalisation `1 / (a rho + b)` is kept as attributes of the `node_div` ops; their `a` and `b` are
 parameters (`net.attr_names`), because the non-linear interaction blocks train them in mace-torch (`beta`, `alpha`).
-The density blocks use the same op with the constants `a = b = 1`, which mace-torch does not train; freeze them with
-`requires_grad_(False)` to stay within mace-torch's model.
+The density blocks use the same op with the constants `a = b = 1`, which mace-torch does not train: they are fixed by
+default (not parameters, written back unchanged by `to_program()`), so the parameters stay within mace-torch's model.
+`TrainableProgram(program, train_density_norm=True)` makes them parameters too. The two kinds of `node_div` are told
+apart from the program: a non-linear block's output is added to its residual before the gate, a density block's is not.
 
 The program's tensors are a reparametrisation of the mace-torch weights the exporter read: e3nn's normalisation
 constants are folded into them and per-element maps are expanded. The model is the same function and the gradients

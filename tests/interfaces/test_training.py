@@ -123,6 +123,38 @@ def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     assert not problems, problems
 
 
+def test_density_blocks_norm_frozen_unless_train_density_norm():
+    """Over all variants: by default only the non-linear blocks' node_div a, b (mace-torch's beta, alpha, which the
+    screen above shows move with the mace parameters) are parameters; the density blocks' constants a = b = 1 are
+    not, and are written back unchanged. train_density_norm=True adds them, and they are written back when
+    changed."""
+    n_density = n_nonlinear = 0
+    for name, kw in VARIANTS.items():
+        program = export_model(make_model(**kw))
+        divs = [i for i, op in enumerate(program.ops) if op.op == "node_div"]
+        density = [i for i in divs if program.ops[i].attrs == {"a": 1.0, "b": 1.0}]
+        frozen = TrainableProgram(program)
+        on = TrainableProgram(program, train_density_norm=True)
+        assert {i for i, _ in frozen.attr_names.values()} == set(divs) - set(density), name
+        assert {i for i, _ in on.attr_names.values()} == set(divs), name
+        assert frozen.train_density_norm is False and on.train_density_norm is True
+        assert len(on.attr_names) == len(frozen.attr_names) + 2 * len(density), name
+        assert all(p.requires_grad for p in on.weights.values())
+        n_density += len(density)
+        n_nonlinear += len(frozen.attr_names) // 2
+        for i in density:
+            assert not any(k.startswith(f"node_div_{i}_") for k in frozen.weights), name
+            assert frozen.to_program().ops[i].attrs == {"a": 1.0, "b": 1.0}
+        for key, (i, attr) in on.attr_names.items():
+            if i in density:
+                with torch.no_grad():
+                    on.weights[key].add_(0.25)
+        trained = on.to_program()
+        for i in density:
+            assert trained.ops[i].attrs == {"a": 1.25, "b": 1.25}, name
+    assert n_density and n_nonlinear  # both kinds occur among the variants
+
+
 def _mace_graph(model, structures):
     d = mace_batch(model, structures).to_dict()
     snd, rcv = d["edge_index"]
