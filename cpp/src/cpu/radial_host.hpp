@@ -105,10 +105,12 @@ struct RadialOp : Op, RadialFn {
   // Packed fp64 CPU table (#294, TM_SPLINE_PACK=0: the double table above, as main). The rows of `table` are
   // [A, B, C, D] in the interval's own variable t = (r - r_i) / h, so B, C and D already carry the factors h, h^2
   // and h^3. The fp64 CPU engine (prepare() only; the GPU backends call prepare_tables and keep `table`) builds
-  // `table` with C and D rounded to float (prepare_tables' hi_float: the grid search and the stored-table error
-  // both measure that rounding), copies each row to `packed` as [double A][double B][float C][float D] (24 bytes per
-  // column instead of 32) and frees `table`. The copy is lossless, so unpack_table() gives the same `table` back for
-  // the incremental rebuild of a larger element set. B stays double: its float rounding is a relative 6e-8 of dR/dr
+  // its rows with C and D rounded to float (prepare_tables' hi_float: the grid search and the stored-table error
+  // both measure that rounding) and stores each row in `packed` as [double A][double B][float C][float D] (24 bytes
+  // per column instead of 32). The per-pair build writes the packed rows during its fill and never holds `table`
+  // (#505; a rebuild for a larger element set copies the packed rows it keeps); TM_TABLE_PACK_FILL=0 fills `table`
+  // first and packs it after, as before. Packing is lossless (unpack_table gives the same `table` back), so the
+  // values, and every result, are the same either way. B stays double: its float rounding is a relative 6e-8 of dR/dr
   // at every knot, which used up most of the default spline_tol (MACE-OMAT-0 medium: 1.04e-7 > 1e-7); C and D are
   // O(h^2) and O(h^3), so their rounding is far below the tolerance. When the stored-table error with float C, D
   // still exceeds spline_tol, the table is rebuilt in double and pack_notice says so.
@@ -123,9 +125,28 @@ struct RadialOp : Op, RadialFn {
     return env_on_prefix("TM_SPLINE_PACK");
   }
   static int64_t packed_row_bytes(int64_t n_out) { return (24 * n_out + 63) / 64 * 64; }  // rows 64-byte aligned
-  void build_packed() {
+  // one row [A, B, C, D] (C, D float values) to its packed form and back, both exact
+  static void pack_row(const real* src, int64_t n_out, int64_t stride, unsigned char* p) {
+    double* AB = reinterpret_cast<double*>(p);
+    float* F = reinterpret_cast<float*>(p + 16 * n_out);
+    for (int64_t c = 0; c < 2 * n_out; ++c) AB[c] = double(src[c]);
+    for (int64_t c = 0; c < 2 * n_out; ++c) F[c] = float(src[2 * n_out + c]);  // exact: rounded to float already
+    std::memset(p + 24 * n_out, 0, size_t(stride - 24 * n_out));
+  }
+  static void unpack_row(const unsigned char* p, int64_t n_out, real* dst) {
+    const double* AB = reinterpret_cast<const double*>(p);
+    const float* F = reinterpret_cast<const float*>(p + 16 * n_out);
+    for (int64_t c = 0; c < 2 * n_out; ++c) dst[c] = real(AB[c]);
+    for (int64_t c = 0; c < 2 * n_out; ++c) dst[2 * n_out + c] = real(F[c]);
+  }
+  void drop_packed() {
     std::decay_t<decltype(packed)>().swap(packed);
     packed_stride = packed_rows = 0;
+  }
+  // The packed copy of a filled `table` (TM_TABLE_PACK_FILL=0, and the transformed-distance table of #491). By
+  // default the per-pair build writes the packed rows during its fill and never holds the double table (#505).
+  void build_packed() {
+    drop_packed();
     if (!use_spline || table.empty() || n_out <= 0) return;
     packed_rows = int64_t(table.size()) / (4 * n_out);
     packed_stride = packed_row_bytes(n_out);
@@ -133,35 +154,25 @@ struct RadialOp : Op, RadialFn {
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-    for (int64_t q = 0; q < packed_rows; ++q) {
-      const real* src = table.data() + size_t(q) * 4 * size_t(n_out);
-      unsigned char* p = packed.data() + size_t(q) * size_t(packed_stride);
-      double* AB = reinterpret_cast<double*>(p);
-      float* F = reinterpret_cast<float*>(p + 16 * n_out);
-      for (int64_t c = 0; c < 2 * n_out; ++c) AB[c] = double(src[c]);
-      for (int64_t c = 0; c < 2 * n_out; ++c) F[c] = float(src[2 * n_out + c]);  // exact: rounded to float already
-      std::memset(p + 24 * n_out, 0, size_t(packed_stride - 24 * n_out));
-    }
+    for (int64_t q = 0; q < packed_rows; ++q)
+      pack_row(table.data() + size_t(q) * 4 * size_t(n_out), n_out, packed_stride,
+               packed.data() + size_t(q) * size_t(packed_stride));
     std::decay_t<decltype(table)>().swap(table);
   }
-  // the double table back from the packed copy (lossless), before a rebuild that may reuse its rows
+  // the double table back from the packed copy (lossless)
   void unpack_table() {
     if (!packed_stride) return;
     table.resize(size_t(packed_rows * 4 * n_out));
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-    for (int64_t q = 0; q < packed_rows; ++q) {
-      real* dst = table.data() + size_t(q) * 4 * size_t(n_out);
-      const unsigned char* p = packed.data() + size_t(q) * size_t(packed_stride);
-      const double* AB = reinterpret_cast<const double*>(p);
-      const float* F = reinterpret_cast<const float*>(p + 16 * n_out);
-      for (int64_t c = 0; c < 2 * n_out; ++c) dst[c] = real(AB[c]);
-      for (int64_t c = 0; c < 2 * n_out; ++c) dst[2 * n_out + c] = real(F[c]);
-    }
-    std::decay_t<decltype(packed)>().swap(packed);
-    packed_stride = packed_rows = 0;
+    for (int64_t q = 0; q < packed_rows; ++q)
+      unpack_row(packed.data() + size_t(q) * size_t(packed_stride), n_out, table.data() + size_t(q) * 4 * size_t(n_out));
+    drop_packed();
   }
+  // TM_TABLE_PACK_FILL=0 (A/B, #505): the fp64 CPU build fills the double table, then packs it (both are held for a
+  // moment) and unpacks it again before a rebuild for a larger element set, as before. Read at every table build.
+  static bool pack_fill_enabled() { return env_on("TM_TABLE_PACK_FILL"); }
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
   int n_el = 0;
   // Per-pair grids (CPU/CUDA, TM_PAIR_GRID=0 disables; Metal keeps the shared grid): with several tables each
@@ -220,10 +231,11 @@ struct RadialOp : Op, RadialFn {
   };
   struct TableCache {
     bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false;
+    bool packed = false;  // the rows are in `packed` (pack_rows), else in `table`
     double tol = 0, rmin = 0;
     int NS = 0;
     int64_t n_out = 0;
-    size_t table_elems = 0;
+    int64_t rows = 0;     // rows of all tables
     std::vector<double> colmax;  // the column scales the grids were chosen with
     std::vector<TableCacheEntry> entries;
   } table_cache;
@@ -652,7 +664,10 @@ struct RadialOp : Op, RadialFn {
   void prepare(Engine& eng, const Graph&) override {
     // fp64: the packed table (#294); fp32 stores float coefficients and reads `table` as before
     const bool pack = std::is_same_v<real, double> && spline_pack_enabled();
-    unpack_table();  // a rebuild for a larger element set reuses the rows of the double table
+    // the per-pair build writes the packed rows itself and reuses packed rows of an earlier build (#505); else
+    // (TM_TABLE_PACK_FILL=0, TM_SPLINE_PACK=0) a rebuild reuses the rows of the double table
+    const bool pack_rows = pack && pack_fill_enabled();
+    if (!pack_rows) unpack_table();
     pack_notice.clear();
     xtab = false;
     xtab_notice.clear();
@@ -663,7 +678,7 @@ struct RadialOp : Op, RadialFn {
                                                      std::is_same_v<real, float>, pack);
     if (!forced) {
       prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
-                     pair_grid_enabled(), true, pack);
+                     pair_grid_enabled(), true, pack, pack_rows);
       if (xmode == -1 && !use_spline && !fallback_notice.empty()) {  // over the budget
         const std::string over = fallback_notice;
         if (prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
@@ -678,7 +693,7 @@ struct RadialOp : Op, RadialFn {
         }
       }
     }
-    if (pack && hi_float_used) build_packed();
+    if (pack && hi_float_used && !packed_stride) build_packed();  // not packed during the fill
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!xtab_notice.empty()) eng.notify(xtab_notice);
     if (!pack_notice.empty()) eng.notify(pack_notice);
@@ -703,9 +718,11 @@ struct RadialOp : Op, RadialFn {
     return env_on("TM_PAIR_GRID");
   }
 
+  // pack_rows (fp64 CPU with hi_float, #505): write the rows straight into `packed` during the fill (no double table)
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
-                      bool pair_grid = false, bool incremental = false, bool hi_float = false);
+                      bool pair_grid = false, bool incremental = false, bool hi_float = false,
+                      bool pack_rows = false);
   // The table of G in the transformed distance (#491, xtab). False, with nothing kept, when it does not apply (fewer
   // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.

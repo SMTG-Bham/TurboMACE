@@ -56,3 +56,15 @@ def test_incremental_tables_bit_identical(variant, precision):
     assert not any(ref_reused)
     assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
     print(variant, precision, "reused per build:", new_reused)
+
+
+@pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
+def test_packed_fill_bit_identical(variant):
+    """#505: the fp64 build writes the packed rows during its fill and a larger element set copies the packed rows it
+    keeps; TM_TABLE_PACK_FILL=0 fills the double table, packs it after and unpacks it before the next build (before
+    #505). The hash covers the rows as the double table holds them, so both must give the same hashes and results."""
+    ref, ref_hashes, ref_reused = run(variant, "fp64", {"TM_TABLE_PACK_FILL": "0"})
+    new, new_hashes, new_reused = run(variant, "fp64", {})
+    assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
+    assert new == ref
+    assert new_reused == ref_reused and any(new_reused)
