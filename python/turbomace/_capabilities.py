@@ -92,7 +92,7 @@ FEATURES = (
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
         hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
     dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
-        cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.head` "
+        cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
                       "(#516)"),
         **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
                  _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))

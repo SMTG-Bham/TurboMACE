@@ -296,29 +296,66 @@ def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
         del tm.compute_torch, tm.is_polar
 
 
-def test_state_head_selects_each_systems_head():
-    """A program with several heads (#516) reads state.head per system (names, or an integer tensor of program-head
-    indices); each system gets the bits of its head's single-head program on the same state, and a state without
-    a head takes the default head."""
+def _mixed_head_case():
     model = make_model(heads=["a", "b"])
     multi = TorchSimModel(load(export_model(model, heads="all")))
     single = {h: TorchSimModel(load(export_model(model, head=h))) for h in "ab"}
     atoms = [a for a in sample_structures() if a.pbc.all()]  # a torch-sim state has one pbc for all systems
     atoms += [a.copy() for a in atoms]
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    return multi, single, state
+
+
+def _check_heads(multi, single, state, names):
+    """Every system of ``state`` has the bits of its head's single-head model on the same state."""
+    out = multi(state)
     ref = {h: m(state) for h, m in single.items()}
-    rows = np.cumsum([0] + [len(a) for a in atoms])
-    for heads in (["b", "a", "a", "b"], torch.tensor([1, 0, 0, 1]), None):
-        if heads is None:
-            del state.head
-        else:
-            state.head = heads
-        out = multi(state)
-        names = ["a"] * 4 if heads is None else ["b", "a", "a", "b"]
-        for s, h in enumerate(names):
-            assert out["energy"][s] == ref[h]["energy"][s]
-            assert torch.equal(out["forces"][rows[s]:rows[s + 1]], ref[h]["forces"][rows[s]:rows[s + 1]])
-            assert torch.equal(out["stress"][s], ref[h]["stress"][s])
+    rows = np.cumsum([0] + state.n_atoms_per_system.tolist())
+    for s, h in enumerate(names):
+        assert out["energy"][s] == ref[h]["energy"][s]
+        assert torch.equal(out["forces"][rows[s]:rows[s + 1]], ref[h]["forces"][rows[s]:rows[s + 1]])
+        assert torch.equal(out["stress"][s], ref[h]["stress"][s])
+
+
+def test_state_head_selects_each_systems_head():
+    """A program with several heads (#516) reads the head of every system: state.system_extras["head"] (program-head
+    indices) or a plain state.head (indices or names); each system gets the bits of its head's single-head model on
+    the same state. A state without a head raises instead of taking the default head."""
+    multi, single, state = _mixed_head_case()
+    names = ["b", "a", "a", "b"]
+    state.system_extras["head"] = torch.tensor([1, 0, 0, 1])
+    _check_heads(multi, single, state, names)
+    del state.system_extras["head"]
+    for heads in (names, torch.tensor([1, 0, 0, 1])):
+        state.head = heads
+        _check_heads(multi, single, state, names)
+    del state.head
+    with pytest.raises(ValueError, match="several heads"):
+        multi(state)
+
+
+def test_state_head_survives_torch_sims_split_and_concatenation():
+    """torch-sim's autobatchers split, slice and concatenate states: a head stored as a per-system extra follows its
+    systems, and a plain attribute, which torch-sim drops, makes the copy raise rather than fall back to the default
+    head."""
+    multi, single, state = _mixed_head_case()
+    heads = torch.tensor([1, 0, 0, 1])
+    state.system_extras["head"] = heads
+    parts = state.split()
+    mixed = torch_sim.concatenate_states([parts[3], state[[2, 0]], parts[1]])  # systems 3, 2, 0, 1
+    assert torch.equal(mixed.system_extras["head"], heads[[3, 2, 0, 1]])
+    _check_heads(multi, single, mixed, ["ab"[int(i)] for i in heads[[3, 2, 0, 1]]])
+    rest = state.clone()
+    popped = rest.pop([1])[0]
+    _check_heads(multi, single, rest, ["b", "a", "b"])
+    _check_heads(multi, single, popped, ["a"])
+
+    plain = state.clone()
+    del plain.system_extras["head"]
+    plain.head = heads
+    multi(plain)  # the state it was set on
+    with pytest.raises(ValueError, match="several heads"):
+        multi(torch_sim.concatenate_states(plain.split()))
 
 
 def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):

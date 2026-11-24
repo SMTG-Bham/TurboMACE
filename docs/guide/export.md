@@ -46,8 +46,10 @@ res = tm.compute([a, b])         # a with pt_head, b with Default, in one engine
 Every structure gets the same bits as the single-head file of its head gives it in the same batch: the program
 computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
 head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
-`atoms.info["head"]` the same way; the torch-sim model reads a `head` attribute of the state (one name or
-index per system, or one for all). The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
+`atoms.info["head"]` the same way; the torch-sim model needs the head of every system as
+`state.system_extras["head"] = torch.tensor([...])` (program-head indices), which torch-sim keeps through the
+split and concatenation of its autobatchers; a state without a head raises `ValueError` rather than taking the
+default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
 take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
