@@ -7,7 +7,8 @@ its own total charge, spin multiplicity and external field. The reference execut
 radial MLP) must agree with mace-torch to the fp64 targets; fp32 relative to the magnitudes; CUDA with the CPU
 engine. Forces and stress are also checked against finite differences, and the atomic charges, atomic dipoles and
 total dipoles (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``) against mace-torch on both
-devices.
+devices. Models exported with pbc_handling ``mixed_periodic`` or ``molecule_in_box`` put an open molecule in
+mace-torch's box with graph_longrange's molecule-in-box corrections (the CPU engine, #511).
 
 The mace-torch oracle needs graph_longrange and mace-torch >= 0.3.17 (on the workstation run with
 ``PYTHONPATH=$PWD/.conda/oracle``); without them the tests that need it are skipped. The MACE-POLAR-1-S check
@@ -420,18 +421,167 @@ def test_contracts(cases):
     tm.engine.release_workspace()  # the multipoles of the last call are gone with the arena
     with pytest.raises(RuntimeError, match="node_output"):
         tm.engine.node_output(tm._rho_id, np.empty((len(at), 4)))
-    # molecule-in-box electrostatics are not implemented: an open system under mixed_periodic raises
+    # pbc_handling="molecule_in_box" takes open systems only (mace-torch's calculator refuses the others too), #511
     import copy
 
     p2 = copy.deepcopy(prog)
     for op in p2.ops:
         if op.op in ("lr_feat", "lr_energy"):
-            op.attrs["mode"] = "mixed_periodic"
+            op.attrs["mode"] = "molecule_in_box"
     tm2 = load(p2, radial="exact")
+    with pytest.raises(ValueError, match="open systems only"):
+        tm2.compute_graph(g, **kw)
     at_m, o_m = singles[1]
     g_m, kw_m = graph_inputs(o_m, [at_m])
+    assert np.isfinite(tm2.compute_graph(g_m, **kw_m)["energy"][0])  # the engine stays usable
+
+
+# ------------------------------------------------------------------ molecule in a box (#511)
+MIB_CONFIGS = ("dipoles", "charges_only", "dipoles_scalar_field")
+
+
+def _mib_molecule():
+    """An off-origin charged doublet molecule (atom 0 inside the extent along every axis) in a 12 A box, open."""
+    from ase import Atoms
+
+    rng = np.random.default_rng(4)
+    pos = np.array([[0, 0, 0], [1.1, 0.1, 0], [-0.3, 1.0, 0.1], [0.4, -0.9, 0.6], [1.5, 1.2, -0.4],
+                    [-1.2, -0.2, -0.5]], dtype=float)
+    pos += rng.normal(scale=0.05, size=pos.shape) + np.array([3.0, 4.0, 5.0])
+    mol = Atoms(numbers=[6, 1, 1, 8, 1, 8], positions=pos, cell=np.eye(3) * 12.0, pbc=False)
+    mol.info.update(total_charge=1.0, total_spin=2.0, external_field=[0.02, -0.01, 0.03])
+    return mol
+
+
+def _mib_oracle(model, ats):
+    """oracle() plus mace-torch's virials (-dE/dstrain; its stress is zero for open systems)."""
+    o = oracle(model, ats)
+    out = model(o["batch"].to_dict(), compute_force=True, compute_virials=True, training=False)
+    o["virials"] = out["virials"].detach().numpy().reshape(-1, 3, 3)
+    return o
+
+
+@pytest.fixture(scope="module")
+def mib_cases():
+    """Per (config, pbc_handling): the model, its program, [(atoms, oracle)] (the open molecule in a box, the sample
+    molecule with an isolated atom 20 A away and, for mixed_periodic, a crystal) and, for mixed_periodic, the
+    molecule's periodic twin in the box mace-torch gives the open one (a charged molecule in a tight periodic box:
+    energies of 1e3 eV)."""
+    if _SKIP:
+        pytest.skip(_SKIP)
+    import torch
+
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    torch.set_default_dtype(torch.float64)
+    out = {}
+    for name in MIB_CONFIGS:
+        for mode in ("mixed_periodic", "molecule_in_box"):
+            model = make_polar_model(pbc_handling=mode, **CONFIGS[name])
+            prog = export_model(model)
+            assert all(op.attrs["mode"] == mode for op in prog.ops if op.op in ("lr_feat", "lr_energy"))
+            mol = _mib_molecule()
+            o_mol = _mib_oracle(model, [mol])
+            sample = with_inputs(structures())[1]  # an open molecule with an isolated atom 20 A away (40 A cell)
+            ats, twin = [(mol, o_mol), (sample, _mib_oracle(model, [sample]))], None
+            if mode == "mixed_periodic":
+                t = mol.copy()
+                t.info.update(mol.info)
+                t.set_cell(o_mol["batch"]["cell"].numpy().reshape(3, 3))
+                t.pbc = True
+                twin = (t, oracle(model, [t]))
+                crystal = with_inputs(structures())[0]
+                ats.append((crystal, _mib_oracle(model, [crystal])))
+            out[name, mode] = (model, prog, ats, twin)
+    return out
+
+
+@needs_oracle
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("mode", ["mixed_periodic", "molecule_in_box"])
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cpu_molecule_in_box_against_mace(mib_cases, name, mode, precision):
+    """An open molecule under pbc_handling mixed_periodic / molecule_in_box: k-space in mace-torch's box around the
+    atoms (extent + 2 r_max + 1 along x, y, z; the given cell is not used) plus graph_longrange's monopole, dipole and
+    quadrupole corrections of the energy and the field features. Energies, forces, the strain derivative (mace-torch's
+    virials), charges and dipoles against mace-torch; the same bits with another cell; compute() with the native
+    neighbour list; a batch gives each system what it gets alone; the periodic twin in the same box differs."""
+    from turbomace import load
+
+    model, prog, ats, twin = mib_cases[name, mode]
+    tm = load(prog, radial="exact", precision=precision)
+    fp64 = precision == "fp64"
+    # relative to the magnitudes in both precisions: the synthetic models give energies of 1e2-1e3 eV here
+    tol = (1e-10, 1e-9, 1e-10) if fp64 else FP32_CONTRACT
+    singles = []
+    for at, o in ats:
+        g, kw = graph_inputs(o, [at])
+        res = tm.compute_graph(g, node_energy=True, **kw)
+        _check(at, o, res, *tol, rel=True)
+        _check_multipoles_alone(tm, g, kw, o, res, precision)
+        assert abs(res["node_energy"].sum() - res["energy"][0]) < 1e-9 * max(1.0, abs(res["energy"][0]))
+        dv = np.abs(res["dE_dstrain"][0] + o["virials"][0]).max()
+        assert dv <= (1e-9 if fp64 else 1e-4) * max(1.0, float(np.abs(o["virials"]).max())), (at.pbc, dv)
+        if not any(at.pbc):  # the cell of an open system is not used
+            other = tm.compute_graph(g, node_energy=True, **dict(kw, cells=np.eye(3)[None] * 7.0))
+            for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
+                assert np.array_equal(other[k], res[k]), k
+            nat = tm.compute(at)  # native neighbour list (another edge order), atoms.cell (12 or 40 A) not used
+            _check(at, o, {"energy": [float(nat["energy"])], "forces": nat["forces"]}, *tol, rel=True)
+        singles.append(res)
+    if twin is not None:  # the molecule-in-box corrections matter: the periodic twin is another energy
+        t_at, t_o = twin
+        g, kw = graph_inputs(t_o, [t_at])
+        rt = tm.compute_graph(g, **kw)
+        assert abs(rt["energy"][0] - t_o["energy"][0]) <= tol[0] * abs(t_o["energy"][0])  # (the fp32 contract)
+        assert abs(float(singles[0]["energy"][0]) - float(rt["energy"][0])) > 1.0
+        batch_ats = [at for at, _ in ats] + [t_at]
+        singles.append(rt)
+        g, kw = graph_inputs(oracle(model, batch_ats), batch_ats)
+        res = tm.compute_graph(g, **kw)
+        rel = 1e-11 if fp64 else 1e-5
+        for s, (at, r) in enumerate(zip(batch_ats, singles)):
+            assert abs(res["energy"][s] - r["energy"][0]) <= rel * max(len(at), abs(r["energy"][0])), s
+        _check_multipoles_batch(res, singles, batch_ats, precision)
+
+
+@needs_oracle
+def test_molecule_in_box_finite_differences(mib_cases):
+    """Forces of the open molecule in a box against central differences of the energy, for an atom inside the
+    extent along every axis (moving it leaves mace-torch's box unchanged; the forces are fixed-box derivatives, as
+    mace-torch's)."""
+    from turbomace import load
+
+    _, prog, ats, _ = mib_cases["dipoles", "mixed_periodic"]
+    tm = load(prog, radial="exact")
+    at = ats[0][0]
+    ref = tm.compute(at)
+    for k in range(3):
+        errs = []
+        for h in (1e-3, 1e-4, 1e-5):
+            p, m = at.copy(), at.copy()
+            p.info.update(at.info)
+            m.info.update(at.info)
+            p.positions[0, k] += h
+            m.positions[0, k] -= h
+            fd = -(float(tm.compute(p, forces=False)["energy"]) - float(tm.compute(m, forces=False)["energy"])) / (2 * h)
+            errs.append(abs(fd - ref["forces"][0, k]) / max(1.0, abs(fd)))
+        assert min(errs) < 1e-7, (k, errs)
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_refuses_molecule_in_box(mib_cases):
+    """The CUDA engine does not compute the molecule-in-box corrections: it raises (the CPU engine does)."""
+    from turbomace import load
+
+    skip_unless_cuda()
+    _, prog, ats, _ = mib_cases["dipoles", "mixed_periodic"]
+    at, o = ats[0]
+    g, kw = graph_inputs(o, [at])
     with pytest.raises(ValueError, match="molecule-in-box"):
-        tm2.compute_graph(g_m, **kw_m)
+        load(prog, radial="exact", device="cuda").compute_graph(g, **kw)
 
 
 POLAR1S = os.environ.get("TM_POLAR1S_MODEL", os.path.expanduser("~/.cache/mace/MACE-POLAR-1-S.model"))

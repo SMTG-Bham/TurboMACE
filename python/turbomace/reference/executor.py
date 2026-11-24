@@ -350,7 +350,8 @@ class ReferenceExecutor:
             elif a["mode"] in ("auto", "mixed_periodic", "pbc") and (p.any() or a["mode"] == "pbc"):
                 out.append("k")
             else:
-                raise ValueError("molecule-in-box electrostatics are not supported")
+                raise ValueError("molecule-in-box electrostatics are not in the reference executor (the CPU engine "
+                                 "computes them)")
         return out
 
     @staticmethod
