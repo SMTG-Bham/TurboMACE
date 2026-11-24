@@ -58,8 +58,11 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
 
 def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
     """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, the atoms of a structure with a non-periodic axis
-    counting 1 / _CUDA_NL_OPEN_FACTOR (#104: there the host list is faster for longer)."""
+    counting 1 / _CUDA_NL_OPEN_FACTOR (#104: there the host list is faster for longer). TM_NL_EDGES=0: the rule by
+    atoms alone (periodic cells by their expected edges: test_compute_picks_the_list_by_expected_edges)."""
     import turbomace.model as M
+
+    monkeypatch.setenv("TM_NL_EDGES", "0")
 
     assert (M._CUDA_NL_MIN_ATOMS, M._CUDA_NL_OPEN_FACTOR) == (128, 2)
     a, _, mol = _structures()  # 64 atoms, periodic; a 9-atom molecule
@@ -82,6 +85,52 @@ def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
         model.compute(atoms, stress=False)
         assert bool(calls) == gpu_list
         assert M._cuda_gpu_list(atoms if isinstance(atoms, list) else [atoms]) == gpu_list
+
+
+def test_compute_picks_the_list_by_expected_edges(model, monkeypatch):
+    """#502: a periodic cell counts by its expected edges N^2 / V * 4/3 pi r_max^3 at _CUDA_NL_MIN_EDGES / 128 per
+    atom (the lists cross near 7000 edges): dense small cells take the GPU list, sparse ones the host list longer;
+    open structures count by their atoms as before."""
+    import numpy as np
+    from ase.build import bulk
+
+    import turbomace.model as M
+
+    monkeypatch.delenv("TM_NL_EDGES", raising=False)
+    assert M._CUDA_NL_MIN_EDGES == 7000
+    r = 6.0
+    sto = bulk("Cu", "fcc", a=3.6, cubic=True)  # 4 atoms in 46.7 A^3: 4/3 pi 6^3 / 11.66 = 77.6 neighbours per atom
+    per_atom = 4 / sto.get_volume() * 4 / 3 * np.pi * r ** 3
+
+    def edges_of(n):
+        return n * per_atom
+
+    for rep, want in (((3, 3, 2), edges_of(72) >= 7000), ((3, 3, 3), True), ((2, 2, 2), False)):
+        at = sto * rep
+        assert M._cuda_gpu_list([at], r) == want, (len(at), edges_of(len(at)))
+    assert not M._cuda_gpu_list([sto * (3, 3, 3)], 3.0)  # a short cutoff: 8x fewer edges
+    loose = bulk("Cu", "fcc", a=7.2, cubic=True) * (4, 4, 4)  # 256 atoms at 1/8 of the density: ~2500 edges
+    assert not M._cuda_gpu_list([loose], r)
+    assert M._cuda_gpu_list([loose], r) != M._cuda_gpu_list([loose], None)  # by atoms it would take the GPU list
+    big = bulk("Cu", "fcc", a=20.0) * (11, 10, 10)  # 1100 atoms: the GPU list whatever the density
+    assert M._cuda_gpu_list([big], r)
+    mol = sto.copy()
+    mol.pbc = False
+    assert M._cuda_gpu_list([mol * (4, 4, 4)], r) == M._cuda_gpu_list([mol * (4, 4, 4)], None)  # open: by atoms
+    monkeypatch.setenv("TM_NL_EDGES", "0")
+    assert M._cuda_gpu_list([sto * (3, 3, 2)], r) is False  # 72 atoms: under 128
+    calls = []
+    orig = M.TurboMACE._compute_cuda
+
+    def spy(self, *args, **kwargs):
+        calls.append(1)
+        return orig(self, *args, **kwargs)
+
+    monkeypatch.setattr(M.TurboMACE, "_compute_cuda", spy)
+    monkeypatch.delenv("TM_NL_EDGES")
+    dense = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 2)  # 144 atoms... (and a model's own cutoff)
+    model.compute(dense, stress=False)
+    assert bool(calls) == M._cuda_gpu_list([dense], model.r_max)
 
 
 def test_host_extent_gives_the_device_search_edges(model, monkeypatch):

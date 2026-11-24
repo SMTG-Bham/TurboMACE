@@ -45,13 +45,39 @@ _CUDA_NL_MIN_ATOMS = 128
 _CUDA_NL_OPEN_FACTOR = 2
 
 
-def _cuda_gpu_list(atoms_list) -> bool:
-    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the two constants)."""
+# #502: the two lists cross at about this many edges of periodic cells (SrTiO3 at 90 atoms, Si at about 155 with
+# MACE-OMAT-0 medium's 6 A, #104 round 10), so a periodic cell counts by its expected edges, N^2 / V * 4/3 pi r_max^3,
+# at _CUDA_NL_MIN_EDGES / 128 edges per atom: a dense cell takes the GPU list below 128 atoms, a sparse
+# one from more. Structures with a non-periodic axis count by their atoms as before. TM_NL_EDGES=0: by atoms alone.
+_CUDA_NL_MIN_EDGES = 7000
+_CUDA_NL_EDGES_MAX_ATOMS = 1024  # calls of this many atoms take the GPU list whatever their density
+
+
+def _cuda_gpu_list(atoms_list, r_max=None) -> bool:
+    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the constants above).
+
+    ``r_max``: the model's cutoff; with it (and TM_NL_EDGES not ``0``) periodic cells count by their expected edges."""
     n_atoms = sum(len(a) for a in atoms_list)
-    if n_atoms < _CUDA_NL_MIN_ATOMS:
-        return False
     n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
-    return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
+    if r_max is None or n_atoms == n_open or os.environ.get("TM_NL_EDGES", "") == "0":
+        if n_atoms < _CUDA_NL_MIN_ATOMS:
+            return False
+        return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
+    if _CUDA_NL_MIN_ATOMS <= 0:
+        return True
+    if n_atoms >= _CUDA_NL_EDGES_MAX_ATOMS * max(1.0, _CUDA_NL_MIN_ATOMS / 128):
+        return True
+    per_atom = _CUDA_NL_MIN_EDGES / 128  # (a threshold moved off 128 atoms scales the edges with it)
+    sphere = 4.0 / 3.0 * np.pi * float(r_max) ** 3
+    edges = per_atom * n_open / _CUDA_NL_OPEN_FACTOR
+    for a in atoms_list:
+        if not np.all(a.pbc):
+            continue
+        (a0, a1, a2), (b0, b1, b2), (c0, c1, c2) = np.asarray(a.cell.array, dtype=np.float64).tolist()
+        vol = abs(a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0))  # (a few us)
+        n = len(a)
+        edges += n * n / vol * sphere if vol > 1e-10 else n * per_atom
+    return edges >= per_atom * _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
@@ -1596,7 +1622,7 @@ class TurboMACE:
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda and _cuda_gpu_list(atoms_list):
+        if self.is_cuda and _cuda_gpu_list(atoms_list, self.r_max):
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
