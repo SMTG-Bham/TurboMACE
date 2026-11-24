@@ -56,6 +56,47 @@ def test_batch_matches_recorded_order_and_previous_loop(monkeypatch):
     assert nlc.digest([a.numpy() for a in new]) == GOLDEN["batch_66"]
 
 
+def _random_small(rng, kind):
+    """A small cell (1-40 atoms, many images): ``cubic``, ``skewed`` (triclinic), ``thin`` (one short axis) or
+    ``partial`` (a random subset of periodic axes); some atoms lie outside the cell."""
+    n = int(rng.integers(1, 41))
+    cell = np.diag(rng.uniform(2.5, 6.0, 3))
+    if kind in ("skewed", "partial"):
+        cell[1, 0], cell[2, 0], cell[2, 1] = rng.uniform(-2.0, 2.0, 3)
+    if kind == "thin":
+        cell = np.diag([rng.uniform(7.0, 11.0), rng.uniform(7.0, 11.0), rng.uniform(1.2, 2.5)])
+        cell[2, :2] = rng.uniform(-1.0, 1.0, 2)
+    pbc = [True] * 3
+    if kind == "partial":
+        pbc = [bool(b) for b in rng.integers(0, 2, 3)]
+        pbc[int(rng.integers(0, 3))] = True
+    pos = rng.random((n, 3)) @ cell + rng.normal(0.0, 0.5, (n, 3))
+    return pos, cell, pbc, float(rng.uniform(3.0, 7.0))
+
+
+@pytest.mark.parametrize("kind", ["cubic", "skewed", "thin", "partial"])
+def test_small_cells_match_previous_path(kind, monkeypatch):
+    """The serial setup of small systems (one candidate vector and one search buffer, #507) returns the earlier
+    path's edges in its order, alone and in a batch."""
+    rng = np.random.default_rng(["cubic", "skewed", "thin", "partial"].index(kind) + 507)
+    cases = [_random_small(rng, kind) for _ in range(30)]
+    for pos, cell, pbc, cutoff in cases:
+        monkeypatch.delenv("TM_NL_PAR", raising=False)
+        new = _core.neighbor_list(pos, cell, pbc, cutoff)
+        monkeypatch.setenv("TM_NL_PAR", "0")
+        old = _core.neighbor_list(pos, cell, pbc, cutoff)
+        assert all(a.dtype == b.dtype and np.array_equal(a, b) for a, b in zip(new, old))
+    cutoff = 5.0
+    pos = np.concatenate([c[0] for c in cases])
+    sysidx = np.repeat(np.arange(len(cases)), [len(c[0]) for c in cases])
+    cells, pbcs = np.stack([c[1] for c in cases]), np.array([c[2] for c in cases])
+    monkeypatch.delenv("TM_NL_PAR", raising=False)
+    new = nlc.batched(pos, cells, pbcs, sysidx, len(cases), cutoff)
+    monkeypatch.setenv("TM_NL_PAR", "0")
+    old = nlc.batched(pos, cells, pbcs, sysidx, len(cases), cutoff)
+    assert all(np.array_equal(a.numpy(), b.numpy()) for a, b in zip(new, old))
+
+
 def test_order_independent_of_thread_count():
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "support", "nl_order_cases.py")
     for threads in ("1", "16"):

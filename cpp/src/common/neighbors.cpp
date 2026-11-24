@@ -145,6 +145,20 @@ struct Grid {
   bool inside(const int* b) const {
     return !(b[0] < 0 || b[1] < 0 || b[2] < 0 || b[0] >= nb[0] || b[1] >= nb[1] || b[2] >= nb[2]);
   }
+  // bin_of followed by inside, the flat bin index when inside: the same error and the same bins, but a point
+  // outside the box costs no division (most image points of a small cell are outside, #507)
+  bool bin_in(const double* p, int64_t& bin) const {
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(p[k])) throw std::runtime_error("neighbour list: nonfinite wrapped or image position");
+    int b[3];
+    for (int k = 0; k < 3; ++k) {
+      if (p[k] < lo[k] || p[k] >= hi[k]) return false;
+      b[k] = int((p[k] - lo[k]) / (hi[k] - lo[k]) * nb[k]);
+      if (b[k] < 0 || b[k] >= nb[k]) return false;
+    }
+    bin = (int64_t(b[0]) * nb[1] + b[1]) * nb[2] + b[2];
+    return true;
+  }
 };
 
 void make_grid(int64_t N, const double* x, double cutoff, size_t npts, Grid& g) {
@@ -316,7 +330,9 @@ void neighbor_list_v0(int64_t N, const double* pos, const double* cell, const bo
 //   point and gathered them through an index);
 // - the bins of one (a, b) row scanned as one contiguous range (they are adjacent in the sorted array);
 // - each search chunk's edges written into the output at their offset in parallel, instead of a serial
-//   concatenation.
+//   concatenation;
+// - serially (small systems, and every system of a batch under 256 atoms) one candidate vector and one search
+//   buffer instead of one per image and per chunk, and no division for a point outside the box (#507).
 // Parallel thresholds only change who computes what, never the order.
 constexpr int64_t kParWrap = 4096;     // atoms
 constexpr int64_t kParPoints = 16384;  // image points
@@ -364,7 +380,9 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
   Grid g;
   make_grid(N, x.data(), cutoff, npts, g);
   const int64_t nbins = g.nbins;
-  // In-box points, per task over a fixed split of the (image, atom) range, in that order.
+  // In-box points, per task over a fixed split of the (image, atom) range, in that order. Serially the tasks run in
+  // order and append to one vector (a vector per task cost a few allocations per image: in a small cell with many
+  // images that was most of this phase, #507).
   struct Cand {
     Hot h;
     int64_t bin;
@@ -372,22 +390,20 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
   const bool par_pts = threads && int64_t(npts) >= kParPoints;
   const int64_t nsub = par_pts ? std::max<int64_t>(1, std::min<int64_t>(N / 1024, int64_t(256 / nimg) + 1)) : 1;
   const int64_t ntask = int64_t(nimg) * nsub;
-  std::vector<std::vector<Cand>> cand(ntask);
+  std::vector<std::vector<Cand>> cand(par_pts ? ntask : 1);
+  if (!par_pts) cand[0].reserve(std::min<size_t>(npts, 4096));
   for_tasks(ntask, par_pts, [&](int64_t t) {
     const int64_t m = t / nsub, sub = t % nsub;
     const int64_t i0 = N * sub / nsub, i1 = N * (sub + 1) / nsub;
     const int a = img[m][0], b = img[m][1], c = img[m][2];
-    auto& out = cand[t];
+    auto& out = cand[par_pts ? t : 0];
     for (int64_t i = i0; i < i1; ++i) {
       Cand q;
       for (int k = 0; k < 3; ++k)
         q.h.p[k] = x[3 * i + k] + a * cell[k] + b * cell[3 + k] + c * cell[6 + k];
-      int bb[3];
-      g.bin_of(q.h.p, bb);
-      if (!g.inside(bb)) continue;
+      if (!g.bin_in(q.h.p, q.bin)) continue;
       q.h.atom = int32_t(i);
       q.h.img = int32_t(m);
-      q.bin = (int64_t(bb[0]) * g.nb[1] + bb[1]) * g.nb[2] + bb[2];
       out.push_back(q);
     }
   });
@@ -405,9 +421,9 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
     }
   }
   // Pair search over fixed chunks of atoms (as the old path: at most 256), each into its own buffer of
-  // (i, j, S0, S1, S2) rows.
-  const int64_t nchunk = std::min<int64_t>(N, 256);
+  // (i, j, S0, S1, S2) rows. A serial search is one chunk (the same rows in the same order, one growing buffer).
   const bool par_search = threads && N >= kParSearch;
+  const int64_t nchunk = par_search ? std::min<int64_t>(N, 256) : 1;
   std::vector<std::vector<int32_t>> buf(nchunk);
   for_tasks(nchunk, par_search, [&](int64_t chunk) {
     const int64_t i0 = N * chunk / nchunk, i1 = N * (chunk + 1) / nchunk;
