@@ -97,6 +97,32 @@ def test_small_cells_match_previous_path(kind, monkeypatch):
     assert all(np.array_equal(a.numpy(), b.numpy()) for a, b in zip(new, old))
 
 
+def test_mixed_serial_and_threaded_setups_match_previous_path(monkeypatch):
+    """The other combinations of the default path (#507): a 40-atom cell with over 16384 image points (threaded
+    points, one search chunk) and a 150-atom slab (serial points, threaded search), alone and in a batch (where both
+    are searched serially, one system per thread)."""
+    rng = np.random.default_rng(5070)
+    tiny = np.diag([2.2, 2.4, 2.0])
+    tiny[2, 0] = 0.4
+    slab = np.diag([9.0, 8.0, 10.0])
+    slab[1, 0] = 1.5
+    cases = [(rng.random((40, 3)) @ tiny, tiny, [True] * 3), (rng.random((150, 3)) @ slab, slab, [True, True, False])]
+    for (pos, cell, pbc), cutoff in zip(cases, (7.0, 5.0)):
+        monkeypatch.delenv("TM_NL_PAR", raising=False)
+        new = _core.neighbor_list(pos, cell, pbc, cutoff)
+        monkeypatch.setenv("TM_NL_PAR", "0")
+        old = _core.neighbor_list(pos, cell, pbc, cutoff)
+        assert all(np.array_equal(a, b) for a, b in zip(new, old))
+    pos = np.concatenate([c[0] for c in cases])
+    sysidx = np.repeat([0, 1], [40, 150])
+    cells, pbcs = np.stack([c[1] for c in cases]), np.array([c[2] for c in cases])
+    monkeypatch.delenv("TM_NL_PAR", raising=False)
+    new = nlc.batched(pos, cells, pbcs, sysidx, 2, 5.0)
+    monkeypatch.setenv("TM_NL_PAR", "0")
+    old = nlc.batched(pos, cells, pbcs, sysidx, 2, 5.0)
+    assert all(np.array_equal(a.numpy(), b.numpy()) for a, b in zip(new, old))
+
+
 def test_order_independent_of_thread_count():
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "support", "nl_order_cases.py")
     for threads in ("1", "16"):
