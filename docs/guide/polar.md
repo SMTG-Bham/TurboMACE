@@ -107,7 +107,8 @@ atoms; `compute` reports no stress for open structures. `molecule_in_box` refuse
 direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
 polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
 instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
-TurboMACE.
+TurboMACE. Under `pbc` and `slab`, an open structure still runs in k-space in the cell given with it (a zero cell
+raises), whereas mace-torch's calculator uses its box around the atoms there too; the two then differ.
 
 Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
 Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination
