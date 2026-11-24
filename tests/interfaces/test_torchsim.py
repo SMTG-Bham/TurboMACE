@@ -206,7 +206,8 @@ def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models)
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
                   pbc=[True, True, False])
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
-    cached = TorchSimModel(tm, skin=0.5)
+    # TurboMACE's search: torch-sim's default list is refused for such cells (#490)
+    cached = TorchSimModel(tm, skin=0.5, neighbor_list_fn=_turbomace_nl)
     cached(state)
     assert cached._cache["mode"] == "cell_must_match"
     version = cached._cache["version"]
@@ -420,3 +421,44 @@ def test_mixed_periodicity_batch_gets_per_system_stress(models):
     np.testing.assert_allclose(out["stress"].numpy(), ref["stress"], rtol=0, atol=1e-10)
     assert np.abs(out["stress"][[0, 3]].numpy()).max() > 1e-4  # the periodic systems really have stress
     assert not out["stress"][[1, 2]].any()
+
+
+def _duck_state(ats):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        positions=torch.tensor(np.concatenate([a.positions for a in ats])),
+        row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
+        pbc=torch.tensor(np.stack([a.pbc for a in ats])),
+        atomic_numbers=torch.tensor(np.concatenate([a.numbers for a in ats])),
+        system_idx=torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+
+
+def _turbomace_nl(pos, cell, pbc, cutoff, system):
+    """TurboMACE's CPU search with torch-sim's neighbour-list signature."""
+    from turbomace.neighbors import batched_neighbor_list
+
+    cell = cell.reshape(-1, 3, 3)
+    snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, float(cutoff), system, cell.shape[0])
+    return torch.stack([snd, rcv]).long(), esys.long(), sh
+
+
+def test_partial_pbc_singular_cell(models):
+    """#490: torch-sim's default neighbour list gave wrong energies for a slab with a singular cell (ASE's
+    ``[a, b, 0]``), so the adapter refuses it, naming the system; a zero cell of an open molecule is fine. With
+    TurboMACE's own search the slab gives compute()'s energies."""
+    from support.helpers import open_cell_cases, sample_structures
+
+    _, tm = models
+    cases = open_cell_cases()
+    ats = [sample_structures()[0], cases["slab_zero_c"][0], cases["wire_z"][0]]
+    with pytest.raises(ValueError, match=r"system\(s\) \[1, 2\] are periodic in some directions only"):
+        TorchSimModel(tm, skin=0.5)(_duck_state(ats))
+    mol = Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]])  # zero cell, not periodic
+    out = TorchSimModel(tm, skin=0.5)(_duck_state([ats[0], mol]))
+    np.testing.assert_allclose(out["energy"].numpy(), tm.compute([ats[0], mol])["energy"], rtol=0, atol=1e-10)
+    out = TorchSimModel(tm, skin=0.5, neighbor_list_fn=_turbomace_nl)(_duck_state(ats))
+    ref = tm.compute(ats)
+    np.testing.assert_allclose(out["energy"].numpy(), ref["energy"], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(out["forces"].numpy(), ref["forces"], rtol=0, atol=1e-10)
+    assert not out["stress"][1:].any()

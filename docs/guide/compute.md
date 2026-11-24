@@ -237,6 +237,21 @@ print(abs(res["node_energy"].sum() - res["energy"]))   # per-atom energies sum t
 structures whose atoms are in random order run faster after sorting the atoms spatially: see "Order of the atoms
 in the input" in {doc}`../performance`.
 
+A structure periodic in some directions only (a slab, `pbc=(True, True, False)`, or a wire) needs only its periodic
+cell vectors: the vector along a non-periodic direction may be zero, as in ASE's `Atoms(pbc=[1, 1, 0],
+cell=[a, b, 0])`, or otherwise dependent on the periodic ones. When such a cell is singular, the neighbour searches
+(CPU, CUDA and Metal) replace its non-periodic vectors by unit vectors orthogonal to the periodic ones, for their
+fractional coordinates only; no periodic image is taken along those directions, so the edges, energies and forces
+are those of the same structure with any proper vacuum vector (#490). A cell that is invertible is used as it is,
+bit for bit as before. The periodic vectors themselves must be independent, and a singular cell periodic in all
+three directions still raises. The stress stays zero for such structures (it is defined for cells periodic in all
+three directions only). Paths that sum images along all three cell vectors still need a cell of non-zero volume
+and raise a `RuntimeError` for a singular one: D4's charge model (`D4 ... needs a cell of non-zero volume`,
+{doc}`dispersion`) and the k-space sums of polar models (`polar: system ... has a singular cell`, {doc}`polar`);
+in a batched `md()` run only those structures fail.
+The torch-sim adapter refuses such a cell with torch-sim's default neighbour list, which returned wrong pairs for
+it ({doc}`interfaces`).
+
 | Key | Present when | Shape | Unit |
 | --- | --- | --- | --- |
 | `energy` | always | scalar | eV |
@@ -346,8 +361,8 @@ tensors in float64, int32 indices; on Metal also float32 `mps` tensors). For gra
 PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
-non-finite positions and singular periodic cells with a `RuntimeError`. A periodic cell must also be
-invertible as a whole when only some directions are periodic (a slab needs a non-zero c vector).
+non-finite positions and singular periodic cells with a `RuntimeError`; a partially periodic cell may be singular
+along its non-periodic directions (see above).
 
 A thin or skewed cell with a large cutoff spans many periodic images: the search takes
 `ceil(cutoff / plane spacing)` images on each side of each periodic direction, and every atom in every image is

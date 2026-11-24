@@ -127,6 +127,25 @@ def test_forces_are_the_energy_derivative(make):
             assert abs(-(e[0] - e[1]) / (2 * h) - res["forces"][i, k]) < 2e-6, (i, k)
 
 
+def test_singular_open_cell_vectors():
+    """#490: D3 takes a slab or wire whose cell is zero along its open directions (ASE's ``[a, b, 0]``) and gives the
+    result of any vacuum vector (its sums run along the periodic directions only). D4's charge model sums the images
+    along all three cell vectors (as dftd4), so it needs a cell of non-zero volume and says so."""
+    d3_row = next(json.loads(l) for l in (FIXTURES / "dftd3-1.6.0" / "partial_pbc.jsonl").read_text().splitlines()
+                  if "parameters" in json.loads(l))
+    d3 = fixture_config("d3", dict(d3_row, cutoffs_bohr={"cn": 30.0, "disp2": 60.0, "disp3": 40.0}))
+    for make, axes in ((_hbn, (2,)), (_wire, (0, 1))):
+        at = make(14.0)
+        zero = at.cell.array.copy()
+        zero[list(axes)] = 0.0
+        a = _evaluate(at.numbers, at.positions, at.cell.array, at.pbc, config=d3)
+        b = _evaluate(at.numbers, at.positions, zero, at.pbc, config=d3)
+        for key in ("energy", "forces", "virial"):
+            np.testing.assert_allclose(a[key], b[key], rtol=1e-12, atol=1e-12, err_msg=key)
+        with pytest.raises(RuntimeError, match="needs a cell of non-zero volume"):
+            _evaluate(at.numbers, at.positions, zero, at.pbc)
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize("make", [_hbn, _wire], ids=["slab", "wire"])
 def test_cuda_matches_the_host(make):

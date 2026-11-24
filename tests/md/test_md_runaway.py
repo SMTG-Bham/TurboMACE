@@ -180,6 +180,67 @@ def test_collapsed_cell_image_count_fails_alone(monkeypatch, sync):
     assert "the cell collapsed" in msg and "periodic image count exceeds integer range" in msg, msg
 
 
+def test_coincident_atoms_fail_alone_beside_an_open_singular_cell():
+    """#490: beside a slab whose c vector is zero (periodic along a and b only), a structure with coincident atoms fails
+    alone (the failure path judges the slab's cell by the search's frame); the slab runs to the end exactly as it does
+    alone."""
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3, noise="hash")
+    ok, wild = _structures()
+    slab = ok.copy()
+    slab.pbc = (True, True, False)
+    cell = slab.cell.array.copy()
+    cell[2] = 0.0
+    slab.set_cell(cell, scale_atoms=False)
+    wild.set_velocities(ok.get_velocities())
+    wild.positions[5] = wild.positions[0]
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(neighbour list: coincident atoms"):
+        res = md.run([slab, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 0
+    assert not res[0].failed and res[0].steps == 20
+    (alone,) = md.run([slab], temperature=40.0, steps=20, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
+
+
+def _cell_refusing_model(kind):
+    """A synthetic model whose sums take images along all three cell vectors: polar (k-space) or MACE + D4 (charges)."""
+    from turbomace import Dispersion, _core, load
+    from turbomace._testing import make_model, make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    if kind == "polar":
+        try:
+            return load(export_model(make_polar_model(num_interactions=1, recursion_steps=1)), radial="exact")
+        except (ImportError, TypeError) as exc:  # graph_longrange / PolarMACE are optional
+            pytest.skip(f"polar model unavailable ({exc})")
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("needs the host dispersion component")
+    d4 = Dispersion(model="d4", method="pbe", cutoff={"cn": 6, "disp2": 8, "disp3": 6})
+    return load(export_model(make_model()), radial="exact", dispersion=d4)
+
+
+@pytest.mark.parametrize("kind", ["polar", "d4"])
+def test_cell_refused_by_the_model_fails_alone(kind):
+    """#490: the searches take a slab whose c vector is zero, but polar k-space and D4's charge model need a cell of
+    non-zero volume and raise. In a batch only that slab fails (as when the search refused it); the proper slab
+    beside it runs to the end exactly as it does alone."""
+    from support.helpers import open_cell_cases
+
+    tm = _cell_refusing_model(kind)
+    bad, _, good = open_cell_cases()["slab_zero_c"]
+    ats = [good.copy(), bad.copy()]
+    for a in ats:
+        a.info.update(total_charge=0.0, total_spin=1.0)
+    md = MD(tm, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=2, seed=3, noise="hash")
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(a cell singular along its non-periodic"):
+        res = md.run(ats, temperature=300.0, steps=6, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 0
+    assert not res[0].failed and res[0].steps == 6
+    (alone,) = md.run(ats[:1], temperature=300.0, steps=6, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
+
+
 def test_collapsed_cell_point_limit_fails_alone(monkeypatch):
     """#490: squashed to a 1.05e-6 A plane spacing, the cell spans about 1.7e7 images along c, within the CPU search's
     per-direction and total image limits, but 32 atoms in 9 x 1.7e7 images are about 5e9 candidate points, beyond its

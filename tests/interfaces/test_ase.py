@@ -142,6 +142,29 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
     assert fast.atoms is not theirs and theirs.positions[0, 0] != atoms.positions[0, 0]
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ase_partial_pbc_singular_cell(precision):
+    """#490: the ASE calculator takes a slab or wire whose cell is singular along its open directions (ASE's
+    ``Atoms(pbc=[1, 1, 0], cell=[a, b, 0])``), through its skin list too: the results are bit for bit those of the same
+    structure with the search's frame written out. The stress is not available, as for any slab."""
+    from ase.calculators.calculator import PropertyNotImplementedError
+
+    from support.helpers import open_cell_cases
+
+    tm = load(export_model(make_model()), radial="exact", precision=precision)
+    for name, (bad, frame, _) in open_cell_cases().items():
+        out = []
+        for at in (bad.copy(), frame.copy()):
+            at.calc = TurboMACECalculator(tm)
+            first = (at.get_potential_energy(), at.get_forces())
+            at.positions[0] += 0.05  # within the skin: the list is reused
+            out.append(first + (at.get_potential_energy(), at.get_forces()))
+            with pytest.raises(PropertyNotImplementedError):
+                at.get_stress()
+        for a, b in zip(*out):
+            assert np.array_equal(a, b), name
+
+
 # ---- check_state returns ASE's change list, 10x cheaper (#505) ----
 
 
