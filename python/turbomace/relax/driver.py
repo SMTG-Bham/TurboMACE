@@ -41,8 +41,7 @@ whole batch's list. Splicing the kept structures' lists in and searching only th
 and not kept (#517): on the CPU (Ice Lake, 16 threads, MACE-OMAT-0 medium, 1024 structures of 1-16 atoms,
 batches of 32-256) the search a splice would skip was 0.5-1.4% of the run, and the results are not
 bit-identical to the rebuild (a kept list built at older positions has a different skin shell: 1e-14 eV,
-4e-15 eV/Angstrom), while splicing lists built at the same positions is. A refill step's evaluation took about
-twice a plain step's, and the whole-batch search was under 10% of that difference.
+4e-15 eV/Angstrom), while splicing lists built at the same positions is.
 """
 
 from __future__ import annotations
