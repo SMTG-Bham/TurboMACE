@@ -293,6 +293,24 @@ bool Engine::skip_ghosts() const {
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
+  // A rejected input (std::runtime_error, raised before anything changes) keeps the previous graph. Any other failure
+  // (std::bad_alloc in a resize) can come after some of its arrays were rewritten: the engine then holds no graph,
+  // so the next call rebuilds instead of reusing a mixed one under the previous version (#490).
+  try {
+    build_graph_checked(N, E, S, species, system, sender, receiver);
+  } catch (const std::runtime_error&) {
+    throw;
+  } catch (...) {
+    graph_version = -1;
+    owned = false;
+    outputs_ready = false;
+    throw;
+  }
+}
+
+void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                                 const int32_t* system, const int32_t* sender,
+                                 const int32_t* receiver) {
   owned_rows = -1;
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
@@ -318,7 +336,10 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
-  graph_version = nl_version;
+  // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
+  // them under this version (#490)
+  graph_version = -1;
+  owned = false;
   halo.mapped_version = -2;
   int32_t lo = 0, hi = 0;
   for (int64_t k = 0; k < 3 * E; ++k) {
@@ -346,6 +367,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
     for (int64_t e = 0; e < E; ++e)
       for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
   }
+  graph_version = nl_version;
   owned = true;
 }
 

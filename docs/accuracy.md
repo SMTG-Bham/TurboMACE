@@ -435,7 +435,7 @@ errors you can meet:
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell (a partially periodic cell may be singular along its non-periodic directions, #490, except for D4 and polar k-space sums) | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
 | `radial=` or `spline_tol=` given to an adapter with an already loaded model that uses different values | `ValueError` |
-| Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |
+| Second derivatives (`create_graph=True`, Hessians) through the torch op (use `turbomace.training`) | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
@@ -449,6 +449,22 @@ After a geometry error the model stays usable. A CUDA out-of-memory error is rai
 themselves and retry with smaller batches. The next call chooses its memory plan (receiver tiles, host
 offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
 memory is free again it gives a fresh model's results bit for bit and at its speed.
+
+The same holds for other failures in the middle of a call (#490). A failed call is rolled back: the CUDA engine drops
+its graph, graph version, prepared tables, captured CUDA graph and memory plan (the buffers it grew are kept), the CPU
+engine its graph when a rebuild failed part way, so the next call rebuilds them as a freshly loaded model would. Not
+the previous graph is restored, but a fresh one is built: the results then equal a fresh model's bit for bit. This
+covers CUDA runtime errors other than out of memory (an invalid argument, a failed graph launch), cuBLAS errors, host
+allocation failures (`MemoryError`) and rejected inputs; a failed NVRTC compile is not an error at all (the generic
+kernels run instead). A failed `set_halo` (domain decomposition) leaves no halo: the next evaluation raises a
+`RuntimeError` until `set_halo` succeeds or `clear_halo` is called.
+
+Only a sticky CUDA error makes a CUDA model unusable: a kernel fault such as an illegal memory access, a failed
+launch, a device-side assert or an uncorrectable ECC error. It loses the CUDA context of the whole process (every later
+CUDA call fails, PyTorch's too), and only a new process recovers; reloading the model in the same process does not.
+The error says so (`... start a new process ...`), and every later call of that model raises
+`RuntimeError: CUDA engine is unusable: ...`. The engine also treats any CUDA error after which CUDA still fails once
+the call is rolled back as sticky. The checks run only after a failure: a successful call does no extra work.
 
 The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,
