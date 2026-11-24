@@ -488,8 +488,12 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
+    // A kept arena that is too small (a rebuilt graph with a few more edges: the MD and relaxation drivers keep the
+    // workspace across rebuilds when the next list fits, #505) grows with 1/32 headroom, so the rebuilds after it keep
+    // it instead of faulting a new arena in; a first allocation (or one after release_workspace) is exact.
+    const int64_t want = arena.empty() ? used : used + used / 32;
     decltype(arena)().swap(arena);
-    arena.resize(size_t(used));
+    arena.resize(size_t(want));
   }
   for (auto& v : values) {
     v.data.release();
