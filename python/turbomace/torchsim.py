@@ -227,11 +227,27 @@ class TorchSimModel(ModelInterface):
                 c["dev_" + k] = c[k].to(self._device)
 
     def _features(self, state):
+        from .embedding import program_heads
+
         spec = self.tm.program.meta.get("embedding")
-        if not spec:
+        heads = bool(program_heads(self.tm.program))
+        if not spec and not heads:
             return None
         out = {}
-        for f in spec["features"]:
+        if heads:  # several heads in one program (#516): one head per system, required
+            # torch-sim keeps a per-system extra (state.system_extras["head"]) through its split, slicing, pop,
+            # concatenation and state conversions, and state.head reads it; a plain attribute is dropped by them.
+            # A state without a head is refused rather than given the default head, so a head lost on the way
+            # (an autobatcher's split and concatenation of a state that carried a plain attribute) cannot pass
+            # silently.
+            v = system_value(state, ("head",))
+            if v is None:
+                raise ValueError(
+                    f"this model has several heads {program_heads(self.tm.program)}: set the head of every system "
+                    "as state.system_extras['head'] = torch.tensor([program-head index per system]) (kept through "
+                    "torch-sim's split and concatenation; a plain state.head attribute is not)")
+            out["head"] = v
+        for f in (spec or {}).get("features", ()):
             name = f["name"]
             # torch-sim names (charge / spin), possibly in extras; an attribute that is None counts as absent
             v = system_value(state, (name, name.replace("total_", "")))
@@ -252,7 +268,11 @@ class TorchSimModel(ModelInterface):
             attributes are used if present; otherwise the defaults apply. A polar model also reads an
             optional ``external_field`` attribute, shape ``(S, 3)`` (or ``(3,)``, applied to every
             system), in the units of :mod:`turbomace.polar`; a missing field is zero. Models without
-            polar inputs do not use it.
+            polar inputs do not use it. A program with several heads (``export_model(..., heads=...)``, #516)
+            needs the head of every system: ``state.system_extras["head"]``, an integer tensor of program-head
+            indices (``program.meta["program_heads"]``), which torch-sim keeps through its split, slicing and
+            concatenation (autobatching). A plain ``state.head`` attribute (indices or head names) is read too,
+            but torch-sim drops it when it copies the state.
         **_
             Ignored.
 
@@ -273,8 +293,8 @@ class TorchSimModel(ModelInterface):
         Raises
         ------
         ValueError
-            If the state contains an element the model does not support, or the model needs an
-            input feature that is missing.
+            If the state contains an element the model does not support, the model needs an
+            input feature that is missing, or a model with several heads gets a state without a head.
         """
         mps = self._device.type == "mps"
         # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in

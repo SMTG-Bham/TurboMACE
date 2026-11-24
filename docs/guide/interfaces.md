@@ -32,6 +32,15 @@ phonons.
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
 
+**Change detection.** `check_state` returns the same list of changed properties as ASE's `compare_atoms`
+(`positions`, `numbers`, `cell`, `pbc`, `initial_charges`, `initial_magmoms`, an array present on one side only),
+plus `features`, `polar_inputs` and `dispersion_charge` when the model reads them from `atoms.info`. Its comparison
+is a cheaper equivalent of ASE's (identical arrays and a finite largest difference are decided without
+`np.allclose`; NaN or infinity defer to ASE's own test), 14-19 us per call instead of 115-145 us (#505; Ice Lake
+node, 5 to 216 atoms, ASE 3.29).
+`TM_ASE_CHECK=0` uses ASE's own comparison. ASE lists the changed arrays in set order; this one lists `cell` and
+`pbc` first, then the arrays in ASE's `all_changes` order.
+
 With a path, the model is loaded on the CPU in fp64 unless you pass `device`. To control precision,
 load the model yourself. Passing `radial` or `spline_tol` that differ from an already loaded model
 raises `ValueError`.

@@ -95,6 +95,42 @@ inline bool all_lanes(M mask) {
 #endif
 }
 
+// The lanes of a comparison result as bits (lane l -> bit l).
+template <class M>
+inline unsigned lane_bits(M mask) {
+#if defined(__AVX__) && TM_SIMD_BYTES == 32
+  return static_cast<unsigned>(_mm256_movemask_pd((__m256d)mask));
+#else
+  unsigned bits = 0;
+  for (int l = 0; l < W; ++l) bits |= static_cast<unsigned>(mask[l] & 1) << l;
+  return bits;
+#endif
+}
+
+// Records of four doubles at ``base + 4 idx[l]``: record idx[l] += (a[l], b[l], c[l], d[l]) for the lanes
+// l < ``lanes``, one lane after the other in lane order (two lanes may name the same record, as the periodic
+// images of one atom do). With 256-bit registers the four vectors are transposed and each lane's update is
+// one vector load, add and store; the additions are the scalar ones, so every entry gets the same bits as
+// four separate scalar updates in the same order. ``base`` is 32-byte aligned.
+inline void add_lanes_to_records(vd a, vd b, vd c, vd d, const std::int32_t* idx, int lanes, double* base) {
+#if VF_HOST_TRANSPOSE
+  transpose(a, b, c, d);
+  const vd rows[4] = {a, b, c, d};
+  for (int l = 0; l < lanes; ++l) {
+    double* r = base + 4 * static_cast<std::size_t>(idx[l]);
+    store(r, load(r) + rows[l]);
+  }
+#else
+  for (int l = 0; l < lanes; ++l) {
+    double* r = base + 4 * static_cast<std::size_t>(idx[l]);
+    r[0] += a[l];
+    r[1] += b[l];
+    r[2] += c[l];
+    r[3] += d[l];
+  }
+#endif
+}
+
 #if defined(__AVX2__) && TM_SIMD_BYTES == 32
 // For each 4-bit lane mask: the permutation that moves the selected lanes to the front, in lane order, as
 // 32-bit halves of the 64-bit lanes (vpermd) and as bytes of four 32-bit integers (pshufb).
@@ -155,6 +191,21 @@ inline std::size_t append_selected(M mask, std::int32_t first, vd value, std::in
 #define VF_HOST_FMA 0
 #endif
 
+// The value of ``x`` as an opaque operand: the compiler cannot see that it is a product, so it cannot fuse it
+// into a following addition (no fused multiply-add is formed across this point; the value is unchanged).
+// Without hardware FMA nothing is fused and this is a no-op.
+template <class T>
+inline T opaque(T x) {
+#if VF_HOST_FMA && defined(__GNUC__)
+#if defined(__AVX__)
+  __asm__("" : "+x"(x));
+#else
+  __asm__("" : "+m"(x));
+#endif
+#endif
+  return x;
+}
+
 // sqrt lane by lane (correctly rounded: the same bits as std::sqrt).
 inline vd vsqrt(vd x) {
 #if defined(__AVX__) && TM_SIMD_BYTES == 32
@@ -212,7 +263,13 @@ inline void two_prod(vd a, vd b, vd& p, vd& e) {
 //   tests/dispersion/test_dispersion_cpu_paths.py: at most 0.5 ulp in the base, v3 and v4 builds).
 // Plain IEEE operations only; q comes from the exponent bits through exact float arithmetic (no 64-bit
 // integer division or conversion, which SSE2 and AVX2 lack).
-inline vd vcbrt_normal(vd x) {
+//
+// The work is split in two stages (#512): vcbrt_start up to the Newton steps (z, y and the power-of-two
+// scale) and vcbrt_finish (the correction and the scaling). vcbrt_normal is the one after the other, the same
+// operations in the same order, so a loop over many values may run the stages in separate passes: each pass
+// then has a shorter chain of dependent operations, and more of its iterations fit in the processor's
+// scheduler at once. The results are the same bits.
+inline void vcbrt_start(vd x, vd& z_out, vd& y_out, vd& scale_out) {
   const vu bits = (vu)x;
   const vu eb = bits >> 52;
   const vd m = (vd)((bits & 0x000fffffffffffffULL) | 0x3ff0000000000000ULL);
@@ -230,6 +287,13 @@ inline vd vcbrt_normal(vd x) {
   vd y = ((splat(0.8733682) - splat(0.0970029) * t) + (t * t) * (splat(0.0232496) - splat(0.0060792) * t)) * k;
   const vd z3 = z * third, four_thirds = splat(4.0 / 3.0);
   for (int step = 0; step < 2; ++step) y = y * (four_thirds - z3 * (y * y * y));
+  z_out = z;
+  y_out = y;
+  scale_out = (vd)((qi + 682u) << 52);
+}
+
+inline vd vcbrt_finish(vd z, vd y, vd scale) {
+  const vd third = splat(1.0 / 3.0);
   const vd y2 = y * y;
   vd c = z * y2;
   vd c2, lo, p, pe;
@@ -237,8 +301,23 @@ inline vd vcbrt_normal(vd x) {
   two_prod(c2, c, p, pe);
   const vd residual = (p - z) + (pe + lo * c);
   c = c - residual * (y2 * third);
-  return c * (vd)((qi + 682u) << 52);
+  return c * scale;
 }
+
+inline vd vcbrt_normal(vd x) {
+  vd z, y, scale;
+  vcbrt_start(x, z, y, scale);
+  return vcbrt_finish(z, y, scale);
+}
+
+// True when every lane is a positive or negative normal number (the lanes vcbrt_normal takes).
+inline bool all_normal(vd x) {
+  const vd ax = vabs(x);
+  return all_lanes((ax >= splat(DBL_MIN)) & (ax <= splat(DBL_MAX)));
+}
+
+// The sign of ``x`` on a non-negative ``magnitude`` (as vcbrt sets it).
+inline vd with_sign_of(vd magnitude, vd x) { return (vd)((vu)magnitude | ((vu)x & (vu)splat(-0.0))); }
 
 // Cube root lane by lane; zero, subnormal, infinite and NaN lanes take std::cbrt.
 inline vd vcbrt(vd x) {

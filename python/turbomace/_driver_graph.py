@@ -8,6 +8,7 @@ import torch
 
 from ._graph_version import next_graph_version
 from ._env import env_is, env_off
+from ._threads import omp_threads
 from .neighbors import _host_cell_lin, batched_neighbor_list, image_shifts, skin_reference
 
 
@@ -201,14 +202,15 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
         cell_h = np.ascontiguousarray(cell_h.reshape(S, 3, 3))
         lin = _host_cell_lin(cell_h)
         host = (cell_h, np.broadcast_to(pbc_h.reshape(-1, 3), (S, 3)).copy(), lin)
-    snd, rcv, esys, images = batched_neighbor_list(pos, cell if host is None else host[0],
-                                                   pbc if host is None else host[1], r_list, system, n_systems,
-                                                   compact=True, cells=cells, with_system=not engine_graph,
-                                                   counts_only=counts_only,
-                                                   prep=cache["nl"] if cache is not None else None,
-                                                   trusted_system=os.environ.get("TM_NL_TRUSTED", "") != "0",
-                                                   lin=lin if lin is not None and lin[1] is not None else None,
-                                                   ws=ws)
+    with omp_threads(tm):  # a CPU model's num_threads (#505); a shared no-op otherwise
+        snd, rcv, esys, images = batched_neighbor_list(pos, cell if host is None else host[0],
+                                                       pbc if host is None else host[1], r_list, system, n_systems,
+                                                       compact=True, cells=cells, with_system=not engine_graph,
+                                                       counts_only=counts_only,
+                                                       prep=cache["nl"] if cache is not None else None,
+                                                       trusted_system=os.environ.get("TM_NL_TRUSTED", "") != "0",
+                                                       lin=lin if lin is not None and lin[1] is not None else None,
+                                                       ws=ws)
     counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
     if cells is not None and not counts_done and not env_is("TM_MD_REGEN", "1"):
         cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)

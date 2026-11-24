@@ -64,6 +64,18 @@ def test_native_reader_matches_lower_polar(tmp_path):
         _compare(path)
 
 
+def test_native_reader_matches_lower_multi_head(tmp_path):
+    """A program with several heads (#516, format version 2) reads natively as lowered in Python; it reports a
+    per-structure input, which the LAMMPS pair styles refuse."""
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "multi.tmace")
+    export_model(make_model(heads=["a", "b"], pair_repulsion=True), heads="all").save(path)
+    _compare(path)
+    assert _core._read_tmace(path)[0]["node_inputs"]
+
+
 @pytest.mark.slow
 def test_native_reader_matches_lower_on_checkpoints():
     paths = [p for p in (os.environ.get("TM_OMAT_TMACE", ""),

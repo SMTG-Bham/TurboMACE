@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -224,6 +225,20 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
     nmax[i] = int64_t(std::ceil(kc / dot));
     if (!(nmax[i] < (int64_t(1) << 30)))
       throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");
+  }
+  // #490: the loop below visits nmax0 x 2 nmax1 x 2 nmax2 integer triplets, an upper bound of the k-vectors it
+  // appends (44 bytes each here, more per system and atom downstream). A thin or skewed cell can make that huge
+  // although each direction is in range: admitted up to 2^31 - 1 before anything is appended (a product of
+  // factors below 2^31 in double: exact below 2^53, so the comparison is too).
+  const double triplets = double(nmax[0]) * double(2 * nmax[1]) * double(2 * nmax[2]);
+  if (triplets > 2147483647.0) {
+    char text[256];
+    std::snprintf(text, sizeof text,
+                  "polar: system %lld needs too many k-vectors: its k-space cutoff spans %.3g integer triplets "
+                  "(%lld x %lld x %lld), more than 2^31 - 1",
+                  (long long)system, triplets, (long long)nmax[0], (long long)(2 * nmax[1]),
+                  (long long)(2 * nmax[2]));
+    throw std::runtime_error(text);
   }
   for (int64_t n1 = 0; n1 < nmax[0]; ++n1)
     for (int64_t n2 = (n1 > 0 ? -nmax[1] : 0); n2 < nmax[1]; ++n2)

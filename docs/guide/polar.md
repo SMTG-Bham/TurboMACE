@@ -119,6 +119,12 @@ call up to `TM_LR_MB` (default a quarter of the physical memory); beyond it the 
 pass, with a warning. On CUDA the phases are formed inside each k-space sum. The sums run in float64 in both
 precisions, so they cost relatively more on GPUs with slow float64 (consumer cards) than on an A100 or H100.
 
+The k-vectors are found by scanning the integer triplets `0 <= n1 < m1`, `|n2| < m2`, `|n3| < m3`, with
+`m_a = ceil(k-space cutoff x |a_a| / 2 pi)`. A very large, thin or skewed cell is refused before any k-vector is
+stored (all backends, #490): `RuntimeError: polar: system s needs too many k-vectors` when one `m_a` reaches 2^30
+or when the triplets number more than 2^31 - 1 (a 1e4 A cube at a cutoff of 1.25 A^-1, for example, about
+1.6e10 k-vectors).
+
 ## Outputs
 
 Energies, forces, stress and per-atom energies, as for any model. Per-atom energies include the electrostatic
