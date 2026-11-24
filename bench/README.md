@@ -751,7 +751,7 @@ each (`modules`), the run of the main table (`table_run`), the `radial="exact"` 
 `reference` report of an earlier set to compare with. A set that is absent gives no figures and a sentence that it
 follows. They become `docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine") and the CPU table at
 the end of the README block. `--codes-set` (rows of the comparison with other codes) gives
-`docs/_generated/cpu_codes.md`, `--advice-set` the dispersion table `docs/_generated/cpu_dispersion.md`, and
+`docs/_generated/cpu_codes.md`, `--dispersion-set` the dispersion table `docs/_generated/cpu_dispersion.md`, and
 `--cpu-relax` replaces the CPU rows of the relax/MD set. `--check` fails if the committed tables do not match the archives.
 
 ```bash
