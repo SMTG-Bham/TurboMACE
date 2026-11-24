@@ -165,11 +165,21 @@ FEATURES = (
     dict(id="torch_op", group="frontends", label="Autograd op `torch_op.energy` (first derivatives)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "resident ROCm tensors"),
         metal=_c("yes", "`mps` tensors in fp32"))),
-    dict(id="higher_order", group="frontends", label="Second derivatives (`create_graph=True`, Hessians)", cells=dict(
-        cpu=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")),
-        cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
-        hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
-        metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
+    dict(id="higher_order", group="frontends",
+         label="Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians)", cells=dict(
+             cpu=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")),
+             cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
+                                                  "supports only first-order derivatives")),
+             hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
+                                                 "supports only first-order derivatives")),
+             metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
+    dict(id="training", group="frontends",
+         label="Training path `training.TrainableProgram` (any-order derivatives, weight gradients)", cells=dict(
+             cpu=_c("partial", "pure torch in float64 with the exact radial MLP, much slower than the engine; no "
+                               "polar models or dispersion"),
+             **{b: _c("no", "`ValueError`: CPU tensors only",
+                      _src("python/turbomace/training.py", "the training path runs on the CPU"))
+                for b in ("cuda", "hip", "metal")})),
     dict(id="other_gradients", group="frontends",
          label="`torch_op` gradients with respect to shifts, cells, total charges or external fields", cells={
              b: _c("no", "`ValueError`: positions only; model weights are not torch parameters",

@@ -1,0 +1,43 @@
+#!/bin/bash
+#SBATCH --account=scanlodo-sse-workflows
+#SBATCH --qos=bbdefault
+#SBATCH --partition=icelake-shared
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=48G
+#SBATCH --time=03:00:00
+#SBATCH --output=<project>/scratch/2026-11/issues-1123b/logs/%x-%j.out
+# Usage (from the login node): sbatch --job-name=<tag> scratch/2026-11/issues-1123b/job.sbatch <clone> <ON|OFF> <tests.sh>
+#   <clone>    suffix of wt/iss-<clone> (base2, 514, 490, 505, 507, 491, 516)
+#   <ON|OFF>   TURBOMACE_CUDA (ON also compiles the CUDA sources; this node has no GPU, so run no CUDA tests)
+#   <tests.sh> bash file (path relative to the TurboMACE project dir) run inside the clone after the build
+# Builds the clone (incremental after the first build, which also creates .venv-cluster), then runs <tests.sh>
+# with the venv active, the clone as the current directory and tests/ on PYTHONPATH.
+set -u
+P=<project>
+L=$P/scratch/2026-11/issues-1123b/logs
+WT=$P/wt/iss-$1; CUDA=$2; TESTS=$P/$3
+cd $WT || exit 1
+source $WT/scripts/cluster/env.sh >/dev/null 2>&1
+source $WT/scripts/cluster/envs/_caches.sh
+export TMPDIR=$P/cache/tmp TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 CMAKE_BUILD_PARALLEL_LEVEL=16 OMP_NUM_THREADS=16
+export PIP_USER=0 PYTHONNOUSERSITE=1
+# CUDA libraries are needed at import time on a node without a GPU driver
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:$P/scratch/2026-11/cleanup/cudastub"
+if [ ! -f .venv-cluster/bin/activate ]; then
+  rm -rf .venv-cluster
+  python -m venv --system-site-packages .venv-cluster || exit 1
+  printf '%s\n%s\n' "$WT/python" "$P/wt/.venv-deps-2026-11/lib/python3.12/site-packages" > .venv-cluster/lib/python3.12/site-packages/tm_deps.pth
+fi
+source .venv-cluster/bin/activate || exit 1
+[ "$VIRTUAL_ENV" = "$WT/.venv-cluster" ] || { echo "venv not active"; exit 1; }
+BD=$PWD/build/cpu; [ "$CUDA" = ON ] && BD=$PWD/build/cuda
+TURBOMACE_CUDA=$CUDA pip install -q --no-build-isolation -e . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=80 -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" -Cbuild-dir=$BD > $L/$SLURM_JOB_NAME-$SLURM_JOB_ID.build.log 2>&1
+rc=$?; echo "build rc=$rc (log: scratch/2026-11/issues-1123b/logs/$SLURM_JOB_NAME-$SLURM_JOB_ID.build.log)"
+[ $rc -ne 0 ] && { grep -iE "error" $L/$SLURM_JOB_NAME-$SLURM_JOB_ID.build.log | head -60; exit 1; }
+echo "clone: $(git -c safe.directory='*' log --oneline -1) [$(git -c safe.directory='*' rev-parse --abbrev-ref HEAD)], dirty files: $(git -c safe.directory='*' status --porcelain | wc -l)"
+export PYTHONPATH=$WT/tests:${PYTHONPATH:-}
+echo "== tests: $3"
+bash $TESTS
+echo "end rc=$?"

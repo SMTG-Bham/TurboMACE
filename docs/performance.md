@@ -81,7 +81,10 @@ table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anythi
 are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
 instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
 from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
-calls waits for that compile (about 9 s) when it exits. The
+calls waits for that compile (about 9 s) when it exits. `TM_TABLE_DEVICE=1` builds the spline tables on the GPU
+instead (#507; opt-in, tables equal to the host build's to rounding, not bit for bit): the warm first call at 40
+atoms drops to 0.17 s in fp32 and 0.12 s in fp64 (from 0.67 and 0.69 s on an A100-SXM4 node with 16 Ice Lake
+cores; cold cache 1.6 and 1.9 s, then bound by the longest NVRTC program). The
 table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
 takes about 6 s for MACE-OMAT-0 medium with three elements (same table).
 
@@ -288,12 +291,14 @@ bind the memory of a two-socket run to one node (see "Running across two sockets
 sockets a 1080- or 10985-atom call runs at 50-64% of the efficiency of one thread (job 61846960; tables in
 `bench/baselines/icelake-cpu-advice-2026-11-15/threads/`).
 
-**Subnormal weights (CPU).** Some trained models hold weights so small that they are subnormal numbers (below
+**Subnormal weights.** Some trained models hold weights so small that they are subnormal numbers (below
 2.2e-308 in fp64, 1.18e-38 in fp32), and on x86 CPUs arithmetic whose result is subnormal runs far slower; MACE-MPA-0
-medium has 3217 of them in fp64, MACE-OMAT-0 medium and MACE-OFF23 small and medium have none. The CPU engine sets
-such weights to zero when it loads a model, which gave the same energy, forces and stress bit for bit on every model
-measured. `TM_FLUSH_SUBNORMAL=0` set before loading keeps the stored values, and the engine then warns that the model
-has them ({doc}`reference/configuration`).
+medium has 3217 of them in fp64, MACE-OMAT-0 medium and MACE-OFF23 small and medium have none. Every engine (CPU,
+CUDA, HIP, Metal) sets the weights that are subnormal in its precision to zero when it loads a model, and the exporter
+writes no fp64-subnormal value into a new `.tmace` file. On the CPU this gave the same energy, forces and stress bit
+for bit on every model measured; on CUDA (A100, MACE-MPA-0 medium, 1080 and 10985 atoms, fp64 and fp32) flushed and kept weights gave the same bits and the same call time, so there the flush is for consistency between backends, not speed;
+HIP and Metal were not run. `TM_FLUSH_SUBNORMAL=0` set before loading (or exporting) keeps the stored values, and the
+engine then warns that the model has them ({doc}`reference/configuration`).
 
 **Small and mid-size systems on CUDA** (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small

@@ -224,12 +224,12 @@ def adapt(name: str, source: str) -> str:
       hip_replay->invalidate();  // checked drain before any storage-changing drop
       if (drop) { hip_replay.reset(); hip_graph_drop_deferred = false; }
     }
-    catch (const hip_detail::RuntimeError&) { poisoned = true; throw; }
+    catch (const hip_detail::RuntimeError&) { fault = kFaultContext; throw; }
   }
   void hip_graph_abort() noexcept {
     if (!hip_replay) return;
     try { hip_replay->invalidate(); }
-    catch (...) { poisoned = true; }  // a failed drain must never permit engine reuse
+    catch (...) { fault = kFaultContext; }  // a failed drain must never permit engine reuse
     hip_replay.reset();
     hip_graph_drop_deferred = false;
   }

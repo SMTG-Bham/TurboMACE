@@ -9,6 +9,7 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/ase` | ASE calculator |
 | {doc}`modules/torchsim` | torch-sim model |
 | {doc}`modules/torch_op` | PyTorch autograd function |
+| {doc}`modules/training` | Differentiable program for training: second derivatives and weight gradients |
 | {doc}`modules/neighbors` | Neighbour lists |
 | {doc}`modules/embedding` | Charge and spin features |
 | {doc}`modules/relax` | Batched relaxation: optimisers and cell filters |
@@ -33,6 +34,7 @@ modules/model
 modules/ase
 modules/torchsim
 modules/torch_op
+modules/training
 modules/neighbors
 modules/embedding
 modules/relax

@@ -46,6 +46,7 @@
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/metal_engine.hpp"
+#include "turbomace/subnormal.hpp"
 
 namespace turbomace {
 
@@ -276,6 +277,7 @@ struct MetalEngineImpl {
       if (n == m) return;
     notices.push_back(m);
   }
+  int64_t subnormal_params = 0;  // subnormal parameter values kept by add_op (TM_FLUSH_SUBNORMAL=0), for the notice
   std::vector<MValue> values;
   std::vector<std::unique_ptr<MOp>> ops;
   Graph hg;  // host copy of the internal graph (also holds float64 vec / r / unit)
@@ -568,6 +570,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times);
 // metal_polar.mm
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p);  // nullptr: not a polar op
+bool polar_metal_kind(const std::string& kind);  // an op make_polar_metal_op builds (on the host float64 engine)
 void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
 void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
 void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
