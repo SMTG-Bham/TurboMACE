@@ -1,0 +1,47 @@
+build rc=0 (log: scratch/2026-11/issues-1123b/logs/w4-512-3-62869999.build.log)
+clone: c8d59921 bench: build the host dispersion table from its own archived set #512 [atm-scatter-512], dirty files: 0
+== tests: scratch/2026-11/issues-1123b/tests/w4-512-3.sh
+host bear-pg0104u04b job 62869999 2026-11-24T17:47:25Z
+load average at start: 1.71 32.50 55.91   cpus: 16
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+1245281 ogs353    20   0   58180   5984   4116 R   5.9   0.0   0:00.04 top
+      1 root      20   0   89588  11624   8288 S   0.0   0.0   3:28.17 systemd
+      2 root      20   0       0      0      0 S   0.0   0.0   0:03.47 kthreadd
+      3 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 rcu_gp
+      4 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 rcu_par+
+Core(s) per socket:  36
+Socket(s):           2
+Model name:          Intel(R) Xeon(R) Platinum 8360Y CPU @ 2.40GHz
+NUMA node0 CPU(s):   0-35
+NUMA node1 CPU(s):   36-71
+clone c8d599210d7566e0c935034fe59c82df5e8ff11e changes: 0
+[always] madvise never
+performance
+cpus on socket 0: 16
+##### dispersion round 1 t1 17:47:26 load 1.71
+{"atoms": 40, "mace_cpu_ms": 32.792320009320974, "d3_ms": 16.53, "d3_rebuild_ms": 39.49, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 541.54, "d3_atm_rebuild_
+{"atoms": 320, "mace_cpu_ms": 268.5539061203599, "d3_ms": 132.21, "d3_rebuild_ms": 252.02, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 4401.06, "d3_atm_rebui
+{"atoms": 2560, "mace_cpu_ms": 2298.071505036205, "d3_ms": 1060.33, "d3_rebuild_ms": 2559.97, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 38054.15, "d3_atm_r
+##### dispersion round 1 t16 17:59:22 load 1.15
+{"atoms": 40, "mace_cpu_ms": 3.712494857609272, "d3_ms": 5.09, "d3_rebuild_ms": 8.52, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 43.21, "d3_atm_rebuild_ms":
+{"atoms": 320, "mace_cpu_ms": 20.831176079809666, "d3_ms": 11.65, "d3_rebuild_ms": 24.51, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 286.92, "d3_atm_rebuild
+{"atoms": 2560, "mace_cpu_ms": 154.66631157323718, "d3_ms": 66.68, "d3_rebuild_ms": 224.98, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 2401.26, "d3_atm_rebu
+##### dispersion round 2 t1 18:00:09 load 8.53
+{"atoms": 40, "mace_cpu_ms": 32.833177130669355, "d3_ms": 16.55, "d3_rebuild_ms": 40.07, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 537.45, "d3_atm_rebuild_
+{"atoms": 320, "mace_cpu_ms": 267.55444798618555, "d3_ms": 132.27, "d3_rebuild_ms": 252.3, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 4395.98, "d3_atm_rebui
+{"atoms": 2560, "mace_cpu_ms": 2274.38179589808, "d3_ms": 1060.67, "d3_rebuild_ms": 2555.62, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 38055.79, "d3_atm_re
+##### dispersion round 2 t16 18:12:03 load 1.07
+{"atoms": 40, "mace_cpu_ms": 3.730264026671648, "d3_ms": 5.18, "d3_rebuild_ms": 8.53, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 43.34, "d3_atm_rebuild_ms":
+{"atoms": 320, "mace_cpu_ms": 20.8915532566607, "d3_ms": 11.68, "d3_rebuild_ms": 24.56, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 285.53, "d3_atm_rebuild_m
+{"atoms": 2560, "mace_cpu_ms": 154.50900001451373, "d3_ms": 66.85, "d3_rebuild_ms": 224.92, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 2402.84, "d3_atm_rebu
+##### dispersion round 3 t1 18:12:50 load 8.63
+{"atoms": 40, "mace_cpu_ms": 32.754440791904926, "d3_ms": 16.72, "d3_rebuild_ms": 39.64, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 540.09, "d3_atm_rebuild_
+{"atoms": 320, "mace_cpu_ms": 268.68806313723326, "d3_ms": 131.96, "d3_rebuild_ms": 251.78, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 4404.47, "d3_atm_rebu
+{"atoms": 2560, "mace_cpu_ms": 2292.4782293848693, "d3_ms": 1059.44, "d3_rebuild_ms": 2552.44, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 38063.37, "d3_atm_
+##### dispersion round 3 t16 18:24:44 load 1.13
+{"atoms": 40, "mace_cpu_ms": 3.7208269350230694, "d3_ms": 5.08, "d3_rebuild_ms": 9.02, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 42.9, "d3_atm_rebuild_ms":
+{"atoms": 320, "mace_cpu_ms": 21.012735087424517, "d3_ms": 11.62, "d3_rebuild_ms": 24.5, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 286.24, "d3_atm_rebuild_
+{"atoms": 2560, "mace_cpu_ms": 154.41360883414745, "d3_ms": 66.65, "d3_rebuild_ms": 225.17, "d3_info": {"atm_simd": 0.0, "atm_accepted": 0.0, "c6_cache_bytes": 0.0}, "d3_atm_ms": 2399.39, "d3_atm_rebu
+rows: 18 (expected 18)
+DONE 2026-11-24T18:25:31Z
+end rc=0
