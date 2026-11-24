@@ -31,7 +31,7 @@ import numpy as np
 
 from .. import units
 
-__all__ = ["RPMDCorrelation", "autocorrelation", "rpmd", "spectrum"]
+__all__ = ["RPMDCorrelation", "autocorrelation", "deconvolve", "langevin_kernel", "rpmd", "spectrum"]
 
 C_CM_PER_FS = 2.99792458e-5  # speed of light, cm/fs
 
@@ -110,6 +110,72 @@ def spectrum(times, correlation, temperature=None, window: str = "hann", padding
     return omega / (2 * np.pi * C_CM_PER_FS), spec.reshape((len(omega),) + c.shape[1:])
 
 
+def langevin_kernel(wavenumbers, friction: float):
+    """The broadening of a Langevin thermostat on a power spectrum (#531), as a matrix ``K`` ``[n, n]`` on a uniform
+    grid of ``wavenumbers`` from 0 (cm^-1): ``y = K f`` is the spectrum (in :func:`spectrum`'s normalisation) of a
+    system whose unthermostatted spectrum is ``f``, when every degree of freedom feels the friction ``friction``
+    (1/fs).
+
+    From the Langevin equation of a harmonic mode of frequency ``w0``, ``dv = -w0^2 x dt - gamma v dt + noise``, its
+    velocity autocorrelation has the spectrum ``(kB T/m) 2 gamma w^2 / ((w0^2 - w^2)^2 + gamma^2 w^2)``, which keeps
+    the area (``int_0^inf dw/pi`` is ``kB T/m``) and turns a line at ``w0`` (``w0 = 0`` for diffusion: the Lorentzian
+    ``2 gamma/(w^2 + gamma^2)``) into a resonance of width ``gamma``. Friction that is the same for every degree of
+    freedom (in mass-weighted coordinates, as for :class:`turbomace.md.Langevin` and the centroid of
+    :class:`turbomace.pimd.PILE`, ``gamma = 1/tau``) leaves the normal modes of a harmonic system uncoupled, so
+    ``K`` is exact for harmonic systems and an approximation otherwise."""
+    nu = np.asarray(wavenumbers, dtype=np.float64)
+    if nu.ndim != 1 or len(nu) < 3 or nu[0] != 0.0 or not np.allclose(np.diff(nu), nu[1], rtol=1e-9, atol=0.0):
+        raise ValueError("wavenumbers must be a uniform grid from 0 (cm^-1), as spectrum returns")
+    gamma = float(friction)
+    if not (np.isfinite(gamma) and gamma > 0):
+        raise ValueError(f"friction must be positive and finite (1/fs), got {friction!r}")
+    w = 2.0 * np.pi * C_CM_PER_FS * nu  # rad/fs
+    dw = w[1] - w[0]
+    wi, wj = w[:, None], w[None, :]
+    with np.errstate(invalid="ignore"):  # 0/0 at w = w0 = 0, set below
+        k = 2.0 * gamma * wi * wi / ((wj * wj - wi * wi) ** 2 + gamma * gamma * wi * wi)
+    k[0] = 0.0  # w = 0: a velocity spectrum vanishes there unless the mode diffuses, which the w0 = 0 column holds
+    k[0, 0] = 2.0 / gamma
+    weights = np.full(len(w), dw / np.pi)
+    weights[0] *= 0.5  # trapezoid: the half-line w0 >= 0
+    return k * weights[None, :]
+
+
+def deconvolve(wavenumbers, intensity, friction: float, iterations: int = 2000):
+    """The unthermostatted spectrum behind a Langevin-thermostatted one (#531): ``(intensity, residuals)``.
+
+    Solves ``y = K f`` for ``f >= 0`` with ``K`` = :func:`langevin_kernel` by the image space reconstruction
+    algorithm, ``f <- f (K^T y) / (K^T K f)`` from ``f = y`` (Daube-Witherspoon and Muehllehner, IEEE Trans. Med.
+    Imaging 5, 61 (1986); applied to thermostatted spectra by Rossi, Kapil and Ceriotti, J. Chem. Phys. 148, 102301
+    (2018)), which keeps ``f`` non-negative. ``residuals`` is ``|K f - y| / |y|`` after every iteration, the
+    convergence diagnostic; more iterations sharpen the lines towards the resolution of the input (its window and
+    length), which they cannot beat, and amplify noise, so stop where the residual stops falling.
+
+    ``wavenumbers`` and ``intensity`` as :func:`spectrum` returns them (one spectrum; negative values from the
+    window are set to zero), ``friction`` the thermostat's (1/fs; ``1/tau`` for :class:`turbomace.md.Langevin` and
+    the PILE-L centroid). It applies to classical Langevin MD and to the centroid of a PILE-L run; not to TRPMD,
+    whose friction acts on the internal modes and reaches the centroid only through their anharmonic coupling, nor
+    to PILE-G or Bussi, which rescale globally."""
+    y = np.clip(np.asarray(intensity, dtype=np.float64), 0.0, None)
+    nu = np.asarray(wavenumbers, dtype=np.float64)
+    if y.shape != nu.shape:
+        raise ValueError(f"intensity must have one value per wavenumber, got {y.shape} and {nu.shape}")
+    if int(iterations) < 1:
+        raise ValueError("iterations must be at least 1")
+    K = langevin_kernel(nu, friction)
+    norm = float(np.linalg.norm(y))
+    if norm == 0.0:
+        return y.copy(), np.zeros(int(iterations))
+    kty, ktk = K.T @ y, K.T @ K
+    f = y + 1e-12 * norm / np.sqrt(len(y))  # strictly positive start
+    residuals = np.empty(int(iterations))
+    tiny = np.finfo(np.float64).tiny
+    for it in range(int(iterations)):
+        f *= kty / np.maximum(ktk @ f, tiny)
+        residuals[it] = np.linalg.norm(K @ f - y) / norm
+    return f, residuals
+
+
 @dataclass
 class RPMDCorrelation:
     """Centroid correlation functions of :func:`rpmd`, per Cartesian component of the selected atoms.
@@ -138,6 +204,14 @@ class RPMDCorrelation:
     method: str
     starts: list
     runs: list
+
+
+def check_trotter(driver: str, pimd_kwargs):
+    """Refuse Eco springs in a dynamics driver (#373): the paper validates Eco for static sampling (and
+    elevated-temperature centroid dynamics), not for RPMD, TRPMD or their rates."""
+    if pimd_kwargs.get("path_integral", "trotter") != "trotter" or pimd_kwargs.get("omega_max") is not None:
+        raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD with Eco springs "
+                         "(path_integral='eco') are not validated")
 
 
 def _stages(run_dir, driver, args):
@@ -200,7 +274,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
         ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
-        accepted.
+        accepted, nor ``path_integral="eco"``: RPMD and TRPMD with Eco springs are not validated (#373).
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -208,9 +282,11 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
 
     from .noise import stage_seed
 
-    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval"):
+    for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval",
+                "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
+    check_trotter("rpmd", pimd_kwargs)
     if method not in ("rpmd", "trpmd"):
         raise ValueError(f"method must be 'rpmd' or 'trpmd', got {method!r}")
     if int(trajectories) < 1 or int(steps) < 1 or int(sample_interval) < 1 or int(equilibration) < 0:

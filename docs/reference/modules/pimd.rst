@@ -21,10 +21,17 @@ Not part of the top-level namespace (#101); import them from their submodules.
    normal_modes.frequencies
    normal_modes.free_ring_coefficients
    normal_modes.free_ring_step
+   eco.eco_fit
+   eco.EcoFit
+   eco.reduced_cutoff
    thermostats.thermostat_from_dict
+   barostat.barostat_from_dict
+   instanton.bead_hessians
    config.PIMDConfig
    checkpoint.latest
    estimators.FIELDS
+   estimators.kinetic_cv_tensors
+   estimators.bond_frame
    analysis.mbar
    analysis.wham
    analysis.overlap_matrix
@@ -32,6 +39,8 @@ Not part of the top-level namespace (#101); import them from their submodules.
    umbrella.PROTON_TRANSFER_TEMPLATE
    isotopes.mass_path
    rpmd.autocorrelation
+   rpmd.langevin_kernel
+   rpmd.deconvolve
    noise.stage_seed
 
 turbomace.units

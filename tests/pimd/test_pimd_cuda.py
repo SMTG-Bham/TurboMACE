@@ -180,3 +180,121 @@ def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
     cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), **kw)
     np.testing.assert_allclose(gpu.trajectory, cpu.trajectory, atol=1e-8)
     np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
+
+
+def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
+    """The per-atom kinetic-energy tensors (#525) of an fp64 CUDA run agree with the CPU run's, and their traces are
+    the per-atom kinetic energies."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, trajectory_interval=5, init="free",
+              thermostat=PILE(tau=50.0), kinetic_cv_tensors=True)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.kinetic_cv_tensors, a.kinetic_cv_tensors, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(np.trace(b.kinetic_cv_tensors, axis1=2, axis2=3), b.kinetic_cv_atoms, rtol=1e-12,
+                                   atol=1e-14)
+
+
+def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
+    """Fixed atoms (#527) stay at their input positions on every bead of a CUDA run, which agrees with the CPU
+    run."""
+    from ase.constraints import FixAtoms, FixCartesian
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint([FixAtoms([0, 1]), FixCartesian(2, mask=(False, False, True))])
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0))
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        np.testing.assert_array_equal(b.beads[:, :2], np.broadcast_to(w.positions[:2], (4, 2, 3)))
+        np.testing.assert_array_equal(b.beads[:, 2, 2], np.full(4, w.positions[2, 2]))
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+
+
+def test_cuda_pressure_follows_the_cpu_engine(synthetic):
+    """The centroid-virial pressure and stress (#524) of an fp64 CUDA run of a periodic crystal agree with the CPU
+    run's."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), log_stress=True)
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    for name in ("pressure_cv", "stress_cv_xx", "stress_cv_yz"):
+        np.testing.assert_allclose(gpu.log[name], cpu.log[name], rtol=1e-7, atol=1e-6)
+
+
+def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
+    """PILE-G (#530) on CUDA, in the captured half steps, follows the CPU run."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"))
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["conserved"], a.log["conserved"], rtol=1e-9)
+
+
+def test_cuda_barostat_follows_the_cpu_engine(synthetic):
+    """Constant-pressure runs (#65) on CUDA, with the barostat's step inside the captured half steps and the cell
+    changing under the neighbour lists, follow the CPU run."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+    from turbomace.pimd import CentroidBarostat
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=40, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), barostat=CentroidBarostat(pressure=1.0, compressibility=0.5, tau=100.0))
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    np.testing.assert_allclose(gpu.log["volume"], cpu.log["volume"], rtol=1e-9)
+    np.testing.assert_allclose(gpu.beads, cpu.beads, rtol=0, atol=1e-7)
+    assert np.ptp(cpu.log["volume"]) > 0
+
+
+def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
+    """A temperature ladder with replica exchange (#526) on CUDA makes the same swaps as on the CPU."""
+    from turbomace import load
+    from turbomace.pimd import ReplicaExchange
+
+    mol = _walkers()[1]
+    kw = dict(beads=4, temperature=[250.0, 300.0, 360.0], timestep=0.25, steps=40, seed=1, log_interval=5,
+              init="free", thermostat=PILE(tau=50.0), exchange=ReplicaExchange(interval=10))
+    cpu = pimd([mol.copy() for _ in range(3)], load(synthetic), **kw)
+    gpu = pimd([mol.copy() for _ in range(3)], load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        assert b.exchanges == a.exchanges
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-7)
+
+
+def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
+    """A fixed centroid centre of mass (FixCom, #527) on CUDA, with PILE-G in the captured half steps: the centre of
+    mass stays put and the run follows the CPU run."""
+    from ase.constraints import FixCom
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint(FixCom())
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"), trajectory_interval=5)
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        m = w.get_masses()[:, None]
+        com = (m * b.trajectory).sum(1) / m.sum()
+        np.testing.assert_allclose(com, np.broadcast_to(w.get_center_of_mass(), com.shape), atol=1e-10)
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)

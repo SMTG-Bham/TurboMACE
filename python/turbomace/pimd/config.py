@@ -28,7 +28,16 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts (#139)
           "constrain_centroid",  # the centroid's collective-variable constraint (#66)
-          "contraction")  # ring-polymer contraction of a correction: P2 and the full model (#137)
+          "contraction",  # ring-polymer contraction of a correction: P2 and the full model (#137)
+          "path_integral", "omega_max",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
+          "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors (#525)
+          "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
+          "log_stress",  # the model's strain derivative at every step (#524)
+          "barostat",  # the path-integral barostat (#65)
+          "exchange",  # replica exchange: its interval, kind and groups (#526)
+          "fix_com")  # the structure ids with a fixed centroid centre of mass (FixCom; #527)
+# ``frequencies`` (the Eco tables a run fitted) is not compared: a restart takes the saved tables instead of fitting
+# again, since a refit need not reproduce them bit for bit on another machine (turbomace.pimd.eco)
 
 
 def array_digest(*arrays) -> str:
@@ -104,6 +113,15 @@ class PIMDConfig:
     freeze_centroid: Optional[str] = None
     constrain_centroid: Optional[dict] = None
     contraction: Optional[dict] = None
+    path_integral: str = "trotter"
+    omega_max: Optional[float] = None
+    frequencies: Optional[list] = None
+    kinetic_cv_tensors: bool = False
+    fixed: Optional[str] = None
+    log_stress: bool = False
+    barostat: Optional[dict] = None
+    exchange: Optional[dict] = None
+    fix_com: Optional[list] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)

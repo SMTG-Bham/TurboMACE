@@ -1,0 +1,311 @@
+"""Ring-polymer instanton rates below the crossover temperature (#143).
+
+Ring-polymer instanton theory (Richardson and Althorpe, J. Chem. Phys. 131, 214106 (2009); the rate expression below
+is Eq. 22 of J. O. Richardson, J. Chem. Phys. 144, 114106 (2016), arXiv:1512.04292) gives deep-tunnelling rates from
+the first-order saddle point of the ring-polymer potential of ``N`` beads,
+
+``U_N(x) = sum_i [ m/(2 beta_N^2 hbar^2) |x_i - x_(i+1)|^2 + V(x_i) ]``, ``beta_N = beta/N``,
+
+the instanton ``x~``: a closed orbit that spans the barrier. In mass-weighted coordinates
+(``Lambda = sqrt(2 pi beta_N hbar^2)``),
+
+``k Z_r = (1/(beta_N hbar)) sqrt(B_N) / Lambda * prod'_k 1/(beta_N hbar |eta_k|) * exp(-beta_N U_N(x~))``,
+
+with ``B_N = sum_i m |x~_i - x~_(i-1)|^2``, ``eta_k^2`` the eigenvalues of the mass-weighted Hessian of ``U_N`` at
+the instanton (the unstable one by its modulus) and the prime leaving out the instanton's own zero mode, the shift
+of the beads along the orbit (found as the eigenvector closest to the orbit's tangent).
+
+**The reactant** in the same discretization:
+
+* ``reactant="bound"``: the ring polymer collapsed at the reactant minimum in the harmonic approximation of ``U_N``,
+  ``Z_r = prod_k 1/(beta_N hbar eta_k) exp(-N beta_N V(x_r))`` (exact finite-N for a harmonic well);
+* ``reactant="unbound"``: a single atom free along the reaction direction (a scattering problem such as the Eckart
+  barrier), the rate per unit reactant density along it (A/fs, as :func:`turbomace.pimd.rpmd_rate` reports it):
+  ``Z_r`` per unit length is the ring polymer at the reactant geometry with its free translation integrated per
+  unit length.
+
+Global translations along which the potential is invariant are zero modes of both: they are projected out of both
+Hessians, and their integrals (the same in both) cancel. Rotational zero modes are not handled (a free molecule is
+refused). Hessians of the potential are finite differences of the forces, bead by bead (``2 f`` displaced
+geometries per bead, all in one batched call). The saddle point is found by Newton steps in the Hessian's eigenbasis
+from a ring spread along the transition state's unstable mode, with the zero mode left out of the step and a trust
+radius: eigenvector following, uphill along the lowest mode and downhill along every other, which converges to
+a first-order saddle point.
+
+**Crossover.** Above ``T_c = hbar omega_b / (2 pi kB)`` (``omega_b`` the transition state's imaginary frequency) the
+ring collapses onto the transition state and instanton theory does not apply: the rate is refused there. Near
+``T_c`` instanton theory overestimates the rate; deep below it, it is within tens of percent of exact rates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import units
+
+__all__ = ["InstantonRate", "bead_hessians", "instanton_rate"]
+
+
+@dataclass
+class InstantonRate:
+    """Result of :func:`instanton_rate`.
+
+    Attributes
+    ----------
+    k : float
+        The instanton rate: 1/fs for a bound reactant, A/fs (per unit reactant density) for an unbound one.
+    log_k : float
+        Its natural logarithm (in the same units), for rates too small to print.
+    crossover : float
+        The crossover temperature ``T_c`` (K).
+    path : numpy.ndarray
+        The instanton ``[N, n, 3]`` (A).
+    action : float
+        ``beta_N U_N(x~)`` less the reactant's ``N beta_N V(x_r)``.
+    B : float
+        ``B_N`` (amu A^2).
+    eigenvalues : numpy.ndarray
+        The mass-weighted Hessian's eigenvalues at the instanton, without the projected translations (internal
+        units: eV / (amu A^2)); one negative, one (the zero mode) near zero.
+    iterations : int
+        Newton steps taken.
+    """
+
+    k: float
+    log_k: float
+    crossover: float
+    path: np.ndarray
+    action: float
+    B: float
+    eigenvalues: np.ndarray
+    iterations: int
+
+
+def _evaluate(tm, atoms, X, masses, max_atoms=None):
+    """Energies ``[S]`` (eV) and forces ``[S, n, 3]`` of the geometries ``X`` ``[S, n, 3]`` in one batched call."""
+    import torch
+
+    from ..embedding import driver_features, select_features
+    from .forces import BeadForces
+    from .state import RingPolymerState
+
+    X = np.asarray(X, dtype=np.float64)
+    S, n = X.shape[:2]
+    dev = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
+    st = RingPolymerState.build([atoms.positions] * S, [atoms.numbers] * S, [masses] * S,
+                                np.repeat(atoms.cell.array[None], S, 0), [bool(atoms.pbc.all())] * S, np.arange(S),
+                                np.full(S, 300.0), 1, dev)
+    st.q.copy_(torch.as_tensor(X.reshape(1, S * n, 3), device=dev))
+    E, F, _ = BeadForces(tm, st, max_atoms=max_atoms,
+                         features=select_features(driver_features(tm, [atoms] * S), list(range(S))))(st, rebuild=True)
+    return E[0].detach().cpu().numpy().copy(), F[0].detach().cpu().numpy().reshape(S, n, 3).copy()
+
+
+def bead_hessians(model, atoms, beads, step: float = 1e-3, masses=None, max_atoms=None):
+    """Hessians of the potential ``[N, 3n, 3n]`` (eV/A^2) at every geometry of ``beads`` ``[N, n, 3]``, by central
+    differences of the forces with displacements ``step`` (A), all ``6 n N`` displaced geometries in one batched
+    call; symmetrised. Also returns the energies ``[N]`` and forces ``[N, n, 3]`` at the geometries themselves."""
+    from ..model import resolve_potential
+    from .state import resolve_masses
+
+    tm = resolve_potential(model, "bead_hessians", needs=(("compute_torch", "engine"),))
+    m = resolve_masses(atoms, masses)
+    x = np.asarray(beads, dtype=np.float64)
+    N, n = x.shape[:2]
+    f = 3 * n
+    disp = np.zeros((2 * f, n, 3))
+    for d in range(f):
+        disp[2 * d].reshape(-1)[d] = step
+        disp[2 * d + 1].reshape(-1)[d] = -step
+    X = np.concatenate([x, (x[:, None] + disp[None]).reshape(N * 2 * f, n, 3)])
+    E, F = _evaluate(tm, atoms, X, m, max_atoms)
+    Fd = F[N:].reshape(N, f, 2, f)
+    H = -(Fd[:, :, 0] - Fd[:, :, 1]) / (2.0 * step)  # H[b, d, :] = d^2 V / dx_d dx_:
+    return 0.5 * (H + H.transpose(0, 2, 1)), E[:N], F[:N]
+
+
+def _spring(N):
+    lap = 2.0 * np.eye(N) - np.roll(np.eye(N), 1, 0) - np.roll(np.eye(N), -1, 0)
+    return lap
+
+
+def _ring_hessian(Hb, mvec, N, k_spring):
+    """The mass-weighted Hessian of ``U_N`` ``[N f, N f]`` from the bead Hessians ``Hb`` ``[N, f, f]``."""
+    f = Hb.shape[1]
+    H = np.kron(_spring(N), np.eye(f)) * k_spring
+    w = 1.0 / np.sqrt(np.outer(mvec, mvec))
+    for i in range(N):
+        H[i * f:(i + 1) * f, i * f:(i + 1) * f] += Hb[i] * w
+    return H
+
+
+def _translations(Hb_ref, mvec, N, tol):
+    """Orthonormal mass-weighted translation vectors ``[N f, t]`` of the Cartesian axes along which the potential is
+    invariant (judged from a classical Hessian ``Hb_ref`` ``[f, f]``)."""
+    f = len(mvec)
+    out = []
+    scale = max(1.0, np.abs(Hb_ref).max())
+    for a in range(3):
+        t = np.zeros(f)
+        t[a::3] = np.sqrt(mvec[a::3])
+        if np.linalg.norm(Hb_ref @ (t / np.sqrt(mvec))) < tol * scale:  # the force does not change along it
+            v = np.tile(t, N)
+            out.append(v / np.linalg.norm(v))
+    return np.array(out).T if out else np.zeros((N * f, 0))
+
+
+def _projected_eigh(H, T):
+    """Eigenvalues and vectors of ``H`` on the complement of the columns of ``T`` (removed)."""
+    if T.shape[1] == 0:
+        return np.linalg.eigh(H)
+    P = np.eye(len(H)) - T @ T.T
+    lam, vec = np.linalg.eigh(P @ H @ P)
+    overlap = np.abs(T.T @ vec).sum(0)
+    keep = np.argsort(overlap)[:len(H) - T.shape[1]]
+    keep = np.sort(keep)
+    return lam[keep], vec[:, keep]
+
+
+def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound", reactant_atoms=None,
+                   masses=None, spread: float = 0.3, step: float = 1e-3, tol: float = 1e-8, max_iter: int = 200,
+                   trust: float = 0.05, max_atoms=None) -> InstantonRate:
+    """The ring-polymer instanton rate of ``N = beads`` beads at ``temperature`` (K) below the crossover (module
+    docstring).
+
+    Parameters
+    ----------
+    ts : ase.Atoms
+        The (classical) transition state, a first-order saddle point of the potential.
+    model : TurboMACE or path
+        The potential.
+    beads : int
+        ``N``; converge the rate in it (more beads at lower temperatures).
+    temperature : float
+        K, below the crossover temperature.
+    reactant : str
+        ``"unbound"`` (a single atom free along the reaction direction; rate per unit length, A/fs) or ``"bound"``
+        (``reactant_atoms`` is the reactant minimum; rate in 1/fs).
+    reactant_atoms : ase.Atoms, optional
+        The reactant geometry: the minimum of a bound reactant, or a geometry in the asymptotic region of an unbound
+        one (its energy is the reactant's).
+    masses : dict or array_like, optional
+        Atomic masses, as :func:`turbomace.pimd.pimd` takes them.
+    spread, step, tol, max_iter, trust :
+        The starting ring's amplitude along the unstable mode (A), the finite-difference displacement (A), the
+        convergence threshold on the largest gradient component in the Hessian's eigenbasis (eV/(A amu^1/2)), the
+        most Newton steps, and the trust radius of a step (A amu^1/2).
+
+    Raises
+    ------
+    ValueError
+        Above the crossover temperature, for a ``ts`` that is not a first-order saddle point, an unconverged
+        search, a bound reactant that is not a minimum, an unbound reactant of more than one atom, or rotational
+        zero modes.
+    """
+    from ..model import resolve_potential
+    from .state import resolve_masses
+
+    tm = resolve_potential(model, "instanton_rate", needs=(("compute_torch", "engine"),))
+    N = int(beads)
+    if N < 2:
+        raise ValueError("an instanton needs at least 2 beads")
+    if reactant not in ("bound", "unbound"):
+        raise ValueError(f"reactant must be 'bound' or 'unbound', got {reactant!r}")
+    if reactant_atoms is None:
+        raise ValueError("instanton_rate needs reactant_atoms (the reactant geometry)")
+    if reactant == "unbound" and len(ts) != 1:
+        raise ValueError("an unbound reactant is supported for a single atom free along the reaction direction")
+    m = resolve_masses(ts, masses)
+    mvec = np.repeat(m, 3)
+    n, f = len(ts), 3 * len(ts)
+    T = float(temperature)
+    beta = 1.0 / (units.kB * T)
+    hb = units.hbar
+    bN = beta / N
+    k_spring = 1.0 / (bN * hb) ** 2
+
+    # the transition state: its unstable mode and the crossover temperature
+    Hts, Ets, _ = bead_hessians(tm, ts, ts.positions[None], step, m, max_atoms)
+    Tts = _translations(Hts[0], mvec, 1, 1e-6)
+    lam, vec = _projected_eigh(Hts[0] / np.sqrt(np.outer(mvec, mvec)), Tts)
+    if (lam < -1e-8 * np.abs(lam).max()).sum() != 1:
+        raise ValueError("ts must be a first-order saddle point of the potential (one negative curvature)")
+    wb = np.sqrt(-lam[0])
+    crossover = hb * wb / (2 * np.pi * units.kB)
+    if T >= crossover:
+        raise ValueError(f"{T:g} K is not below the crossover temperature {crossover:.1f} K: the ring collapses onto "
+                         "the transition state and instanton theory does not apply")
+    unstable = vec[:, 0] / np.sqrt(mvec)  # Cartesian direction of the unstable mode
+    unstable /= np.linalg.norm(unstable)
+    trans = _translations(Hts[0], mvec, N, 1e-6)
+
+    # Newton search for the saddle point of U_N, in mass-weighted coordinates
+    phase = np.cos(2 * np.pi * np.arange(N) / N)
+    x = ts.positions[None] + spread * phase[:, None, None] * unstable.reshape(n, 3)[None]
+    y = (x.reshape(N, f) * np.sqrt(mvec)).reshape(-1)
+    it, converged = 0, False
+    for it in range(1, int(max_iter) + 1):
+        Hb, E, F = bead_hessians(tm, ts, (y.reshape(N, f) / np.sqrt(mvec)).reshape(N, n, 3), step, m, max_atoms)
+        yb = y.reshape(N, f)
+        g = (k_spring * (2 * yb - np.roll(yb, 1, 0) - np.roll(yb, -1, 0)) - F.reshape(N, f) / np.sqrt(mvec))
+        g = g.reshape(-1)
+        lam, vec = _projected_eigh(_ring_hessian(Hb, mvec, N, k_spring), trans)
+        tau = (np.roll(yb, -1, 0) - np.roll(yb, 1, 0)).reshape(-1)
+        zero = int(np.argmax(np.abs(vec.T @ (tau / max(np.linalg.norm(tau), 1e-300)))))
+        gk = vec.T @ g
+        gk[zero] = 0.0
+        if np.abs(gk).max() < tol:
+            converged = True
+            break
+        # eigenvector following: uphill along the lowest mode, downhill along every other, whatever its curvature
+        order = [k for k in np.argsort(lam) if k != zero]
+        mag = np.maximum(np.abs(lam), 1e-12 * np.abs(lam).max())
+        dk = -gk / mag
+        dk[order[0]] = gk[order[0]] / mag[order[0]]
+        dk[zero] = 0.0
+        d = vec @ dk
+        nrm = np.linalg.norm(d)
+        if nrm > trust:
+            d *= trust / nrm
+        y = y + d
+    if not converged:
+        raise ValueError(f"the instanton search did not converge in {max_iter} steps; try more beads, another spread "
+                         "or a smaller trust radius")
+    neg = np.delete(lam, zero)
+    if (neg < 0).sum() != 1:
+        raise ValueError("the stationary ring polymer is not a first-order saddle point (not an instanton)")
+    if np.ptp(y.reshape(N, f), axis=0).max() < 1e-6:
+        raise ValueError("the ring collapsed onto the transition state")
+    yb = y.reshape(N, f)
+    B = float(np.sum((yb - np.roll(yb, 1, 0)) ** 2))
+    U = float(0.5 * k_spring * np.sum((yb - np.roll(yb, 1, 0)) ** 2) + E.sum())
+    eta = np.sqrt(np.abs(neg))
+    log_kz = (-np.log(bN * hb) - 0.5 * np.log(2 * np.pi * bN * hb ** 2) + 0.5 * np.log(B)
+              - np.sum(np.log(bN * hb * eta)) - bN * U)
+
+    # the reactant in the same discretization
+    xr = np.asarray(reactant_atoms.positions, dtype=np.float64)
+    Hr, Er, _ = bead_hessians(tm, reactant_atoms, xr[None], step, m, max_atoms)
+    if reactant == "bound":
+        Tr = _translations(Hr[0], mvec, N, 1e-6)
+        if Tr.shape[1] != trans.shape[1]:
+            raise ValueError("the reactant and the transition state have different translational symmetry")
+    else:  # every translation of the free atom: its free direction is integrated per unit length below
+        Tr = _translations(np.zeros((f, f)), mvec, N, 1e-6)
+    lam_r, _ = _projected_eigh(_ring_hessian(np.repeat(Hr, N, 0), mvec, N, k_spring), Tr)
+    if (lam_r <= 0).any():
+        raise ValueError("the reactant geometry is not a minimum (it has non-positive curvatures besides "
+                         "translations)" if reactant == "bound" else "the unbound reactant is not free")
+    log_zr = -np.sum(np.log(bN * hb * np.sqrt(lam_r))) - N * bN * Er[0]
+    if reactant == "unbound":  # the free translation per unit length: (2 pi beta_N hbar^2)^(-1/2) sqrt(N m)
+        log_zr += -0.5 * np.log(2 * np.pi * bN * hb ** 2) + 0.5 * np.log(N * m[0])
+    extra = (np.abs(lam) < 1e-9 * np.abs(lam).max()).sum() - 1
+    if extra > 0:
+        raise ValueError("the instanton has zero modes besides translations and its own (rotations are not "
+                         "supported)")
+    log_k = float(log_kz - log_zr + np.log(units.fs))
+    return InstantonRate(k=float(np.exp(log_k)), log_k=log_k, crossover=float(crossover),
+                         path=(yb / np.sqrt(mvec)).reshape(N, n, 3), action=float(bN * (U - N * Er[0])), B=B,
+                         eigenvalues=lam, iterations=it)
