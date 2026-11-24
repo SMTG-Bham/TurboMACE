@@ -182,6 +182,7 @@ class StepContext:
     system: torch.Tensor     # (n_atoms,) int64 system of every atom
     n_atoms: int
     energy: torch.Tensor     # (S,) the objective whose negative gradient is ``f``: E, or E + p V with a variable cell
+    model: object = None     # the model being relaxed: a CPU model's ``num_threads`` also runs the preconditioner's searches
 
 
 def cap_norm(lay: Layout, dr: torch.Tensor, maxstep: float) -> torch.Tensor:

@@ -35,6 +35,7 @@ from .._batching import (_atom_budget, _element_groups, _halved_budget,
 from .._driver_graph import EngineReserve
 from .._evaluation import make_evaluator
 from .._segsum import Segments
+from .._threads import omp_threads
 from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
@@ -1338,7 +1339,7 @@ class _BatchedMDRun:
             raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
         if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS):
             return
-        bad, reason = _rejected_of(b, pos, cell, self.r_list)
+        bad, reason = _rejected_of(b, pos, cell, self.r_list, self.tm)
         if bad is None:
             return
         b.bad = bad
@@ -1699,7 +1700,7 @@ _IMAGE_LIMIT = {"cpu": 2**31 - 2}
 _IMAGE_LIMIT_GPU = 2**20
 
 
-def _rejected_of(b, pos, cell, r_list):
+def _rejected_of(b, pos, cell, r_list, model=None):
     """``(bad, reason)`` after an evaluation of the batch at ``pos``/``cell`` failed in the neighbour search or the
     engine's geometry check, or ``(None, None)`` when no structure is to blame.
 
@@ -1737,9 +1738,10 @@ def _rejected_of(b, pos, cell, r_list):
         if hi == lo:
             continue
         try:
-            snd, rcv, _, _ = batched_neighbor_list(pos[lo:hi], cell[j:j + 1], pbc[j:j + 1], _CLOSE_DIST,
-                                                   torch.zeros(hi - lo, dtype=torch.int64, device=dev), 1,
-                                                   compact=True)
+            with omp_threads(model):  # a CPU model's num_threads (#505)
+                snd, rcv, _, _ = batched_neighbor_list(pos[lo:hi], cell[j:j + 1], pbc[j:j + 1], _CLOSE_DIST,
+                                                       torch.zeros(hi - lo, dtype=torch.int64, device=dev), 1,
+                                                       compact=True)
         except (RuntimeError, ValueError) as exc:
             if any(s in str(exc) for s in _GEOMETRY_ERRORS):  # (anything else: not this structure's geometry)
                 bad[j] = True

@@ -360,3 +360,45 @@ def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
     for key in ("e", "f", "s"):
         assert np.array_equal(np.asarray(got[key]), np.asarray(ref[key])), key
         np.testing.assert_allclose(np.asarray(one[key]), np.asarray(ref[key]), rtol=1e-9, atol=1e-10, err_msg=key)
+
+def test_drivers_run_their_searches_on_the_models_threads(monkeypatch):
+    """The relaxation preconditioner's searches (``StepContext.model``) and the MD close-contact check
+    (``_rejected_of``) also run on the model's ``num_threads`` (#505); without a model they keep the caller's count.
+    PIMD's centroid search and graph builds go through the same ``omp_threads(self.tm)`` scope."""
+    import types
+
+    import torch
+    from ase.build import bulk
+    from turbomace import _core
+    from turbomace.md.driver import _rejected_of
+    from turbomace.relax import Exp
+    from turbomace.relax.optimizers import StepContext
+
+    tm = _threads_model(num_threads=3)
+    default = _core.num_threads()
+    seen = _record_threads(monkeypatch, tm)
+    at = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2))
+    at.rattle(0.03, seed=1)
+    pos = torch.tensor(at.positions)
+    cell = torch.tensor(at.cell.array)[None]
+    pbc = torch.tensor(at.pbc)[None]
+    sysi = torch.zeros(len(at), dtype=torch.int64)
+
+    def build(model):
+        ctx = StepContext(pos, cell, pbc, sysi, len(at), torch.zeros(1), model)
+        pre = Exp()
+        pre._build(pre.new_state(ctx.n_atoms, 1, ctx.positions), ctx)
+
+    build(tm)
+    n_pre = len(seen["nl"])
+    assert n_pre >= 2 and set(seen["nl"]) == {3}, seen  # r_nn estimate and the graph
+    build(None)
+    assert set(seen["nl"][n_pre:]) == {default} and len(seen["nl"]) > n_pre
+    batch = types.SimpleNamespace(S=1, items=[at], offsets=[0, len(at)])
+    seen["nl"].clear()
+    assert _rejected_of(batch, pos, cell, 5.0, tm) == (None, None)
+    assert seen["nl"] and set(seen["nl"]) == {3}, seen
+    seen["nl"].clear()
+    _rejected_of(batch, pos, cell, 5.0)
+    assert set(seen["nl"]) == {default}
+    assert _core.num_threads() == default

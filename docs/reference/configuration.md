@@ -126,9 +126,11 @@ correction of that model run on its count too (the same scope, `turbomace._core.
 in either). The neighbour list (edges, their order, image indices) is the same bits at every thread count (tested at
 1, 2, 3 and 7 threads on 512 atoms). The dispersion is not: its ATM term and EEQ gradient add per-thread partial sums
 in thread order, so a model set to `n` threads gives the same bits as a process started with `OMP_NUM_THREADS=n`, and
-agrees with another thread count to rounding. Leaving `num_threads` unset changes nothing. Other callers of the
-search (PIMD, the preconditioner of `relax`, the close-contact check of `md`, `electrostatics`) still follow
-`OMP_NUM_THREADS`.
+agrees with another thread count to rounding. Leaving `num_threads` unset changes nothing. The searches of the
+PIMD driver (graph builds and centroid candidate list), of the `relax` preconditioner (`Exp`: nearest-neighbour
+estimate and metric graph) and the `md` driver's close-contact check after a failed step use the count of the model
+they run. The one search left on `OMP_NUM_THREADS` is that of `turbomace.electrostatics`, which has no TurboMACE
+model (no engine, no `num_threads`) to take a count from.
 
 The CPU engine's results do not depend on the thread count: energies, forces, virials, node energies and, for polar models, charges and dipoles are the same bits at 1, 2, 4, 8 and 16 threads (measured on Ice Lake, #494: conv, attention and polar models, fp64 and fp32, `TM_ISA` auto/base/v3, exact and spline radial). The tests that pin it are in `tests/backends/test_kernel_attention.py`, `tests/backends/cpu/test_cpu_linear_tasks.py`, `tests/backends/cpu/test_cpu_exact_radial.py` and `tests/backends/cpu/test_cpu_blas_threads.py` (polar).
 
