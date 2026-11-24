@@ -160,7 +160,7 @@ class Runtime:
         self.bg_threads: List[threading.Thread] = []  # background work that uses the device (joined at close)
         self._tl = threading.local()  # dry mode is per thread (pipelined models, GaudiModel.compute_pipelined)
         self._lock = threading.RLock()  # node creation and the allocation generation
-        self.gen = 0  # allocation generation (see malloc)
+        self.gen = 0  # allocation generation of the whole runtime (see malloc; plans key on Buffers.gen, #179)
         # device bytes allocated through malloc (``held``) and an optional cap (``mem_limit``, or TM_GAUDI_MEM_LIMIT in
         # GiB): an allocation past the cap raises GaudiOutOfMemory as a full card does, so the out-of-memory paths can be
         # tested on small systems (#403)
@@ -855,6 +855,10 @@ class Buffers:
         self.rt = rt
         self.bufs: Dict[str, Tuple[int, int]] = {}
         self.const: set = set()  # names uploaded with put (weights, tables): kept by release()
+        # allocation generation of these buffers: advanced by every allocation and free made here. A model's
+        # launch plans hold the addresses of its own buffers only, so its plan key uses its buffers' generations
+        # instead of the runtime's ``gen``, and another model's allocations no longer drop its plans (#179)
+        self.gen = 0
 
     def get(self, name: str, nbytes: int) -> int:
         a, n = self.bufs.get(name, (0, 0))
@@ -872,7 +876,9 @@ class Buffers:
                 self.rt.sync()
                 self.rt.free(a)
             self.bufs.pop(name, None)  # freed: a failed allocation below must not leave its address behind
+            self.gen += 1
             a, n = self.rt.malloc(nbytes), nbytes
+            self.gen += 1
             self.bufs[name] = (a, n)
             if _POISON is not None and _POISON_ONLY is not None and name in _POISON_ONLY and nbytes >= 4:
                 self.rt.h2d(np.full(int(nbytes) // 4, _POISON, np.float32), a)
@@ -884,6 +890,7 @@ class Buffers:
         freed = 0
         for name in [n for n in self.bufs if n not in self.const]:
             a, n = self.bufs.pop(name)
+            self.gen += 1
             if a and not self.rt._closed:
                 self.rt.free(a)
             freed += int(n)

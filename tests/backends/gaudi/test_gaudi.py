@@ -1210,3 +1210,32 @@ def test_fusion_waits_for_recipe_prefetch(model, monkeypatch):
     for _ in range(8):  # never ready: fused anyway after FUSE_WAIT_MAX replays
         call()
     assert not model._plan_pf
+
+
+def test_other_models_allocations_keep_plans():
+    """A model's plan key holds its own allocation generation (#179): another model on the same runtime allocating
+    and freeing (a larger structure, release_workspace) leaves its plans valid, so it keeps replaying, bitwise equal
+    to the normal path. Its own frees still drop them."""
+    from turbomace.gaudi import GaudiModel
+
+    path = os.path.join(FIX, "mp0_medium.tmace")
+    a, b, m0 = GaudiModel(path), GaudiModel(path), GaudiModel(path, plans=False)
+    small, big = atoms_of("mp0_ops_108")[0], atoms_of("mp0_864")[0]
+    ref = m0.compute(small)
+    for _ in range(2):
+        a.compute(small)
+    (key, rec), = a._plans.items()
+    gen, rt_gen = a._alloc_gen(), a.rt.gen
+    b.compute(big)
+    b.release_workspace()
+    b.compute(small)
+    assert b.rt is a.rt and a.rt.gen != rt_gen  # the runtime-wide generation moved (it used to drop a's plans)
+    r = a.compute(small)
+    assert a._alloc_gen() == gen and list(a._plans) == [key] and a._plans[key][5] == rec[5] + 1
+    assert r["energy"] == ref["energy"] and np.array_equal(r["forces"], ref["forces"])
+    assert np.array_equal(r["stress"], ref["stress"])
+    a.release_workspace()
+    assert a._alloc_gen() != gen and not a._plans
+    r = a.compute(small)
+    assert r["energy"] == ref["energy"] and np.array_equal(r["forces"], ref["forces"])
+

@@ -1251,6 +1251,8 @@ class GaudiModel:
         self.k_add2 = rt.kernel(gen_node.generate_add(2))
         self.buf = Buffers(rt)
         self._pin: Dict[str, np.ndarray] = {}
+        self._pin_gen = 0  # new pinned arrays (recorded copies hold their host addresses; see _alloc_gen)
+        self._gen_bufs = None
         self.conv_list = list(self.convs.values())
         lmax = int(self.program.meta["sh_lmax"])
         if lmax > 3:
@@ -1315,6 +1317,7 @@ class GaudiModel:
         if arr is None or arr.size < n:
             arr = self.rt.pinned((max(int(n * 1.25), 1024),), dtype)
             self._pin[name] = arr
+            self._pin_gen += 1
         return arr[:n]
 
     @staticmethod
@@ -2202,15 +2205,15 @@ class GaudiModel:
     def _plan_key(self, species: np.ndarray, need_grad: bool) -> tuple:
         """Everything that decides a step's device commands, their shapes and addresses before the host's
         late work: graph sizes and chunk counts, element ranges, radial paths and R1 tiles, the element set
-        whose tables are on the card, and the runtime's allocation generation (any allocation or free
-        changes addresses). The sender chunk count, known only after the sender sort, is checked
-        separately (see _step)."""
+        whose tables are on the card, and this model's allocation generation (_alloc_gen: any allocation or
+        free of its buffers or pinned arrays changes addresses). The sender chunk count, known only after the
+        sender sort, is checked separately (see _step)."""
         g = self.g
         els, starts = _sorted_unique(species, return_index=True)
         ranges = tuple(zip(els.tolist(), starts.tolist()))
         convs = tuple((c.r1, c.has_z, getattr(c, "z_key", None)) for c in self.conv_list)
         tiles = (tuple((c0, c1) for c0, c1, _ in g.get("r1_tiles", ())), g.get("r1_Mt"), g.get("r1_slot"))
-        return (self.rt.gen, need_grad, g["N"], g["E"], g.get("E16"), g["nch"], g["nnch"], ranges, convs, tiles,
+        return (self._alloc_gen(), need_grad, g["N"], g["E"], g.get("E16"), g["nch"], g["nnch"], ranges, convs, tiles,
                 self._sv_dev_key, self._dg_resident, self._dgeo_step)
 
     def _step(self, up: tuple, species: np.ndarray, need_grad: bool):
@@ -2550,7 +2553,7 @@ class GaudiModel:
         kept = rt.take_deferred()  # buffers that grew during the recording (the first call of a shape, #166)
         if len(seg) == 2 and all(seg):
             key = self._plan_key(species, need_grad)  # after the recorded step's allocations
-            for k in [k for k in self._plans if k[0] != rt.gen or len(self._plans) >= self.PLAN_CACHE]:
+            for k in [k for k in self._plans if k[0] != key[0] or len(self._plans) >= self.PLAN_CACHE]:
                 self._drop_plan(k)
             self._plans[key] = (seg[0], seg[1], self.g.get("snch"), self._e_out, self._fv_out, 0)
             self._plan_kept[key] = kept
@@ -2725,6 +2728,17 @@ class GaudiModel:
             scale = np.maximum(np.abs(exact).max(0), 1e-30)
             self._spline_err = float((np.abs(approx - exact) / scale).max())
         return self._spline_err
+
+    def _alloc_gen(self) -> int:
+        """Allocation generation of this model: changes with every allocation or free of its device buffers (its
+        own, its convs', contractions' and linears', card D3's) and every new pinned host array. Recorded plans
+        hold only these addresses, so a plan stays valid while it is unchanged, whatever other models on the
+        runtime allocate (the twin of compute_pipelined, a second model in one process: #179). A sum of
+        counters that only grow, so it changes whenever one of them does."""
+        if self._gen_bufs is None:
+            seen = {id(b) for b in self._all_buffers()}
+            self._gen_bufs = self._all_buffers() + [c.buf for c in self.conv_list if id(c.buf) not in seen]
+        return self._pin_gen + sum(b.gen for b in self._gen_bufs)
 
     def _all_buffers(self):
         seen, out = set(), []
