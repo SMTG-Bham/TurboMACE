@@ -677,6 +677,21 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: FIRE relaxation with the displacements on the card; MD replays without the dry pass (#168, step 4)
+
+- **`GaudiModel.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)`** (`gaudi/md_device.py`):
+  fixed-cell `turbomace.relax.FIRE` (its defaults, or a given instance) with u resident on the card and the force step
+  replayed from the device-geometry plan. Each step reads the forces back for the convergence test and FIRE's power
+  and norms, takes FIRE's step on the host in float64 as `Relaxation(model, FIRE(), NoCell())` does for one
+  structure, and uploads u. It follows that driver to 1e-14 Å with the same step counts, rebuilds included (108 and
+  864 rattled atoms, fmax 0.05 and 0.01). Warm, MP-0 medium on gaudi005: 1.80 against 3.21 ms per step (108 atoms),
+  5.33 against 7.54 ms (864). Other optimisers raise `TypeError`.
+- **Resident replays.** Between two skin-list rebuilds `md_nve`, `md_nvt` and `relax_fire` replay the previous
+  step's plan key without the dry host pass (`GaudiModel._replay_resident`; `resident_fast_replay = False` for
+  A/B): bitwise the same trajectories, 1.50 → 1.43 ms per step at 108 atoms and 5.85 → 5.72 ms at 864 in one
+  process.
+- `md_device._Resident` holds what the three loops share (skin list, u on the card, the force step).
+
 ### Gaudi2: Langevin and Bussi thermostats in the device-resident MD loop (#168, step 3)
 
 - **What.** `GaudiModel.md_nvt(atoms, steps, thermostat, temperature_K, timestep=1.0, skin=0.5, log_interval=0,

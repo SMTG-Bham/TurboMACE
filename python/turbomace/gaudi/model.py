@@ -1744,6 +1744,14 @@ class GaudiModel:
 
         return nvt(self, atoms, steps, thermostat, temperature_K, timestep, skin, log_interval, seed, fix_com, step0)
 
+    def relax_fire(self, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, skin: float = 0.5) -> dict:
+        """FIRE relaxation at fixed cell with the displacements resident on the card (#168): see
+        :func:`turbomace.gaudi.md_device.fire`. Updates ``atoms`` in place; returns energy, forces, fmax, steps,
+        converged, rebuilds."""
+        from .md_device import fire
+
+        return fire(self, atoms, fmax, steps, optimizer, skin)
+
     def _dgeo_kernels(self):
         if self._k_dg is None:
             self._k_dg = (self.rt.kernel(gen_geom.generate_dvec_rows()[0]),

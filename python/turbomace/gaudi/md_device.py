@@ -1,4 +1,4 @@
-"""Device-resident velocity Verlet on the Gaudi card: NVE, and NVT with Langevin or Bussi (#168).
+"""Device-resident velocity Verlet on the Gaudi card: NVE, and NVT with Langevin or Bussi; FIRE relaxation (#168).
 
 The atoms' displacements since the last skin-list rebuild (u) and their velocities stay on the card between
 steps. A step is: half kick and drift on the card, the displacements read back for the exact skin check (16 bytes
@@ -118,79 +118,106 @@ def nvt(model, atoms, steps: int, thermostat, temperature_K: float, timestep: fl
                 bool(fix_com), int(step0))
 
 
-def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, temperature_K=None, seed=0, fix_com=True,
-         step0=0):
-    from ase import units
+class _Resident:
+    """What the device-resident loops share: the skin list (rebuilt from float64 positions, a new reference x0 each
+    time), the displacements u on the card (``dU``, rows of 4 in the element-sorted order) and the force step
+    through the device-geometry plan reading u in place."""
 
-    from ..neighbors import SkinGraphBuilder
+    def __init__(self, model, atoms, skin: float, what: str):
+        from ..neighbors import SkinGraphBuilder
 
-    if steps < 0 or not timestep > 0 or not skin > 0:
-        raise ValueError("steps must be >= 0, timestep and skin > 0")
-    if model.dispersion is not None or model.node_inputs:
-        # the force step here is the network alone: dispersion terms and per-structure features (charge, spin)
-        # are added by compute()'s wrappers, which this loop does not go through
-        raise ValueError("md_nve / md_nvt do not support dispersion corrections or charge/spin-conditioned models yet")
-    if not model.device_geometry:
-        raise ValueError("this model does not use the device geometry (#167): ZBL, density sums, pair radials or "
-                         "TM_GAUDI_DGEO=0")
-    rt, b = model.rt, model.buf
-    fast = model.resident_fast_replay
-    dt = float(timestep) * units.fs
-    model.species_of(atoms.numbers)  # unsupported elements raise here
-    builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
-    masses = np.asarray(atoms.get_masses(), np.float64)
-    vel = np.asarray(atoms.get_velocities(), np.float64).copy()
-    N = len(atoms)
-    kind = type(thermostat).__name__.lower() if thermostat is not None else "nve"
-    k_k = rt.kernel(generate_kick(False)[0])
-    G = -(-N // 64)
-    dV, dU = b.get("md_v", 16 * N), b.get("dg_ures", 16 * N)
-    dIM = b.get("md_im", 16 * N)
-    log: List[tuple] = []
-    state = {}
-    noise = _Noise(N, masses, temperature_K, seed, fix_com, kind) if thermostat is not None else None
-    if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
-        vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+        if not skin > 0:
+            raise ValueError("skin must be > 0")
+        if model.dispersion is not None or model.node_inputs:
+            # the force step here is the network alone: dispersion terms and per-structure features (charge, spin)
+            # are added by compute()'s wrappers, which this loop does not go through
+            raise ValueError(f"{what} does not support dispersion corrections or charge/spin-conditioned models yet")
+        if not model.device_geometry:
+            raise ValueError("this model does not use the device geometry (#167): ZBL, density sums, pair radials or "
+                             "TM_GAUDI_DGEO=0")
+        model.species_of(atoms.numbers)  # unsupported elements raise here
+        self.model, self.rt, self.atoms, self.N = model, model.rt, atoms, len(atoms)
+        self.fast = model.resident_fast_replay
+        self.builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
+        self.dU = model.buf.get("dg_ures", 16 * self.N)
+        self.perm = self.sp = self.up = self.x0 = None
+        self.rebuilds = 0
 
-    def rebuild(pos):
+    def rebuild(self, pos) -> None:
         """A new skin list from float64 positions (a new version, so a new reference x0); u restarts from zero."""
-        builder._ref = None  # always a new version: the reference x0 moves with the list
-        g, _, _ = builder(_with_positions(atoms, pos))
+        model = self.model
+        self.builder._ref = None  # always a new version: the reference x0 moves with the list
+        g, _, _ = self.builder(_with_positions(self.atoms, pos))
         model._dg_resident = False
         perm, sp, up = model._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                                version=int(g.version))
         dg = up[0]
         if not dg.get("_dgeo"):
             raise ValueError("the skin list is too large for the device geometry (DGEO_MAX_EDGES)")
-        state.update(perm=perm, sp=sp, up=up, x0=dg["x0"].copy())
-        rt.h2d(np.zeros((N, 4), np.float32), dU)
+        self.perm, self.sp, self.up, self.x0 = perm, sp, up, dg["x0"].copy()
+        self.rt.h2d(np.zeros((self.N, 4), np.float32), self.dU)
+        self.rebuilds += 1
 
-    def to_sorted(a):
-        r = np.zeros((N, 4), np.float32)
-        r[:, :3] = a[state["perm"]]
+    def to_sorted(self, a) -> np.ndarray:
+        r = np.zeros((self.N, 4), np.float32)
+        r[:, :3] = a[self.perm]
         return r
 
-    def forces():
+    def forces(self) -> float:
+        """The force step (forces stay on the card, in the model's ``F`` buffer); returns the potential energy."""
+        model = self.model
         model._dg_resident = True
         try:
             # the same topology and no allocation since the last step: replay its plan without the dry host pass
-            res = model._replay_resident(state["up"], state["sp"]) if fast else None
-            node_e, _, _ = res if res is not None else model._step(state["up"], state["sp"], True)  # forces on card
+            res = model._replay_resident(self.up, self.sp) if self.fast else None
+            node_e, _, _ = res if res is not None else model._step(self.up, self.sp, True)
         finally:
             model._dg_resident = False
         return float(np.asarray(node_e, np.float64).sum())
 
+    def u_sorted(self) -> np.ndarray:
+        return self.rt.d2h(self.dU, np.empty((self.N, 4), np.float32))[:, :3].astype(np.float64)
+
+    def positions(self) -> np.ndarray:
+        pos = np.empty((self.N, 3))
+        pos[self.perm] = self.x0 + self.u_sorted()
+        return pos
+
+
+def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, temperature_K=None, seed=0, fix_com=True,
+         step0=0):
+    from ase import units
+
+    if steps < 0 or not timestep > 0:
+        raise ValueError("steps must be >= 0 and timestep > 0")
+    R = _Resident(model, atoms, skin, "md_nve / md_nvt")
+    rt, b = model.rt, model.buf
+    dt = float(timestep) * units.fs
+    masses = np.asarray(atoms.get_masses(), np.float64)
+    vel = np.asarray(atoms.get_velocities(), np.float64).copy()
+    N = len(atoms)
+    kind = type(thermostat).__name__.lower() if thermostat is not None else "nve"
+    k_k = rt.kernel(generate_kick(False)[0])
+    G = -(-N // 64)
+    dV, dU = b.get("md_v", 16 * N), R.dU
+    dIM = b.get("md_im", 16 * N)
+    log: List[tuple] = []
+    state = {}
+    noise = _Noise(N, masses, temperature_K, seed, fix_com, kind) if thermostat is not None else None
+    if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
+        vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+    rebuild, to_sorted, forces = R.rebuild, R.to_sorted, R.forces
+
     def host_state():
-        u = rt.d2h(dU, np.empty((N, 4), np.float32))[:, :3].astype(np.float64)
+        pos = R.positions()
         v = rt.d2h(dV, np.empty((N, 4), np.float32))[:, :3].astype(np.float64)
-        pos, vv = np.empty((N, 3)), np.empty((N, 3))
-        pos[state["perm"]] = state["x0"] + u
-        vv[state["perm"]] = v * state.get("alpha", 1.0)  # Bussi: the factor not yet applied on the card
+        vv = np.empty((N, 3))
+        vv[R.perm] = v * state.get("alpha", 1.0)  # Bussi: the factor not yet applied on the card
         return pos, vv
 
     rebuild(np.asarray(atoms.positions, np.float64))
     im = np.zeros((N, 4), np.float32)
-    im[:, :3] = (1.0 / masses[state["perm"]])[:, None]
+    im[:, :3] = (1.0 / masses[R.perm])[:, None]
     rt.h2d(im, dIM)
     rt.h2d(to_sorted(vel), dV)
     epot = forces()
@@ -234,7 +261,7 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         rt.launch(nd_k, [F_addr, dIM, dV])
         if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
             vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
-            k = 0.5 * float((masses[state["perm"]][:, None] * vs * vs).sum())
+            k = 0.5 * float((masses[R.perm][:, None] * vs * vs).sum())
             state["alpha"] = noise.bussi_alpha(k, nstep)
         if (log_interval and step % log_interval == 0) or step == steps:
             _, v = host_state()
@@ -262,6 +289,72 @@ def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
                 x = x ^ (x >> 31)
             out[:, k] = ((x >> 11).astype(np.float64) + 0.5) / float(1 << 52)
     return np.sqrt(-2.0 * np.log(out[:, :dim])) * np.cos(2.0 * np.pi * out[:, dim:])
+
+
+def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, skin: float = 0.5) -> dict:
+    """Relax ``atoms`` (fixed cell; positions updated in place) with ``turbomace.relax.FIRE`` (default parameters, or
+    the instance ``optimizer``), the displacements u resident on the card. Each step reads the forces back (12 bytes
+    per atom: the convergence test and FIRE's power and norms need them), takes the FIRE step on the host in
+    float64 exactly as ``Relaxation(model, optimizer=FIRE(), cell=NoCell())`` does for one structure (unit masses,
+    the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); the skin list is rebuilt when an atom
+    has moved half the skin. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
+    Returns ``energy``, ``forces`` (input order), ``fmax`` (largest atomic force), ``steps``, ``converged``,
+    ``rebuilds``."""
+    from ..relax import FIRE
+
+    opt = FIRE() if optimizer is None else optimizer
+    if type(opt) is not FIRE:
+        raise TypeError(f"the device-resident relaxation runs turbomace.relax.FIRE, not {type(opt).__name__}")
+    if not (np.isfinite(fmax) and fmax > 0) or steps < 0:
+        raise ValueError("fmax must be positive and finite, steps >= 0")
+    R = _Resident(model, atoms, skin, "relax_fire")
+    rt, N = model.rt, len(atoms)
+    R.rebuild(np.asarray(atoms.positions, np.float64))
+    F_addr = model.buf.get("F", 12 * N)
+    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
+    dt, a, n, fresh = float(opt.dt0), float(opt.astart), 0, True
+    k, converged = 0, False
+    while True:
+        energy = R.forces()
+        f = rt.d2h(F_addr, fbuf).astype(np.float64)
+        fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
+        if not (np.isfinite(energy) and np.isfinite(fa)):
+            break
+        if fa < fmax:
+            converged = True
+            break
+        if k >= steps:
+            break
+        if not fresh:  # turbomace.relax.optimizers.FIRE.step for one live system
+            if float((f * v).sum()) > 0:
+                fn = max(float(np.sqrt((f * f).sum())), 1e-300)
+                v = (1 - a) * v + (a * float(np.sqrt((v * v).sum())) / fn) * f
+                if n + 1 > opt.n_min:
+                    dt, a = min(dt * opt.finc, opt.dtmax), a * opt.fa
+                n += 1
+            else:
+                v[:] = 0.0
+                n, a, dt = 0, float(opt.astart), dt * opt.fdec
+        fresh = False
+        v = v + dt * f
+        dr = dt * v
+        dr *= min(opt.maxstep / max(float(np.sqrt((dr * dr).sum())), 1e-300), 1.0)
+        u += dr
+        k += 1
+        if 2.0 * float(np.sqrt(np.einsum("ij,ij->i", u, u).max())) >= skin:
+            pos, vin = np.empty((N, 3)), np.empty((N, 3))
+            pos[R.perm], vin[R.perm] = R.x0 + u, v
+            R.rebuild(pos)
+            u[:], v = 0.0, vin[R.perm]
+        else:
+            urow[:, :3] = u
+            rt.h2d(urow, R.dU)
+    pos, forces = np.empty((N, 3)), np.empty((N, 3))
+    pos[R.perm], forces[R.perm] = R.x0 + u, f
+    atoms.positions = pos
+    return {"energy": energy, "forces": forces, "fmax": fa, "steps": k, "converged": converged,
+            "rebuilds": R.rebuilds - 1}
 
 
 class _Noise:

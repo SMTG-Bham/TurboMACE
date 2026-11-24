@@ -1319,3 +1319,24 @@ def test_md_resident_fast_replay_bitwise(model):
     (p1, v1, l1, q1, m1), (p2, v2, l2, q2, m2) = out
     assert np.array_equal(p1, p2) and np.array_equal(v1, v2) and l1 == l2
     assert np.array_equal(q1, q2) and m1 == m2
+
+
+def test_relax_fire_on_card_matches_driver(model):
+    """GaudiModel.relax_fire (#168): FIRE with u on the card takes turbomace.relax's FIRE steps (fixed cell, the same
+    forces from the card): same step count, final positions and energy as Relaxation(model, FIRE(), NoCell()),
+    across skin-list rebuilds. Other optimisers raise TypeError."""
+    from ase.geometry import find_mic
+
+    from turbomace.relax import FIRE, LBFGS, NoCell, Relaxation
+
+    a = atoms_of("mp0_ops_108")[0]
+    a.rattle(0.1, seed=3)
+    b = a.copy()
+    r = model.relax_fire(b, fmax=0.02, steps=500, skin=0.3)
+    ref = Relaxation(model, optimizer=FIRE(), cell=NoCell()).run(a.copy(), fmax=0.02, steps=500)
+    assert r["converged"] and ref.converged and r["steps"] == ref.steps and r["rebuilds"] >= 1
+    d, _ = find_mic(b.positions - ref.atoms.positions, b.cell, b.pbc)
+    assert np.abs(d).max() < 1e-6  # measured ~1e-14
+    assert abs(r["energy"] - ref.energy) < 1e-6 * len(a) and r["fmax"] < 0.02
+    with pytest.raises(TypeError, match="FIRE"):
+        model.relax_fire(a.copy(), optimizer=LBFGS())

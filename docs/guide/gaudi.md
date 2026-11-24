@@ -50,6 +50,12 @@ unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 
 5.67 ms for Langevin / Bussi, against 2.6 and 6.7 ms through `turbomace.md.MD`). Other thermostats, barostats and
 batches still go through `turbomace.md.MD`.
 
+`model.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)` relaxes one structure at fixed cell
+with `turbomace.relax.FIRE`, the displacements resident on the card. It takes the same steps as
+`Relaxation(model, optimizer=FIRE(), cell=NoCell())` (positions agree to 1e-14 Å) at 1.80 against 3.21 ms per
+step for 108 atoms and 5.33 against 7.54 ms for 864. It updates `atoms` and returns a dict (energy, forces, fmax,
+steps, converged, rebuilds). Other optimisers, variable cells and batches still go through `turbomace.relax`.
+
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot
 run yet, with the reason.
