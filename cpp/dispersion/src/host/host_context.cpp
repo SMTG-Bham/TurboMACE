@@ -716,12 +716,26 @@ struct AtmPlan {
 // together (t_grad holds 4 n + 4 doubles and t_records points at its first 32-byte boundary), so that the
 // kernel updates an atom with one vector; otherwise t_grad holds 3 n and t_g n doubles. Either layout
 // receives the same additions in the same order and reduces to the same bits.
+// The context keeps one (like AtmPlan) and calls begin() on every evaluation: the per-thread buffers only
+// grow, so after the first calls an evaluation allocates nothing for them. begin() empties them (the capacity
+// stays) and zeroes the virials and counts, so that a thread that takes no part in a call (more threads than
+// anchors, a call without gradients or atomic energies) contributes nothing, as with a fresh object.
 struct AtmScatter {
-  explicit AtmScatter(int threads, bool records_in = false)
-      : t_grad(static_cast<std::size_t>(threads)), t_g(static_cast<std::size_t>(threads)),
-        t_e(static_cast<std::size_t>(threads)), t_vir(static_cast<std::size_t>(threads)),
-        t_counts(static_cast<std::size_t>(threads)), t_records(static_cast<std::size_t>(threads), nullptr),
-        records(records_in) {}
+  void begin(int threads, bool records_in = false) {
+    const std::size_t T = static_cast<std::size_t>(threads);
+    t_grad.resize(T);
+    t_g.resize(T);
+    t_e.resize(T);
+    for (std::size_t t = 0; t < T; ++t) {
+      t_grad[t].clear();
+      t_g[t].clear();
+      t_e[t].clear();
+    }
+    t_vir.assign(T, std::array<double, 6>{});
+    t_counts.assign(T, AtmCounts{});
+    t_records.assign(T, nullptr);
+    records = records_in;
+  }
 
   // The zeroed records of thread ``tid``.
   double* thread_records(int tid, std::size_t n) {
@@ -775,7 +789,7 @@ struct AtmScatter {
   std::vector<std::array<double, 6>> t_vir;
   std::vector<AtmCounts> t_counts;
   std::vector<double*> t_records;
-  bool records;
+  bool records = false;
 };
 
 // TM_PROFILE=1: where the vector ATM kernel spends its time, summed over the threads (clock reads per
@@ -800,12 +814,12 @@ struct AtmPassTimes {
 // The scalar triangle loop: the path before #317, kept unchanged for A/B (HostOptions::atm_simd = false).
 AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                    const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
-                   const std::vector<double>& u, const std::vector<double>& du, bool derivatives, bool split,
-                   Accum& acc) {
+                   const std::vector<double>& u, const std::vector<double>& du, AtmScatter& scatter,
+                   bool derivatives, bool split, Accum& acc) {
   const std::size_t n = species.size();
   const int S = m.S;
   const int threads = n_threads();
-  AtmScatter scatter(threads);
+  scatter.begin(threads);
   std::vector<std::vector<double>>& t_grad = scatter.t_grad;
   std::vector<std::vector<double>>& t_g = scatter.t_g;
   std::vector<std::vector<double>>& t_e = scatter.t_e;
@@ -1062,8 +1076,8 @@ template <unsigned F>
 AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
                         const std::vector<int>& species, const std::vector<double>& w,
                         const std::vector<double>& dw, const std::vector<double>& u,
-                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, bool derivatives,
-                        bool split, Accum& acc, StageTimer& timer) {
+                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, AtmScatter& scatter,
+                        bool derivatives, bool split, Accum& acc, StageTimer& timer) {
   using hsimd::vd;
   constexpr int W = hsimd::W;
   constexpr bool split_root = (F & kAtmSplitRoot) != 0;
@@ -1082,7 +1096,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
   constexpr double kFar = 1.0e150;  // padding displacement: far outside any cutoff, its square is finite
   const bool profile = timer.on();
   AtmPassTimes total_times;
-  AtmScatter scatter(threads, use_records);
+  scatter.begin(threads, use_records);
   bool plan_reused = false;
 #pragma omp parallel
   {
@@ -1656,25 +1670,27 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
 AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
                   const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
                   const std::vector<double>& u, const std::vector<double>& du, C6Table& table, AtmPlan& plan,
-                  HostPathInfo& path, bool derivatives, bool split, Accum& acc, StageTimer& timer) {
+                  AtmScatter& scatter, HostPathInfo& path, bool derivatives, bool split, Accum& acc,
+                  StageTimer& timer) {
   path = {};
-  if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives, split, acc);
+  if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, scatter, derivatives, split, acc);
   build_c6_table(m, species, w, dw, u, du, derivatives, host.c6_cache_bytes, table);
   path.atm_simd = true;
   path.atm_kernel = host.atm_kernel == 1 ? 1 : 2;
   path.c6_cache_bytes = table.bytes();
   const C6Table* t = table.active ? &table : nullptr;
   if (host.atm_kernel == 1) {
-    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc, timer);
+    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter, derivatives, split, acc,
+                            timer);
   }
   // A C6 table of at least kAtmPrefetchBytes comes from memory: the kernel with the prefetch (a separate
   // instance, so that the others carry no test for it).
   if (t != nullptr && t->bytes() >= kAtmPrefetchBytes) {
-    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc,
-                                  timer);
+    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter, derivatives, split,
+                                  acc, timer);
   }
-  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives,
-                                                split, acc, timer);
+  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter,
+                                                derivatives, split, acc, timer);
 }
 
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
@@ -2266,8 +2282,8 @@ struct D3HostContext::Impl {
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, path,
-                                       derivatives, result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, atm_scatter,
+                                       path, derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -2320,6 +2336,7 @@ struct D3HostContext::Impl {
   HostOptions host;
   C6Table c6;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
   HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
@@ -2924,8 +2941,8 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, path,
-                                       derivatives, result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, atm_scatter,
+                                       path, derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -3083,6 +3100,7 @@ struct D4HostContext::Impl {
   HostOptions host;
   C6Table c6;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
   HostPathInfo path;
   PackedEeq packed;
   MinresSetup minres;
