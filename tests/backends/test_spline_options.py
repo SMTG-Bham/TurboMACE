@@ -116,7 +116,7 @@ def test_spline_budget_defaults_per_device():
 
 def test_load_passes_spline_budget(program):
     """The fallback over the budget is tests/backends/test_fallback_warnings.py."""
-    assert load(program).spline_mem_budget == 2 << 30
+    assert load(program).spline_mem_budget == 4 << 30  # #491 (was 2 GiB)
     assert load(program, spline_mem_budget=1).spline_mem_budget == 1
     for bad in (-1, 1.5, True, "1"):
         with pytest.raises(ValueError, match="spline_mem_budget"):
