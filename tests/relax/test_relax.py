@@ -224,7 +224,7 @@ def one_batch_reference():
     """Run each optimizer's baseline once."""
     initial = argon(6, seed=7)
 
-    @lru_cache(maxsize=3)
+    @lru_cache(maxsize=4)
     def reference(opt):
         return Relaxation(LJModel(), optimizer=make(opt), max_atoms=10_000).run([atoms.copy() for atoms in initial], fmax=1e-3, steps=3000)
 
@@ -246,7 +246,7 @@ def mixed_size_reference():
     return initial, alone
 
 
-@pytest.mark.parametrize("opt", ["fire", "lbfgs", "bfgs"])
+@pytest.mark.parametrize("opt", ["fire", "fire2", "lbfgs", "bfgs"])
 def test_refill_matches_one_batch(opt, one_batch_reference):
     """A small atom budget forces many refills; results equal one batch holding everything."""
     initial, reference = one_batch_reference
