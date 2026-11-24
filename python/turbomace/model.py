@@ -45,11 +45,15 @@ _CUDA_NL_MIN_ATOMS = 128
 _CUDA_NL_OPEN_FACTOR = 2
 
 
-# #502: the two lists cross at about this many edges of periodic cells (SrTiO3 at 90 atoms, Si at about 155 with
-# MACE-OMAT-0 medium's 6 A, #104 round 10), so a periodic cell counts by its expected edges, N^2 / V * 4/3 pi r_max^3,
-# at _CUDA_NL_MIN_EDGES / 128 edges per atom: a dense cell takes the GPU list below 128 atoms, a sparse
-# one from more. Structures with a non-periodic axis count by their atoms as before. TM_NL_EDGES=0: by atoms alone.
-_CUDA_NL_MIN_EDGES = 7000
+# #502: periodic cells count by their expected edges, N^2 / V * 4/3 pi r_max^3, and take the GPU list from
+# _CUDA_NL_MIN_EDGES (edges per atom against the open structures' atoms: _CUDA_NL_MIN_EDGES / 128). Measured on the #502
+# branch with MACE-OMAT-0 medium on an A100 (bench/baselines/cuda-small-n-2026-11-24, ms per compute() call, GPU against
+# host list, fp32): Si 32 (~1450 edges) 1.053 / 1.049, SrTiO3 20 (~1500) 1.104 / 1.073, SrTiO3 40 (~3000) 1.147 /
+# 1.194, Si 64 (~2900) 1.098 / 1.203 (fp64: Si 32 +0.5%, SrTiO3 40 +1.6%, Si 64 -2.7%); round 10 of #104 had them cross
+# near 7000 edges, before the GPU path's later savings. Structures with a non-periodic axis keep the rule by atoms (a
+# 135-atom SrTiO3 cluster 1.487 / 1.361, 200 atoms 1.600 / 1.633, 320 atoms 1.889 / 2.285: they cross near 200).
+# TM_NL_EDGES=0: every structure by atoms (the rule before #502).
+_CUDA_NL_MIN_EDGES = 2500
 _CUDA_NL_EDGES_MAX_ATOMS = 1024  # calls of this many atoms take the GPU list whatever their density
 
 
@@ -1537,9 +1541,10 @@ class TurboMACE:
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
-        pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
-        call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
-        molecules, clusters or slabs), the
+        pbc) and the structures are evaluated as one batch. On a CUDA model, from 2500
+        expected edges of periodic cells per call (about 33 atoms of SrTiO3, 55 of Si with a 6 A
+        cutoff; atoms of a structure with a non-periodic axis count half of 128: 256 atoms
+        of molecules, clusters or slabs), the
         neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
@@ -1565,8 +1570,8 @@ class TurboMACE:
             restoring the original system and atom order in the returned outputs.
             A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
-            CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
-            structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
+            CUDA calls that use the host neighbour list (under 2500 expected edges of periodic
+            cells, the atoms of structures with a non-periodic axis counting half of 128). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
             Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
             ``skin > 0`` (one structure on a CPU model; #507) the model keeps the list of the last call, built out to
