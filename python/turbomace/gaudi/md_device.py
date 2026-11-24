@@ -5,7 +5,8 @@ steps. A step is: half kick and drift on the card, the displacements read back f
 per atom), the force evaluation through the device-geometry launch plan (#167) reading u where it lies,
 and the second half kick. Positions are x0 + u, with x0 the float64 positions at the last rebuild on the host and u
 in float32 (|u| stays below half the skin, so its float32 rounding is ~1e-8 A). At a rebuild u and the velocities
-come back to the host, the skin list is rebuilt from x0 + u and u restarts from zero.
+come back to the host, the skin list is rebuilt from x0 + u and u restarts from zero; by default the next list is
+prepared on a background thread and swapped in at a fixed displacement (_Resident.step_list).
 
 Thermostats (:func:`nvt`): ``turbomace.md.Langevin`` (BAOAB: the Ornstein-Uhlenbeck step between the two half drifts,
 in the same kernel as the kick and drifts) and ``turbomace.md.Bussi`` (stochastic velocity rescaling after each step).
@@ -124,6 +125,8 @@ class _Resident:
     through the device-geometry plan reading u in place."""
 
     ASYNC_START = 0.6  # the asynchronous rebuild starts when an atom has moved this fraction of half the skin
+    ASYNC_SWAP = 0.8  # and its list is swapped in at this fraction (waited for if not ready): the step of the swap
+    # depends on the trajectory alone, not on when the thread finishes, so runs are reproducible bit for bit
 
     def __init__(self, model, atoms, skin: float, what: str):
         from ..neighbors import SkinGraphBuilder
@@ -144,7 +147,8 @@ class _Resident:
         self.dU = model.buf.get("dg_ures", 16 * self.N)
         self.perm = self.sp = self.up = self.x0 = None
         self.rebuilds = self.swaps = 0
-        self.async_rebuild = model.resident_async_rebuild
+        # the asynchronous rebuild relies on the overlapped steps replaying without the dry pass
+        self.async_rebuild = model.resident_async_rebuild and self.fast
         self.pending, self._pool = None, None
 
     def prepare(self, pos):
@@ -192,16 +196,17 @@ class _Resident:
     def step_list(self, u_sorted: np.ndarray, skin: float):
         """The skin check after a drift, with ``u_sorted`` the displacements just read back (element-sorted order):
         returns the positions (input order) if a list was swapped in or rebuilt, else None. With the asynchronous
-        rebuild a new list is started once an atom has moved ``ASYNC_START`` of half the skin and swapped in when it
-        is ready (or waited for when the skin runs out); if the atoms have moved half the skin from the new list's
-        reference by then, it is rebuilt at once."""
+        rebuild a new list is started once an atom has moved ``ASYNC_START`` of half the skin and swapped in once an
+        atom has moved ``ASYNC_SWAP`` of it (waiting for the thread if needed, so the swap step does not depend on
+        thread timing); if the atoms have moved half the skin from the new list's reference by then, it is rebuilt
+        at once."""
         umax = float(np.sqrt(np.einsum("ij,ij->i", u_sorted, u_sorted).max())) if self.N else 0.0
         # start only after a resident replay of the current list: the steps that overlap the build then replay
         # without the dry pass (_replay_resident), which reads none of the model state the build writes
         if (self.async_rebuild and self.pending is None and 2.0 * umax >= self.ASYNC_START * skin
                 and self.model._replay_last is not None and self.model._replay_last[0] is self.up):
             self.start(self.positions_from(u_sorted))
-        if self.pending is not None and (self.pending.done() or 2.0 * umax >= skin):
+        if self.pending is not None and 2.0 * umax >= self.ASYNC_SWAP * skin:
             prepared, self.pending = self.pending.result(), None
             pos = self.positions_from(u_sorted)
             if 2.0 * self.install(prepared, pos) < skin:
@@ -370,8 +375,8 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     the instance ``optimizer``), the displacements u resident on the card. Each step reads the forces back (12 bytes
     per atom: the convergence test and FIRE's power and norms need them), takes the FIRE step on the host in
     float64 exactly as ``Relaxation(model, optimizer=FIRE(), cell=NoCell())`` does for one structure (unit masses,
-    the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); the skin list is rebuilt when an atom
-    has moved half the skin. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
+    the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); skin lists as in
+    :meth:`_Resident.step_list`. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
     Returns ``energy``, ``forces`` (input order), ``fmax`` (largest atomic force), ``steps``, ``converged``,
     ``rebuilds``."""
     from ..relax import FIRE

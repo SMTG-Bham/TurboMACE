@@ -1116,6 +1116,7 @@ class GaudiModel:
         self._replay_last = None  # (upload tuple, plan key) of the last replayed device-resident step (#168)
         self.resident_fast_replay = True  # md_nve/md_nvt replay an unchanged key without the dry pass (A/B switch)
         self.resident_async_rebuild = True  # md_nve/md_nvt/relax_fire prepare the next skin list on a thread (#168)
+        self.last_resident_stats: dict = {}  # rebuilds and asynchronous swaps of the last md_nve/md_nvt/relax_fire
         self._fusing: Dict[tuple, tuple] = {}  # per plan key: (thread, result) of a background fusion (_fuse)
         self.fuse_async = True  # fuse plan segments on a background thread (see _fuse)
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)

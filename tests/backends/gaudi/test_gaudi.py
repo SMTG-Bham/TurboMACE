@@ -1345,7 +1345,7 @@ def test_relax_fire_on_card_matches_driver(model):
 
 def test_md_async_rebuild_follows_sync(model):
     """The asynchronous skin-list rebuild of the device-resident loops (#168: the next list prepared on a thread from
-    0.6 of half the skin, swapped in when ready) follows the synchronous rebuild's trajectory to float32 rounding
+    0.6 of half the skin, swapped in at 0.8 of it) repeats bit for bit and follows the synchronous rebuild's trajectory to float32 rounding
     (200 steps, 864 atoms, 300 K; measured 2e-7 A), and most lists are swapped in from the thread."""
     from ase.geometry import find_mic
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
@@ -1355,7 +1355,7 @@ def test_md_async_rebuild_follows_sync(model):
     Stationary(a)
     out, stats = [], []
     try:
-        for asy in (True, False):
+        for asy in (True, True, False):
             model.resident_async_rebuild = asy
             b = a.copy()
             model.md_nve(b, 200, timestep=1.0)
@@ -1363,6 +1363,8 @@ def test_md_async_rebuild_follows_sync(model):
             stats.append(dict(model.last_resident_stats))
     finally:
         model.resident_async_rebuild = True
-    d, _ = find_mic(out[0].positions - out[1].positions, a.cell, a.pbc)
-    assert np.abs(d).max() < 1e-5 and np.abs(out[0].get_velocities() - out[1].get_velocities()).max() < 1e-5
-    assert stats[0]["async_swaps"] >= stats[0]["rebuilds"] // 2 > 0 and stats[1]["async_swaps"] == 0
+    # the swap happens at a fixed displacement, not when the thread finishes: two runs are bitwise the same
+    assert np.array_equal(out[0].positions, out[1].positions) and stats[0] == stats[1]
+    d, _ = find_mic(out[0].positions - out[2].positions, a.cell, a.pbc)
+    assert np.abs(d).max() < 1e-5 and np.abs(out[0].get_velocities() - out[2].get_velocities()).max() < 1e-5
+    assert stats[0]["async_swaps"] >= stats[0]["rebuilds"] // 2 > 0 and stats[2]["async_swaps"] == 0

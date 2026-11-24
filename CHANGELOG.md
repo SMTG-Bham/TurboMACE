@@ -681,9 +681,10 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
 - **What.** `md_nve`, `md_nvt` and `relax_fire` start preparing the next skin list (neighbour list, grouping,
   device-geometry arrays: about 11.6 ms at 864 atoms) on a background thread once an atom has moved 0.6 of half the
-  skin, keep stepping on the current list, and swap the new one in when it is ready: u on the card becomes the
-  positions minus the new reference (waited for if the skin runs out first; rebuilt at once if the atoms have
-  already moved half the skin from the new reference). A build starts only after a resident replay, so the steps it
+  skin, keep stepping on the current list, and swap the new one in once an atom has moved 0.8 of it, waiting for
+  the thread if needed: u on the card becomes the positions minus the new reference (rebuilt at once if the atoms
+  have already moved half the skin from the new reference). The swap step depends on the trajectory alone, so runs
+  repeat bit for bit (swapping as soon as the thread finished gave run-to-run differences of 3e-7 Å). A build starts only after a resident replay, so the steps it
   overlaps replay without the dry pass and read none of the model state it writes.
   `model.resident_async_rebuild = False` turns it off; `model.last_resident_stats` counts rebuilds and swaps.
 - **Accuracy.** Against the synchronous rebuild over 200 steps (864 atoms, 300 K): 2e-7 Å

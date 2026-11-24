@@ -46,8 +46,8 @@ run follows the CPU engine's to 1e-5 Å.
 fix_com=True, step0=0)` does the same with `turbomace.md.Langevin` (BAOAB) or `turbomace.md.Bussi`. Its random numbers
 are `turbomace.md`'s counter-based ones (`noise="hash"`), so it follows `MD(model, NVT(thermostat), seed=seed,
 noise="hash")` step for step (1.5e-7 Å over 40 steps across rebuilds); `step0` continues a run with the numbers an
-unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.53 / 1.60 ms, 864 atoms 5.54 /
-5.67 ms for Langevin / Bussi, against 2.6 and 6.7 ms through `turbomace.md.MD`). Other thermostats, barostats and
+unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.39 / 1.43 ms, 864 atoms 4.93 /
+5.09 ms for Langevin / Bussi, against 2.7 and 7.2 ms through `turbomace.md.MD`). Other thermostats, barostats and
 batches still go through `turbomace.md.MD`.
 
 `model.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)` relaxes one structure at fixed cell
@@ -56,7 +56,8 @@ with `turbomace.relax.FIRE`, the displacements resident on the card. It takes th
 step for 108 atoms and 4.90 against 8.15 ms for 864.
 
 The three device-resident loops prepare the next skin list on a background thread once an atom has moved 0.6 of
-half the skin and swap it in when it is ready, so a rebuild (about 12 ms at 864 atoms) no longer stalls a step:
+half the skin and swap it in at 0.8 of it (waiting for the thread if needed, so runs repeat bit for bit), so a
+rebuild (about 12 ms at 864 atoms) no longer stalls a step:
 `md_nve` at 864 atoms takes 4.8 ms per step against a card step of about 4.1 ms (`model.resident_async_rebuild =
 False` rebuilds in line; `model.last_resident_stats` counts rebuilds and swaps). It updates `atoms` and returns a dict (energy, forces, fmax,
 steps, converged, rebuilds). Other optimisers, variable cells and batches still go through `turbomace.relax`.
@@ -385,7 +386,7 @@ atom-steps/s).
   - **No retry when the release frees nothing held before the call.** A call too large for the card fails
     at once, and the drivers' back-off takes over.
   - **Other cases without a retry:** under a domain-decomposition halo (the other ranks are mid-exchange) and in
-    `md_nve` (device-resident state).
+    `md_nve`, `md_nvt` and `relax_fire` (device-resident state).
   - **Off:** `model.oom_retry = False`.
   - **Testing:** `TM_GAUDI_MEM_LIMIT=<GiB>` (or `model.rt.mem_limit` in bytes) caps the bytes the runtime
     allocates, so these paths can be tested on small systems.
