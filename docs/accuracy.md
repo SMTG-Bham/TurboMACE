@@ -450,6 +450,22 @@ themselves and retry with smaller batches. The next call chooses its memory plan
 offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
 memory is free again it gives a fresh model's results bit for bit and at its speed.
 
+The same holds for other failures in the middle of a call (#490). A failed call is rolled back: the CUDA engine drops
+its graph, graph version, prepared tables, captured CUDA graph and memory plan (the buffers it grew are kept), the CPU
+engine its graph when a rebuild failed part way, so the next call rebuilds them as a freshly loaded model would. Not
+the previous graph is restored, but a fresh one is built: the results then equal a fresh model's bit for bit. This
+covers CUDA runtime errors other than out of memory (an invalid argument, a failed graph launch), cuBLAS errors, host
+allocation failures (`MemoryError`) and rejected inputs; a failed NVRTC compile is not an error at all (the generic
+kernels run instead). A failed `set_halo` (domain decomposition) leaves no halo: the next evaluation raises a
+`RuntimeError` until `set_halo` succeeds or `clear_halo` is called.
+
+Only a sticky CUDA error makes a CUDA model unusable: a kernel fault such as an illegal memory access, a failed
+launch, a device-side assert or an uncorrectable ECC error. It loses the CUDA context of the whole process (every later
+CUDA call fails, PyTorch's too), and only a new process recovers; reloading the model in the same process does not.
+The error says so (`... start a new process ...`), and every later call of that model raises
+`RuntimeError: CUDA engine is unusable: ...`. The engine also treats any CUDA error after which CUDA still fails once
+the call is rolled back as sticky. The checks run only after a failure: a successful call does no extra work.
+
 The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,
 the CPU and Metal always check.

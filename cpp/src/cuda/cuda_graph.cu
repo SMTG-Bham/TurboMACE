@@ -198,6 +198,10 @@ template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t
     throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
   const int64_t N = E.g.N, ns = send_off.back(), nr = recv_off.back();
   if (!N) throw std::invalid_argument("set_halo needs the prepared graph of this rank (prepare_graph)");
+  // A failure from here on may have replaced some index buffers (growth frees the old one first) while the earlier
+  // halo's offsets stay: the engine then has no halo and refuses calls until set_halo succeeds or clear_halo (#490),
+  // rather than run with a mixed halo or none.
+  try {
   auto local = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {  // input order -> internal order
     dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
     if (!n) return;
@@ -219,6 +223,25 @@ template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t
   E.halo.cap = capacity;
   E.halo.cb = std::move(callback);
   E.halo.on = true;
+  } catch (...) {
+    auto allreduce = std::move(E.halo.allreduce);  // (set_halo_allreduce's settings are not set_halo's to drop)
+    const bool lr_first = E.halo.lr_first;
+    E.halo = CudaEngineImpl::Halo{};
+    E.halo.allreduce = std::move(allreduce);
+    E.halo.lr_first = lr_first;
+    E.cells_version = -1;  // cl_inv (the cell list's inverse order, scratch here) may be gone
+    E.drop_graph();
+    try {
+      throw;
+    } catch (const cuda_detail::ContextLost&) {
+      E.fault = CudaEngineImpl::kFaultContext;
+      throw;
+    } catch (...) {
+      if (E.fault == CudaEngineImpl::kFaultNone) E.fault = CudaEngineImpl::kFaultHalo;
+      throw;
+    }
+  }
+  if (E.fault == CudaEngineImpl::kFaultHalo) E.fault = CudaEngineImpl::kFaultNone;
   E.drop_graph();  // a captured CUDA graph cannot call back into the host
 }
 template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats per row of the widest exchanged layer input
@@ -229,6 +252,7 @@ template <class Impl> int64_t CudaEngineT<Impl>::halo_width() const {  // floats
 }
 template <class Impl> void CudaEngineT<Impl>::clear_halo() {
   impl->halo = CudaEngineImpl::Halo{};
+  if (impl->fault == CudaEngineImpl::kFaultHalo) impl->fault = CudaEngineImpl::kFaultNone;
   impl->drop_graph();
 }
 template <class Impl> void CudaEngineT<Impl>::set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first) {
@@ -254,6 +278,9 @@ template <class Impl> void CudaEngineT<Impl>::set_cell_list(int64_t N, int64_t S
   if (N >= INT32_MAX || S >= INT32_MAX || n_bin_start >= INT32_MAX)
     throw std::invalid_argument("set_cell_list: more than 2^31 atoms, systems or bins");
   (void)positions;
+  // the copies below replace the cell list in place: until they have all finished it belongs to no graph, so a
+  // failure part way leaves the graph without one (as before any set_cell_list) instead of a mixed one (#490)
+  E.cells_version = -1;
   auto narrow = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {
     dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
     if (n) k_narrow32<<<nblocks(n, 256), 256, 0, st>>>(n, reinterpret_cast<const int64_t*>(src), dst.p);

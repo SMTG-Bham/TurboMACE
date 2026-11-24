@@ -13,9 +13,26 @@
 
 namespace turbomace::hip_detail {
 
+// The kernel-fault errors after which the context is lost, as cuda_detail::is_sticky (HIP keeps CUDA's numbers for
+// them: 214 ECC, 700 illegal address, 702 launch timeout, 709 context destroyed, 710 assert, 719 launch failure).
+inline bool is_sticky(hipError_t result) noexcept {
+  switch (int(result)) {
+    case 214:
+    case 700:
+    case 702:
+    case 709:
+    case 710:
+    case 719:
+      return true;
+    default:
+      return false;
+  }
+}
+
 [[noreturn]] inline void throw_hip_error(hipError_t result, const std::string& message) {
   (void)hipGetLastError();
   if (result == hipErrorOutOfMemory) throw OutOfMemory(message);
+  if (is_sticky(result)) throw ContextLost(message);
   throw RuntimeError(message);
 }
 
@@ -25,6 +42,7 @@ inline void check_hip(hipError_t result, const char* operation) {
   (void)hipGetLastError();
   const std::string message = std::string("HIP error from ") + operation + ": " + hipGetErrorString(result);
   if (result == hipErrorOutOfMemory) throw OutOfMemory(message);
+  if (is_sticky(result)) throw ContextLost(message);
   throw RuntimeError(message);
 }
 

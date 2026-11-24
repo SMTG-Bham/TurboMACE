@@ -718,8 +718,12 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     }
     prepare_ops(E);
     CK(cudaDeviceSynchronize());
-  } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
+  } catch (const cuda_detail::ContextLost&) {  // (prepared stays false: the next call prepares again)
+    E.fail(E.stream, true);
+  } catch (const cuda_detail::RuntimeError&) {  // out of memory too (was: unusable, #490)
+    E.fail(E.stream);
+  } catch (...) {
+    E.abort_compute(E.stream);
     throw;
   }
 }
@@ -1088,10 +1092,10 @@ template <class Impl> void CudaEngineT<Impl>::check_geometry() const {
     CK(cudaSetDevice(E.device));
     CK(cudaMemcpyAsync(&error, E.geometry_error.p, sizeof(error), cudaMemcpyDeviceToHost, E.stream));
     CK(cudaStreamSynchronize(E.stream));
+  } catch (const cuda_detail::ContextLost&) {
+    E.fail(E.stream, true);
   } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
-    E.abort_compute(E.stream);
-    throw;
+    E.fail(E.stream);
   }
   if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
   if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
@@ -1112,7 +1116,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     ~OrderPos() { e.order_pos = nullptr; }
   } order_guard{E};
   if (positions) E.order_pos = reinterpret_cast<const double*>(positions);
-  E.require_usable();
+  E.require_usable(!E.graph_only);  // (prepare_graph may run before set_halo is repaired)
   const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
   E.outputs_ready = false;
   struct Ready {  // add_output values can be read after a call that evaluated the model and returned normally
@@ -2231,15 +2235,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     // buffers that did grow are kept for reuse.
     E.abort_compute(user);
     throw;
+  } catch (const cuda_detail::ContextLost&) {  // a sticky error: only a new process recovers (#490)
+    E.fail(user, true);
   } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
-    E.abort_compute(user);
-    throw;
-  } catch (const std::bad_alloc&) {
-    E.poisoned = true;
-    E.abort_compute(user);
-    throw;
-  } catch (...) {
+    // any other CUDA or cuBLAS failure: the same rollback (fail), and the engine stays usable unless CUDA still fails
+    // after it (#490)
+    E.fail(user);
+  } catch (...) {  // a host exception (std::bad_alloc, a rejected input, ...): the same rollback
     E.abort_compute(user);
     throw;
   }
