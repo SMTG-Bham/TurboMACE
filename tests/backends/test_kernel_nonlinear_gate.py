@@ -91,6 +91,105 @@ def test_cpu_fused_matches_unfused(name, precision, monkeypatch):
     _check(_both(name, "cpu", precision, monkeypatch), 1e-12 if precision == "fp64" else 2e-6)
 
 
+# The gate in the A-operand load of the following linear (#507, TM_NL_GATE_LOAD, CPU packed kernel): the nl_gate
+# stores nothing and linear_2 forms its rows chunk by chunk with the nl_gate's own arithmetic. Switches are read once
+# per process or at load, and the ISA module is chosen at import, so each run is a fresh process.
+_GATE_SCRIPT = r"""
+import json, sys
+import numpy as np
+from ase.build import bulk
+from support.halo_helpers import _cell, _graphs
+from support.helpers import make_model
+from support.model_cases import VARIANTS
+from turbomace import _isa, load
+from turbomace.export.mace_export import export_model
+from turbomace.lowering import lower
+from turbomace.model import TurboMACE
+
+name, mode = sys.argv[1], sys.argv[2]
+prog = export_model(make_model(**VARIANTS[name]))
+out = {}
+for p in ("fp64", "fp32"):
+    if mode == "periodic":
+        at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
+        rng = np.random.default_rng(5)
+        at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
+        at.rattle(0.08, seed=5)
+        tm = load(prog, precision=p)
+        res = tm.compute([at])
+        eng = tm.engine
+        out[p] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
+    else:
+        tm = TurboMACE(prog, device="cpu", precision=p)
+        _, dom = _graphs(_cell(), tm.r_max, tm.species_of)
+        eng, _ = lower(prog, engine_cls=_isa.cpu.Engine if p == "fp64" else _isa.cpu.EngineF32)
+        eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 7,
+                     lambda reverse, cols, send, recv: recv.__setitem__(slice(None), send))
+        N = dom["N"]
+        e, f, v, ne = np.zeros(1), np.zeros((N, 3)), np.zeros((1, 3, 3)), np.zeros(N)
+        eng.compute(dom["pos"], dom["species"], np.zeros(N, dtype=np.int32), dom["sender"], dom["receiver"],
+                    dom["shifts"], 1, 1, True, True, e, f, v, ne)
+        out[p] = {"energy": e.tolist(), "forces": f.tolist(), "stress": v.tolist(), "node_energy": ne.tolist()}
+    mem = eng.memory_report()
+    out[p + "_gate_bytes"] = sorted(b for k, b in mem.items() if k.startswith("value ") and k.endswith(" nl_gate"))
+out["isa"] = _isa.name
+print("@@" + json.dumps(out))
+"""
+
+_GATE_RUNS = {}
+
+
+def _gate_run(name, mode, env_add, threads):
+    import json
+
+    from support.process_helpers import python_env, run_python
+
+    key = (name, mode, tuple(sorted(env_add.items())), threads)
+    if key not in _GATE_RUNS:
+        env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
+                         remove=("TM_NL_GATE_LOAD", "TM_LIN_KERNEL", "TM_LIN_TASKS", "TM_LIN_FIXED", "TM_NL_FUSE",
+                                 "TM_PLAN", "TM_PROFILE", "TM_ISA"))
+        r = run_python(_GATE_SCRIPT, name, mode, env=env)
+        _GATE_RUNS[key] = json.loads(r.stdout.split("@@", 1)[1])
+    return _GATE_RUNS[key]
+
+
+@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("name,mode", [("nonlinear", "periodic"), ("nonlinear_mixed", "periodic"),
+                                       ("nonlinear", "halo")])
+def test_cpu_gate_in_linear_load_same_bits(isa, name, mode):
+    """With the gate applied while linear_2 loads its rows (default) the results are the same bits as with the stored
+    gate output (TM_NL_GATE_LOAD=0), fp64 and fp32, at 4 threads (and 1 and 16 on one case), per ISA module (base with TM_LIN_KERNEL=1:
+    the fusion needs the packed kernel, which base runs only on request), periodic and with a domain halo (ghost
+    rows skipped after the first layer); and the fused gate outputs have a gradient buffer but no data buffer."""
+    extra = {"TM_ISA": isa}
+    if isa == "base":
+        extra["TM_LIN_KERNEL"] = "1"
+    # 1 and 16 threads on one case (a fresh process takes 20-30 s); 4 threads cut the tasks differently everywhere
+    threads = ("1", "4", "16") if (isa, name, mode) == ("v4", "nonlinear", "periodic") else ("4",)
+    runs = {(on, t): _gate_run(name, mode, dict(extra, TM_NL_GATE_LOAD=on), t) for on in ("0", "1") for t in threads}
+    if runs[("1", "4")]["isa"] != isa:
+        pytest.skip(f"the {isa} module does not run on this CPU or was not built")
+    for t in threads:
+        on, off = runs[("1", t)], runs[("0", t)]
+        for p in ("fp64", "fp32"):
+            for key in off[p]:
+                assert np.asarray(on[p][key]).tobytes() == np.asarray(off[p][key]).tobytes(), (isa, name, mode, t, p, key)
+            # each nl_gate value: data + gradient unfused, gradient only fused (every nl_gate here feeds one linear)
+            assert off[p + "_gate_bytes"] and len(on[p + "_gate_bytes"]) == len(off[p + "_gate_bytes"])
+            assert [2 * b for b in on[p + "_gate_bytes"]] == off[p + "_gate_bytes"], (isa, name, mode, t, p)
+
+
+def test_cpu_gate_in_linear_load_needs_the_kernel():
+    """On OpenBLAS (TM_LIN_KERNEL=0) the nl_gate keeps storing its output (data and gradient buffers)."""
+    off = _gate_run("nonlinear", "periodic", {"TM_LIN_KERNEL": "0", "TM_NL_GATE_LOAD": "0"}, "1")
+    on = _gate_run("nonlinear", "periodic", {"TM_LIN_KERNEL": "0"}, "1")
+    for p in ("fp64", "fp32"):
+        assert on[p + "_gate_bytes"] == off[p + "_gate_bytes"]
+        for key in off[p]:
+            assert np.asarray(on[p][key]).tobytes() == np.asarray(off[p][key]).tobytes(), (p, key)
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", NL)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
