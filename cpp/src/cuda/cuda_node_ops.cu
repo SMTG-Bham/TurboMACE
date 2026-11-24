@@ -33,10 +33,21 @@ __global__ void k_act(int64_t n, int fn, fp cst, const fp* x, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = cst * d_act(fn, x[i]);
 }
+// ow (TM_ZERO_FOLD, #502): the first writer of a gradient sets it, from a zero in a register instead of a zeroing
+// launch before it (the same fma with a zero addend: the same bits)
 __global__ void k_act_bwd(int64_t n, int fn, fp cst, const fp* x, const fp* gy,
-                          fp* gx) {
+                          fp* gx, int ow) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) gx[i] += gy[i] * cst * d_dact(fn, x[i]);
+  if (i < n) gx[i] = (ow ? fp(0) : gx[i]) + gy[i] * cst * d_dact(fn, x[i]);
+}
+__global__ void k_axpy_ow(int64_t n, fp a, const fp* x, fp* y, int ow) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) y[i] = (ow ? fp(0) : y[i]) + a * x[i];
+}
+// TM_ZERO_FOLD=0: add and activation gradients are zeroed before their first writer as before (A/B, same bits)
+bool zero_fold() {
+  static const bool on = env_on("TM_ZERO_FOLD");
+  return on;
 }
 
 // gate: thread per (node, gated channel); scalars handled by thread u < ns
@@ -219,12 +230,13 @@ __global__ void k_energy_fwd(int64_t N, EnergyFwdArgs a, double scale, double sh
 struct EnergyBwdArgs {
   fp* y[kEnergyMaxIn];
   fp a[kEnergyMaxIn];
+  int ow[kEnergyMaxIn];  // TM_ZERO_FOLD: set instead of add (the first writer of that gradient)
   int n;
 };
 __global__ void k_energy_bwd(int64_t N, EnergyBwdArgs a, const fp* x) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= N) return;
-  for (int k = 0; k < a.n; ++k) a.y[k][i] += a.a[k] * x[i];
+  for (int k = 0; k < a.n; ++k) a.y[k][i] = (a.ow[k] ? fp(0) : a.y[k][i]) + a.a[k] * x[i];
 }
 __global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, const double* src,
                              fp* dst) {
@@ -987,7 +999,11 @@ struct CLinear : COp {
       const int64_t d = 2 * By.l + 1;
       int np = 0;
       for (const auto& pq : paths) np += (bwd ? pq.first : pq.second) == int(by);
-      if (bwd && np == 0) continue;  // the backward leaves input blocks no path reads alone
+      if (bwd && np == 0 && accumulate) continue;  // the backward leaves input blocks no path reads alone
+      if (bwd && np == 0 && tc) {  // overwriting (TM_ZERO_FOLD): such a block is zeroed
+        CK(cudaMemsetAsync(y + N * By.off, 0, sizeof(fp) * size_t(N * d * By.mul), E.stream));
+        continue;
+      }  // (the small-row and narrow kernels write zeros for a segment without terms)
       const fp* bp = nullptr;
       if (!bwd)
         for (auto& bb : bias)
@@ -1085,6 +1101,13 @@ struct CLinear : COp {
       return;
     }
     std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
+    if (ovw(0) && !all_hit()) {  // (TM_ZERO_FOLD) and blocks no path reads are zeroed
+      std::vector<char> hit(ir_in.b.size(), 0);
+      for (const auto& pq : paths) hit[size_t(pq.first)] = 1;
+      for (size_t b = 0; b < ir_in.b.size(); ++b)
+        if (!hit[b])
+          CK(cudaMemsetAsync(gx + N * ir_in.b[b].off, 0, sizeof(fp) * size_t(N * ir_in.block_dim(int(b))), E.stream));
+    }
     for (size_t k = 0; k < paths.size(); ++k) {
       auto [bi, bo] = paths[k];
       const auto& Bi = ir_in.b[bi];
@@ -1107,8 +1130,12 @@ struct CLinear : COp {
       }
     }
   }
-  bool may_overwrite(int q) const override {  // every input block is the source of some path
+  // every input block is the source of some path, or (TM_ZERO_FOLD, #502) the backward zeroes the others itself
+  bool may_overwrite(int q) const override {
     if (q != 0) return false;
+    return zero_fold() || all_hit();
+  }
+  bool all_hit() const {
     std::vector<char> hit(ir_in.b.size(), 0);
     for (const auto& pq : paths) hit[size_t(pq.first)] = 1;
     return std::all_of(hit.begin(), hit.end(), [](char c) { return c != 0; });
@@ -1131,9 +1158,10 @@ struct CAdd : COp {
     const int64_t n = size(E);
     for (int k = 0; k < 2; ++k)
       if (E.val(in[k]).needs_grad)
-        k_axpy<<<nblocks(n, 256), 256, 0, E.stream>>>(n, 1.0, E.val(out).grad.p,
-                                                      E.val(in[k]).grad.p);
+        k_axpy_ow<<<nblocks(n, 256), 256, 0, E.stream>>>(n, 1.0, E.val(out).grad.p,
+                                                         E.val(in[k]).grad.p, ovw(k) ? 1 : 0);
   }
+  bool may_overwrite(int) const override { return zero_fold() && in[0] != in[1]; }
 };
 
 struct CAct : COp {
@@ -1153,8 +1181,9 @@ struct CAct : COp {
     if (!E.val(in[0]).needs_grad) return;
     const int64_t n = E.gv.N * E.val(out).width();
     k_act_bwd<<<nblocks(n, 256), 256, 0, E.stream>>>(n, fn, cst, E.val(in[0]).data.p,
-                                                     E.val(out).grad.p, E.val(in[0]).grad.p);
+                                                     E.val(out).grad.p, E.val(in[0]).grad.p, ovw(0) ? 1 : 0);
   }
+  bool may_overwrite(int q) const override { return zero_fold() && q == 0; }
 };
 
 struct CGate : COp {
@@ -1296,6 +1325,7 @@ struct CEnergy : COp {
         for (size_t k = k0; k < std::min(in.size(), k0 + size_t(kEnergyMaxIn)); ++k)
           if (E.val(in[k]).needs_grad) {
             a.y[a.n] = E.val(in[k]).grad.p;
+            a.ow[a.n] = ovw(int(k)) ? 1 : 0;
             a.a[a.n++] = fp(int64_t(k) < n_scaled ? scale : 1.0);
           }
         if (a.n) k_energy_bwd<<<nblocks(N, 256), 256, 0, E.stream>>>(N, a, E.val(out).grad.p);
@@ -1304,9 +1334,11 @@ struct CEnergy : COp {
     }
     for (size_t k = 0; k < in.size(); ++k)
       if (E.val(in[k]).needs_grad)
-        k_axpy<<<nblocks(N, 256), 256, 0, E.stream>>>(
-            N, int64_t(k) < n_scaled ? scale : 1.0, E.val(out).grad.p, E.val(in[k]).grad.p);
+        k_axpy_ow<<<nblocks(N, 256), 256, 0, E.stream>>>(
+            N, int64_t(k) < n_scaled ? scale : 1.0, E.val(out).grad.p, E.val(in[k]).grad.p, ovw(int(k)) ? 1 : 0);
   }
+  // (an input that appears twice is not overwritten: try_overwrite needs one use)
+  bool may_overwrite(int) const override { return zero_fold(); }
 };
 
 struct CNodeInput : COp {
