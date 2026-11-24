@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "status": "fail",
+  "threshold_fraction": 0.03,
+  "comparisons": [
+    {
+      "case_id": "cuda-1000-fp32-9141bc88fe78",
+      "status": "pass",
+      "baseline_seconds": 0.0004468921000000001,
+      "candidate_seconds": 0.00043510270000000006,
+      "change_fraction": -0.02638086464271805,
+      "baseline_mad_seconds": 1.2349999999993876e-07,
+      "candidate_mad_seconds": 3.9770000000009277e-07
+    },
+    {
+      "case_id": "cuda-1000-fp64-68e8f6398764",
+      "status": "pass",
+      "baseline_seconds": 0.0007030228,
+      "candidate_seconds": 0.0006896201,
+      "change_fraction": -0.019064388807873756,
+      "baseline_mad_seconds": 2.9749999999996793e-07,
+      "candidate_mad_seconds": 2.836999999999241e-07
+    },
+    {
+      "case_id": "cuda-216-fp32-a763f3357189",
+      "status": "pass",
+      "baseline_seconds": 0.0002925609,
+      "candidate_seconds": 0.000280715,
+      "change_fraction": -0.04049037311547787,
+      "baseline_mad_seconds": 1.6590000000003173e-07,
+      "candidate_mad_seconds": 2.076999999999743e-07
+    },
+    {
+      "case_id": "cuda-216-fp64-bcdd40fbe11b",
+      "status": "pass",
+      "baseline_seconds": 0.00030808740000000005,
+      "candidate_seconds": 0.0002978976,
+      "change_fraction": -0.03307438084128078,
+      "baseline_mad_seconds": 2.8030000000001153e-07,
+      "candidate_mad_seconds": 1.6210000000003695e-07
+    },
+    {
+      "case_id": "cuda-512-fp32-0dca4c059afa",
+      "status": "pass",
+      "baseline_seconds": 0.00035904000000000003,
+      "candidate_seconds": 0.0003455786,
+      "change_fraction": -0.03749275846702316,
+      "baseline_mad_seconds": 2.0890000000000405e-07,
+      "candidate_mad_seconds": 2.773000000000185e-07
+    },
+    {
+      "case_id": "cuda-512-fp64-adaa4c976466",
+      "status": "pass",
+      "baseline_seconds": 0.00041398830000000006,
+      "candidate_seconds": 0.0004038151,
+      "change_fraction": -0.02457364133237594,
+      "baseline_mad_seconds": 3.1650000000005025e-07,
+      "candidate_mad_seconds": 1.906999999999777e-07
+    },
+    {
+      "case_id": "cuda-64-batch8-2871167bf4f4",
+      "status": "pass",
+      "baseline_seconds": 0.00040442000000000006,
+      "candidate_seconds": 0.0003961847,
+      "change_fraction": -0.02036323623955305,
+      "baseline_mad_seconds": 1.8590000000002138e-07,
+      "candidate_mad_seconds": 2.7609999999998877e-07
+    },
+    {
+      "case_id": "cuda-64-batch8-fp32-29b13c4856e2",
+      "status": "pass",
+      "baseline_seconds": 0.0003525986,
+      "candidate_seconds": 0.0003415186,
+      "change_fraction": -0.03142383435441887,
+      "baseline_mad_seconds": 3.0789999999999073e-07,
+      "candidate_mad_seconds": 2.803999999999914e-07
+    },
+    {
+      "case_id": "cuda-64-energy-98af25a73af0",
+      "status": "pass",
+      "baseline_seconds": 0.0001280575,
+      "candidate_seconds": 0.00012987620000000003,
+      "change_fraction": 0.014202213849247691,
+      "baseline_mad_seconds": 1.4820000000001325e-07,
+      "candidate_mad_seconds": 8.339999999997958e-08
+    },
+    {
+      "case_id": "cuda-64-forces-d8ba0484bcf6",
+      "status": "pass",
+      "baseline_seconds": 0.0002605474,
+      "candidate_seconds": 0.0002518953,
+      "change_fraction": -0.03320739335721634,
+      "baseline_mad_seconds": 1.2180000000000957e-07,
+      "candidate_mad_seconds": 4.580000000000556e-08
+    },
+    {
+      "case_id": "cuda-64-fp32-5fdc218bf6d4",
+      "status": "pass",
+      "baseline_seconds": 0.0002639303,
+      "candidate_seconds": 0.0002531251,
+      "change_fraction": -0.04093959655257462,
+      "baseline_mad_seconds": 1.5870000000001595e-07,
+      "candidate_mad_seconds": 1.1919999999999032e-07
+    },
+    {
+      "case_id": "cuda-64-fp64-3be6d488b085",
+      "status": "pass",
+      "baseline_seconds": 0.00026992300000000004,
+      "candidate_seconds": 0.00025964810000000005,
+      "change_fraction": -0.038066041056152966,
+      "baseline_mad_seconds": 1.803000000000091e-07,
+      "candidate_mad_seconds": 2.4050000000004623e-07
+    },
+    {
+      "case_id": "cuda-64-rebuild-06eed3d4aebe",
+      "status": "pass",
+      "baseline_seconds": 0.00045287770000000004,
+      "candidate_seconds": 0.0004362452,
+      "change_fraction": -0.03672625081782577,
+      "baseline_mad_seconds": 9.325999999999714e-07,
+      "candidate_mad_seconds": 6.946000000000187e-07
+    },
+    {
+      "case_id": "cuda-ase-64-980ada554aed",
+      "status": "pass",
+      "baseline_seconds": 0.0005300838,
+      "candidate_seconds": 0.0005246065,
+      "change_fraction": -0.010332894534788695,
+      "baseline_mad_seconds": 3.669700000000003e-06,
+      "candidate_mad_seconds": 1.2833000000000289e-06
+    },
+    {
+      "case_id": "cuda-att-64-621a5010640a",
+      "status": "pass",
+      "baseline_seconds": 0.0004978636000000001,
+      "candidate_seconds": 0.0004889665,
+      "change_fraction": -0.01787055731730547,
+      "baseline_mad_seconds": 3.4209999999999796e-07,
+      "candidate_mad_seconds": 3.485999999999377e-07
+    },
+    {
+      "case_id": "cuda-density-64-4cf6e82b3296",
+      "status": "pass",
+      "baseline_seconds": 0.0002953232,
+      "candidate_seconds": 0.00028734090000000006,
+      "change_fraction": -0.027029031244412804,
+      "baseline_mad_seconds": 2.480000000000017e-07,
+      "candidate_mad_seconds": 1.5669999999993025e-07
+    },
+    {
+      "case_id": "cuda-e2e-64-3d73200c538b",
+      "status": "regression",
+      "baseline_seconds": 0.0009231770000000001,
+      "candidate_seconds": 0.0010998759,
+      "change_fraction": 0.19140305705189786,
+      "baseline_mad_seconds": 3.873300000000043e-06,
+      "candidate_mad_seconds": 2.9967499999999838e-05
+    }
+  ],
+  "note": "A >3% median slowdown requires investigation/justification; inspect raw samples and rerun noisy cases."
+}

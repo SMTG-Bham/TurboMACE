@@ -37,6 +37,10 @@ from .program import Program
 # 1.76, so the lists cross near 90-130 atoms depending on the density (the host list of #311 costs about half of what
 # it did when the threshold was set).
 _CUDA_NL_MIN_ATOMS = 128
+# #502 (bench/baselines/cuda-small-n-2026-11-24): with MACE-OMAT-0 medium the GPU list is now faster from about 3000
+# expected edges of a periodic cell (Si 64 1.10 against 1.20 ms, SrTiO3 40 1.15 against 1.19 fp32), but with a small
+# model (the bench's 16x0e+16x1o, Si-like 64-atom cell) it is 19% slower there: the crossover depends on the model's cost,
+# so a threshold by expected edges alone was tried and not kept (nl-edges.tried.patch) and the rule stays by atoms.
 # With a non-periodic axis (molecules, clusters, slabs) the GPU search has no cached preparation (its bins follow the
 # extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to 135 atoms (cluster
 # 1.39 against 1.58 ms, 90-atom slab 1.27 against 1.57) and the GPU list from 320 (cluster 1.99 against 2.06, slab
@@ -45,43 +49,13 @@ _CUDA_NL_MIN_ATOMS = 128
 _CUDA_NL_OPEN_FACTOR = 2
 
 
-# #502: periodic cells count by their expected edges, N^2 / V * 4/3 pi r_max^3, and take the GPU list from
-# _CUDA_NL_MIN_EDGES (edges per atom against the open structures' atoms: _CUDA_NL_MIN_EDGES / 128). Measured on the #502
-# branch with MACE-OMAT-0 medium on an A100 (bench/baselines/cuda-small-n-2026-11-24, ms per compute() call, GPU against
-# host list, fp32): Si 32 (~1450 edges) 1.053 / 1.049, SrTiO3 20 (~1500) 1.104 / 1.073, SrTiO3 40 (~3000) 1.147 /
-# 1.194, Si 64 (~2900) 1.098 / 1.203 (fp64: Si 32 +0.5%, SrTiO3 40 +1.6%, Si 64 -2.7%); round 10 of #104 had them cross
-# near 7000 edges, before the GPU path's later savings. Structures with a non-periodic axis keep the rule by atoms (a
-# 135-atom SrTiO3 cluster 1.487 / 1.361, 200 atoms 1.600 / 1.633, 320 atoms 1.889 / 2.285: they cross near 200).
-# TM_NL_EDGES=0: every structure by atoms (the rule before #502).
-_CUDA_NL_MIN_EDGES = 2500
-_CUDA_NL_EDGES_MAX_ATOMS = 1024  # calls of this many atoms take the GPU list whatever their density
-
-
-def _cuda_gpu_list(atoms_list, r_max=None) -> bool:
-    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the constants above).
-
-    ``r_max``: the model's cutoff; with it (and TM_NL_EDGES not ``0``) periodic cells count by their expected edges."""
+def _cuda_gpu_list(atoms_list) -> bool:
+    """Whether :meth:`TurboMACE.compute` builds the neighbour list of this call on the GPU (see the two constants)."""
     n_atoms = sum(len(a) for a in atoms_list)
+    if n_atoms < _CUDA_NL_MIN_ATOMS:
+        return False
     n_open = sum(len(a) for a in atoms_list if not np.all(a.pbc))
-    if r_max is None or n_atoms == n_open or os.environ.get("TM_NL_EDGES", "") == "0":
-        if n_atoms < _CUDA_NL_MIN_ATOMS:
-            return False
-        return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
-    if _CUDA_NL_MIN_ATOMS <= 0:
-        return True
-    if n_atoms >= _CUDA_NL_EDGES_MAX_ATOMS * max(1.0, _CUDA_NL_MIN_ATOMS / 128):
-        return True
-    per_atom = _CUDA_NL_MIN_EDGES / 128  # (a threshold moved off 128 atoms scales the edges with it)
-    sphere = 4.0 / 3.0 * np.pi * float(r_max) ** 3
-    edges = per_atom * n_open / _CUDA_NL_OPEN_FACTOR
-    for a in atoms_list:
-        if not np.all(a.pbc):
-            continue
-        (a0, a1, a2), (b0, b1, b2), (c0, c1, c2) = np.asarray(a.cell.array, dtype=np.float64).tolist()
-        vol = abs(a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0))  # (a few us)
-        n = len(a)
-        edges += n * n / vol * sphere if vol > 1e-10 else n * per_atom
-    return edges >= per_atom * _CUDA_NL_MIN_ATOMS
+    return n_atoms - n_open + n_open / _CUDA_NL_OPEN_FACTOR >= _CUDA_NL_MIN_ATOMS
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
@@ -1541,10 +1515,9 @@ class TurboMACE:
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
-        pbc) and the structures are evaluated as one batch. On a CUDA model, from 2500
-        expected edges of periodic cells per call (about 33 atoms of SrTiO3, 55 of Si with a 6 A
-        cutoff; atoms of a structure with a non-periodic axis count half of 128: 256 atoms
-        of molecules, clusters or slabs), the
+        pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
+        call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
+        molecules, clusters or slabs), the
         neighbour list is built on the GPU and the batch is split into consecutive
         chunks of at most ``max_atoms`` atoms, one engine call each; on out-of-memory the chunk
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
@@ -1570,8 +1543,8 @@ class TurboMACE:
             restoring the original system and atom order in the returned outputs.
             A structure larger than the budget is evaluated on its
             own. Ignored on the CPU and Metal, which evaluate the batch in one call, and for the
-            CUDA calls that use the host neighbour list (under 2500 expected edges of periodic
-            cells, the atoms of structures with a non-periodic axis counting half of 128). HIP accepts an empty list and returns correctly shaped empty outputs.
+            CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
+            structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
             Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
             ``skin > 0`` (one structure on a CPU model; #507) the model keeps the list of the last call, built out to
@@ -1627,7 +1600,7 @@ class TurboMACE:
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda and _cuda_gpu_list(atoms_list, self.r_max):
+        if self.is_cuda and _cuda_gpu_list(atoms_list):
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"

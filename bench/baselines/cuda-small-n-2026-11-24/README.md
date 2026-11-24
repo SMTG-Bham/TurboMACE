@@ -3,6 +3,11 @@
 The items of #502 as one bundle, each behind its own switch, against main `e96bb84b` (one build of each, alternated
 in the same job and on the same node).
 
+**Merged gate** (job 62879679, `bench.suite compare` against main `71828db5`): every engine case faster (64 fp32
+-4.1%, 64 fp64 -3.8%, 216 fp32 -4.0%, 512 fp32 -3.7%, 1000 fp32 -2.6%, batch8 fp32 -3.1%, rebuild -3.7%, ASE -1.0%,
+att -1.8%, density -2.7%; 64 energy-only +1.4%, within noise) and `cuda-e2e-64` +19% from the expected-edges list
+rule, which was then removed (below).
+
 - **Hardware:** one A100-SXM4-80GB, 8 cores of an Ice Lake node (BlueBEAR, 24 November 2026; A/B jobs 62873208 and
   62873209 on one node, 62873210 on another; profiles 62854037, 62856780, 62856835).
 - **Model:** MACE-OMAT-0 medium exported to `.tmace`, spline radial functions.
@@ -116,8 +121,11 @@ for scratch-keeping graphs) was not built.
 
   Main gives the same picture 1-2 points less in favour of the GPU list (Si 64 fp32 -6.3%, SrTiO3 40 -0.9%). Round 10
   of #104 had the lists cross near 7000 edges (SrTiO3 90, Si 155), so the 128-atom threshold now keeps cells of
-  33-127 atoms on the slower list. Kept: periodic cells count by expected edges and take the GPU list from 2500
-  (`TM_NL_EDGES`, `_CUDA_NL_MIN_EDGES`). Structures with a non-periodic axis (branch fp32): C60 1.252 / 1.017, clusters
+  33-127 atoms on the slower list for MACE-OMAT-0 medium. A rule by expected edges (GPU list from 2500,
+  `nl-edges.tried.patch`) was **tried and not kept**: in the merged gate (job 62879679) the bench's `cuda-e2e-64`
+  (`compute()` with the small 16x0e+16x1o model on a 64-atom diamond-lattice cell, which the rule sends to the GPU
+  list) went 0.923 -> 1.100 ms (+19%); the crossover depends on the model's cost, not on the edges alone, so the rule
+  stays at 128 atoms. A threshold from the model's measured engine time would be the next step. Structures with a non-periodic axis (branch fp32): C60 1.252 / 1.017, clusters
   of 40 atoms 1.199 / 0.845, 90 atoms 1.313 / 1.149, 135 atoms 1.487 / 1.361, 200 atoms 1.600 / 1.633, 320 atoms
   1.889 / 2.285, a 90-atom slab 1.476 / 1.269, four 40-atom clusters 1.507 / 1.283: they cross near 200 atoms, so the
   rule by atoms (half of 128) stays, and `_CUDA_NL_MIN_ATOMS` is not lowered for them.
