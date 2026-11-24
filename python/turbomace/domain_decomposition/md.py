@@ -253,7 +253,7 @@ class _DomainMDRun:
         from ..md.driver import check_npt_constraints, degrees_of_freedom
 
         if constrained:
-            check_npt_constraints(self.ensemble, [bound])
+            check_npt_constraints(self.ensemble, [bound], domains=True)
             masses = np.asarray(cat.get_masses(), dtype=np.float64)
             self.dof, self.fix_com = degrees_of_freedom(n_total, bound, masses, self.fix_com)
         else:

@@ -272,6 +272,20 @@ class ReferenceExecutor:
         return outs
 
     def op_energy(self, op, V, species, batch, n_systems, N, **kw):
+        if "n_heads" in op.attrs:  # several heads (#516): each atom takes its head's terms and offsets
+            H, ns = op.attrs["n_heads"], op.attrs["n_scaled"]
+            nt = (len(op.inputs) - 1) // H
+            hidx = V[op.inputs[-1]][0].reshape(N).long()
+            e0 = self.t(op.params["e0"]).reshape(H, -1)
+            node_e = torch.zeros(N, dtype=V["r"].dtype)
+            for h in range(H):
+                vals = [V[name] for name in op.inputs[h * nt: (h + 1) * nt]]
+                vals = [v[0].reshape(N) if isinstance(v, list) else v for v in vals]
+                tot = sum(vals[:ns], torch.zeros(N, dtype=node_e.dtype))
+                uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype))
+                e_h = e0[h][species] + op.attrs["scales"][h] * tot + op.attrs["shifts"][h] + uns
+                node_e = torch.where(hidx == h, e_h, node_e)
+            return torch.zeros(n_systems, dtype=node_e.dtype).index_add(0, batch, node_e)
         tot = torch.zeros(N, dtype=V["r"].dtype)
         uns = torch.zeros(N, dtype=V["r"].dtype)
         n_scaled = op.attrs.get("n_scaled", len(op.inputs))
@@ -544,10 +558,13 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     ``tests/backends/hip/test_hip_resident_contracts.py::test_torch_embedding_matches_canonical_rows``, which compares
     the separate torch implementation of ``turbomace._hip_torch`` with it (it runs on the CPU, without a GPU).
     """
-    from ..embedding import joint_embedding
+    from ..embedding import head_rows, joint_embedding, program_heads
 
     hx = joint_embedding(program, np.asarray(batch), n_systems, features)
-    ex = ReferenceExecutor(program, inputs={"joint_embedding": hx})
+    inputs = {"joint_embedding": hx}
+    if program_heads(program):  # several heads (#516): features["head"] per system, else the default head
+        inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[np.asarray(batch)]
+    ex = ReferenceExecutor(program, inputs=inputs)
     pos = torch.as_tensor(positions, dtype=torch.float64).clone().requires_grad_(True)
     cell = torch.as_tensor(cell, dtype=torch.float64).reshape(n_systems, 3, 3)
     batch = torch.as_tensor(batch, dtype=torch.long)

@@ -142,6 +142,16 @@ and BFGS wrappers are minimum-energy comparators for `ConjugateGradient` and
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
 search uses several evaluations per iteration, and `steps` counts evaluations.
 
+`FIRE2` takes a half step back when an iteration goes uphill and evaluates the forces there before its
+MD step, as the MD step of Guénolé et al.'s Algorithm 2 uses the force at the corrected positions; such an
+iteration counts two steps. `FIRE2(reevaluate=False)` takes the MD step with the forces of the point
+before the step back (one evaluation per iteration, the behaviour before #517). On MACE-OMAT-0 medium
+relaxations (fmax 0.01 and 0.001 eV/Å) the default took 2-12% more evaluations on bulk, vacancy and slab
+structures (about two uphill iterations each) and 4-20% fewer on molecules, where it halves the number of
+uphill iterations; both reached the same minima. ABC-FIRE (`FIRE2(abc=True)`) defaults to
+`reevaluate=False`, as LAMMPS's ABC-FIRE: with `reevaluate=True` it took 2-33% more evaluations on most of
+those sets and at most 4% fewer on the others.
+
 ### Preconditioned optimisers
 
 `PreconLBFGS` and `PreconFIRE` use the `Exp` preconditioner of Packwood et al. (*J. Chem. Phys.*

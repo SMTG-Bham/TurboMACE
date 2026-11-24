@@ -185,9 +185,13 @@ class _Packed:
 
     projects = True  # False for restraints, which only add forces
     internal = False  # True for bond-type constraints, whose forces enter a barostat's virial
+    restraint_virial = False  # True for restraints that add their virial ``dE/dstrain`` to ``virial`` in add_forces
 
-    def add_forces(self, ctx, pos, forces, energy):
+    def add_forces(self, ctx, pos, forces, energy, virial=None):
         pass
+
+    def restraint_energy(self, ctx, pos, energy):
+        """Add the restraint energy at ``pos`` and ``ctx.cell`` to ``energy`` (per system), without forces."""
 
     def project(self, ctx, u, pos):
         pass

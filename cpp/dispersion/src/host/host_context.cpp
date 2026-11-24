@@ -180,6 +180,20 @@ inline Vec3 edge_displacement(const double* x, Vec3 xi, const Edge& e, const dou
 
 constexpr long long kBruteForceLimit = 1LL << 22;
 
+// The image-site admission limit (#490), the rule of the neighbour search's (turbomace::nl_point_limit): 2^31 - 1,
+// or 2^28 when the cell is thin for the cutoff (a direction needs more than one image on each side), or
+// TM_NL_MAX_POINTS when that is a larger whole number (smaller or malformed values are ignored).
+long long image_site_limit(bool thin) {
+  const long long base = thin ? (1LL << 28) : (1LL << 31) - 1;
+  const char* v = std::getenv("TM_NL_MAX_POINTS");
+  if (v != nullptr && v[0] != '\0') {
+    char* end = nullptr;
+    const long long x = std::strtoll(v, &end, 10);
+    if (end != v && *end == '\0' && x > base) return x;
+  }
+  return base;
+}
+
 // Build the band-ordered graph. Returns the smallest r^2 among the edges.
 double build_graph(const Lattice& lattice, const double* x, std::size_t n,
                    const std::array<double, kViews>& radius, Graph& graph, const char** builder) {
@@ -198,8 +212,21 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
       fail(ErrorCode::InvalidGeometry, "the cell is too thin for the dispersion cutoff");
     }
   }
-  long long images = 1;
+  long long images = 1;  // at most 64001^3 after the check above: no overflow
   for (int k = 0; k < 3; ++k) images *= 2LL * range[static_cast<std::size_t>(k)] + 1;
+  // #490: the image sites (images x atoms) the builders visit are admitted before anything is allocated, with the
+  // neighbour search's limit; the brute-force candidate count (sites x atoms) saturates instead of overflowing.
+  long long sites = 0;
+  const long long sites_limit = image_site_limit(range[0] > 1 || range[1] > 1 || range[2] > 1);
+  if (__builtin_mul_overflow(images, static_cast<long long>(n), &sites) || sites > sites_limit) {
+    char text[384];
+    std::snprintf(text, sizeof text,
+                  "the cell is too thin for the dispersion cutoff: %lld periodic images (%d x %d x %d) of %zu atoms "
+                  "make %.3g image sites, more than %lld (TM_NL_MAX_POINTS raises the limit)",
+                  images, 2 * range[0] + 1, 2 * range[1] + 1, 2 * range[2] + 1, n,
+                  static_cast<double>(images) * static_cast<double>(n), sites_limit);
+    fail(ErrorCode::InvalidGeometry, text);
+  }
   const double* cell = lattice.cell.data();
   // Per-row band lists, filled by the thread owning the row.
   std::vector<std::vector<Edge>> rows(n);
@@ -226,7 +253,8 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
       band_rows[static_cast<std::size_t>(band)].clear();
     }
   };
-  const long long candidates = images * static_cast<long long>(n) * static_cast<long long>(n);
+  long long candidates = 0;
+  if (__builtin_mul_overflow(sites, static_cast<long long>(n), &candidates)) candidates = std::numeric_limits<long long>::max();
   if (candidates <= kBruteForceLimit) {
     *builder = "brute_force";
 #pragma omp parallel

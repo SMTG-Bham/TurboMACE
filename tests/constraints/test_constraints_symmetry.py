@@ -219,6 +219,18 @@ def test_angle_tolerance_accepts_a_slightly_sheared_square_cell():
     assert FixSymmetry(angle_tolerance=0.5).to_dict()["angle_tolerance"] == 0.5
 
 
+def test_symmetry_search_refuses_a_huge_lattice_box_before_allocating():
+    """#490: the lattice-rotation search lists every lattice point within the longest cell vector. A needle cell
+    (1000 A along c, 0.1 A across) spans 20003 x 20003 x 5 = 2.0e9 points (about 200 GB at the search's peak): refused
+    with a clear error before anything is allocated (it raised MemoryError or ran out of memory before). A 1000 A slab
+    of a 3 A surface cell (669 x 669 x 5) is searched as before."""
+    pos, num = np.zeros((1, 3)), np.array([18])
+    with pytest.raises(ValueError, match=r"symmetry search: the cell's longest vector spans 2e\+09 lattice points "
+                                         r"\(20003 x 20003 x 5\), more than 67108864; the cell is too thin"):
+        find_symmetry(np.diag([0.1, 0.1, 1000.0]), pos, num, 0.01)
+    assert len(find_symmetry(np.diag([3.0, 3.0, 1000.0]), pos, num, 0.01)[0]) > 0
+
+
 def test_space_group_needs_moyopy():
     at = bulk("Ar", "fcc", a=5.3)
     try:
@@ -448,14 +460,21 @@ def test_symmetry_dof_with_other_constraints_is_counted_in_the_symmetric_subspac
 
 def test_barostat_refusals():
     from turbomace.constraints import Hookean
-    from turbomace.md import LangevinPiston, MaskedMTK
+    from turbomace.md import LangevinPiston, MaskedMTK, MonteCarloBarostat
 
     at = tetragonal_argon()
-    with pytest.raises(NotImplementedError, match="Hookean"):
+    with pytest.raises(NotImplementedError, match="Hookean"):  # a spring to a point has no virial (#514)
         MD(
             LJModel(),
             ensemble=NPT(Bussi(), CRescale()),
-            constraints=[Hookean(0, 1, 1.0)],
+            constraints=[Hookean(0, at.positions[1] + 0.1, 1.0)],
+        ).run(at, steps=1)
+    MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[Hookean(0, 1, 1.0)]).run(at, steps=1)  # a pair: ok
+    with pytest.raises(NotImplementedError, match="FixSymmetry"):
+        MD(
+            LJModel(),
+            ensemble=NPT(Bussi(), MonteCarloBarostat()),
+            constraints=[FixSymmetry()],
         ).run(at, steps=1)
     with pytest.raises(NotImplementedError, match="FixSymmetry"):
         MD(

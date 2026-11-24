@@ -140,3 +140,172 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
     atoms.positions[0, 0] += 0.01
     fast.calculate(atoms, ["energy"])
     assert fast.atoms is not theirs and theirs.positions[0, 0] != atoms.positions[0, 0]
+
+
+# ---- check_state returns ASE's change list, 10x cheaper (#505) ----
+
+
+@pytest.fixture(scope="module")
+def plain_tm():
+    return load(export_model(make_model()), radial="exact")
+
+
+def _ase_changes(calc, atoms, tol):
+    from ase.calculators.calculator import compare_atoms
+
+    return compare_atoms(calc.atoms, atoms, tol=tol, excluded_properties=set(calc.ignored_changes))
+
+
+def _kinds():
+    """(name, edit) pairs: one edit per property ASE compares, edge cases of its tolerance, and arrays on one side."""
+    def pos(d):
+        def edit(a):
+            a.positions[0, 0] += d
+        return edit
+
+    def pos_zero(v):  # atom 0 sits at the origin: a change of v from exactly 0
+        def edit(a):
+            a.positions[0] = 0.0
+            a.positions[0, 2] = v
+        return edit
+
+    return [
+        ("none", lambda a: None),
+        ("positions", pos(0.01)),
+        ("positions-tiny", pos(1e-12)),
+        ("positions-one-ulp", lambda a: a.positions.__setitem__((1, 1), np.nextafter(a.positions[1, 1], 9.0))),
+        ("positions-within-tol", pos_zero(5e-16)),
+        ("positions-over-tol", pos_zero(2e-15)),
+        ("positions-nan", lambda a: a.positions.__setitem__((2, 0), np.nan)),
+        ("positions-inf", lambda a: a.positions.__setitem__((2, 0), np.inf)),
+        ("numbers", lambda a: a.numbers.__setitem__(0, 7)),
+        ("cell", lambda a: a.set_cell(a.cell.array * 1.001, scale_atoms=False)),
+        ("cell-within-tol", lambda a: a.cell.array.__setitem__((0, 1), 5e-16)),
+        ("cell-over-tol", lambda a: a.cell.array.__setitem__((0, 1), 2e-15)),
+        ("pbc", lambda a: a.set_pbc([True, True, False])),
+        ("pbc-all-off", lambda a: a.set_pbc(False)),
+        ("initial_charges", lambda a: a.set_initial_charges(np.arange(len(a)) * 0.1)),
+        ("initial_magmoms", lambda a: a.set_initial_magnetic_moments(np.ones(len(a)))),
+        ("initial_magmoms-vectors", lambda a: a.set_initial_magnetic_moments(np.ones((len(a), 3)))),
+        ("add-atom", lambda a: a.extend(a[:1].copy())),
+        ("remove-atom", lambda a: a.pop()),
+        ("positions+cell+numbers", lambda a: (pos(0.1)(a), a.set_cell(a.cell.array * 0.99, scale_atoms=False),
+                                              a.numbers.__setitem__(1, 8))),
+        ("all", lambda a: (pos(0.1)(a), a.numbers.__setitem__(1, 8), a.set_pbc(False),
+                           a.set_cell(a.cell.array * 0.99, scale_atoms=False), a.set_initial_charges(np.ones(len(a))),
+                           a.set_initial_magnetic_moments(np.ones(len(a))))),
+        ("info-only", lambda a: a.info.update(note="x")),
+        ("momenta-only", lambda a: a.set_momenta(np.ones((len(a), 3)))),
+    ]
+
+
+@pytest.mark.parametrize("tol", [1e-15, 1e-8, 0.0])
+@pytest.mark.parametrize("base_charges", [False, True])
+def test_check_state_matches_ase_for_every_kind_of_change(plain_tm, monkeypatch, tol, base_charges):
+    """The calculator's changed-property list is ASE's ``compare_atoms`` list (the same names, ``cell`` and ``pbc``
+    first, then the arrays) for each property ASE compares, each tolerance edge, an array present on one side only
+    (``base_charges``: the calculator's copy has initial charges, the new atoms do not, then the reverse) and a
+    different number of atoms; ``TM_ASE_CHECK=0`` (ASE's own check) gives the same list."""
+    base = sample_structures()[0].copy()
+    base.set_pbc(True)
+    if base.cell.rank < 3:
+        base.set_cell(np.eye(3) * 9.0)
+    calc = TurboMACECalculator(plain_tm)
+    for name, edit in _kinds():
+        before = base.copy()
+        before.positions[0] = 0.0  # exactly zero: the tolerance edge cases start from it
+        if base_charges:
+            before.set_initial_charges(np.zeros(len(before)))
+        calc.atoms = before.copy()
+        atoms = before.copy()
+        with np.errstate(all="ignore"):
+            edit(atoms)
+        want = _ase_changes(calc, atoms, tol)
+        monkeypatch.setenv("TM_ASE_CHECK", "1")
+        got = calc.check_state(atoms, tol=tol)
+        monkeypatch.setenv("TM_ASE_CHECK", "0")
+        via_ase = calc.check_state(atoms, tol=tol)
+        assert sorted(got) == sorted(want) == sorted(via_ase), (name, got, want)
+        assert len(set(got)) == len(got)
+        head = [c for c in got if c in ("cell", "pbc")]
+        assert got[:len(head)] == head, (name, got)  # cell and pbc first, as ASE lists them
+
+
+def test_check_state_with_nothing_calculated_yet(plain_tm):
+    """No earlier atoms: every change, as ASE's (``self.atoms`` is None)."""
+    from ase.calculators.calculator import all_changes
+
+    calc = TurboMACECalculator(plain_tm)
+    assert calc.atoms is None and calc.check_state(sample_structures()[0]) == all_changes
+    # ASE's Calculator.check_state skips ``ignored_changes`` and does not look at use_cache
+    base = sample_structures()[0].copy()
+    calc.atoms = base.copy()
+    moved = base.copy()
+    moved.positions[0, 0] += 0.1
+    moved.set_pbc(not moved.pbc[0])
+    for ignored in (set(), {"positions"}, {"pbc", "cell"}, {"positions", "pbc", "numbers"}):
+        calc.ignored_changes = ignored
+        assert sorted(calc.check_state(moved)) == sorted(_ase_changes(calc, moved, 1e-15)), ignored
+
+def test_check_state_random_edits_match_ase(plain_tm):
+    """Random mixes of edits, many repeats: the same list as ASE every time."""
+    rng = np.random.default_rng(11)
+    base = sample_structures()[0].copy()
+    base.set_pbc(True)
+    if base.cell.rank < 3:
+        base.set_cell(np.eye(3) * 9.0)
+    calc = TurboMACECalculator(plain_tm)
+    calc.atoms = base.copy()
+    scales = (0.0, 5e-16, 2e-15, 1e-9, 1e-2)
+    for _ in range(300):
+        atoms = base.copy()
+        if rng.random() < 0.5:
+            atoms.positions[rng.integers(len(atoms))] += rng.choice(scales) * rng.normal(size=3)
+        if rng.random() < 0.2:
+            atoms.numbers[rng.integers(len(atoms))] = rng.choice((1, 6, 8))
+        if rng.random() < 0.3:
+            atoms.cell.array[rng.integers(3), rng.integers(3)] += rng.choice(scales)
+        if rng.random() < 0.1:
+            atoms.set_pbc(rng.random(3) < 0.5)
+        if rng.random() < 0.1:
+            atoms.set_initial_charges(rng.choice((0.0, 1.0), size=len(atoms)))
+        assert sorted(calc.check_state(atoms)) == sorted(_ase_changes(calc, atoms, 1e-15))
+
+
+def test_check_state_does_not_call_allclose_for_finite_float_arrays(plain_tm):
+    """Not a timing gate (the node is shared): the unchanged and the moved case are decided without ``np.allclose``."""
+    import numpy
+
+    calc = TurboMACECalculator(plain_tm)
+    atoms = sample_structures()[0].copy()
+    calc.atoms = atoms.copy()
+    called = []
+    real = numpy.allclose
+
+    def spy(*a, **k):
+        called.append(1)
+        return real(*a, **k)
+
+    numpy.allclose = spy
+    try:
+        assert calc.check_state(atoms) == []
+        atoms.positions[0, 0] += 0.01
+        assert calc.check_state(atoms) == ["positions"]
+    finally:
+        numpy.allclose = real
+    assert not called
+
+def test_check_state_equal_infinities_are_equal_as_in_ase(plain_tm):
+    """``np.allclose`` treats equal infinities as close (NaN never): the fast path defers to it, so the lists agree."""
+    base = sample_structures()[0].copy()
+    calc = TurboMACECalculator(plain_tm)
+    base.positions[2, 0] = np.inf
+    base.positions[3, 1] = -np.inf
+    calc.atoms = base.copy()
+    for edit in (lambda a: None, lambda a: a.positions.__setitem__((4, 0), a.positions[4, 0] + 0.1),
+                 lambda a: a.positions.__setitem__((2, 0), -np.inf),
+                 lambda a: a.positions.__setitem__((3, 1), np.nan)):
+        atoms = base.copy()
+        with np.errstate(all="ignore"):
+            edit(atoms)
+            assert sorted(calc.check_state(atoms)) == sorted(_ase_changes(calc, atoms, 1e-15))

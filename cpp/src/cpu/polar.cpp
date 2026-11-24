@@ -189,7 +189,9 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     G.sys[size_t(s)].t0 = cells;
     cells += G.sys[size_t(s)].nk * (G.ptr[size_t(s + 1)] - G.ptr[size_t(s)]);
   }
-  G.cached = 2 * cells * int64_t(sizeof(double)) <= lr_budget(eng);
+  // (2 cells doubles within the budget, compared without multiplying: cells can reach about 2^62, #490)
+  const int64_t budget = lr_budget(eng);
+  G.cached = budget >= 0 && cells <= budget / int64_t(2 * sizeof(double));
   if (!G.cached) {
     eng.notify("polar: the k-space phase tables exceed TM_LR_MB; recomputing them in every pass (slower)");
     std::vector<double>().swap(G.cs);
