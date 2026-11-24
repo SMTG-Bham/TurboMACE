@@ -1,0 +1,280 @@
+"""The training path (#516): ``TrainableProgram`` evaluates a program in torch with its weights as parameters.
+
+Weight gradients of energy and force losses are checked against mace-torch's own through the exporter (directional
+derivatives: the mace parameters move along V, the program tensors along the exporter's derivative), position
+Hessian-vector products against mace-torch, the second derivatives of the other op kinds by central differences
+(positions and a weight direction), and the trained weights round-trip into the exact-radial engine."""
+
+import types
+
+import numpy as np
+import pytest
+import torch
+
+from support.helpers import FEATURES, mace_batch, make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+from turbomace.program import Op, Program
+from turbomace.training import TrainableProgram
+
+
+def _graph(program, structures):
+    tm = load(program, radial="exact")
+    g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
+    t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt)  # noqa: E731
+    args = (t(g.positions, torch.float64), t(g.species), t(g.system), t(g.sender), t(g.receiver),
+            t(g.shifts, torch.float64), g.n_systems)
+    return tm, g, args
+
+
+def _close(ref_e, ref_f, e, f, n_atoms):
+    e = e.detach().numpy() if torch.is_tensor(e) else e
+    f = f.detach().numpy() if torch.is_tensor(f) else f
+    de = np.abs((e - ref_e) / n_atoms).max()
+    df = np.abs(f - ref_f).max()
+    assert de < 1e-10 * max(1.0, np.abs(ref_e / n_atoms).max()), de
+    assert df < 1e-9 * max(1.0, np.abs(ref_f).max()), df
+
+
+# the module's own plumbing: plain graph, weights kept as op attributes (node_div), joint-embedding rows, heads per
+# structure
+PARITY = {
+    "residual": (dict(), {}, None),
+    "nonlinear_mixed": (VARIANTS["nonlinear_mixed"], {}, None),
+    "embedding": (VARIANTS["embedding"], {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
+    "mixed_heads": (VARIANTS["bias_readout_multihead"], dict(heads="all"), {"head": ["b", "a", "c"]}),
+}
+
+
+@pytest.mark.parametrize("name", list(PARITY))
+def test_matches_exact_engine_and_trained_weights_round_trip(name):
+    """Energies and forces equal the exact-radial engine's; after an optimiser step on an energy + force loss, the
+    weights written back by to_program give the engine the module's new energies and forces."""
+    kw, export_kw, features = PARITY[name]
+    program = export_model(make_model(**kw), **export_kw)
+    before = {k: v.copy() for k, v in program.tensors.items()}
+    tm, g, args = _graph(program, sample_structures())
+    n_atoms = np.bincount(g.system)
+    ref = tm.compute_graph(g, features=features)
+    tp = TrainableProgram(program)
+    e, f = tp.energy_forces(*args, features=features)
+    _close(ref["energy"], ref["forces"], e, f, n_atoms)
+    # strain derivatives through differentiable positions and shifts (the docs' stress recipe)
+    pos, species, system, sender, receiver, shifts, n_systems = args
+    eps = torch.zeros(n_systems, 3, 3, dtype=torch.float64, requires_grad=True)
+    batch = system.long()
+    strained = (pos + torch.einsum("ni,nij->nj", pos, eps[batch]), species, system, sender, receiver,
+                shifts + torch.einsum("ei,eij->ej", shifts, eps[batch[sender.long()]]), n_systems)
+    de_deps, = torch.autograd.grad(tp(*strained, features=features).sum(), eps)
+    scale = max(1.0, np.abs(ref["dE_dstrain"]).max())
+    assert np.abs(de_deps.numpy() - ref["dE_dstrain"]).max() < 1e-9 * scale
+
+    opt = torch.optim.Adam(tp.parameters(), lr=1e-3)
+    loss = 1e-2 * (e ** 2).sum() + (f ** 2).sum()
+    loss.backward()
+    moving = {tp.tensor_names[k] for k, p in tp.weights.items()
+              if k in tp.tensor_names and p.grad is not None and p.grad.abs().max() > 0}
+    assert len(moving) > len(tp.tensor_names) // 2
+    assert all(torch.isfinite(p.grad).all() for p in tp.parameters() if p.grad is not None)
+    opt.step()
+    e2, f2 = tp.energy_forces(*args, features=features, create_graph=False)
+    assert np.abs((e2 - e).detach().numpy()).max() > 1e-4  # the step changed the model
+    trained = tp.to_program()
+    new = load(trained, radial="exact").compute_graph(g, features=features)
+    _close(new["energy"], new["forces"], e2, f2, n_atoms)
+    # the module's program is not changed; to_program changes the trained tensors only
+    assert all(np.array_equal(before[k], v) for k, v in tp.program.tensors.items())
+    changed = {k for k in before if not np.array_equal(before[k], trained.tensors[k])}
+    assert changed == moving
+    for key, (index, attr) in tp.attr_names.items():  # weights kept as op attributes are written back too
+        assert trained.ops[index].attrs[attr] == float(tp.weights[key]) != program.ops[index].attrs[attr]
+
+
+def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
+    """For every architecture variant (and a program with several heads), moving all mace-torch parameters moves only
+    program tensors and op attributes that are parameters of the module, apart from the joint embedding's weights
+    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes."""
+    problems = []
+    cases = [(name, kw, {}) for name, kw in VARIANTS.items()]
+    cases.append(("mixed_heads", VARIANTS["bias_readout_multihead"], dict(heads="all")))
+    for name, kw, export_kw in cases:
+        moved = []
+        for sign in (1.0, -1.0):
+            m = make_model(**kw)
+            gen = torch.Generator().manual_seed(11)
+            with torch.no_grad():
+                for p in m.parameters():
+                    if p.requires_grad:
+                        p.add_(sign * 1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
+            moved.append(export_model(m, **export_kw))
+        tp = TrainableProgram(moved[0])
+        attrs = set(tp.attr_names.values())
+        for i, (a, b) in enumerate(zip(moved[0].ops, moved[1].ops)):
+            for k in a.attrs:
+                if (i, k) not in attrs and a.attrs[k] != b.attrs[k]:
+                    problems.append(f"{name}: attribute {k} of {a.op} op {i}")
+        names = set(tp.tensor_names.values())
+        for k, v in moved[0].tensors.items():
+            if k not in names and not k.startswith("emb_") and not np.array_equal(v, moved[1].tensors[k]):
+                problems.append(f"{name}: tensor {k}")
+        assert moved[0].meta == moved[1].meta or kw.get("embedding"), name
+    assert not problems, problems
+
+
+def _mace_graph(model, structures):
+    d = mace_batch(model, structures).to_dict()
+    snd, rcv = d["edge_index"]
+    args = (d["positions"].detach().clone().requires_grad_(True), d["node_attrs"].argmax(-1), d["batch"], snd, rcv,
+            d["shifts"].detach().clone(), len(structures))
+    return d, args
+
+
+@pytest.mark.parametrize("name", ["residual", "nonlinear_mixed", "att_mixed"])
+def test_weight_and_position_second_derivatives_match_mace_torch(name):
+    """Energy loss and force loss weight gradients, and position Hessian-vector products, equal mace-torch's.
+
+    The program tensors are a reparametrisation of the mace parameters, so the weight gradients are compared along
+    a random direction V of the mace parameters: mace-torch gives <dL/dtheta, V>, the training path
+    <dL/dT, dT/dtheta V> with dT/dtheta V from central differences of the exporter (exact for the exporter's
+    linear and bilinear maps up to rounding)."""
+    kw = VARIANTS[name]
+    structures = sample_structures()
+    model = make_model(**kw)
+    params = [p for p in model.parameters() if p.requires_grad]
+    rng = np.random.default_rng(5)
+    V = [torch.as_tensor(rng.normal(size=tuple(p.shape))) for p in params]
+    we = torch.as_tensor(rng.normal(size=len(structures)))
+    d, args = _mace_graph(model, structures)
+    wf = torch.as_tensor(rng.normal(size=tuple(args[0].shape)))
+    v = torch.as_tensor(rng.normal(size=tuple(args[0].shape)))
+
+    out = model(d, compute_force=True, training=True)
+    mace = {}
+    for kind, loss in (("energy", (we * out["energy"]).sum()), ("forces", (wf * out["forces"]).sum())):
+        grads = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
+        mace[kind] = sum(float((gr * vv).sum()) for gr, vv in zip(grads, V) if gr is not None)
+    hv_mace, = torch.autograd.grad((out["forces"] * v).sum(), d["positions"])
+
+    h = 1e-5
+    moved = []
+    for sign in (1.0, -1.0):
+        m = make_model(**kw)
+        with torch.no_grad():
+            for p, vv in zip([p for p in m.parameters() if p.requires_grad], V):
+                p.add_(sign * h * vv)
+        moved.append(export_model(m))
+    program = export_model(model)
+    tp = TrainableProgram(program)
+    assert set(moved[0].tensors) == set(moved[1].tensors) == set(program.tensors)
+    # every program tensor and op attribute the mace parameters move is a parameter of the module
+    def fixed_ops(prog):
+        ops = [o.to_json() for o in prog.ops]
+        for index, attr in tp.attr_names.values():
+            ops[index]["attrs"] = {k: v for k, v in ops[index]["attrs"].items() if k != attr}
+        return ops
+
+    assert fixed_ops(moved[0]) == fixed_ops(moved[1])
+    names = set(tp.tensor_names.values())
+    for k in program.tensors:
+        if k not in names:
+            assert np.array_equal(moved[0].tensors[k], moved[1].tensors[k]), k
+    dT = {key: torch.as_tensor((moved[0].tensors[n] - moved[1].tensors[n]) / (2 * h))
+          for key, n in tp.tensor_names.items()}
+    dT.update({key: torch.as_tensor((moved[0].ops[i].attrs[a] - moved[1].ops[i].attrs[a]) / (2 * h))
+               for key, (i, a) in tp.attr_names.items()})
+
+    e, f = tp.energy_forces(*args)
+    keys = list(tp.weights.keys())
+    for kind, loss in (("energy", (we * e).sum()), ("forces", (wf * f).sum())):
+        grads = torch.autograd.grad(loss, [tp.weights[k] for k in keys], retain_graph=True, allow_unused=True)
+        ours = sum(float((gr * dT[k]).sum()) for gr, k in zip(grads, keys) if gr is not None)
+        assert abs(mace[kind]) > 1e-3, (kind, mace[kind])
+        assert abs(ours - mace[kind]) < 1e-7 * abs(mace[kind]), (kind, ours, mace[kind])
+    hv, = torch.autograd.grad((f * v).sum(), args[0])
+    assert (hv - hv_mace).abs().max() < 1e-9 * max(1.0, float(hv_mace.abs().max()))
+
+
+# op kinds and branches beyond the mace-torch cases: ZBL and Agnesi, density normalisation, the attention edge MLP
+# with the envelope folded in, the soft transform, Chebyshev (no mace-torch autograd) and Gaussian bases,
+# correlation 4 and l = 2 gates, and a program with several heads
+SWEEP = {
+    "agnesi_zbl": (VARIANTS["agnesi_zbl"], {}, None),
+    "density": (VARIANTS["density"], {}, None),
+    "att": (VARIANTS["att"], {}, None),
+    "soft_transform": (VARIANTS["soft_transform"], {}, None),
+    "chebyshev_basis": (VARIANTS["chebyshev_basis"], {}, None),
+    "gaussian_basis": (VARIANTS["gaussian_basis"], {}, None),
+    "corr4": (VARIANTS["corr4"], {}, None),
+    "hidden_l2": (VARIANTS["hidden_l2"], {}, None),
+    "mixed_heads": (VARIANTS["bias_readout_multihead"], dict(heads="all"), {"head": ["c", "a"]}),
+}
+
+
+@pytest.mark.parametrize("name", list(SWEEP))
+def test_second_derivatives_by_finite_differences(name):
+    """Second derivatives of the energies in the positions and in a random direction of all weights (the pure and
+    mixed blocks together, along a random direction) against central differences of the first derivatives, and those
+    against central differences of the energies, on a periodic cell with self-images and a molecule with an isolated
+    atom. Tolerances are relative to the largest value: the synthetic Chebyshev model's second derivatives reach
+    1e26, beyond the absolute tolerances of gradgradcheck."""
+    kw, export_kw, features = SWEEP[name]
+    program = export_model(make_model(**kw), **export_kw)
+    _, _, args = _graph(program, sample_structures()[1:])
+    tp = TrainableProgram(program)
+    gen = torch.Generator().manual_seed(3)
+    direction = {k: 0.1 * torch.randn(p.shape, generator=gen, dtype=torch.float64) for k, p in tp.weights.items()}
+    base = {k: p.detach() for k, p in tp.weights.items()}
+    w_sys = torch.randn(args[-1], generator=gen, dtype=torch.float64)
+
+    def gradient(pos, t, create_graph):
+        """d(w . E)/d(positions, t), the analytic first derivatives."""
+        pos = pos.detach().requires_grad_(True)
+        t = t.detach().requires_grad_(True)
+        w = {f"weights.{k}": base[k] + t * direction[k] for k in base}
+        e = torch.func.functional_call(tp, w, (pos,) + args[1:], {"features": features})
+        g = torch.autograd.grad((w_sys * e).sum(), (pos, t), create_graph=create_graph)
+        return pos, t, e, g
+
+    pos0, t0 = args[0], torch.zeros((), dtype=torch.float64)
+    u_pos = torch.randn(pos0.shape, generator=gen, dtype=torch.float64)
+    u_t = torch.randn((), generator=gen, dtype=torch.float64)
+    pos, t, _, (g_pos, g_t) = gradient(pos0, t0, True)
+    # analytic second derivatives along u (positions and the weight direction together), against central differences
+    # of the analytic first derivatives; and those against central differences of the energies
+    h_pos, h_t = torch.autograd.grad((g_pos * u_pos).sum() + g_t * u_t, (pos, t))
+    h = 1e-5
+    (_, _, e_p, (gp_p, gt_p)), (_, _, e_m, (gp_m, gt_m)) = (gradient(pos0 + s * h * u_pos, t0 + s * h * u_t, False)
+                                                             for s in (1.0, -1.0))
+    for analytic, numeric in ((h_pos, (gp_p - gp_m) / (2 * h)), (h_t, (gt_p - gt_m) / (2 * h)),
+                              ((g_pos * u_pos).sum() + g_t * u_t, (w_sys * (e_p - e_m)).sum() / (2 * h))):
+        scale = max(float(analytic.abs().max()), 1e-300)
+        assert float((analytic - numeric).abs().max()) < 1e-6 * scale, (analytic, numeric)
+
+
+def test_parameters_and_refusals():
+    """Coupling constants are not parameters, e0 only with train_e0; polar ops, dispersion models and non-CPU or
+    non-float64 inputs are refused."""
+    program = export_model(make_model())
+    roles = {}
+    for op in program.ops:
+        for role, name in op.params.items():
+            roles.setdefault(name, set()).add((op.op, role.rstrip("0123456789")))
+    names = set(TrainableProgram(program).tensor_names.values())
+    fixed = {("conv", "cg_idx"), ("conv", "cg_val"), ("symcon", "mono"), ("symcon", "uidx"), ("symcon", "uval"),
+             ("energy", "e")}
+    assert names == {n for n, r in roles.items() if not r & fixed}
+    assert {("energy", "e")} <= set().union(*(roles[n] for n in TrainableProgram(program, train_e0=True)
+                                              .tensor_names.values()))
+    with pytest.raises(NotImplementedError, match="lr_energy"):
+        TrainableProgram(Program(dict(program.meta), list(program.ops) + [Op("lr_energy", ["x"], "y")],
+                                 dict(program.tensors)))
+    with pytest.raises(ValueError, match="dispersion"):
+        TrainableProgram(types.SimpleNamespace(program=program, dispersion=object()))
+    _, _, args = _graph(program, sample_structures()[2:])
+    tp = TrainableProgram(load(program, radial="exact"))  # a model's program
+    with pytest.raises(TypeError, match="positions must be float64"):
+        tp(args[0].float(), *args[1:])
+    with pytest.raises(TypeError, match="n_systems"):
+        tp(*args[:-1], 1.0)
