@@ -380,6 +380,8 @@ has (2^31 points are 86 GB on the earlier path). The GPU searches (CUDA, Metal) 
 atom instead of listing image points; they refuse more than 2^20 images along a direction and, since #490, more
 than 2^31 - 1 bin offsets per atom (`... integer range`).
 
+On CUDA, two slow tests (	ests/backends/cuda/test_cuda_int64_edges.py, 80 GB GPU) cover the int64 indexing: more than 2^31 edges (3.24M atoms with a 10 A cutoff), and more than 2^31 flat node-feature elements (4.41M atoms with 64-channel l <= 3 features, 2.26e9 elements in the widest array) in fp32 with spline and exact radial functions and in fp64 with splines, forward and backward, all matching a small-cell reference to rounding.
+
 ### Metal prepared graphs and the GPU neighbour search
 
 On Metal, `prepare_graph` takes int32 CPU or `mps` tensors (read in place) and sorts the graph on the host
