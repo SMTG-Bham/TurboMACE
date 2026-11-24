@@ -1,4 +1,5 @@
-// On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin).
+// On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin); the
+// libnvrtc in use (#501).
 #include "cuda_compile.hpp"
 #include "turbomace/cuda_engine.hpp"
 
@@ -21,6 +22,11 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 }
 
 void cuda_nvrtc_drain() { cuda_detail::NvrtcPrefetch::get().drain(); }
+
+std::string cuda_nvrtc_library() {
+  const cuda_detail::NvrtcApi* api = cuda_detail::nvrtc_api();
+  return api ? api->provider : std::string();
+}
 
 std::map<std::string, long> cuda_kernel_cache_stats() {
   using namespace cuda_detail;

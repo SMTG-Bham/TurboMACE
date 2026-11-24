@@ -598,5 +598,6 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
   m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nvrtc_library", &cuda_nvrtc_library);
 #endif
 }

@@ -241,5 +241,7 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 std::map<std::string, long> cuda_kernel_cache_stats();
 // Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
 void cuda_nvrtc_drain();
+// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY, #501).
+std::string cuda_nvrtc_library();
 
 }  // namespace turbomace

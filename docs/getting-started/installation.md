@@ -51,8 +51,10 @@ python -c "import turbomace._core as c; assert c.has_cuda"
 
 `TURBOMACE_CUDA=ON` makes the build fail if CUDA is not found instead of silently skipping it.
 `80;90` targets A100 and H100 GPUs; without it, CMake builds for the GPU it can see. The CUDA
-backend loads `libnvrtc` and the CUDA driver library when TurboMACE is imported, so both must be
-available at run time too.
+backend loads the CUDA driver library when TurboMACE is imported, so it must be available at run time
+too. `libnvrtc`, which compiles the model-specialised kernels, is loaded when the first one is compiled
+(a copy PyTorch already loaded is reused); without it the engine runs its generic kernels, several times
+slower, and says so once (`TM_NVRTC_LIBRARY` in {doc}`../reference/configuration`).
 
 The first evaluation of a model on a GPU compiles kernels specialised for that model, which takes a
 second or two; later calls are fast. See {doc}`../faq`.

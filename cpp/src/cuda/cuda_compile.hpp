@@ -78,23 +78,28 @@ inline bool compile_nvrtc_run(const std::string& source, const char* name, const
     report("cache hit");
     return true;
   }
+  const NvrtcApi* api = nvrtc_api();  // (dlopen, #501: none without libnvrtc, and the caller uses its generic kernel)
+  if (!api) {
+    report("no libnvrtc");
+    return false;
+  }
   const NvrtcOptions opt(architecture);
   NvrtcProgram program;
-  if (nvrtcCreateProgram(&program.handle, source.c_str(), name, header ? 1 : 0,
-                         header ? &header->source : nullptr, header ? &header->name : nullptr) != NVRTC_SUCCESS)
+  if (api->create(&program.handle, source.c_str(), name, header ? 1 : 0, header ? &header->source : nullptr,
+                  header ? &header->name : nullptr) != NVRTC_SUCCESS)
     return false;
-  if (nvrtcCompileProgram(program, NvrtcOptions::n, opt.v) != NVRTC_SUCCESS) {
+  if (api->compile(program, NvrtcOptions::n, opt.v) != NVRTC_SUCCESS) {
     size_t size = 0;
-    nvrtcGetProgramLogSize(program, &size);
+    api->log_size(program, &size);
     std::string log(size, '\0');
-    nvrtcGetProgramLog(program, log.data());
+    api->log(program, log.data());
     fprintf(stderr, "turbomace: NVRTC %s failed (using the generic kernel):\n%s\n", diagnostic_name, log.c_str());
     return false;
   }
   size_t size = 0;
-  nvrtcGetCUBINSize(program, &size);
+  api->cubin_size(program, &size);
   cubin.resize(size);
-  nvrtcGetCUBIN(program, cubin.data());
+  api->cubin(program, cubin.data());
   kernel_cache_counter(kc_compiles)++;
   if (kernel_cache::store(key, cubin)) kernel_cache_counter(kc_stores)++;
   report(refresh ? "compiled (cached cubin did not load)" : "compiled");
