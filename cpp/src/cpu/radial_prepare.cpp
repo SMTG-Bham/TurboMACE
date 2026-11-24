@@ -5,6 +5,10 @@
 #include <map>
 #include <string>
 
+#ifdef __linux__
+#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page (#507)
+#endif
+
 #ifdef TM_HIP_HOST_TABLES
 #include <cblas.h>
 #include <cstring>
@@ -520,18 +524,53 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         row += en.nseg[size_t(sgi)];
       }
     }
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 8)
+    // the kept segments in the order of their old rows
+    std::vector<int64_t> kept;
+    for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs)
+      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)]) kept.push_back(gs);
+    std::sort(kept.begin(), kept.end(), [&](int64_t x, int64_t y) { return old_seg0[size_t(x)] < old_seg0[size_t(y)]; });
+    // Release of the old rows (#507; TM_TABLE_RELEASE=0: the old rows stay resident until all are copied, as before).
+    // The segments are copied in groups of about kGroup bytes of old rows, in the order of the old rows, and after
+    // each group the whole pages of old rows below the next kept segment go back to the system (MADV_DONTNEED; Linux
+    // only, and only for old tables of at least kGroup bytes, which the allocator maps by themselves). So the old and
+    // the new rows are never resident together: the peak is about the larger of the two tables, not their sum.
+    constexpr size_t kGroup = size_t(64) << 20;
+#ifdef __linux__
+    const size_t old_bytes = fill_packed ? old_packed.size() : old_table.size() * sizeof(real);
+    static const bool release_env = env_on("TM_TABLE_RELEASE");
+    const bool release = release_env && old_bytes >= kGroup;
+    const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE)), old_addr = reinterpret_cast<uintptr_t>(old_base);
+    uintptr_t returned = (old_addr + page - 1) / page * page;  // the old pages below this address are returned
 #endif
-    for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs) {
-      const int64_t pi = gs / NS;
-      const int sgi = int(gs % NS);
-      if (old_of[size_t(pi)] < 0 || build[size_t(gs)]) continue;
-      const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
-      std::memcpy(rows_base + size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_bytes,
-                  old_base + size_t(old_seg0[size_t(gs)]) * row_bytes, size_t(en.nseg[size_t(sgi)]) * row_bytes);
-      std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
-                  size_t(n_out) * sizeof(double));
+    for (size_t g0 = 0; g0 < kept.size();) {
+      size_t g1 = g0 + 1;  // the group [g0, g1): at least one segment, at most about kGroup bytes of old rows
+      const size_t start = size_t(old_seg0[size_t(kept[g0])]) * row_bytes;
+      while (g1 < kept.size() && size_t(old_seg0[size_t(kept[g1])]) * row_bytes < start + kGroup) ++g1;
+      const int64_t n_group = int64_t(g1 - g0);
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 8) if (n_group > 8)
+#endif
+      for (int64_t q = 0; q < n_group; ++q) {
+        const int64_t gs = kept[g0 + size_t(q)];
+        const int64_t pi = gs / NS;
+        const int sgi = int(gs % NS);
+        const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+        std::memcpy(rows_base + size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_bytes,
+                    old_base + size_t(old_seg0[size_t(gs)]) * row_bytes, size_t(en.nseg[size_t(sgi)]) * row_bytes);
+        std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
+                    size_t(n_out) * sizeof(double));
+      }
+#ifdef __linux__
+      if (release) {  // the old rows below the next kept segment are never read again: their whole pages go back
+        const size_t upto = g1 < kept.size() ? size_t(old_seg0[size_t(kept[g1])]) * row_bytes : old_bytes;
+        const uintptr_t hi = (old_addr + upto) / page * page;
+        if (hi > returned) {
+          madvise(reinterpret_cast<void*>(returned), size_t(hi - returned), MADV_DONTNEED);
+          returned = hi;
+        }
+      }
+#endif
+      g0 = g1;
     }
     decltype(table)().swap(old_table);
     decltype(packed)().swap(old_packed);
