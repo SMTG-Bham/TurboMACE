@@ -97,7 +97,9 @@ def _nl_table_numpy(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N:
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
     reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
-    if (reach > (1 << 20)).any():
+    # at most 2^20 bins on each side, and (#490) at most 2^31 - 1 bin offsets scanned per atom, (2 reach + 1) per
+    # direction multiplied (the Metal kernel counts them in int)
+    if (reach > (1 << 20)).any() or ((2.0 * reach + 1.0).prod(axis=1) > 2**31 - 1).any():
         raise RuntimeError("neighbour list: periodic image count exceeds integer range")
     scaled = ~pbc_np & (extent > 0) & (n > 1)
     fscale = np.where(scaled, n / np.where(scaled, extent, 1.0), 0.0)

@@ -7,7 +7,8 @@ long-range part as engine ops:
   each system;
 * ``lr_feat``: Gaussian-type-orbital (GTO) potential features at the atoms from the multipoles of both spin
   channels (k-space for systems with a periodic direction, displaced point charges for open systems), with the
-  slab dipole correction, the external field and the feature normalisation;
+  slab dipole correction, the molecule-in-box corrections (``mixed_periodic``, ``molecule_in_box``: an open system
+  in k-space, CPU engine), the external field and the feature normalisation;
 * ``lr_energy``: per-atom Coulomb energy of the total multipoles plus the external field times the dipole;
 * ``dot_uvu`` / ``scale_uvu``: the two sparse ``uvu`` tensor products of the field blocks;
 * ``node_mlp``: the per-atom MLPs (mace's ``RadialMLP``: Linear + LayerNorm + SiLU stacks).
@@ -26,7 +27,8 @@ import torch
 from ..program import block_offsets, irreps_dim
 from .mace_export import _irreps, _np
 
-MODES = ("auto", "realspace", "pbc", "slab", "mixed_periodic")
+MODES = ("auto", "realspace", "pbc", "slab", "mixed_periodic", "molecule_in_box")
+CUBIC_MADELUNG = 2.837297  # the engines' constant of the molecule-in-box charge correction (graph_longrange's)
 
 
 class PolarExporter:
@@ -234,6 +236,13 @@ class PolarExporter:
             raise self.Error("PolarMACE: inconsistent smearing widths")
         ext = _np(m.external_field_contribution.matrix)
         norms = _np(m.field_feature_norms)
+        if self.mode in ("mixed_periodic", "molecule_in_box"):
+            # the molecule-in-box (and slab) feature corrections map their potential and field through the same matrix
+            corr = getattr(getattr(d, "non_periodic_correction_terms", None), "displaced_interactions", None)
+            if corr is not None and not np.allclose(_np(corr.matrix), ext, rtol=1e-14, atol=0):
+                raise self.Error("PolarMACE: the correction and external-field feature matrices differ")
+            if float(getattr(gl_utils, "CUBIC_MADELUNG", CUBIC_MADELUNG)) != CUBIC_MADELUNG:
+                raise self.Error("PolarMACE: graph_longrange's Madelung constant differs from the engines'")
         return {
             "multipoles_l": self.ld, "field_l": self.lf, "widths": self.widths,
             "density_width": float(m.atomic_multipoles_smearing_width),

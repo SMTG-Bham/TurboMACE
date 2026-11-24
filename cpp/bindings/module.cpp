@@ -105,6 +105,13 @@ static int nl_table_host(int64_t S, int64_t N, const double* frame, const double
     if (r > double(1 << 20)) return 2;
     reach[i] = r;
   }
+  // #490: the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
+  // n_off; the CUDA kernel counts them in int64 but more than 2^31 per atom is no usable search): as the numpy code
+  for (int64_t s = 0; s < S; ++s) {
+    double w = 1.0;
+    for (int k = 0; k < 3; ++k) w *= 2.0 * reach[3 * s + k] + 1.0;
+    if (w > 2147483647.0) return 2;
+  }
   int64_t off = 0;
   for (int64_t s = 0; s < S; ++s) {
     NlSys& T = tab[s];
@@ -391,6 +398,38 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.attr("has_metal") = false;
 #endif
   m.def("num_threads", &tm_max_threads);
+  // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
+  // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
+  // the engine calls (the BLAS is not touched: neither of them calls it). n <= 0 or a build without OpenMP: nothing.
+  struct OmpThreads {
+    int want, saved = 0;
+    bool set = false;
+    explicit OmpThreads(int n) : want(n) {}
+  };
+  nb::class_<OmpThreads>(m, "OmpThreads")
+      .def(nb::init<int>(), nb::arg("n"))
+      .def(
+          "__enter__",
+          [](OmpThreads& s) -> OmpThreads& {
+#ifdef TURBOMACE_OPENMP
+            if (s.want > 0 && !s.set) {
+              s.saved = omp_get_max_threads();
+              if (s.saved != s.want) omp_set_num_threads(s.want);
+              s.set = true;
+            }
+#endif
+            return s;
+          },
+          nb::rv_policy::reference)
+      .def("__exit__", [](OmpThreads& s, nb::args) {
+#ifdef TURBOMACE_OPENMP
+        if (s.set) {
+          if (omp_get_max_threads() != s.saved) omp_set_num_threads(s.saved);
+          s.set = false;
+        }
+#endif
+        return false;
+      });
   // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
   m.def("blas_info", [] {
     const turbomace::blas::Info i = turbomace::blas::info();
@@ -421,6 +460,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
   });
+  // the native search's image-point admission limit (#490, neighbors.hpp): images x atoms per system, the lower one
+  // when thin (a periodic direction needs more than one image on each side)
+  m.def("nl_point_limit", &nl_point_limit, nb::arg("thin") = false);
   // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
   // turbomace.neighbors.batched_neighbor_list on the CPU. Returns sender, receiver (atom indices of `pos`),
   // shifts [E, 3] and the edge offsets [S + 1] of the systems.
@@ -496,7 +538,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   });
   // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
   // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no
-  // finite search box, 2 = periodic image count beyond 2^20, 3 = call again with ``shrink`` = np.cbrt(max_bins /
+  // finite search box, 2 = periodic image count beyond 2^20 along a direction or more than 2^31 - 1 bin offsets per
+  // atom (#490), 3 = call again with ``shrink`` = np.cbrt(max_bins /
   // total_bins). TM_NL_TABLE=0 keeps the numpy code (A/B).
   m.def("nl_table", [](F64 frame, F64 cinv, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc, F64 fmin,
                        F64 fmax, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> used, double cutoff,

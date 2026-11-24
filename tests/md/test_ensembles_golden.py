@@ -87,7 +87,8 @@ def test_md_matches_recording_and_repeats_exactly(name, monkeypatch):
 # counts the current step; FIRE 2.0's initial delay, first iteration and dt_min rule), so they no longer follow the
 # recorded string API: their cases are replayed against relax_45.npz, recorded with the classes of #45
 # (fixtures/ensembles_golden/record_45.py). Their minima and step counts are also checked against ASE in
-# test_relax.py and the rules in test_relax_cellaware.py.
+# test_relax.py and the rules in test_relax_cellaware.py. The fire2_ cases were recorded again in #517 (FIRE 2.0
+# evaluates the forces after its half step back); the others are the recordings of #45.
 CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
 
 

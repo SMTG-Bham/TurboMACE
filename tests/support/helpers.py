@@ -140,17 +140,18 @@ def open_cell_cases():
 
 
 def mace_batch(model, atoms_list, head=None, features=None):
-    """Construct the reference graph through the public MACE data API."""
+    """Construct the reference graph through the public MACE data API. ``head`` is one head for every structure or
+    a list with one head per structure (#516)."""
     from mace import data as mdata
     from mace.tools import torch_geometric, utils
 
     z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
     heads = list(getattr(model, "heads", None) or ["Default"])
-    head = head or heads[0]
+    per = list(head) if isinstance(head, (list, tuple)) else [head or heads[0]] * len(atoms_list)
     cfgs = []
-    for at in atoms_list:
+    for at, h in zip(atoms_list, per):
         cfg = mdata.config_from_atoms(at)
-        cfg.head = head
+        cfg.head = h
         if features:
             for k, v in features.items():
                 cfg.properties[k] = v[len(cfgs)]

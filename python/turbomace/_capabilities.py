@@ -64,7 +64,8 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"),
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
-        cpu=_c("yes"), cuda=_c("yes", "tiled up to the long-range stage"),
+        cpu=_c("yes", "also a molecule in a box (`mixed_periodic`, `molecule_in_box`, #511)"),
+        cuda=_c("yes", "tiled up to the long-range stage; a molecule in a box raises `ValueError`"),
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
@@ -91,6 +92,12 @@ FEATURES = (
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
         hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+    dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
+        cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
+                      "(#516)"),
+        **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
+                 _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))
+           for b in ("cuda", "hip", "metal")})),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
     dict(id="num_threads", group="model", label="`num_threads` (OpenMP threads per model)", cells=dict(

@@ -21,6 +21,9 @@ namespace vanderfast {
 struct HostOptions {
   // ATM triangles in the vector kernel; false: the scalar triangle loop.
   bool atm_simd = true;
+  // The vector kernel: 2 that of #512, 1 that of #317 (A/B; TM_ATM_SIMD=1). On one thread they give the
+  // same energies, virials and atomic energies bit for bit, and forces to about 1e-15 of the largest.
+  int atm_kernel = 2;
   // Largest per-atom-pair C6 table of the vector ATM kernel in bytes (8 n^2 for energies, 24 n^2 with
   // derivatives); a larger system, or 0, forms each triangle's C6 from the reference weights.
   std::size_t c6_cache_bytes = kDefaultC6CacheBytes;
@@ -36,6 +39,7 @@ struct HostOptions {
 // What the host paths of the last evaluation did (diagnostics; see EeqInfo for the charge solver).
 struct HostPathInfo {
   bool atm_simd = false;
+  int atm_kernel = 0;              // 0: the scalar loop, else HostOptions::atm_kernel
   std::size_t c6_cache_bytes = 0;  // 0: no table was used
 };
 

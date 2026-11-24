@@ -2,7 +2,10 @@
 
 `md.npz` and `relax.npz` were recorded with the string API at `3b5e492`
 and committed with their recorder in `09542e7`. `relax_45.npz` was recorded
-with the corrected FIRE variants and committed in `a1fb7c4`. The original
+with the corrected FIRE variants and committed in `a1fb7c4`; its `fire2_*`
+cases were recorded again for #517 (`record_45.py fire2_`, on BlueBEAR's
+cluster environment: FIRE 2.0 now evaluates the forces after its half step
+back), and its other arrays were kept byte for byte. The original
 recordings did not retain package versions or platform metadata. Keep these
 files unchanged unless a deliberate simulation change requires new references.
 

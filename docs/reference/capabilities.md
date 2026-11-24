@@ -25,12 +25,13 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | fp32 network values | **yes** | **yes**: optional TF32 | **yes** | **yes**: the only precision |
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
-| Polar models (long-range electrostatics) | **yes** | **yes**: tiled up to the long-range stage | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
+| Polar models (long-range electrostatics) | **yes**: also a molecule in a box (`mixed_periodic`, `molecule_in_box`, #511) | **yes**: tiled up to the long-range stage; a molecule in a box raises `ValueError` | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
 | Sum of independent potentials (compute, MD, relaxation) | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
 | Fixed-charge Ewald, PME and DSF potentials | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
 | Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
 | Joint embeddings (charge, spin) | **yes**: per-atom features from `atoms.arrays` (#431) | **yes**: per-atom features from `atoms.arrays` (#431), not with `domains=` | **yes** | **yes**: per-atom rows |
+| Mixed heads in one batch (a head per structure) | **yes**: programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` (#516) | **no**: `NotImplementedError` on loading a program with several heads; export one head per file | **no**: `NotImplementedError` on loading a program with several heads; export one head per file | **no**: `NotImplementedError` on loading a program with several heads; export one head per file |
 | NonLinear (fused `nl_gate`) and attention blocks, ZBL | **yes** | **yes** | **yes** | **yes** |
 | `num_threads` (OpenMP threads per model) | **yes** | **no**: `ValueError` | **no**: `ValueError` | **no**: `ValueError` |
 
