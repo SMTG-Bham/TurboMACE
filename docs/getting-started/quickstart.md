@@ -14,8 +14,8 @@ turbomace-export mace-mpa-0-medium.model -o model.tmace
 ```
 
 You do this once per model; it needs torch and mace-torch. The `.tmace` file holds everything
-TurboMACE needs, and loading it does not need mace-torch. Multi-head models take `--head NAME`. See
-{doc}`../guide/export` for details.
+TurboMACE needs, and loading it does not need mace-torch. Multi-head models take `--head NAME`, or
+`--heads all` for a head per structure on the CPU (`atoms.info["head"]`). See {doc}`../guide/export` for details.
 
 ## 2. Energy, forces and stress
 

@@ -330,11 +330,97 @@ def test_relax_variable_cell_with_fixed_atoms_and_rejections():
     s0 = at.positions[:2] @ np.linalg.inv(at.cell.array)
     s1 = r.atoms.positions[:2] @ np.linalg.inv(r.atoms.cell.array)
     assert np.abs(s1 - s0).max() < 1e-10
-    for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), Hookean(0, 1, 1.0)):
+    for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), Hookean(0, [1.0, 2.0, 3.0], 1.0)):
         with pytest.raises(NotImplementedError, match="variable cell"):
             Relaxation(LJModel(), cell=ExpCell(), constraints=[c]).run(at)
     with pytest.raises(ValueError, match="distributed"):
         Relaxation(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at)
+
+
+def _pair_restraint_case():
+    at = Atoms("Ar4", positions=[[0.5, 0.2, 0.1], [2.9, 1.1, 0.4], [1.0, 3.3, 2.2], [3.4, 3.0, 3.1]],
+               cell=[[6.0, 0.4, 0.0], [0.0, 5.5, 0.3], [0.2, 0.0, 5.8]], pbc=True)
+    cons = [Hookean(0, 1, k=0.7, rt=1.5), Hookean(2, 3, k=0.3), ExternalForce(1, 2, 0.05)]
+    return at, cons
+
+
+def test_pair_restraint_virial_is_the_strain_derivative_of_the_restraint_energy():
+    """#514: the virial the restraints add (dE/d eps_ab = -f_a r_b per pair) equals the finite-difference derivative of
+    their energy under a general homogeneous strain of the positions and the cell; the spring to a point has none."""
+    from turbomace.constraints import bind_all
+
+    at, cons = _pair_restraint_case()
+    bound = bind_all([cons], [at], "md", variable_cell=True)
+    bc = BatchConstraints.build(bound, np.array([0]), 1, torch.device("cpu"), torch.ones(4), torch.as_tensor(at.get_masses()))
+    assert bc.has_restraint_virial
+    pos, cell = torch.as_tensor(at.positions), torch.as_tensor(at.cell.array)
+    batch = SimpleNamespace(system=torch.zeros(4, dtype=torch.int64), cell=cell[None])
+    w = torch.zeros(1, 3, 3)
+    f, e = torch.zeros(4, 3), torch.zeros(1)
+    bc.forces(batch, pos, f, e, virial=w)
+    assert torch.allclose(e, bc.restraint_energy(batch, pos, cell[None]), rtol=1e-14, atol=0)
+
+    def energy(eps):
+        s = torch.eye(3) + torch.as_tensor(eps)
+        return float(bc.restraint_energy(batch, pos @ s.T, (cell @ s.T)[None])[0])
+
+    h = 1e-6
+    for a in range(3):
+        for b in range(3):
+            d = np.zeros((3, 3))
+            d[a, b] = h
+            fd = (energy(d) - energy(-d)) / (2 * h)
+            assert abs(fd - float(w[0, a, b])) < 1e-8, (a, b, fd, float(w[0, a, b]))
+    assert torch.abs(w).max() > 1e-3
+    with pytest.raises(NotImplementedError, match="variable cell"):  # a spring to a point has no virial
+        bind_all([[Hookean(0, [1.0, 1.0, 1.0], 1.0)]], [at], "md", variable_cell=True)
+
+
+def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy():
+    """#514: with ``ExpCell`` an atom-pair Hookean spring and an ExternalForce add their virial to the cell gradient. At
+    the converged structure the derivative of E_LJ + E_restraints along an isotropic scaling (computed here with ASE
+    and by hand, independently of the virial code) vanishes; without their virial it would be off by their trace."""
+    at = argon(seed=1)
+    at.positions += np.random.default_rng(2).normal(0, 0.1, at.positions.shape)
+    d = at.get_distances(0, range(1, len(at)), mic=True)
+    j = 1 + int(np.argmin(d))
+    k, rt, f_ext = 0.5, 3.0, 0.02
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[Hookean(0, j, k=k, rt=rt), ExternalForce(2, 3, f_ext)]).run(
+        at, fmax=1e-4, steps=4000)
+    assert r.converged
+
+    def total(eps):
+        a = r.atoms.copy()
+        a.set_cell(r.atoms.cell.array * np.exp(eps), scale_atoms=True)
+        a.calc = LJCalculator()
+        stretch = max(a.get_distance(0, j, mic=True) - rt, 0.0)
+        # the spring's virial at this structure, trace over three: what the engine's own virial would miss
+        return a.get_potential_energy() + 0.5 * k * stretch ** 2 - f_ext * a.get_distance(2, 3, mic=True)
+
+    h = 1e-5
+    dh = (total(h) - total(-h)) / (2 * h)
+    d0 = r.atoms.get_distance(0, j, mic=True)
+    missed = k * max(d0 - rt, 0.0) * d0 - f_ext * r.atoms.get_distance(2, 3, mic=True)  # trace of the restraints' virial
+    assert abs(missed) > 0.05  # the restraints matter
+    assert abs(dh) < 0.02, (dh, missed)
+
+
+def test_md_barostat_pressure_includes_the_pair_restraint_virial():
+    """#514: the logged pressure of an NPT run starts at the LJ and kinetic one less the spring's tr(W)/(3 V); a spring
+    to a point is refused with a barostat."""
+    at = argon(seed=2)
+    d = at.get_distances(0, range(1, len(at)), mic=True)
+    j = 1 + int(np.argmin(d))
+    k, rt = 0.4, 2.0
+    kw = dict(ensemble=NPT(Bussi(), CRescale(tau=1e6)), timestep=1.0, log_interval=1, seed=1)
+    plain = MD(LJModel(), constraints=[], **kw).run(at.copy(), steps=1)
+    held = MD(LJModel(), constraints=[Hookean(0, j, k=k, rt=rt)], **kw).run(at.copy(), steps=1)
+    dist = at.get_distance(0, j, mic=True)
+    want = -k * (dist - rt) * dist / (3 * at.get_volume()) / units.GPa  # P = (2K - tr W) / (3 V): a stretched spring pulls in
+    assert want < -1e-3
+    assert abs((held.log["pressure"][0] - plain.log["pressure"][0]) - want) < 1e-9 * max(1.0, abs(want))
+    with pytest.raises(NotImplementedError, match="point"):
+        MD(LJModel(), constraints=[Hookean(0, at.positions[1] + 0.1, k=1.0)], **kw).run(at.copy(), steps=1)
 
 
 def test_relax_fix_com_and_restraints():

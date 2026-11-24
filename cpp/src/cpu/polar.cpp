@@ -33,7 +33,7 @@ TM_PREC_BEGIN
 
 // --------------------------------------------------------------------------------------------- shared geometry
 struct LrSys {
-  int mode = 0;            // 0 real space, 1 k-space, 2 k-space + slab dipole correction
+  int mode = 0;            // polar::SysMode: 0 real space, 1 k-space, 2 + slab dipole correction, 3 + molecule in box
   int64_t k0 = 0, nk = 0;  // k-vectors [k0, k0 + nk) of LrGeom::k
   int64_t t0 = 0;          // phase tables at t0 (cached: [n, nk] node-major)
   double vol = 0;
@@ -169,7 +169,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     bool p[3] = {false, false, false};
     if (D.pbc)
       for (int i = 0; i < 3; ++i) p[i] = D.pbc[3 * s + i] != 0;
-    Y.mode = polar::system_mode(mode, p);
+    Y.mode = polar::system_mode(mode, p, true);
     const int64_t a = G.ptr[size_t(s)], b = G.ptr[size_t(s + 1)];
     double bary[3] = {0, 0, 0};
     for (int64_t i = a; i < b; ++i)
@@ -177,8 +177,24 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     for (int c = 0; c < 3; ++c) Y.bary[c] = b > a ? bary[c] / double(b - a) : 0.0;
     Y.k0 = int64_t(G.k2.size());
     if (Y.mode == 0 || b == a) continue;
-    if (!D.cells) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
-    const polar::KCell c = polar::kvectors(D.cells + 9 * s, kc, G.k, G.k2, G.kn, s);
+    double box[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const double* cell = D.cells ? D.cells + 9 * s : nullptr;
+    if (Y.mode == polar::S_KMOL) {
+      // an open system: mace-torch's box (its get_neighborhood, the cell its AtomicData carries), the atoms' extent
+      // along x, y, z plus 2 r_max + 1; the given cell is not used (#511)
+      for (int c = 0; c < 3; ++c) {
+        double lo = eng.pos[size_t(3 * G.nodes[size_t(a)] + c)], hi = lo;
+        for (int64_t i = a; i < b; ++i) {
+          const double x = eng.pos[size_t(3 * G.nodes[size_t(i)] + c)];
+          lo = std::min(lo, x);
+          hi = std::max(hi, x);
+        }
+        box[4 * c] = (hi - lo) + 2 * eng.r_max + 1;
+      }
+      cell = box;
+    }
+    if (!cell) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
+    const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s);
     Y.vol = c.vol;
     std::copy(c.rc, c.rc + 9, Y.rc);
     std::copy(c.nmax, c.nmax + 3, Y.nm);
@@ -189,7 +205,9 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     G.sys[size_t(s)].t0 = cells;
     cells += G.sys[size_t(s)].nk * (G.ptr[size_t(s + 1)] - G.ptr[size_t(s)]);
   }
-  G.cached = 2 * cells * int64_t(sizeof(double)) <= lr_budget(eng);
+  // (2 cells doubles within the budget, compared without multiplying: cells can reach about 2^62, #490)
+  const int64_t budget = lr_budget(eng);
+  G.cached = budget >= 0 && cells <= budget / int64_t(2 * sizeof(double));
   if (!G.cached) {
     eng.notify("polar: the k-space phase tables exceed TM_LR_MB; recomputing them in every pass (slower)");
     std::vector<double>().swap(G.cs);
@@ -858,6 +876,14 @@ struct LrFeatOp : Op {
                   (K.ld ? Q[size_t((i * 2 + c) * nd + 2)] : 0.0);
           Ez[c] = K.C * mz / Y.vol;
         }
+      polar::MolMoments mm[2];  // molecule in box: each channel's moments (graph_longrange's feature correction)
+      double ma = 0, mb = 0;
+      if (Y.mode == polar::S_KMOL) {
+        for (int c = 0; c < 2; ++c)
+          mm[c] = polar::mol_moments(n, K.ld, Q.data() + c * nd, 2 * nd,
+                                     [&](int64_t i) { return eng.pos.data() + 3 * G.nodes[size_t(a + i)]; });
+        polar::mol_coeffs(K.C, Y.vol, 0.333333, ma, mb);
+      }
       TM_PARALLEL_FOR
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
@@ -870,10 +896,13 @@ struct LrFeatOp : Op {
             for (int l = 0; l <= std::min(K.ld, lf); ++l)
               for (int w = 0; w < nw; ++w)
                 for (int m = 0; m < 2 * l + 1; ++m) fi[K.fcol(l, w, m)] += si_sign * K.si_f(l, w) * q[l * l + m];
+          double mf[4] = {0, 0, 0, 0};  // [V, x, y, z]
+          if (Y.mode == polar::S_KMOL) polar::mol_field(mm[c], ma, mb, r, mf);
           for (int col = 0; col < F; ++col) {
             const double* M = K.ext.data() + 4 * col;
             double v = 0.5 * (M[0] * V + M[1] * nfE[1] + M[2] * nfE[2] + M[3] * nfE[3]);
             if (Y.mode == 2) v += M[0] * Ez[c] * r[2] + M[1] * Ez[c];
+            if (Y.mode == polar::S_KMOL) v += M[0] * mf[0] + M[1] * mf[3] + M[2] * mf[1] + M[3] * mf[2];
             fi[col] = (fi[col] + v) / K.norms[size_t(col)];
           }
         }
@@ -1011,6 +1040,7 @@ struct LrFeatOp : Op {
           for (int k = 0; k < 3; ++k) W[4 * k] -= gam * Ez;  // 1/V
         }
       }
+      if (Y.mode == polar::S_KMOL) mol_backward(eng, G, s, Y, Q, Gf, dq, gp, W);
       if (Y.mode == 0) {
         rs_backward(eng, G, s, Q, Gf, dq, gp);
       } else if (Y.nk > 0) {
@@ -1123,6 +1153,68 @@ struct LrFeatOp : Op {
         for (int p = 0; p < 3; ++p)
           for (int k = 0; k < 3; ++k) W[3 * p + k] += r[p] * gp[size_t(3 * i + k)];
       }
+    }
+  }
+  // molecule-in-box feature correction of system s (forward: f += ext [V, E_z, E_x, E_y] of polar::mol_field per
+  // channel, before the normalisation): dq, the position gradients at fixed multipoles into gp (r (x) gp reaches the
+  // strain with them) and the volume derivative into W
+  void mol_backward(Engine& eng, const LrGeom& G, int64_t s, const LrSys& Y, const std::vector<double>& Q,
+                    const std::vector<double>& Gf, std::vector<double>& dq, std::vector<double>& gp, double* W) {
+    const int nd = K.nd(), F = K.F();
+    const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+    const double ex = 0.333333;  // graph_longrange's box length of the features, V^0.333333
+    double ma = 0, mb = 0;
+    polar::mol_coeffs(K.C, Y.vol, ex, ma, mb);
+    const double fp = 4 * kPi * mb, tp = 2 * kPi * mb;
+    const auto pos = [&](int64_t i) { return eng.pos.data() + 3 * G.nodes[size_t(a + i)]; };
+    std::vector<double> g4(size_t(4 * n));  // dL/d[V, x, y, z] per atom
+    for (int c = 0; c < 2; ++c) {
+      const polar::MolMoments M = polar::mol_moments(n, K.ld, Q.data() + c * nd, 2 * nd, pos);
+      double G0 = 0, R2 = 0, Gr = 0, Rg[3] = {0, 0, 0}, GE[3] = {0, 0, 0};
+      for (int64_t i = 0; i < n; ++i) {
+        const double* gi = Gf.data() + (i * 2 + c) * F;
+        double v[4] = {0, 0, 0, 0};  // the ext columns V, E_z, E_x, E_y
+        for (int col = 0; col < F; ++col)
+          for (int j = 0; j < 4; ++j) v[j] += gi[col] * K.ext[size_t(4 * col + j)];
+        double* g = g4.data() + 4 * i;
+        g[0] = v[0];
+        g[1] = v[2];
+        g[2] = v[3];
+        g[3] = v[1];
+        const double* r = pos(i);
+        G0 += g[0];
+        R2 += g[0] * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        for (int k = 0; k < 3; ++k) {
+          Rg[k] += g[0] * r[k];
+          GE[k] += g[1 + k];
+          Gr += g[1 + k] * r[k];
+        }
+      }
+      // L = a Qt G0 + b (4 pi D.Rg - 2 pi T G0 - 2 pi Qt R2) + 4 pi b (D.GE - Qt Gr)
+      const double DRg = M.D[0] * Rg[0] + M.D[1] * Rg[1] + M.D[2] * Rg[2];
+      const double DGE = M.D[0] * GE[0] + M.D[1] * GE[1] + M.D[2] * GE[2];
+      const double LA = ma * M.Qt * G0;
+      const double LB = mb * (4 * kPi * DRg - 2 * kPi * M.T * G0 - 2 * kPi * M.Qt * R2) + fp * (DGE - M.Qt * Gr);
+      const double dQt = ma * G0 - tp * R2 - fp * Gr, dT = -tp * G0;
+      double dD[3];
+      for (int k = 0; k < 3; ++k) dD[k] = fp * (Rg[k] + GE[k]);
+      for (int64_t i = 0; i < n; ++i) {
+        const double* r = pos(i);
+        const double* q = Q.data() + (i * 2 + c) * nd;
+        const double p[3] = {K.ld ? q[3] : 0.0, K.ld ? q[1] : 0.0, K.ld ? q[2] : 0.0};
+        double* dqi = dq.data() + (i * 2 + c) * nd;
+        dqi[0] += dQt + dD[0] * r[0] + dD[1] * r[1] + dD[2] * r[2] + dT * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        if (K.ld) {
+          dqi[3] += dD[0] + 2 * dT * r[0];
+          dqi[1] += dD[1] + 2 * dT * r[1];
+          dqi[2] += dD[2] + 2 * dT * r[2];
+        }
+        const double* g = g4.data() + 4 * i;
+        for (int k = 0; k < 3; ++k)  // explicit r in V and the field, then through D and T
+          gp[size_t(3 * i + k)] += g[0] * fp * (M.D[k] - M.Qt * r[k]) - fp * M.Qt * g[1 + k] + dD[k] * q[0] +
+                                   2 * dT * (q[0] * r[k] + p[k]);
+      }
+      for (int k = 0; k < 3; ++k) W[4 * k] -= ex * LA + LB;  // V dL/dV: a ~ V^-ex, b ~ 1/V
     }
   }
   // real-space backward of system s: dq, and position gradients into gp
@@ -1301,6 +1393,22 @@ struct LrEnergyOp : Op {
         if (K.ld) Pn[size_t(i * nd + 2)] += Ez;
       }
     }
+    if (Y.mode == polar::S_KMOL) {  // the molecule-in-box energy correction (homogeneous quadratic: E = q.P / 2)
+      const auto pos = [&](int64_t i) { return eng.pos.data() + 3 * G.nodes[size_t(a + i)]; };
+      const polar::MolMoments M = polar::mol_moments(n, K.ld, Q.data(), nd, pos);
+      double ma = 0, mb = 0;
+      polar::mol_coeffs(K.C, Y.vol, 0.3333, ma, mb);
+      for (int64_t i = 0; i < n; ++i) {
+        double mf[4];
+        polar::mol_field(M, ma, mb, pos(i), mf);
+        Pn[size_t(i * nd)] += mf[0];
+        if (K.ld) {
+          Pn[size_t(i * nd + 3)] += mf[1];
+          Pn[size_t(i * nd + 1)] += mf[2];
+          Pn[size_t(i * nd + 2)] += mf[3];
+        }
+      }
+    }
     if (Y.nk == 0) return;
     double* sre = Sre.data() + nd * Y.k0;
     double* sim = Sim.data() + nd * Y.k0;
@@ -1401,6 +1509,23 @@ struct LrEnergyOp : Op {
           const double Ez = K.C * mz / Y.vol;
           for (int64_t i = 0; i < n; ++i) gp[size_t(3 * i + 2)] += Ez * Q[size_t(i * nd)];
           for (int k = 0; k < 3; ++k) W[4 * k] -= gam * 0.5 * Ez * mz;
+        }
+        if (Y.mode == polar::S_KMOL) {  // dE/dr = q (field) - 4 pi b Qt p at fixed multipoles; V dE/dV
+          const auto pos = [&](int64_t i) { return eng.pos.data() + 3 * G.nodes[size_t(a + i)]; };
+          const polar::MolMoments M = polar::mol_moments(n, K.ld, Q.data(), nd, pos);
+          const double ex = 0.3333;
+          double ma = 0, mb = 0;
+          polar::mol_coeffs(K.C, Y.vol, ex, ma, mb);
+          for (int64_t i = 0; i < n; ++i) {
+            const double* q = Q.data() + i * nd;
+            const double p[3] = {K.ld ? q[3] : 0.0, K.ld ? q[1] : 0.0, K.ld ? q[2] : 0.0};
+            double mf[4];
+            polar::mol_field(M, ma, mb, pos(i), mf);
+            for (int k = 0; k < 3; ++k) gp[size_t(3 * i + k)] += q[0] * mf[1 + k] - 4 * kPi * mb * M.Qt * p[k];
+          }
+          const double D2 = M.D[0] * M.D[0] + M.D[1] * M.D[1] + M.D[2] * M.D[2];
+          const double EV = -ex * 0.5 * ma * M.Qt * M.Qt - 2 * kPi * mb * (D2 - M.Qt * M.T);
+          for (int k = 0; k < 3; ++k) W[4 * k] += gam * EV;
         }
         if (Y.nk > 0) {
           const double* sre = Sre.data() + nd * Y.k0;

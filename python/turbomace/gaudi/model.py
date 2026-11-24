@@ -1000,6 +1000,8 @@ def check_program(program) -> List[str]:
     if per_atom_names(program):  # rows come in input order, the card's nodes are sorted by element (#431)
         why.append("per-atom embedding features (" + ", ".join(sorted(per_atom_names(program))) + "); per-system "
                    "features only")
+    if len(program.meta.get("program_heads") or ()) > 1:  # a head per structure (#516): CPU engine only
+        why.append("several heads in one program (a head per structure); export one head per file")
     if int(program.meta.get("sh_lmax", 0)) > 3:
         why.append(f"harmonics above l = 3 (sh_lmax {program.meta['sh_lmax']})")
     kinds = sorted({op.op for op in program.ops} - SUPPORTED_OPS)

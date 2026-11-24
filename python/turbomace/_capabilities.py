@@ -65,7 +65,8 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"),
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
-        cpu=_c("yes"), cuda=_c("yes", "tiled up to the long-range stage"),
+        cpu=_c("yes", "also a molecule in a box (`mixed_periodic`, `molecule_in_box`, #511)"),
+        cuda=_c("yes", "tiled up to the long-range stage; a molecule in a box raises `ValueError`"),
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
@@ -92,6 +93,12 @@ FEATURES = (
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
         hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+    dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
+        cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
+                      "(#516)"),
+        **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
+                 _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))
+           for b in ("cuda", "hip", "metal")})),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
     dict(id="num_threads", group="model", label="`num_threads` (OpenMP threads per model)", cells=dict(
@@ -236,6 +243,8 @@ _GAUDI = dict(
     dispersion=_c("yes", "D3(BJ) on the card; D4 and ATM on the host in fp64"),
     embedding=_c("partial", "per-system features; a model with per-atom features raises `NotImplementedError` at "
                             "load (#431)", _src(_G, "per-atom embedding features (")),
+    mixed_heads=_c("no", "`NotImplementedError` at load; export one head per file",
+                   _src(_G, "several heads in one program (a head per structure)")),
     blocks=_c("partial", "NonLinear (gate) blocks and ZBL; attention blocks raise `NotImplementedError` at load"),
     num_threads=_c("gap", "`load(device='hpu', num_threads=...)` ignores it; host threads follow `OMP_NUM_THREADS`",
                    _src(_M, 'return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, '

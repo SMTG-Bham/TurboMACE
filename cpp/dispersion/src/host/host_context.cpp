@@ -20,6 +20,8 @@
 // enough (C6Table), and large D4 systems solve the charge equations by
 // preconditioned MINRES on a packed symmetric matrix (PackedEeq, minres_solve).
 // The scalar triangle loop and the dense LU are unchanged and remain selectable.
+// #512 rescheduled the vector ATM kernel (shorter dependency chains, record scatter, C6-table prefetch,
+// anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 keeps that of #317.
 #include "vanderfast/host_context.hpp"
 
 #include <algorithm>
@@ -76,6 +78,14 @@ inline int thread_id() {
   return omp_get_thread_num();
 #else
   return 0;
+#endif
+}
+
+inline int team_size() {
+#ifdef _OPENMP
+  return omp_get_num_threads();
+#else
+  return 1;
 #endif
 }
 
@@ -180,6 +190,20 @@ inline Vec3 edge_displacement(const double* x, Vec3 xi, const Edge& e, const dou
 
 constexpr long long kBruteForceLimit = 1LL << 22;
 
+// The image-site admission limit (#490), the rule of the neighbour search's (turbomace::nl_point_limit): 2^31 - 1,
+// or 2^28 when the cell is thin for the cutoff (a direction needs more than one image on each side), or
+// TM_NL_MAX_POINTS when that is a larger whole number (smaller or malformed values are ignored).
+long long image_site_limit(bool thin) {
+  const long long base = thin ? (1LL << 28) : (1LL << 31) - 1;
+  const char* v = std::getenv("TM_NL_MAX_POINTS");
+  if (v != nullptr && v[0] != '\0') {
+    char* end = nullptr;
+    const long long x = std::strtoll(v, &end, 10);
+    if (end != v && *end == '\0' && x > base) return x;
+  }
+  return base;
+}
+
 // Build the band-ordered graph. Returns the smallest r^2 among the edges.
 double build_graph(const Lattice& lattice, const double* x, std::size_t n,
                    const std::array<double, kViews>& radius, Graph& graph, const char** builder) {
@@ -198,8 +222,21 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
       fail(ErrorCode::InvalidGeometry, "the cell is too thin for the dispersion cutoff");
     }
   }
-  long long images = 1;
+  long long images = 1;  // at most 64001^3 after the check above: no overflow
   for (int k = 0; k < 3; ++k) images *= 2LL * range[static_cast<std::size_t>(k)] + 1;
+  // #490: the image sites (images x atoms) the builders visit are admitted before anything is allocated, with the
+  // neighbour search's limit; the brute-force candidate count (sites x atoms) saturates instead of overflowing.
+  long long sites = 0;
+  const long long sites_limit = image_site_limit(range[0] > 1 || range[1] > 1 || range[2] > 1);
+  if (__builtin_mul_overflow(images, static_cast<long long>(n), &sites) || sites > sites_limit) {
+    char text[384];
+    std::snprintf(text, sizeof text,
+                  "the cell is too thin for the dispersion cutoff: %lld periodic images (%d x %d x %d) of %zu atoms "
+                  "make %.3g image sites, more than %lld (TM_NL_MAX_POINTS raises the limit)",
+                  images, 2 * range[0] + 1, 2 * range[1] + 1, 2 * range[2] + 1, n,
+                  static_cast<double>(images) * static_cast<double>(n), sites_limit);
+    fail(ErrorCode::InvalidGeometry, text);
+  }
   const double* cell = lattice.cell.data();
   // Per-row band lists, filled by the thread owning the row.
   std::vector<std::vector<Edge>> rows(n);
@@ -226,7 +263,8 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
       band_rows[static_cast<std::size_t>(band)].clear();
     }
   };
-  const long long candidates = images * static_cast<long long>(n) * static_cast<long long>(n);
+  long long candidates = 0;
+  if (__builtin_mul_overflow(sites, static_cast<long long>(n), &candidates)) candidates = std::numeric_limits<long long>::max();
   if (candidates <= kBruteForceLimit) {
     *builder = "brute_force";
 #pragma omp parallel
@@ -629,12 +667,71 @@ void build_c6_table(const Model& m, const std::vector<int>& species, const std::
   table.active = true;
 }
 
+// The anchors of each thread for the vector ATM kernel's cost-ordered schedule (kAtmBalance, #512), kept by
+// the context. The kernel writes this call's costs to ``next``; build() assigns the anchors from them (and
+// keeps them in ``cost``) when they or the thread count changed. Every buffer only grows: after the first
+// calls no evaluation allocates for the plan.
+struct AtmPlan {
+  int team = 0;                        // the thread count the plan was built for (0: none yet)
+  std::vector<double> cost, next;      // the anchors' costs the plan was built from; those of this call
+  std::vector<std::int32_t> order;     // anchors by decreasing cost (lowest number first on ties)
+  std::vector<std::int32_t> owner;     // the thread of each anchor
+  std::vector<std::int32_t> anchors;   // the anchors of thread 0, then of thread 1, ..., each increasing
+  std::vector<std::size_t> start;      // [team + 1] offsets of the threads' anchors
+  std::vector<std::size_t> cursor;
+  std::vector<double> busy;
+
+  // Longest first to the least loaded thread (lowest number on ties), then each thread's anchors in
+  // increasing order: the assignment of a stable sort by decreasing cost, without its temporary buffer.
+  void build(int threads) {
+    cost.swap(next);
+    team = threads;
+    const std::size_t n = cost.size(), T = static_cast<std::size_t>(threads);
+    order.resize(n);
+    for (std::size_t i = 0; i < n; ++i) order[i] = static_cast<std::int32_t>(i);
+    std::sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+      const double ca = cost[static_cast<std::size_t>(a)], cb = cost[static_cast<std::size_t>(b)];
+      return ca > cb || (ca == cb && a < b);
+    });
+    busy.assign(T, 0.0);
+    owner.resize(n);
+    for (std::int32_t a : order) {
+      const std::size_t t = static_cast<std::size_t>(std::min_element(busy.begin(), busy.end()) - busy.begin());
+      owner[static_cast<std::size_t>(a)] = static_cast<std::int32_t>(t);
+      busy[t] += cost[static_cast<std::size_t>(a)];
+    }
+    start.assign(T + 1, 0);
+    for (std::size_t i = 0; i < n; ++i) start[static_cast<std::size_t>(owner[i]) + 1] += 1;
+    for (std::size_t t = 0; t < T; ++t) start[t + 1] += start[t];
+    cursor.assign(start.begin(), start.end() - 1);
+    anchors.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      anchors[cursor[static_cast<std::size_t>(owner[i])]++] = static_cast<std::int32_t>(i);
+    }
+  }
+};
+
 // Per-thread scatter targets of the ATM loops for the two non-anchor vertices, and their reduction.
+// ``records`` (#512, the vector kernel): one record of four doubles per atom, the gradient and dE/dCN
+// together (t_grad holds 4 n + 4 doubles and t_records points at its first 32-byte boundary), so that the
+// kernel updates an atom with one vector; otherwise t_grad holds 3 n and t_g n doubles. Either layout
+// receives the same additions in the same order and reduces to the same bits.
 struct AtmScatter {
-  explicit AtmScatter(int threads)
+  explicit AtmScatter(int threads, bool records_in = false)
       : t_grad(static_cast<std::size_t>(threads)), t_g(static_cast<std::size_t>(threads)),
         t_e(static_cast<std::size_t>(threads)), t_vir(static_cast<std::size_t>(threads)),
-        t_counts(static_cast<std::size_t>(threads)) {}
+        t_counts(static_cast<std::size_t>(threads)), t_records(static_cast<std::size_t>(threads), nullptr),
+        records(records_in) {}
+
+  // The zeroed records of thread ``tid``.
+  double* thread_records(int tid, std::size_t n) {
+    std::vector<double>& buffer = t_grad[static_cast<std::size_t>(tid)];
+    buffer.assign(4 * n + 4, 0.0);
+    const std::size_t misalign = reinterpret_cast<std::uintptr_t>(buffer.data()) % 32;
+    double* p = buffer.data() + (misalign == 0 ? 0 : (32 - misalign) / sizeof(double));
+    t_records[static_cast<std::size_t>(tid)] = p;
+    return p;
+  }
 
   // Reduce the per-thread buffers in thread order (deterministic for a fixed thread count).
   AtmCounts reduce(std::size_t n, bool derivatives, bool split, Accum& acc) const {
@@ -643,7 +740,14 @@ struct AtmScatter {
     for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       for (int t = 0; t < threads; ++t) {
-        if (derivatives) {
+        if (derivatives && records) {
+          const double* r = t_records[static_cast<std::size_t>(t)];
+          if (r == nullptr) continue;
+          acc.grad[3 * i] += r[4 * i];
+          acc.grad[3 * i + 1] += r[4 * i + 1];
+          acc.grad[3 * i + 2] += r[4 * i + 2];
+          acc.g[i] += r[4 * i + 3];
+        } else if (derivatives) {
           const std::vector<double>& sgrad = t_grad[static_cast<std::size_t>(t)];
           if (sgrad.empty()) continue;
           acc.grad[3 * i] += sgrad[3 * i];
@@ -670,6 +774,8 @@ struct AtmScatter {
   std::vector<std::vector<double>> t_grad, t_g, t_e;
   std::vector<std::array<double, 6>> t_vir;
   std::vector<AtmCounts> t_counts;
+  std::vector<double*> t_records;
+  bool records;
 };
 
 // TM_PROFILE=1: where the vector ATM kernel spends its time, summed over the threads (clock reads per
@@ -872,7 +978,9 @@ struct AtmWork {
   alignas(64) double x[kAtmBlock], y[kAtmBlock], z[kAtmBlock], r2v[kAtmBlock], c6v[kAtmBlock], r0v[kAtmBlock];
   alignas(64) double rp[kAtmBlock], cuv[kAtmBlock], cuu[kAtmBlock], cvv[kAtmBlock], dci[kAtmBlock], dcu[kAtmBlock];
   alignas(64) double ir1[kAtmBlock], qd[kAtmBlock], fd[kAtmBlock], pre[kAtmBlock], ip[kAtmBlock];
+  alignas(64) double cz[kAtmBlock], cy[kAtmBlock], cs[kAtmBlock];  // the cube root between its two passes (#512)
   std::int32_t j[kAtmBlock];
+  std::uint8_t special[kAtmBlock];  // per vector (#512): a lane the two cube-root passes do not take
 };
 
 // The ATM term with a vector inner loop (#317, HostOptions::atm_simd): the sums of atm_term, four
@@ -901,32 +1009,95 @@ struct AtmWork {
 // (lane sums instead of one running sum) and the cube root can differ from the C library's in the last
 // bit. The schedule, the per-thread buffers and their reduction are those of atm_term, so a fixed thread
 // count gives the same bits on every run.
+//
+// #512 (atm_term_simd<kAtm512>, the default; HostOptions::atm_kernel = 1 runs atm_term_simd<0>, the kernel
+// of #317) keeps the triangles, their formulas and the order of every sum over triangles, and changes the
+// schedule around them. One Ice Lake core spent about 20 ns per triangle (320 atoms: screening 9%, gather
+// 19%, 1 / r 9%, damping 21%, prefactor 9%, energies and gradients 32%), bound by the latency of long chains
+// of dependent operations more than by arithmetic. Together 1.17x on one core at 40-320 atoms, 1.25x at
+// 2560 (A/B in one process, job 62804156; each part from jobs 62801097 and 62803182):
+//   - kAtmSplitRoot: pass B as two passes, the two stages of the cube root (hsimd::vcbrt_start: exponent,
+//     seed and Newton steps; hsimd::vcbrt_finish: the correction from exact products), with pass C in the
+//     second. Shorter chains per pass let more vectors overlap; the same operations, so the same bits.
+//   - kAtmSplitMain: with derivatives, pass D as two passes: D1 the energy and the three gradient factors
+//     s_iu, s_iv, s_uv of each triangle, D2 the gradients, the virial and the scatter. What crosses from D1
+//     to D2 are selections, not products, so no product is fused into an addition differently.
+//     The two splits: 1.12x on one core (320 atoms), bit for bit.
+//   - kAtmRecords: the per-thread scatter buffers as one record of four doubles per atom (gradient and
+//     dE/dCN, AtmScatter::records); a vector's four lanes are transposed and each lane updates its atom with
+//     one vector add, in lane order, so every entry receives the same additions in the same order (4%).
+//   - kAtmUnfused: the products in the force sums (g_iu with g_iv and g_uv, g_iv + g_uv per lane) are
+//     added unfused (hsimd::opaque). Under -ffp-contract=fast the compiler fused one of them into a
+//     fused multiply-add in the kernel of #317 and not in others, depending on the code around it; pinning
+//     the sums makes the forces independent of that choice. Forces in builds with hardware FMA therefore
+//     differ from the #317 kernel's by up to about 2e-15 of the largest force (energies, virials and atomic
+//     energies keep their bits; builds without FMA keep every bit).
+//   - kAtmLaneBits: the C6-floor counts from the lanes' sign bits (one instruction instead of a loop).
+//   - kAtmPrefetch: a C6 table of at least kAtmPrefetchBytes comes from memory: the gather prefetches the
+//     entries of the triangles kAtmAhead ahead (2560 atoms, 157 MB table: 8-11% on 16 threads). A table in the
+//     caches is slower with it (3-4% at 40-320 atoms), so run_atm takes the instance without it for those.
+//   - kAtmBalance: anchors to threads by cost (longest first) instead of round-robin; a thread count still
+//     gives the same bits on every run, and one thread takes every anchor in order (40 atoms on 16 threads:
+//     1.36x, 320 atoms 5%). Several threads group the scatter buffers differently from #317, so their
+//     results change at rounding level (energies keep their bits: they are summed per anchor).
+// Not kept: the gather and passes A-C in one loop (0.76x: the latency of the long chains again).
+enum AtmVariant : unsigned {
+  kAtmSplitRoot = 1u,
+  kAtmSplitMain = 2u,
+  kAtmRecords = 4u,
+  kAtmUnfused = 8u,
+  kAtmLaneBits = 16u,
+  kAtmPrefetch = 32u,
+  kAtmBalance = 64u,
+  kAtm512 = kAtmSplitRoot | kAtmSplitMain | kAtmRecords | kAtmUnfused | kAtmLaneBits | kAtmPrefetch | kAtmBalance,
+};
+constexpr std::size_t kAtmAhead = 16;                         // triangles
+constexpr std::size_t kAtmPrefetchBytes = std::size_t{32} << 20;  // C6 tables of at least 32 MiB
+#if defined(__GNUC__)
+#define VF_ATM_INLINE __attribute__((always_inline))
+#else
+#define VF_ATM_INLINE
+#endif
+template <unsigned F>
 AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
                         const std::vector<int>& species, const std::vector<double>& w,
                         const std::vector<double>& dw, const std::vector<double>& u,
-                        const std::vector<double>& du, const C6Table* table, bool derivatives, bool split,
-                        Accum& acc, StageTimer& timer) {
+                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, bool derivatives,
+                        bool split, Accum& acc, StageTimer& timer) {
   using hsimd::vd;
   constexpr int W = hsimd::W;
+  constexpr bool split_root = (F & kAtmSplitRoot) != 0;
+  constexpr bool split_main = (F & kAtmSplitMain) != 0;
+  constexpr bool use_records = (F & kAtmRecords) != 0;
+  constexpr bool unfused = (F & kAtmUnfused) != 0;
+  constexpr bool lane_bits = (F & kAtmLaneBits) != 0;
+  constexpr bool balance = (F & kAtmBalance) != 0;
   const std::size_t n = species.size();
   const int S = m.S;
   const int threads = n_threads();
   const std::size_t cstride = table != nullptr ? table->stride : 0;
+  constexpr bool prefetch = (F & kAtmPrefetch) != 0;
   const bool cube = m.alp_eff == 16.0;
   const double half_alp3 = 0.5 * m.alp3;
   constexpr double kFar = 1.0e150;  // padding displacement: far outside any cutoff, its square is finite
   const bool profile = timer.on();
   AtmPassTimes total_times;
-  AtmScatter scatter(threads);
+  AtmScatter scatter(threads, use_records);
+  bool plan_reused = false;
 #pragma omp parallel
   {
     const int tid = thread_id();
     std::vector<double>& sgrad = scatter.t_grad[static_cast<std::size_t>(tid)];
     std::vector<double>& sg = scatter.t_g[static_cast<std::size_t>(tid)];
     std::vector<double>& se = scatter.t_e[static_cast<std::size_t>(tid)];
+    double* records = nullptr;
     if (derivatives) {
-      sgrad.assign(3 * n, 0.0);
-      sg.assign(n, 0.0);
+      if (use_records) {
+        records = scatter.thread_records(tid, n);
+      } else {
+        sgrad.assign(3 * n, 0.0);
+        sg.assign(n, 0.0);
+      }
     }
     if (split) se.assign(n, 0.0);
     Sym6 vir;
@@ -961,8 +1132,15 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
     double lane_index[W];
     for (int l = 0; l < W; ++l) lane_index[l] = static_cast<double>(l);
     const vd lanes_v = hsimd::load(lane_index);
-#pragma omp for schedule(static, 1) nowait  // as atm_term: a fixed set of anchors per thread
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+    // The force sums: unfused with kAtmUnfused, else as written (the compiler may fuse a product into them).
+    const auto force_sum = [](auto a, auto b) VF_ATM_INLINE {
+      if constexpr (unfused) {
+        return hsimd::opaque(a) + hsimd::opaque(b);
+      } else {
+        return a + b;
+      }
+    };
+    const auto anchor = [&](std::int64_t ii) VF_ATM_INLINE {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
       const int si = species[i];
@@ -1058,10 +1236,20 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
           // records (and their entries of the C6 table) are loaded as vectors and transposed, which takes a
           // third of the loads and stores of copying the fields one by one (5.3 -> 2.9 ns per triangle on Ice
           // Lake; builds without 256-bit registers copy the fields, see hsimd::fields_of_rows).
-          for (std::size_t b = 0; b < nv; b += W) {
+          const auto gather = [&](std::size_t b) VF_ATM_INLINE {
             const double* geometry[W];
             const double* pair[W];
             const double* products[W];
+            if constexpr (prefetch) {
+              if (cu != nullptr && t0 + b + kAtmAhead + W <= count) {
+                for (int l = 0; l < W; ++l) {
+                  const std::size_t q = static_cast<std::size_t>(list[t0 + b + kAtmAhead + static_cast<std::size_t>(l)]);
+                  const double* entry = cu + cstride * static_cast<std::size_t>(site_js[q].j);
+                  __builtin_prefetch(entry);
+                  __builtin_prefetch(entry + 3);  // the vector read below ends here (another line for some entries)
+                }
+              }
+            }
             for (int l = 0; l < W; ++l) {
               const std::size_t at = b + static_cast<std::size_t>(l);
               const std::size_t q = static_cast<std::size_t>(list[t0 + at]);
@@ -1088,20 +1276,18 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
             // The table's entries are 1 or 3 doubles: the fourth lane read here belongs to the next entry (the
             // table is padded for its last one), and without derivatives so do the second and third.
             if (cu != nullptr) hsimd::fields_of_rows(products, wk.cuv + b, wk.cuu + b, wk.cvv + b, nullptr);
-          }
-          if (profile) times.add(AtmPassTimes::kGather);
+          };
           // Pass A: 1 / (r_iu r_iv r_uv) and (r0 / r)^4.
-          for (std::size_t b = 0; b < nv; b += W) {
+          const auto pass_a = [&](std::size_t b) VF_ATM_INLINE {
             const vd r0 = r0u * hsimd::load(wk.r0v + b) * hsimd::load(wk.rp + b);
             const vd r2 = r2iu * hsimd::load(wk.r2v + b) * hsimd::load(ruv + b);
             const vd ir1 = one / hsimd::vsqrt(r2);
             const vd y = r0 * r0 * (ir1 * ir1);
             hsimd::store(wk.ir1 + b, ir1);
             hsimd::store(wk.qd + b, cube ? y * y : y);
-          }
-          if (profile) times.add(AtmPassTimes::kRoot);
+          };
           // Pass B: the damping, qd = 6 (r0 / r)^(alp / 3) and 1 / (1 + qd).
-          for (std::size_t b = 0; b < nv; b += W) {
+          const auto pass_b = [&](std::size_t b) VF_ATM_INLINE {
             const vd y = hsimd::load(wk.qd + b);
             vd power;
             if (cube) {
@@ -1112,15 +1298,151 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
             const vd qd = hsimd::splat(6.0) * power;
             hsimd::store(wk.qd + b, qd);
             hsimd::store(wk.fd + b, one / (one + qd));
-          }
-          if (profile) times.add(AtmPassTimes::kDamping);
+          };
           // Pass C: the C9 prefactor and, for the C6 derivatives, 1 / (C6_iv C6_uv).
-          for (std::size_t b = 0; b < nv; b += W) {
+          const auto pass_c = [&](std::size_t b) VF_ATM_INLINE {
             const vd c6iv = hsimd::load(wk.c6v + b), c6uv = hsimd::load(wk.cuv + b);
             hsimd::store(wk.pre + b, hsimd::splat(m.s9) * hsimd::vsqrt(hsimd::vabs(vc6iu * c6iv * c6uv)));
             if (derivatives) hsimd::store(wk.ip + b, one / (c6iv * c6uv));
+          };
+          for (std::size_t b = 0; b < nv; b += W) gather(b);
+          if (profile) times.add(AtmPassTimes::kGather);
+          for (std::size_t b = 0; b < nv; b += W) pass_a(b);
+          if (profile) times.add(AtmPassTimes::kRoot);
+          if (split_root && cube) {
+            // kAtmSplitRoot: pass B as two passes, the stages of hsimd::vcbrt (the same operations, so the
+            // same bits as pass_b), and pass C in the second.
+            for (std::size_t b = 0; b < nv; b += W) {
+              const vd y = hsimd::load(wk.qd + b);
+              if (hsimd::all_normal(y)) {
+                vd z, r, s;
+                hsimd::vcbrt_start(hsimd::vabs(y), z, r, s);
+                hsimd::store(wk.cz + b, z);
+                hsimd::store(wk.cy + b, r);
+                hsimd::store(wk.cs + b, s);
+                wk.special[b / W] = 0;
+              } else {
+                hsimd::store(wk.cz + b, y * hsimd::vcbrt(y));  // the power itself
+                wk.special[b / W] = 1;
+              }
+            }
+            for (std::size_t b = 0; b < nv; b += W) {
+              const vd y = hsimd::load(wk.qd + b);
+              vd power;
+              if (wk.special[b / W] == 0) {
+                const vd root =
+                    hsimd::vcbrt_finish(hsimd::load(wk.cz + b), hsimd::load(wk.cy + b), hsimd::load(wk.cs + b));
+                power = y * hsimd::with_sign_of(root, y);
+              } else {
+                power = hsimd::load(wk.cz + b);
+              }
+              const vd qd = hsimd::splat(6.0) * power;
+              hsimd::store(wk.qd + b, qd);
+              hsimd::store(wk.fd + b, one / (one + qd));
+              pass_c(b);
+            }
+            if (profile) times.add(AtmPassTimes::kDamping);
+          } else {
+            for (std::size_t b = 0; b < nv; b += W) pass_b(b);
+            if (profile) times.add(AtmPassTimes::kDamping);
+            for (std::size_t b = 0; b < nv; b += W) pass_c(b);
           }
           if (profile) times.add(AtmPassTimes::kPrefactor);
+          if (split_main && derivatives) {
+            // kAtmSplitMain: pass D1, the energies and the gradient factors. e, s_iv, s_uv and the masked
+            // 1 / (C6_iv C6_uv) go to D2 through ir1, qd, fd and ip (each read before it is written).
+            for (std::size_t b = 0; b < nv; b += W) {
+              const int lanes = static_cast<int>(std::min<std::size_t>(W, nb - b));
+              const vd r2iv = hsimd::load(wk.r2v + b), r2uv = hsimd::load(ruv + b);
+              const vd c6iv = hsimd::load(wk.c6v + b), c6uv = hsimd::load(wk.cuv + b);
+              const vd ir1 = hsimd::load(wk.ir1 + b);
+              const vd ir2 = ir1 * ir1;
+              const vd ir3 = ir2 * ir1;
+              const vd ir5 = ir3 * ir2;
+              const vd qd = hsimd::load(wk.qd + b), fdmp = hsimd::load(wk.fd + b), pre = hsimd::load(wk.pre + b);
+              const vd pa = r2iu + r2uv - r2iv;
+              const vd pb = r2iu - r2uv + r2iv;
+              const vd pc = -r2iu + r2uv + r2iv;
+              const vd abc = pa * pb * pc;
+              const vd ang = hsimd::splat(0.375) * abc * ir5 + ir3;
+              // lanes that hold a triangle above the C6 floor
+              const auto below = (hsimd::vabs(c6iv) < vfloor) | (hsimd::vabs(c6uv) < vfloor);
+              const auto keep = (lanes_v < hsimd::splat(static_cast<double>(lanes))) & ~below;
+              const std::uint64_t skipped = static_cast<std::uint64_t>(
+                  __builtin_popcount(hsimd::lane_bits(below) & ((1u << static_cast<unsigned>(lanes)) - 1u)));
+              counts.c6_skipped += skipped;
+              counts.accepted += static_cast<std::uint64_t>(lanes) - skipped;
+              const vd e = hsimd::select(keep, pre * ang * fdmp, zero);
+              a_e += e;
+              if (split) {
+                const vd third = e / hsimd::splat(3.0);
+                a_eu += third;
+                double o_e[W];
+                hsimd::store(o_e, third);
+                for (int l = 0; l < lanes; ++l) se[static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)])] += o_e[l];
+              }
+              const vd dfac = fdmp * fdmp * hsimd::splat(half_alp3) * qd;
+              const vd base_ang = hsimd::splat(0.375) * ir5;
+              const vd tail = hsimd::splat(-2.5) * abc * base_ang - hsimd::splat(1.5) * ir3;
+              const vd pre2 = hsimd::splat(2.0) * pre;
+              const auto partial = [&](vd inv_x, vd dp) {
+                return hsimd::select(keep, pre2 * ((base_ang * dp + tail * inv_x) * fdmp + ang * dfac * inv_x), zero);
+              };
+              const vd bc = pb * pc, ac = pa * pc, ab = pa * pb;
+              a_siu += partial(r2iv * r2uv * ir2, bc + ac - ab);
+              hsimd::store(wk.ir1 + b, e);
+              hsimd::store(wk.qd + b, partial(r2iu * r2uv * ir2, -bc + ac + ab));  // s_iv
+              hsimd::store(wk.fd + b, partial(r2iu * r2iv * ir2, bc - ac + ab));   // s_uv
+              hsimd::store(wk.ip + b, hsimd::select(keep, hsimd::load(wk.ip + b), zero));
+            }
+            // Pass D2: gradients, virial and the scatter to v.
+            for (std::size_t b = 0; b < nv; b += W) {
+              const int lanes = static_cast<int>(std::min<std::size_t>(W, nb - b));
+              const vd vx = hsimd::load(wk.x + b), vy = hsimd::load(wk.y + b), vz = hsimd::load(wk.z + b);
+              const vd wx = vx - ux, wy = vy - uy, wz = vz - uz;  // r_uv
+              const vd c6iv = hsimd::load(wk.c6v + b), c6uv = hsimd::load(wk.cuv + b);
+              const vd e = hsimd::load(wk.ir1 + b), s_iv = hsimd::load(wk.qd + b), s_uv = hsimd::load(wk.fd + b);
+              const vd gix = s_iv * vx, giy = s_iv * vy, giz = s_iv * vz;  // g_iv
+              const vd gux = s_uv * wx, guy = s_uv * wy, guz = s_uv * wz;  // g_uv
+              a_ivx += gix;
+              a_ivy += giy;
+              a_ivz += giz;
+              a_uvx += gux;
+              a_uvy += guy;
+              a_uvz += guz;
+              a_v0 += vx * gix + wx * gux;
+              a_v1 += vy * giy + wy * guy;
+              a_v2 += vz * giz + wz * guz;
+              a_v3 += vy * giz + wy * guz;
+              a_v4 += vx * giz + wx * guz;
+              a_v5 += vx * giy + wx * guy;
+              const vd inv_pair = hsimd::load(wk.ip + b);
+              const vd half = hsimd::splat(0.5) * e;
+              a_gi += half * (gi_u + hsimd::load(wk.dci + b) * c6uv * inv_pair);
+              a_gu += half * (gu_u + hsimd::load(wk.cuu + b) * c6iv * inv_pair);
+              const vd g_v = half * (hsimd::load(wk.dcu + b) * c6uv + hsimd::load(wk.cvv + b) * c6iv) * inv_pair;
+              if constexpr (use_records) {
+                hsimd::add_lanes_to_records(force_sum(gix, gux), force_sum(giy, guy), force_sum(giz, guz), g_v, wk.j + b,
+                                            lanes, records);
+              } else {
+                double o_x[W], o_y[W], o_z[W], o_g[W];
+                hsimd::store(o_x, gix + gux);
+                hsimd::store(o_y, giy + guy);
+                hsimd::store(o_z, giz + guz);
+                hsimd::store(o_g, g_v);
+                for (int l = 0; l < lanes; ++l) {
+                  const std::size_t jv = static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)]);
+                  double* gv = sgrad.data() + 3 * jv;
+                  gv[0] += o_x[l];
+                  gv[1] += o_y[l];
+                  gv[2] += o_z[l];
+                  sg[jv] += o_g[l];
+                }
+              }
+            }
+            if (profile) times.add(AtmPassTimes::kMain);
+            continue;
+          }
           // Pass D: energies, gradients and the scatter to v.
           for (std::size_t b = 0; b < nv; b += W) {
             const int lanes = static_cast<int>(std::min<std::size_t>(W, nb - b));
@@ -1142,7 +1464,12 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
             const auto below = (hsimd::vabs(c6iv) < vfloor) | (hsimd::vabs(c6uv) < vfloor);
             const auto keep = (lanes_v < hsimd::splat(static_cast<double>(lanes))) & ~below;
             std::uint64_t skipped = 0;
-            for (int l = 0; l < lanes; ++l) skipped += static_cast<std::uint64_t>(below[l] & 1);
+            if constexpr (lane_bits) {
+              skipped = static_cast<std::uint64_t>(
+                  __builtin_popcount(hsimd::lane_bits(below) & ((1u << static_cast<unsigned>(lanes)) - 1u)));
+            } else {
+              for (int l = 0; l < lanes; ++l) skipped += static_cast<std::uint64_t>(below[l] & 1);
+            }
             counts.c6_skipped += skipped;
             counts.accepted += static_cast<std::uint64_t>(lanes) - skipped;
             const vd e = hsimd::select(keep, pre * ang * fdmp, zero);
@@ -1186,18 +1513,23 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
               a_gi += half * (gi_u + hsimd::load(wk.dci + b) * c6uv * inv_pair);
               a_gu += half * (gu_u + hsimd::load(wk.cuu + b) * c6iv * inv_pair);
               const vd g_v = half * (hsimd::load(wk.dcu + b) * c6uv + hsimd::load(wk.cvv + b) * c6iv) * inv_pair;
-              double o_x[W], o_y[W], o_z[W], o_g[W];
-              hsimd::store(o_x, gix + gux);
-              hsimd::store(o_y, giy + guy);
-              hsimd::store(o_z, giz + guz);
-              hsimd::store(o_g, g_v);
-              for (int l = 0; l < lanes; ++l) {
-                const std::size_t jv = static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)]);
-                double* gv = sgrad.data() + 3 * jv;
-                gv[0] += o_x[l];
-                gv[1] += o_y[l];
-                gv[2] += o_z[l];
-                sg[jv] += o_g[l];
+              if constexpr (use_records) {
+                hsimd::add_lanes_to_records(force_sum(gix, gux), force_sum(giy, guy), force_sum(giz, guz), g_v, wk.j + b,
+                                            lanes, records);
+              } else {
+                double o_x[W], o_y[W], o_z[W], o_g[W];
+                hsimd::store(o_x, gix + gux);
+                hsimd::store(o_y, giy + guy);
+                hsimd::store(o_z, giz + guz);
+                hsimd::store(o_g, g_v);
+                for (int l = 0; l < lanes; ++l) {
+                  const std::size_t jv = static_cast<std::size_t>(wk.j[b + static_cast<std::size_t>(l)]);
+                  double* gv = sgrad.data() + 3 * jv;
+                  gv[0] += o_x[l];
+                  gv[1] += o_y[l];
+                  gv[2] += o_z[l];
+                  sg[jv] += o_g[l];
+                }
               }
             }
           }
@@ -1212,9 +1544,15 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
           const Vec3 g_iu{siu * diu.x, siu * diu.y, siu * diu.z};
           const Vec3 g_iv{hsimd::hsum(a_ivx), hsimd::hsum(a_ivy), hsimd::hsum(a_ivz)};
           const Vec3 g_uv{hsimd::hsum(a_uvx), hsimd::hsum(a_uvy), hsimd::hsum(a_uvz)};
-          grad_i.x -= g_iu.x + g_iv.x;
-          grad_i.y -= g_iu.y + g_iv.y;
-          grad_i.z -= g_iu.z + g_iv.z;
+          if constexpr (unfused) {
+            grad_i.x -= force_sum(g_iu.x, g_iv.x);
+            grad_i.y -= force_sum(g_iu.y, g_iv.y);
+            grad_i.z -= force_sum(g_iu.z, g_iv.z);
+          } else {
+            grad_i.x -= g_iu.x + g_iv.x;
+            grad_i.y -= g_iu.y + g_iv.y;
+            grad_i.z -= g_iu.z + g_iv.z;
+          }
           vir.add_outer(diu, g_iu);
           vir.v[0] += hsimd::hsum(a_v0);
           vir.v[1] += hsimd::hsum(a_v1);
@@ -1223,23 +1561,69 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
           vir.v[4] += hsimd::hsum(a_v4);
           vir.v[5] += hsimd::hsum(a_v5);
           g_i += hsimd::hsum(a_gi);
-          double* gu = sgrad.data() + 3 * static_cast<std::size_t>(ju);
-          gu[0] += g_iu.x - g_uv.x;
-          gu[1] += g_iu.y - g_uv.y;
-          gu[2] += g_iu.z - g_uv.z;
-          sg[static_cast<std::size_t>(ju)] += hsimd::hsum(a_gu);
+          double* gu = use_records ? records + 4 * static_cast<std::size_t>(ju)
+                                   : sgrad.data() + 3 * static_cast<std::size_t>(ju);
+          if constexpr (unfused) {
+            gu[0] += hsimd::opaque(g_iu.x) - hsimd::opaque(g_uv.x);
+            gu[1] += hsimd::opaque(g_iu.y) - hsimd::opaque(g_uv.y);
+            gu[2] += hsimd::opaque(g_iu.z) - hsimd::opaque(g_uv.z);
+          } else {
+            gu[0] += g_iu.x - g_uv.x;
+            gu[1] += g_iu.y - g_uv.y;
+            gu[2] += g_iu.z - g_uv.z;
+          }
+          (use_records ? gu[3] : sg[static_cast<std::size_t>(ju)]) += hsimd::hsum(a_gu);
         }
         if (profile) times.add(AtmPassTimes::kSums);
       }
       acc.e_atm[i] += energy;
       if (split) se[i] += energy / 3.0;
       if (derivatives) {
-        double* gi = sgrad.data() + 3 * i;
+        double* gi = use_records ? records + 4 * i : sgrad.data() + 3 * i;
         gi[0] += grad_i.x;
         gi[1] += grad_i.y;
         gi[2] += grad_i.z;
-        sg[i] += g_i;
+        (use_records ? gi[3] : sg[i]) += g_i;
       }
+    };
+    if constexpr (balance) {
+      // kAtmBalance. The triangles of anchor i grow as k_i^2 with its k_i upper sites, and k_i falls from
+      // about all sites at i = 0 to half of the images of i at i = n - 1, so round-robin leaves the threads
+      // with the first anchors far behind on small cells. Longest first to the least loaded thread (lowest
+      // number on ties); each thread then takes its anchors in increasing order. The plan depends on the
+      // anchors' costs and the thread count only, and is kept in ``plan`` (AtmPlan) across calls: the costs
+      // are counted on every call (one pass over the ATM edges, no allocation once the buffers have grown)
+      // and the assignment is rebuilt only when they or the thread count differ from those it was built
+      // from. One thread takes every anchor in order.
+      const int team = team_size();
+      if (team > 1) {
+#pragma omp single
+        plan.next.resize(n);
+#pragma omp for schedule(static)
+        for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
+          const std::size_t i = static_cast<std::size_t>(ii);
+          const Vec3 xi = load(x, ii);
+          std::size_t k = 0;
+          for (std::int64_t e = graph.row_ptr[i]; e < graph.row_ptr[i] + graph.len[2][i]; ++e) {
+            const Edge& edge = graph.edges[static_cast<std::size_t>(e)];
+            if (!upper_site(static_cast<int>(i), edge)) continue;
+            k += screened(math::norm2(edge_displacement(x, xi, edge, cell)), m.disp3_cutoff2) ? 1 : 0;
+          }
+          plan.next[i] = static_cast<double>(k) * static_cast<double>(k) + 1.0;
+        }
+#pragma omp single
+        {
+          plan_reused = plan.team == team && plan.cost == plan.next;
+          if (!plan_reused) plan.build(team);
+        }
+        const std::size_t t = static_cast<std::size_t>(tid);
+        for (std::size_t a = plan.start[t]; a < plan.start[t + 1]; ++a) anchor(plan.anchors[a]);
+      } else {
+        for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) anchor(ii);
+      }
+    } else {
+#pragma omp for schedule(static, 1) nowait  // as atm_term: a fixed set of anchors per thread
+      for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) anchor(ii);
     }
     for (int c = 0; c < 6; ++c) scatter.t_vir[static_cast<std::size_t>(tid)][static_cast<std::size_t>(c)] = vir.v[c];
     scatter.t_counts[static_cast<std::size_t>(tid)] = counts;
@@ -1254,28 +1638,43 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
     const double* s = total_times.seconds;
     char line[512];
     std::snprintf(line, sizeof line,
-                  "  atm kernel: sites %.1f screen %.1f gather %.1f root %.1f damping %.1f prefactor %.1f main %.1f "
-                  "sums %.1f  [ms summed over threads; %llu triangles of %llu candidates, C6 table %zu bytes]",
-                  s[0] * 1e3, s[1] * 1e3, s[2] * 1e3, s[3] * 1e3, s[4] * 1e3, s[5] * 1e3, s[6] * 1e3, s[7] * 1e3,
+                  "  atm kernel: sites %.1f screen %.1f gather %.1f root %.1f damping%s %.1f prefactor %.1f main %.1f "
+                  "sums %.1f  [ms summed over threads; %llu triangles of %llu candidates, C6 table %zu bytes%s]",
+                  s[0] * 1e3, s[1] * 1e3, s[2] * 1e3, s[3] * 1e3, split_root ? "+prefactor" : "", s[4] * 1e3,
+                  s[5] * 1e3, s[6] * 1e3, s[7] * 1e3,
                   static_cast<unsigned long long>(total.accepted), static_cast<unsigned long long>(total.candidates),
-                  table != nullptr ? table->bytes() : std::size_t{0});
+                  table != nullptr ? table->bytes() : std::size_t{0},
+                  !balance || threads == 1 ? "" : plan_reused ? "; anchor plan reused" : "; anchor plan built");
     timer.note(line);
   }
   return total;
 }
+#undef VF_ATM_INLINE
 
-// The ATM term on the configured path: the vector kernel, with the C6 table while it fits, or the scalar loop.
+// The ATM term on the configured path: the vector kernel (that of #512, or that of #317 with
+// HostOptions::atm_kernel = 1), with the C6 table while it fits, or the scalar loop.
 AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
                   const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
-                  const std::vector<double>& u, const std::vector<double>& du, C6Table& table, HostPathInfo& path,
-                  bool derivatives, bool split, Accum& acc, StageTimer& timer) {
+                  const std::vector<double>& u, const std::vector<double>& du, C6Table& table, AtmPlan& plan,
+                  HostPathInfo& path, bool derivatives, bool split, Accum& acc, StageTimer& timer) {
   path = {};
   if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives, split, acc);
   build_c6_table(m, species, w, dw, u, du, derivatives, host.c6_cache_bytes, table);
   path.atm_simd = true;
+  path.atm_kernel = host.atm_kernel == 1 ? 1 : 2;
   path.c6_cache_bytes = table.bytes();
-  return atm_term_simd(m, graph, x, cell, species, w, dw, u, du, table.active ? &table : nullptr, derivatives,
-                       split, acc, timer);
+  const C6Table* t = table.active ? &table : nullptr;
+  if (host.atm_kernel == 1) {
+    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc, timer);
+  }
+  // A C6 table of at least kAtmPrefetchBytes comes from memory: the kernel with the prefetch (a separate
+  // instance, so that the others carry no test for it).
+  if (t != nullptr && t->bytes() >= kAtmPrefetchBytes) {
+    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc,
+                                  timer);
+  }
+  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives,
+                                                split, acc, timer);
 }
 
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
@@ -1867,8 +2266,8 @@ struct D3HostContext::Impl {
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, path, derivatives,
-                                       result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, path,
+                                       derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -1920,6 +2319,7 @@ struct D3HostContext::Impl {
   std::vector<double> w, dw, u, du;
   HostOptions host;
   C6Table c6;
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
   HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
@@ -2168,6 +2568,7 @@ struct FastEwald {
       for (int v = 0; v < 6; ++v) ds[v] += cosk * t6[v];
     }
   }
+
 };
 
 }  // namespace
@@ -2523,8 +2924,8 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, path, derivatives,
-                                       result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, path,
+                                       derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -2681,6 +3082,7 @@ struct D4HostContext::Impl {
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
   HostOptions host;
   C6Table c6;
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
   HostPathInfo path;
   PackedEeq packed;
   MinresSetup minres;

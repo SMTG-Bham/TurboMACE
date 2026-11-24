@@ -9,28 +9,13 @@ import os
 from typing import Optional
 
 import numpy as np
-from ase.calculators.calculator import Calculator, all_changes
+from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
 from .model import as_model
+from ._threads import omp_threads
 from .neighbors import SkinGraphBuilder
-
-
-_CHECKED_ARRAYS = frozenset(all_changes) - {"cell", "pbc"}
-
-
-def _same_state(a, b) -> bool:
-    """Whether two structures are bitwise equal in everything ASE's state check compares: cell, pbc and the per-atom
-    arrays named in ``all_changes`` (positions, numbers, initial charges and magnetic moments; others, such as MD
-    momenta, are not compared). ASE's own check (``compare_atoms``) runs ``allclose`` on each; an MD step checks the
-    state three times, twice with nothing changed (#167). Anything not exactly equal goes to ASE's check."""
-    ka, kb = _CHECKED_ARRAYS & a.arrays.keys(), _CHECKED_ARRAYS & b.arrays.keys()
-    if ka != kb:
-        return False
-    if not (np.array_equal(a.cell.array, b.cell.array) and np.array_equal(a.pbc, b.pbc)):
-        return False
-    return all(np.array_equal(a.arrays[k], b.arrays[k]) for k in ka)
 
 
 def _refresh_atoms(target, atoms) -> bool:
@@ -54,6 +39,30 @@ def _refresh_atoms(target, atoms) -> bool:
     target.set_celldisp(atoms.get_celldisp())
     target.info = dict(atoms.info)
     return True
+
+
+_ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
+_INF = float("inf")
+
+
+def _differs(a, b, tol) -> bool:
+    """``not ase.calculators.calculator.equal(a, b, atol=tol)`` for two arrays, without ``np.allclose``.
+
+    ``equal`` is ``np.allclose(a, b, rtol=0, atol=tol)``: 4 to 5 array temporaries and a ``float(any)`` per call, 30-40 us
+    each. Identical arrays are equal; float64 arrays with one finite largest difference are equal exactly when that
+    difference is within ``tol`` (``|a - b| <= tol``, the test ``isclose`` makes for finite values); anything else
+    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``."""
+    if a.shape != b.shape:
+        return True
+    if a.size == 0 or np.array_equal(a, b):
+        return False
+    if a.dtype == np.float64 and b.dtype == np.float64:
+        m = np.abs(a - b).max()
+        if m <= tol:
+            return False
+        if m < _INF:  # finite: no NaN and no infinity among the differences, so none among the values
+            return True
+    return not equal(a, b, atol=tol)
 
 
 class TurboMACECalculator(Calculator):
@@ -163,6 +172,34 @@ class TurboMACECalculator(Calculator):
             target = atoms.copy()
         self.atoms = self._last_snapshot = target
 
+    def _geometry_changes(self, atoms, tol):
+        """ASE's ``compare_atoms(self.atoms, atoms, tol)``: the same set of change names, from the same comparisons,
+        for every kind of change (positions, numbers, cell, pbc, initial charges and magnetic moments, an array present
+        on one side only). ``cell`` and ``pbc`` come first, then the arrays in ``all_changes`` order (ASE's own
+        order of the arrays follows a set). ASE's check cost 115-145 us per call (#505), this one 14-19 us.
+        ``TM_ASE_CHECK=0`` calls ASE's check (A/B)."""
+        last = self.atoms
+        if last is None or os.environ.get("TM_ASE_CHECK", "") == "0":
+            return super().check_state(atoms, tol=tol)
+        # ASE's Calculator.check_state ignores use_cache (Calculator.__init__ turns it off) and skips ignored_changes
+        ignored = getattr(self, "ignored_changes", ())
+        changes = []
+        if "cell" not in ignored and _differs(last.cell.array, atoms.cell.array, tol):
+            changes.append("cell")
+        if "pbc" not in ignored and _differs(last.pbc, atoms.pbc, tol):
+            changes.append("pbc")
+        a1, a2 = last.arrays, atoms.arrays
+        for name in _ARRAY_CHANGES:
+            if name in ignored:
+                continue
+            x, y = a1.get(name), a2.get(name)
+            if x is None or y is None:
+                if x is not y:
+                    changes.append(name)
+            elif _differs(x, y, tol):
+                changes.append(name)
+        return changes
+
     def check_state(self, atoms, tol=1e-15):
         """Return the list of changes that require a new calculation.
 
@@ -181,12 +218,10 @@ class TurboMACECalculator(Calculator):
         list of str
             ASE change names, plus ``"features"`` if the input features changed.
         """
-        if self.atoms is not None and _same_state(self.atoms, atoms):
-            changes = []  # exactly equal, so within any tolerance: skips ASE's allclose on every array (#167)
-        else:
-            changes = super().check_state(atoms, tol=tol)
-        if self.atoms is not None and self.model.program.meta.get("embedding"):
-            features = features_from_atoms(self.model.program, [atoms])
+        changes = self._geometry_changes(atoms, tol)
+        meta = self.model.program.meta
+        if self.atoms is not None and (meta.get("embedding") or len(meta.get("program_heads") or ()) > 1):
+            features = features_from_atoms(self.model.program, [atoms])  # also atoms.info["head"] (#516)
             if (self._feature_state is None
                     or features.keys() != self._feature_state.keys()
                     or any(not np.array_equal(v, self._feature_state[k])
@@ -234,7 +269,8 @@ class TurboMACECalculator(Calculator):
             ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
             res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies)
         if res is None:
-            g, cells, pbcs = self.neighbors(self.atoms)
+            with omp_threads(self.model):  # the model's num_threads (#505)
+                g, cells, pbcs = self.neighbors(self.atoms)
             res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
                                             want_energies, True)
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])

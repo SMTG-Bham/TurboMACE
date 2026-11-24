@@ -42,6 +42,8 @@ class BatchConstraints:
         self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
         self.proj = [p for p in self.packed if p.projects]
         self.has_cell = FixSymmetry in groups
+        self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
+        self._bound, self._offsets = bound, offsets
         self.internal = [p for p in self.proj if p.internal]
         self._bond_tree = _bond_tree(bound, offsets, device, self.internal)
         self.has_bonds = bool(self.internal) and self._bond_tree is not None
@@ -56,9 +58,9 @@ class BatchConstraints:
     class _Ctx:
         __slots__ = ("system", "S", "cell", "w", "w_bonds", "mass", "device")
 
-    def _ctx(self, batch):
+    def _ctx(self, batch, cell=None):
         ctx = BatchConstraints._Ctx()
-        ctx.system, ctx.S, ctx.cell = batch.system, self.S, batch.cell
+        ctx.system, ctx.S, ctx.cell = batch.system, self.S, batch.cell if cell is None else cell
         ctx.w, ctx.w_bonds, ctx.mass, ctx.device = self.w, self.w_bonds, self.mass, self.device
         return ctx
 
@@ -81,15 +83,17 @@ class BatchConstraints:
         warnings.warn("constraints: the alternating projections of several constraints did not converge "
                       f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
 
-    def forces(self, batch, pos, forces, energy, virial=None):
+    def forces(self, batch, pos, forces, energy, virial=None, cell=None):
         """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``.
 
         ``virial``: a per-system ``(S, 3, 3)`` ``dE/dstrain`` to which the virial of the bond constraints' forces is
         added (in place), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with each cluster made whole, so a
-        barostat sees the pressure of the constrained system (as GROMACS adds the constraint virial)."""
-        ctx = self._ctx(batch)
+        barostat sees the pressure of the constrained system (as GROMACS adds the constraint virial), and the virial
+        ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`, :class:`ExternalForce`; #514). ``cell``: the
+        current cells, when ``batch.cell`` is not them (a variable-cell relaxation keeps the reference cells there)."""
+        ctx = self._ctx(batch, cell)
         for p in self.packed:
-            p.add_forces(ctx, pos, forces, energy)
+            p.add_forces(ctx, pos, forces, energy, virial)
         if not self.proj:
             return
         if virial is not None and self.has_bonds:
@@ -102,6 +106,29 @@ class BatchConstraints:
         a = forces * self.w[:, None]
         self._alternate(lambda: [p.project(ctx, a, pos) for p in self.proj], a)
         forces.copy_(a / self.w[:, None])
+
+    def restraint_energy(self, batch, pos, cell):
+        """The restraints' energy per system ``(S,)`` at positions ``pos`` and cells ``cell`` (a trial geometry of a
+        Monte-Carlo volume move): no forces, no virial."""
+        ctx = self._ctx(batch, cell)
+        energy = torch.zeros(self.S, dtype=pos.dtype, device=pos.device)
+        for p in self.packed:
+            if not p.projects:
+                p.restraint_energy(ctx, pos, energy)
+        return energy
+
+    def configuration_dof(self):
+        """Per system the position degrees of freedom the constraints leave: ``3 n`` less what they remove
+        (``removed_dof``), as a float64 tensor ``(S,)``. The exponent (times 3) of the volume in the configurational
+        integral of a Monte-Carlo volume move, where every free Cartesian coordinate scales with ``V^(1/3)``."""
+        if getattr(self, "_cfg_dof", None) is None:
+            starts = [int(o) for o in self._offsets]
+            ends = starts[1:] + [len(self.mass)]
+            m = self.mass.detach().cpu().numpy()
+            self._cfg_dof = torch.tensor(
+                [3.0 * (e - s) - removed_dof(cons, m[s:e]) for cons, s, e in zip(self._bound, starts, ends)],
+                dtype=torch.float64, device=self.device)
+        return self._cfg_dof
 
     def shake_virial(self, batch, x_old, x_free, h, dt):
         """Virial of the bond-type constraints' position corrections in a drift of ``h`` within a step ``dt``:

@@ -34,8 +34,9 @@ class HostDispersionContext {
                             bool forces, bool virial, bool node_energy);
 
   std::map<std::string, std::int64_t> stats() const;
-  // Diagnostics of the last evaluation (#317): the ATM path (atm_simd, c6_cache_bytes, atm_candidates,
-  // atm_accepted, atm_c6_skipped) and, for D4, the charge solver (eeq_minres, eeq_iterations,
+  // Diagnostics of the last evaluation (#317): the ATM path (atm_simd, atm_kernel: 0 the scalar loop, 1 the
+  // vector kernel of #317, 2 that of #512; c6_cache_bytes, atm_candidates, atm_accepted, atm_c6_skipped)
+  // and, for D4, the charge solver (eeq_minres, eeq_iterations,
   // eeq_adjoint_iterations, eeq_restarts, eeq_backward_error, eeq_matrix_bytes). Empty before the first one.
   std::map<std::string, double> info() const;
   void set_charge(double charge);
@@ -51,8 +52,8 @@ class HostDispersionContext {
 // Testing hook: the vector cube root of the host ATM kernel on ``n`` values.
 void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n);
 
-// The host paths a context created now would take (#317), from the environment: atm_simd (TM_ATM_SIMD),
-// c6_cache_bytes (TM_C6_CACHE_MB) and minres_atoms (TM_EEQ_MINRES). Throws std::invalid_argument for a
+// The host paths a context created now would take (#317), from the environment: atm_simd and atm_kernel
+// (TM_ATM_SIMD), c6_cache_bytes (TM_C6_CACHE_MB) and minres_atoms (TM_EEQ_MINRES). Throws std::invalid_argument for a
 // value that is not a whole nonnegative number.
 std::map<std::string, double> host_dispersion_options();
 

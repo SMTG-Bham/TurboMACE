@@ -13,7 +13,7 @@ from ase.optimize import BFGS as ASE_BFGS
 
 from support.relax_helpers import LJCalculator, LJModel
 from turbomace.relax import BFGS, FIRE, FIRE2, CellAwareBFGS, ExpCell, NoCell, Optimizer, Relaxation
-from turbomace.relax.optimizers import GPA_PER_EV_A3, Layout
+from turbomace.relax.optimizers import GPA_PER_EV_A3, Layout, cap_norm
 
 torch.set_default_dtype(torch.float64)
 
@@ -32,14 +32,15 @@ def strained(seed, reps=(1, 1, 2), strain=0.04):
 # ---------------------------------------------------------------- the class contract
 
 @pytest.mark.parametrize("obj", [CellAwareBFGS(maxstep=0.1, alpha=30.0, bulk_modulus=50.0, poisson_ratio=-0.2),
-                                 FIRE2(abc=True, initial_delay=False)], ids=repr)
+                                 FIRE2(abc=True, initial_delay=False), FIRE2(reevaluate=False),
+                                 FIRE2(abc=True, reevaluate=True)], ids=repr)
 def test_round_trip_and_repr(obj):
     assert Optimizer.from_dict(obj.to_dict()) == obj
     assert eval(repr(obj)) == obj
 
 
 @pytest.mark.parametrize("make", [lambda: CellAwareBFGS(bulk_modulus=0), lambda: CellAwareBFGS(poisson_ratio=0.5),
-                                  lambda: FIRE2(initial_delay="yes")])
+                                  lambda: FIRE2(initial_delay="yes"), lambda: FIRE2(reevaluate=1)])
 def test_invalid_arguments(make):
     with pytest.raises(ValueError):
         make()
@@ -244,8 +245,9 @@ def test_fire_grows_dt_once_n_positive_steps_exceed_n_min():
 
 def test_fire2_initial_delay_and_dt_min():
     """Algorithm 2: no dt cut or alpha reset during the first N_delay iterations (line 22); later an uphill step
-    halves dt only if dt * f_dec >= dt_min (lines 23-25)."""
-    opt = FIRE2(n_min=4, dtmin=0.03)
+    halves dt only if dt * f_dec >= dt_min (lines 23-25). One call per iteration (reevaluate=False): with the
+    evaluation after the half step back an uphill iteration takes two calls (test below)."""
+    opt = FIRE2(n_min=4, dtmin=0.03, reevaluate=False)
     # alternate the force sign so every second step is uphill
     hist = _drive(opt, [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0])
     dts = [d for d, _ in hist]
@@ -254,10 +256,90 @@ def test_fire2_initial_delay_and_dt_min():
     assert dts[3] == pytest.approx(0.05) and dts[5] == pytest.approx(0.05) and dts[7] == pytest.approx(0.05)
     # without the delay the first iteration (v = 0, so P = 0: the P <= 0 branch) already cuts 0.1 -> 0.05; the
     # uphill second one would give 0.025 < dt_min, so dt stays 0.05
-    off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=0.03, initial_delay=False), [1.0, -1.0])]
+    off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=0.03, initial_delay=False, reevaluate=False), [1.0, -1.0])]
     assert off == pytest.approx([0.05, 0.05])
-    off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=1e-3, initial_delay=False), [1.0, -1.0])]
+    off = [d for d, _ in _drive(FIRE2(n_min=4, dtmin=1e-3, initial_delay=False, reevaluate=False), [1.0, -1.0])]
     assert off == pytest.approx([0.05, 0.025])
+
+
+def test_fire2_evaluates_after_the_half_step_back():
+    """#517: an uphill iteration returns only the half step back (line 28); the next call takes the MD step from
+    rest with the forces of the corrected point and starts no iteration. Without reevaluate, the MD step uses the
+    force of the point before the step back, in the same displacement."""
+    def run(opt, forces):
+        lay, st = _one_system(), opt.new_state(1, 1, 1, torch.zeros(1))
+        live = torch.ones(1, dtype=torch.bool)
+        out = []
+        for f in forces:
+            dx = opt.step(st, lay, torch.zeros(1, 3), torch.tensor([[f, 0.0, 0.0]]), live)
+            out.append((float(dx[0, 0]), int(st["i"][0]), bool(st["pend"][0])))
+        return out, st
+
+    # dt = 0.1 throughout (the first N_delay = 20 iterations cut nothing); unit masses: dx = dt^2 f from rest
+    hist, st = run(FIRE2(), [1.0, -1.0, 2.0, 1.0])
+    assert hist[0] == (pytest.approx(0.01), 1, False)     # first iteration: MD step from rest
+    assert hist[1] == (pytest.approx(-0.005), 2, True)    # uphill: half step back only (-0.5 dt v)
+    assert hist[2] == (pytest.approx(0.02), 2, False)     # same iteration: MD step with the new force 2.0
+    assert hist[3][1:] == (3, False) and int(st["n"][0]) == 1  # next iteration: downhill (P = v f > 0)
+    old, _ = run(FIRE2(reevaluate=False), [1.0, -1.0])
+    assert old[1] == (pytest.approx(-0.005 - 0.01), 2, False)  # step back plus the MD step with the old force -1.0
+    assert FIRE2().reevaluate and not FIRE2(abc=True).reevaluate
+
+
+class _FIRE2Before517(FIRE2):
+    """``FIRE2.step`` as it was before #517 (a frozen copy): ``reevaluate=False`` must reproduce it bit for bit."""
+
+    tags = {k: v for k, v in FIRE2.tags.items() if k != "pend"}
+
+    def step(self, st, lay, x, f, live):
+        v = st["v"]
+        p = lay.sdot(f, v)
+        up = live & ~st["fresh"] & (p > 0)
+        down = live & ~(p > 0)
+        n = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
+        it = st["i"] + live.to(torch.int64)
+        grow = up & (n > self.n_min)
+        shrink = down & ~(it < self.n_min) if self.initial_delay else down
+        dt_old = st["dt"]
+        dt = torch.where(grow, torch.clamp(dt_old * self.finc, max=self.dtmax), dt_old)
+        dt = torch.where(shrink & (dt_old * self.fdec >= self.dtmin), dt_old * self.fdec, dt)
+        a = torch.where(grow, st["a"] * self.fa, st["a"])
+        a = torch.where(shrink, torch.full_like(a, self.astart), a)
+        back = -0.5 * lay.rows(dt / dt_old) * st["last"]
+        back = torch.where(lay.rows(down), back, torch.zeros_like(back))
+        v = torch.where(lay.rows(down), torch.zeros_like(v), v)
+        v = torch.where(lay.rows(live), v + lay.rows(dt) * f, v)
+        fn = lay.sdot(f, f).sqrt().clamp_min(1e-300)
+        vn = lay.sdot(v, v).sqrt()
+        mixed = (1 - lay.rows(a)) * v + lay.rows(a * vn / fn) * f
+        if self.abc:
+            a = a.clamp_min(1e-10)
+            mixed = mixed * lay.rows(1.0 / (1.0 - (1.0 - a) ** (n + 1).to(a.dtype)))
+            vmax = lay.rows(self.maxstep / dt)
+            mixed = torch.maximum(torch.minimum(mixed, vmax), -vmax)
+        v = torch.where(lay.rows(live), mixed, v)
+        dr = lay.rows(dt) * v
+        if not self.abc:
+            dr = cap_norm(lay, dr, self.maxstep)
+        dr = dr * lay.rows(live)
+        st.update(v=v, dt=dt, a=a, n=n, i=it, fresh=st["fresh"] & ~live,
+                  last=torch.where(lay.rows(live), dr, st["last"]))
+        return dr + back
+
+
+@pytest.mark.parametrize("abc", [False, True])
+def test_fire2_without_reevaluate_is_the_step_before_517(abc):
+    """FIRE2(reevaluate=False), and ABC-FIRE by default, take the steps of the code before #517 bit for bit (with
+    refills, a variable cell and a fixed cell)."""
+    structures = [strained(seed, reps=(1, 1, 1 + seed % 2)) for seed in range(4)]
+    for cell in (ExpCell(), NoCell()):
+        runs = [Relaxation(LJModel(), optimizer=opt, cell=cell, max_atoms=12, refill="eager").run(
+            [a.copy() for a in structures], fmax=1e-3, steps=3000)
+            for opt in ((FIRE2(abc=True) if abc else FIRE2(reevaluate=False)), _FIRE2Before517(abc=abc))]
+        for a, b in zip(*runs):
+            assert a.converged and a.steps == b.steps and a.energy == b.energy
+            assert np.array_equal(a.atoms.positions, b.atoms.positions)
+            assert np.array_equal(a.atoms.cell.array, b.atoms.cell.array)
 
 
 def test_fire2_defaults_are_table_1():

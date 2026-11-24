@@ -3,6 +3,8 @@
 * The acceptance rule against an exact result: an ideal gas (zero potential) of N atoms at pressure P samples
   ``p(V) ~ V^N exp(-P V/kT)``, a Gamma distribution of shape N + 1, so <V> = (N + 1) kT/P and Var V = (N + 1)(kT/P)^2.
   A wrong Jacobian (N instead of N + 1, or none) moves the mean by kT/P per missing unit (11% here).
+* With position constraints (fixed atoms, a plane, the centre of mass) the same law with N replaced by the position
+  degrees of freedom left over three; a stiff atom-pair spring is in the trial energy (#514).
 * Lennard-Jones argon: the same mean volume as stochastic cell rescaling (CRescale) at the same pressure.
 * Bookkeeping: trial evaluations are energy-only (forces=False, virial=False), one per move; batch invariance with
   hash noise; validation and serialisation.
@@ -53,6 +55,63 @@ def test_ideal_gas_volume_follows_the_exact_distribution():
     assert not any(r.failed for r in res)
     assert abs(vols.mean() / mean - 1) < 0.02, (vols.mean(), mean)
     assert abs(vols.var() / var - 1) < 0.08, (vols.var(), var)
+
+
+@pytest.mark.parametrize("name", ["fixed_atoms", "fixed_plane", "fixed_line", "fixed_components", "fixed_com"])
+def test_ideal_gas_with_position_constraints_follows_the_constrained_distribution(name):
+    """#514: position constraints hold in the reference frame of the cell under a volume move, so the volume of an ideal
+    gas follows a Gamma law of shape (3 N - removed)/3 + 1 (not N + 1): three fixed atoms, one atom in a plane or on a
+    line, two fixed components, a fixed centre of mass. A wrong exponent moves the mean by kT/P per missing unit
+    (6-33% here). The constrained coordinates keep their fractional values."""
+    from turbomace.constraints import FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane
+
+    n, temp, systems = 8, 300.0, 48
+    cons, removed = {"fixed_atoms": ([FixAtoms([0, 1, 2])], 9), "fixed_plane": ([FixedPlane([0], (0, 0, 1))], 1),
+                     "fixed_line": ([FixedLine([0], (0, 0, 1))], 2),
+                     "fixed_components": ([FixCartesian([0], (True, False, True))], 2),
+                     "fixed_com": ([FixCom()], 3)}[name]
+    shape = (3 * n - removed) / 3 + 1
+    kt = units.kB * temp
+    p_ev = shape * kt / 1000.0  # <V> = 1000 A^3
+    baro = MonteCarloBarostat(pressure=p_ev / units.GPa, interval=1, max_dv=0.3, adapt=False)
+    sim = MD(IdealGasModel(), ensemble=NPT(Langevin(0.05), baro), timestep=1.0, seed=3, skin=0.5, log_interval=5,
+             noise="hash", constraints=cons)
+    res = sim.run([_gas(n, seed=s) for s in range(systems)], steps=1500, temperature=temp)
+    vols = np.concatenate([r.log["volume"][50:] for r in res])
+    assert not any(r.failed for r in res)
+    assert abs(vols.mean() / 1000.0 - 1) < 0.02, (vols.mean(), 1000.0)
+    assert abs(vols.var() / (shape * (kt / p_ev) ** 2) - 1) < 0.08, (vols.var(), shape * (kt / p_ev) ** 2)
+    # the constrained coordinates keep their fractional values (the cell stays cubic): fixed atoms all three, a plane
+    # normal to z its z, a line along z its x and y, fixed components x and z
+    held = {"fixed_atoms": (slice(0, 3), [0, 1, 2]), "fixed_plane": (slice(0, 1), [2]),
+            "fixed_line": (slice(0, 1), [0, 1]), "fixed_components": (slice(0, 1), [0, 2])}.get(name)
+    if held is not None:
+        rows, axes = held
+        for r, a in zip(res, [_gas(n, seed=s) for s in range(systems)]):
+            s0 = a.positions[rows] @ np.linalg.inv(a.cell.array)
+            s1 = r.atoms.positions[rows] @ np.linalg.inv(r.atoms.cell.array)
+            d = (s1 - s0)[:, axes]
+            assert np.abs(d - np.round(d)).max() < 1e-9  # equal up to a lattice vector (wrapping)
+
+
+def test_trial_energy_includes_the_pair_restraint():
+    """#514: a stiff spring between two gas atoms (3 A apart, rest length 0) makes a volume increase of a few percent
+    cost tens of kT in the trial energy, so over 24 systems the volume falls (about -0.25 in ln V after 20 moves)
+    while the free gas does an unbiased walk (mean ln V within about 0.05 of zero)."""
+    from turbomace.constraints import Hookean
+
+    at = Atoms("Ar2", positions=[[1.0, 1.0, 1.0], [4.0, 1.0, 1.0]], cell=np.eye(3) * 10.0, pbc=True)
+    baro = MonteCarloBarostat(pressure=0.0, interval=1, max_dv=0.05, adapt=False)
+    kw = dict(ensemble=NPT(Langevin(0.05), baro), timestep=1.0, seed=3, skin=0.5, log_interval=1, noise="hash")
+
+    def mean_ln_v(constraints):
+        res = MD(IdealGasModel(), constraints=constraints, **kw).run([at.copy() for _ in range(24)], steps=20,
+                                                                      temperature=300.0)
+        return float(np.mean([np.log(r.log["volume"][-1] / 1000.0) for r in res]))
+
+    held, free = mean_ln_v([Hookean(0, 1, k=5.0)]), mean_ln_v([])
+    assert held < -0.1, held
+    assert free > -0.1, free
 
 
 def test_lennard_jones_volume_matches_crescale():
