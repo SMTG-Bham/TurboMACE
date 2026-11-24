@@ -1,0 +1,8 @@
+{"batch": "1024 x C60", "atoms": 61440, "systems": 1024, "torch_ms": 2.33995842281729, "kernel_ms": 1.974369934760034, "change_pct": -15.623717263193527, "edges_equal": true}
+{"batch": "1080-atom cluster", "atoms": 1080, "systems": 1, "torch_ms": 0.6946380250155926, "kernel_ms": 0.4219053080305457, "change_pct": -39.262566568958675, "edges_equal": true}
+{"batch": "16 x 1080-atom cluster", "atoms": 17280, "systems": 16, "torch_ms": 1.4434824464842677, "kernel_ms": 0.9403357282280922, "change_pct": -34.85644868641353, "edges_equal": true}
+{"batch": "16 x 40-atom cluster", "atoms": 640, "systems": 16, "torch_ms": 0.7331929635256529, "kernel_ms": 0.411727000027895, "change_pct": -43.84466020404061, "edges_equal": true}
+{"batch": "256 x C60", "atoms": 15360, "systems": 256, "torch_ms": 1.112706563435495, "kernel_ms": 0.7917007431387901, "change_pct": -28.8490992005651, "edges_equal": true}
+{"batch": "64 x 1080-atom cluster", "atoms": 69120, "systems": 64, "torch_ms": 3.263274277560413, "kernel_ms": 2.535330899991095, "change_pct": -22.307146615745708, "edges_equal": true}
+{"batch": "64 x C60", "atoms": 3840, "systems": 64, "torch_ms": 0.9989201789721847, "kernel_ms": 0.7577373879030347, "change_pct": -24.14435068448706, "edges_equal": true}
+{"batch": "8 x 320-atom slab", "atoms": 2560, "systems": 8, "torch_ms": 0.9456200757995248, "kernel_ms": 0.6638400722295046, "change_pct": -29.798437108240783, "edges_equal": true}

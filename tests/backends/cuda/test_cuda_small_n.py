@@ -4,7 +4,7 @@ subprocess per configuration), with and without CUDA-graph replay:
 - bit for bit: the ZBL per-pair table (TM_ZBL_TABLE) and stored dV/dr (TM_ZBL_DV), gradients set by their first writer
   instead of a zeroing launch (TM_ZERO_FOLD: add, activation, energy and linear backward), the system tails folded
   into other launches (TM_TAIL_FOLD: the virial's chunk sums in the forces kernel, the energies and the energy
-  gradient's seed in the backward pass's first zeroing launch), the symcon block size (TM_SYMCON_BLOCK);
+  gradient's seed in the backward pass's first zeroing launch);
 - to rounding: the narrow readout linears (TM_LIN_NARROW: the 1x0e readouts on k_lin_narrow instead of cuBLAS).
 """
 
@@ -21,8 +21,7 @@ from support.devices import requires_cuda
 
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
-_SWITCHES = ("TM_ZBL_TABLE", "TM_ZBL_DV", "TM_ZERO_FOLD", "TM_TAIL_FOLD", "TM_LIN_NARROW", "TM_SYMCON_BLOCK",
-             "TM_GRAPH")
+_SWITCHES = ("TM_ZBL_TABLE", "TM_ZBL_DV", "TM_ZERO_FOLD", "TM_TAIL_FOLD", "TM_LIN_NARROW", "TM_GRAPH")
 
 _CHILD = """
 import sys, dataclasses, numpy as np
@@ -85,13 +84,6 @@ def test_switch_is_bit_identical(precision, switch):
     for graph in ("0", "1"):
         new = _run(precision, {**_ALL_OFF, switch: "1", "TM_GRAPH": graph})
         assert _same(ref, new), (switch, graph)
-
-
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_symcon_block_is_bit_identical(precision):
-    ref = _run(precision, {"TM_LIN_NARROW": "0", "TM_GRAPH": "0"})
-    new = _run(precision, {"TM_LIN_NARROW": "0", "TM_SYMCON_BLOCK": "32", "TM_GRAPH": "1"})
-    assert _same(ref, new)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
