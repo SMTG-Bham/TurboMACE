@@ -381,8 +381,8 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
   make_grid(N, x.data(), cutoff, npts, g);
   const int64_t nbins = g.nbins;
   // In-box points, per task over a fixed split of the (image, atom) range, in that order. Serially the tasks run in
-  // order and append to one vector (a vector per task cost a few allocations per image: in a small cell with many
-  // images that was most of this phase, #507).
+  // order and append to one vector (a vector per task cost a few allocations per image: 3.8 of the 13.3 us of this
+  // phase in an 8-atom cell with 125 images, #507; most of the rest is the arithmetic of its 1000 points).
   struct Cand {
     Hot h;
     int64_t bin;
