@@ -1330,7 +1330,7 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
       G.t0[size_t(s)] = G.T;
       if (G.mode[size_t(s)] == polar::S_REAL || G.sys_ptr[size_t(s + 1)] == G.sys_ptr[size_t(s)]) continue;
       if (in.cells.empty()) throw std::invalid_argument("polar: periodic systems need their cells (set_system_inputs)");
-      const polar::KCell c = polar::kvectors(in.cells.data() + 9 * s, kc, kv, k2, kn, s);
+      const polar::KCell c = polar::kvectors(in.cells.data() + 9 * s, kc, kv, k2, kn, s, p);
       vol[size_t(s)] = c.vol;
       std::copy(c.rc, c.rc + 9, rb.begin() + 9 * s);
       G.nk[size_t(s)] = int64_t(k2.size()) - G.k0[size_t(s)];

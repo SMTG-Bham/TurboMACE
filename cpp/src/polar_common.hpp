@@ -192,17 +192,42 @@ struct KCell {
   int32_t nmax[3] = {0, 0, 0};  // 1 + the largest |n_a| of the cell's k-vectors (0 without k-vectors)
 };
 
+// The error of a cell of zero volume. A system periodic in some directions only (pbc p) is told what to do: the
+// k-space sum takes images along all three cell vectors, so each non-periodic direction needs a cell vector with
+// vacuum (ASE's slab cell [a, b, 0] has none). There is no 2D Ewald sum: the energy depends on that vacuum length.
+// The text keeps "has a singular cell", which the MD driver's failure path matches (_CELL_ERRORS, #490).
+inline std::string singular_cell_error(int64_t system, const bool* p) {
+  std::string msg = "polar: system " + std::to_string(system) + " has a singular cell";
+  if (!p || !(p[0] || p[1] || p[2]) || (p[0] && p[1] && p[2])) return msg;
+  static const char* const kAxis[3] = {"x", "y", "z"};
+  std::string per, open, axes;
+  int n_open = 0;
+  for (int i = 0; i < 3; ++i) {
+    std::string& s = p[i] ? per : open;
+    s += std::string(s.empty() ? "" : ", ") + kAxis[i];
+    if (!p[i]) {
+      axes += std::string(axes.empty() ? "" : ", ") + std::to_string(i);
+      ++n_open;
+    }
+  }
+  if (n_open > 1) axes = "(" + axes + ")";
+  return msg + " (periodic along " + per + " only; the cell spans no volume along " + open +
+         "): the k-space sum of a polar model needs a cell of non-zero volume, so give each non-periodic direction "
+         "a cell vector with vacuum beyond the atoms, e.g. in ASE atoms.center(vacuum=10.0, axis=" + axes +
+         "); the energy depends on that vacuum length (no 2D Ewald sum)";
+}
+
 // k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
 // with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
+// p: the system's periodic flags (for the error of a singular cell), or null.
 inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
-                      std::vector<int32_t>& n, int64_t system) {
+                      std::vector<int32_t>& n, int64_t system, const bool* p = nullptr) {
   for (int i = 0; i < 9; ++i)
     if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
   const double* a = cell;
   const double det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
                      a[2] * (a[3] * a[7] - a[4] * a[6]);
-  if (!(std::abs(det) > 1e-12) || !std::isfinite(det))
-    throw std::runtime_error("polar: system " + std::to_string(system) + " has a singular cell");
+  if (!(std::abs(det) > 1e-12) || !std::isfinite(det)) throw std::runtime_error(singular_cell_error(system, p));
   double inv[9];
   const double d = 1.0 / det;
   inv[0] = (a[4] * a[8] - a[5] * a[7]) * d;

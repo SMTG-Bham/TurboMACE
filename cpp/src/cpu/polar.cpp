@@ -194,7 +194,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
       cell = box;
     }
     if (!cell) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
-    const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s);
+    const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s, p);
     Y.vol = c.vol;
     std::copy(c.rc, c.rc + 9, Y.rc);
     std::copy(c.nmax, c.nmax + 3, Y.nm);

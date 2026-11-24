@@ -15,6 +15,7 @@ The mace-torch oracle needs graph_longrange and mace-torch >= 0.3.17 (on the wor
 (slow) reads ``$TM_POLAR1S_MODEL`` or ``~/.cache/mace/MACE-POLAR-1-S.model``.
 """
 
+import ast
 import os
 
 import numpy as np
@@ -434,6 +435,42 @@ def test_contracts(cases):
     at_m, o_m = singles[1]
     g_m, kw_m = graph_inputs(o_m, [at_m])
     assert np.isfinite(tm2.compute_graph(g_m, **kw_m)["energy"][0])  # the engine stays usable
+
+
+@needs_oracle
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_singular_open_cell_says_what_to_do(cases, device):
+    """A slab or wire whose cell spans no volume along its non-periodic directions (ASE's slab cell [a, b, 0]) is
+    refused by the k-space sum with a message that says what to do (#511; no vacuum length is made up for it), and
+    doing it works: with atoms.center(vacuum=10.0, axis=...) the energy is mace-torch's with that cell."""
+    from support.helpers import open_cell_cases
+
+    from turbomace import load
+
+    if device == "cuda":
+        skip_unless_cuda()
+    model, prog, _, _, _ = cases["dipoles"]
+    tm = load(prog, radial="exact", device=device)
+    want = {"slab_zero_c": ("x, y", "z", "2"), "slab_c_in_plane": ("x, y", "z", "2"),
+            "wire_x": ("x", "y, z", "(1, 2)"), "wire_z_b_only": ("z", "x, y", "(0, 1)")}
+    for name, (per, open_, axis) in want.items():
+        at = open_cell_cases()[name][0]
+        at.info.update(total_charge=1.0, total_spin=2.0, external_field=[0.0, 0.01, 0.0])
+        with pytest.raises(RuntimeError) as err:
+            tm.compute(at)
+        msg = str(err.value)
+        assert (f"polar: system 0 has a singular cell (periodic along {per} only; the cell spans no volume along "
+                f"{open_}): the k-space sum of a polar model needs a cell of non-zero volume, so give each "
+                "non-periodic direction a cell vector with vacuum beyond the atoms, e.g. in ASE "
+                f"atoms.center(vacuum=10.0, axis={axis}); the energy depends on that vacuum length") in msg, msg
+        if name in ("slab_zero_c", "wire_x"):  # the advice works (a zero vector; ASE completes the cell)
+            fixed = at.copy()
+            fixed.info.update(at.info)
+            fixed.center(vacuum=10.0, axis=ast.literal_eval(axis))
+            assert abs(np.linalg.det(fixed.cell.array)) > 1.0
+            e = float(tm.compute(fixed)["energy"])
+            ref = float(oracle(model, [fixed])["energy"][0])
+            assert abs(e - ref) <= 1e-9 * max(1.0, abs(ref)), (name, e, ref)
 
 
 # ------------------------------------------------------------------ molecule in a box (#511)

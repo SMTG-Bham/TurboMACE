@@ -125,6 +125,21 @@ stored (all backends, #490): `RuntimeError: polar: system s needs too many k-vec
 or when the triplets number more than 2^31 - 1 (a 1e4 A cube at a cutoff of 1.25 A^-1, for example, about
 1.6e10 k-vectors).
 
+**A slab or wire whose cell spans no volume** along its non-periodic directions (ASE's slab cell `[a, b, 0]`, a
+wire with zero `b` and `c`) is refused by every handling that sends it to k-space (`auto` included): the sum takes
+images along all three cell vectors. The `RuntimeError` says what to do (#511):
+
+```text
+polar: system 0 has a singular cell (periodic along x, y only; the cell spans no volume along z): the k-space sum of
+a polar model needs a cell of non-zero volume, so give each non-periodic direction a cell vector with vacuum beyond
+the atoms, e.g. in ASE atoms.center(vacuum=10.0, axis=2); the energy depends on that vacuum length (no 2D Ewald sum)
+```
+
+TurboMACE does not pick that length itself, because the energy depends on it. mace-torch's calculator does: it
+puts the length of its box around the atoms (their extent plus `2 r_max + 1`) in place of such a zero vector, so
+it returns an energy where TurboMACE raises. The CPU and CUDA engines give the same message; in {doc}`md` such a
+structure fails alone and its warning gives the same advice.
+
 ## Outputs
 
 Energies, forces, stress and per-atom energies, as for any model. Per-atom energies include the electrostatic
