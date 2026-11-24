@@ -57,9 +57,6 @@ class _PackedFixAtoms(_Packed):
     def __init__(self, idx):
         self.idx = idx
 
-    def add_forces(self, ctx, pos, forces, energy):
-        pass
-
     def project(self, ctx, u, pos):
         u[self.idx] = 0.0
 
@@ -249,12 +246,19 @@ class Hookean(Constraint):
     rt : float
         Threshold distance in Angstrom (default 0: a spring of zero rest length).
 
-    It adds a force and energy (included in the reported potential energy) and removes no degree of freedom; the
-    restraint force is not in the virial, so it is not usable with a barostat or a variable cell.
+    It adds a force and energy (included in the reported potential energy) and removes no degree of freedom. A spring
+    between two atoms also adds its virial ``-r (x) f`` to the one a barostat or a variable-cell relaxation reads, so
+    it works with both (#514). A spring to a point does not: the point is fixed in space while the cell changes, so
+    its virial depends on the origin; it works at a fixed cell only (and with ``MonteCarloBarostat`` it is refused too).
     """
 
     params = ("a1", "a2", "k", "rt")
     order = 0
+
+    @property
+    def variable_cell(self):
+        """Usable with a variable cell, a barostat: the atom-pair form only."""
+        return isinstance(self.a2, int)
 
     def __init__(self, a1, a2, k, rt=0.0):
         self.a1 = _index("a1", a1)
@@ -316,7 +320,9 @@ class _PackedHookean(_Packed):
         f = -(k * stretch / d.clamp_min(1e-300))[:, None] * r  # on the first atom (-dE/dr)
         return e, f
 
-    def add_forces(self, ctx, pos, forces, energy):
+    restraint_virial = True  # for the atom pairs (a spring to a point has no virial: see Hookean.virial_ok)
+
+    def add_forces(self, ctx, pos, forces, energy, virial=None):
         if len(self.pair):
             i, j = self.pair[:, 0], self.pair[:, 1]
             r = pos[i] - pos[j] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.psys])
@@ -324,20 +330,32 @@ class _PackedHookean(_Packed):
             index_add_(forces, i, f)
             index_add_(forces, j, -f)
             index_add_(energy, self.psys, e)
+            if virial is not None:  # dE/d eps_ab = -f_a r_b for a pair energy of r (r -> (1 + eps) r)
+                virial.index_add_(0, self.psys, -f[:, :, None] * r[:, None, :])
         if len(self.patom):
             e, f = self._spring(pos[self.patom] - self.point, self.pk, self.prt)
             index_add_(forces, self.patom, f)
             index_add_(energy, self.ptsys, e)
 
+    def restraint_energy(self, ctx, pos, energy):
+        if len(self.pair):
+            i, j = self.pair[:, 0], self.pair[:, 1]
+            r = pos[i] - pos[j] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.psys])
+            index_add_(energy, self.psys, self._spring(r, self.k, self.rt)[0])
+        if len(self.patom):
+            index_add_(energy, self.ptsys, self._spring(pos[self.patom] - self.point, self.pk, self.prt)[0])
+
 
 class ExternalForce(Constraint):
     """A constant force ``f_ext`` (eV/Angstrom) pulling atoms ``a1`` and ``a2`` apart along the line between them
     (``f_ext < 0`` pushes them together): the potential energy changes by ``-f_ext d`` with ``d`` their distance
-    (minimum image in periodic directions, from the starting structure). Removes no degree of freedom; not usable
-    with a barostat or a variable cell (the force is not in the virial)."""
+    (minimum image in periodic directions, from the starting structure). Removes no degree of freedom. Its virial
+    ``-f_ext d u (x) u`` (``u`` the unit vector from ``a1`` to ``a2``) is added to the one a barostat or a
+    variable-cell relaxation reads (#514)."""
 
     params = ("a1", "a2", "f_ext")
     order = 0
+    variable_cell = True
 
     def __init__(self, a1, a2, f_ext):
         self.a1, self.a2 = _index("a1", a1), _index("a2", a2)
@@ -365,7 +383,9 @@ class _PackedExternal(_Packed):
     def __init__(self, pair, image, f, sys):
         self.pair, self.image, self.f, self.sys = pair, image, f, sys
 
-    def add_forces(self, ctx, pos, forces, energy):
+    restraint_virial = True
+
+    def add_forces(self, ctx, pos, forces, energy, virial=None):
         i, j = self.pair[:, 0], self.pair[:, 1]
         r = pos[j] - pos[i] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.sys])  # from a1 to a2
         d = torch.linalg.vector_norm(r, dim=-1)
@@ -373,3 +393,10 @@ class _PackedExternal(_Packed):
         index_add_(forces, i, -self.f[:, None] * u)
         index_add_(forces, j, self.f[:, None] * u)
         index_add_(energy, self.sys, -self.f * d)
+        if virial is not None:  # dE/dstrain = -f_ext d u (x) u (the energy -f_ext |r|, r -> (1 + eps) r)
+            virial.index_add_(0, self.sys, (-self.f * d)[:, None, None] * u[:, :, None] * u[:, None, :])
+
+    def restraint_energy(self, ctx, pos, energy):
+        i, j = self.pair[:, 0], self.pair[:, 1]
+        r = pos[j] - pos[i] + torch.einsum("pk,pkl->pl", self.image, ctx.cell[self.sys])
+        index_add_(energy, self.sys, -self.f * torch.linalg.vector_norm(r, dim=-1))

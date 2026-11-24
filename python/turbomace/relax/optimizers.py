@@ -19,11 +19,15 @@ References
   ``dt_min`` 0.02 ``dt``, ``halfstepback`` and ``initialdelay`` on). On an uphill step the time step
   is cut only if ``dt f_dec >= dt_min`` (lines 23-25), and neither ``dt`` nor ``alpha`` is reset
   during the first ``N_delay`` iterations (line 22). The half step back (line 28) is bounded by the
-  step actually taken (the velocity can exceed the step cap). Forces are not re-evaluated after the
-  step back. The paper's stop after ``N(P<=0)_max`` (2000) consecutive uphill steps is not
+  step actually taken (the velocity can exceed the step cap). The MD step after it (line 31, Algorithm 4)
+  takes ``F(x(t))`` at the corrected positions, so the forces are evaluated there first (#517; also the
+  order of operations of the authors' LAMMPS ``min_style fire``): an uphill iteration costs two
+  evaluations. The paper's stop after ``N(P<=0)_max`` (2000) consecutive uphill steps is not
   implemented: the driver's ``steps`` bounds a run.
 * ABC-FIRE: S. Echeverri Restrepo and P. Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0
-  with a bias-corrected mixing and a per-component velocity cap.
+  with a bias-corrected mixing and a per-component velocity cap; by default without the evaluation after
+  the half step back (as LAMMPS's ABC-FIRE; with it, ABC-FIRE took up to 33% more evaluations on most of
+  the #517 sets and at most 4% fewer on the others).
 * L-BFGS: J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer 2006,
   Algorithm 7.4 (two-loop recursion) with the scaling of eq. 7.20.
 * BFGS: same book, inverse-Hessian update eq. 6.17; a pair with ``s.y <= eps`` is skipped, which
@@ -333,14 +337,26 @@ class FIRE2(Optimizer):
     (the paper's ``initialdelay``: no cut of ``dt`` or reset of the mixing in the first ``n_min`` iterations).
     As in the paper, the first iteration starts from ``v = 0``, so ``P = 0`` and it takes the ``P <= 0`` branch:
     with ``initial_delay=False`` it already cuts ``dt`` (if ``dt * fdec >= dtmin``).
-    The defaults are the paper's Table 1 with ``dt`` 0.1: ``dtmax = 10 dt``, ``dtmin = 0.02 dt``."""
+    The defaults are the paper's Table 1 with ``dt`` 0.1: ``dtmax = 10 dt``, ``dtmin = 0.02 dt``.
+
+    ``reevaluate`` (default ``True`` for FIRE 2.0, ``False`` for ABC-FIRE): after the half step back of an uphill
+    iteration, evaluate the forces at the corrected positions and take the MD step from rest with them (the
+    step returns only the step back; the next call, with the new forces, takes the MD step and starts no new
+    iteration). ``RelaxResult.steps`` counts evaluations, so an uphill iteration counts two; the first
+    iteration (``v = 0``) has nothing to step back and costs one. ``False`` takes the MD step with the forces of
+    the point before the step back, in the same displacement (one evaluation per iteration: the behaviour before
+    #517, bit for bit). Measured in #517 (MACE-OMAT-0 medium, fmax 0.01 and 0.001, 340 structures): with it
+    FIRE 2.0 took 2-12% more evaluations on bulk, vacancy and slab relaxations (about two uphill iterations per
+    structure) and 4-20% fewer on molecules, whose stiff bonds otherwise turn uphill again after a step back
+    (half as many uphill iterations); every structure converged to the same minimum either way."""
 
     mps_state = True
-    tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys"}
-    params = ("dt", "maxstep", "dtmax", "dtmin", "n_min", "finc", "fdec", "astart", "fa", "abc", "initial_delay")
+    tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys", "pend": "sys"}
+    params = ("dt", "maxstep", "dtmax", "dtmin", "n_min", "finc", "fdec", "astart", "fa", "abc", "initial_delay",
+              "reevaluate")
 
     def __init__(self, dt=0.1, maxstep=0.2, dtmax=1.0, dtmin=2e-3, n_min=20, finc=1.1, fdec=0.5,
-                 astart=0.25, fa=0.99, abc=False, initial_delay=True):
+                 astart=0.25, fa=0.99, abc=False, initial_delay=True, reevaluate=None):
         super().__init__(maxstep)
         self.dt, self.dtmax, self.dtmin = _positive("dt", dt), _positive("dtmax", dtmax), _positive("dtmin", dtmin)
         self.n_min = _positive("n_min", n_min, integer=True, minimum=0)
@@ -352,6 +368,11 @@ class FIRE2(Optimizer):
         if not isinstance(initial_delay, bool):
             raise ValueError(f"initial_delay must be True or False, got {initial_delay!r}")
         self.initial_delay = initial_delay
+        if reevaluate is None:
+            reevaluate = not abc
+        if not isinstance(reevaluate, bool):
+            raise ValueError(f"reevaluate must be True, False or None, got {reevaluate!r}")
+        self.reevaluate = reevaluate
         self.dt0 = self.dt
 
     def new_state(self, n_rows, n_sys, max_rows, like):
@@ -359,15 +380,19 @@ class FIRE2(Optimizer):
                 "dt": like.new_full((n_sys,), self.dt0), "a": like.new_full((n_sys,), self.astart),
                 "n": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
                 "i": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
-                "fresh": torch.ones(n_sys, dtype=torch.bool, device=like.device)}
+                "fresh": torch.ones(n_sys, dtype=torch.bool, device=like.device),
+                "pend": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def step(self, st, lay, x, f, live):
         v = st["v"]
+        # pend: stepped back on the previous call, so f is the force at the corrected point and this call only takes
+        # the MD step of that iteration (v is 0 there); the others start an iteration with the power check
+        act = live & ~st["pend"]
         p = lay.sdot(f, v)
-        up = live & ~st["fresh"] & (p > 0)
-        down = live & ~(p > 0)  # the first iteration too: v = 0, P = 0 (Algorithm 2, lines 2 and 16)
+        up = act & ~st["fresh"] & (p > 0)
+        down = act & ~(p > 0)  # the first iteration too: v = 0, P = 0 (Algorithm 2, lines 2 and 16)
         n = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
-        it = st["i"] + live.to(torch.int64)  # the paper's iteration i (1-based; the first one is the fresh step)
+        it = st["i"] + act.to(torch.int64)  # the paper's iteration i (1-based; the first one is the fresh step)
         grow = up & (n > self.n_min)                                     # Algorithm 2, lines 12-15
         shrink = down & ~(it < self.n_min) if self.initial_delay else down  # line 22
         dt_old = st["dt"]
@@ -375,11 +400,15 @@ class FIRE2(Optimizer):
         dt = torch.where(shrink & (dt_old * self.fdec >= self.dtmin), dt_old * self.fdec, dt)  # lines 23-25
         a = torch.where(grow, st["a"] * self.fa, st["a"])
         a = torch.where(shrink, torch.full_like(a, self.astart), a)    # line 26
-        # half step back on an uphill step, bounded by the step that was actually taken
+        # half step back on an uphill step, bounded by the step that was actually taken (line 28)
         back = -0.5 * lay.rows(dt / dt_old) * st["last"]
         back = torch.where(lay.rows(down), back, torch.zeros_like(back))
+        # reevaluate: an uphill iteration (not the first, which has nothing to step back) stops at the step back,
+        # to be evaluated there; the others take the MD step now
+        stay = down & ~st["fresh"] if self.reevaluate else torch.zeros_like(live)
+        move = live & ~stay
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
-        v = torch.where(lay.rows(live), v + lay.rows(dt) * f, v)  # semi-implicit Euler
+        v = torch.where(lay.rows(move), v + lay.rows(dt) * f, v)  # semi-implicit Euler
         fn = lay.sdot(f, f).sqrt().clamp_min(1e-300)
         vn = lay.sdot(v, v).sqrt()
         mixed = (1 - lay.rows(a)) * v + lay.rows(a * vn / fn) * f
@@ -388,13 +417,13 @@ class FIRE2(Optimizer):
             mixed = mixed * lay.rows(1.0 / (1.0 - (1.0 - a) ** (n + 1).to(a.dtype)))
             vmax = lay.rows(self.maxstep / dt)
             mixed = torch.maximum(torch.minimum(mixed, vmax), -vmax)
-        v = torch.where(lay.rows(live), mixed, v)
+        v = torch.where(lay.rows(move), mixed, v)
         dr = lay.rows(dt) * v
         if not self.abc:
             dr = cap_norm(lay, dr, self.maxstep)
-        dr = dr * lay.rows(live)
-        st.update(v=v, dt=dt, a=a, n=n, i=it, fresh=st["fresh"] & ~live,
-                  last=torch.where(lay.rows(live), dr, st["last"]))
+        dr = dr * lay.rows(move)
+        st.update(v=v, dt=dt, a=a, n=n, i=it, fresh=st["fresh"] & ~live, pend=stay,
+                  last=torch.where(lay.rows(move), dr, st["last"]))
         return dr + back
 
 

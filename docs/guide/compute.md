@@ -205,7 +205,7 @@ elements in the structure. `spline_tol` sets their accuracy (smaller values give
 `radial="exact"` evaluates the networks themselves: slower, and useful as a reference. How much slower on the CPU
 is in {doc}`../performance` ("CPU engine", exact against splines); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
-If the tables for the elements present would exceed `spline_mem_budget` (by default 2 GiB on the
+If the tables for the elements present would exceed `spline_mem_budget` (by default 4 GiB on the
 CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
 back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
@@ -324,7 +324,24 @@ tensors in float64, int32 indices; on Metal also float32 `mps` tensors). For gra
 PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
-non-finite positions and singular periodic cells with a `RuntimeError`.
+non-finite positions and singular periodic cells with a `RuntimeError`. A periodic cell must also be
+invertible as a whole when only some directions are periodic (a slab needs a non-zero c vector).
+
+A thin or skewed cell with a large cutoff spans many periodic images: the search takes
+`ceil(cutoff / plane spacing)` images on each side of each periodic direction, and every atom in every image is
+a candidate point. Before it allocates anything, the CPU search raises
+`RuntimeError: neighbour list: periodic image count exceeds ...` when the image count does not fit int32
+(`... integer range`) or when images times atoms exceeds the enumeration limit (`... the enumeration limit`, up
+to 40 bytes per point). The limit is 2^28 candidate points for a thin cell, one whose plane spacing along some
+periodic direction is below the cutoff (more than one image on each side): nearly every point of such a cell lies
+in the search box and is kept, so 2^28 points are about 11 GB on the earlier path (`TM_NL_PAR=0`) and 19 GB at
+the peak of the default path. Any other cell enumerates 27 images per atom but keeps only the points inside the
+search box (the atoms' extent plus the cutoff), so it is admitted up to 2^31 - 1 points, a structure of up to
+79.5 million atoms. `TM_NL_MAX_POINTS` raises either limit (a smaller value is ignored). The limits guard against
+counts no machine can hold, not a memory budget: below them a search can still need more memory than the machine
+has (2^31 points are 86 GB on the earlier path). The GPU searches (CUDA, Metal) scan bins around each
+atom instead of listing image points; they refuse more than 2^20 images along a direction and, since #490, more
+than 2^31 - 1 bin offsets per atom (`... integer range`).
 
 ### Metal prepared graphs and the GPU neighbour search
 

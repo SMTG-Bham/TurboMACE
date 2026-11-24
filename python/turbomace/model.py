@@ -153,9 +153,9 @@ def default_spline_budget(device: str = "cpu") -> int:
     CUDA/HIP: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
-    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 2 GiB (host memory is
-    rarely the limit, and over budget the CPU falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0
-    medium, one Ice Lake socket). Metal: 512 MiB."""
+    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (#491; was 2 GiB, which
+    9-10 elements of MACE-OMAT-0 medium in fp64 exceed; host memory is rarely the limit, and over budget the CPU
+    falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0 medium, one Ice Lake socket). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch
@@ -173,7 +173,7 @@ def default_spline_budget(device: str = "cpu") -> int:
         return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
     if device == "metal":
         return 512 * _MiB
-    return 2048 * _MiB
+    return 4096 * _MiB
 
 
 @dataclass
@@ -241,7 +241,7 @@ class TurboMACE:
         ``radial="exact"``.
     spline_mem_budget : int, optional
         Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
-        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 2 GiB; Metal: 512 MiB).
+        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 4 GiB; Metal: 512 MiB).
         Above it every backend falls back to the exact MLP (with a warning).
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
@@ -320,6 +320,10 @@ class TurboMACE:
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
+        if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
+            raise NotImplementedError(
+                "a program with several heads (a head per structure, #516) runs on the CPU only; on "
+                f"{self.device} export one head per file (export_model(model, head=...))")
         if dispersion is not None:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
@@ -386,6 +390,12 @@ class TurboMACE:
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # several heads in one program (#516): the program-head index of every system, one row per system that the
+        # engine gathers to the atoms; set again only when the rows change
+        from .embedding import program_heads
+
+        self._head_id = self.value_ids["head_index"] if program_heads(program) else None
+        self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
         self._rho_id = None
         if self.is_polar:
@@ -518,11 +528,13 @@ class TurboMACE:
         return sp.astype(np.int32)
 
     def _set_features(self, system, n_systems, features):
-        """Evaluate the joint embedding (if any) and hand it to the engine."""
+        """Evaluate the joint embedding (if any) and hand it to the engine, with the heads of a multi-head program."""
+        if self._head_id is not None:
+            self._set_heads(int(n_systems), (features or {}).get("head"))
         if self._hx_id is None:
             return None
         feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
-                 for k, v in (features or {}).items()}
+                 for k, v in (features or {}).items() if k != "head"}
         if self._hx_per_system:
             return self._set_system_features(int(n_systems), feats)
         from .embedding import joint_embedding
@@ -537,6 +549,17 @@ class TurboMACE:
             return t  # keep alive for the call
         self.engine.set_input(self._hx_id, _f64(hx))
         return None
+
+    def _set_heads(self, n_systems, value):
+        """Hand the engine the program-head index of every system (#516), when it changed since the last call."""
+        from .embedding import head_rows
+
+        rows = head_rows(self.program, n_systems, value)
+        key = rows.tobytes()
+        if self._head_cache != key:
+            self._head_cache = None  # the rows below replace the engine's; keep no stale key on failure
+            self.engine.set_input(self._head_id, rows.astype(np.float64), True)
+            self._head_cache = key
 
     def _set_system_features(self, n_systems, feats):
         """Per-system embedding rows (``graph_embedding``), cached by feature values; the engine gathers them."""

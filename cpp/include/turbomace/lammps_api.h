@@ -73,7 +73,7 @@ typedef struct tm_lammps_api {
   /* Read a .tmace file and build its engine on CUDA device `device`, on the Metal GPU when device is
      TM_LOAD_METAL (fp32 only), or on the CPU for any other device < 0 (OpenMP threads: OMP_NUM_THREADS); fp32:
      float32 features, else float64. spline_tol <= 0 and spline_budget <= 0 take the defaults of turbomace.load
-     (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], Metal 512 MiB, CPU 2 GiB).
+     (1e-7; CUDA 1/16 of the device memory in [512 MiB, 4 GiB], Metal 512 MiB, CPU 4 GiB).
      Returns a state, or NULL with a message in err. */
   void* (*load)(const char* path, int fp32, int device, double spline_tol, int64_t spline_budget, char* err,
                 int errlen);
