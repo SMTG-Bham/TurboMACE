@@ -726,3 +726,34 @@ def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(m
     calls.clear()
     with pytest.raises(torch.cuda.OutOfMemoryError):
         Relaxation(LJModel(), optimizer=LBFGS()).run(argon(), fmax=1e-4, steps=200)
+
+
+@pytest.mark.parametrize("lean", ["0", "1"])
+def test_out_of_memory_after_the_optimizer_step_repeats_the_whole_step(monkeypatch, lean):
+    """#499: an allocation failure later in the step (here the cell update, after the optimiser has written its
+    state; L-BFGS's history ring in place with TM_LBFGS_LEAN=1) restores the batch and the optimiser state, gives the
+    workspace back and takes the whole step again: the same relaxation bit for bit."""
+    import turbomace.relax.driver as drv
+
+    monkeypatch.setenv("TM_LBFGS_LEAN", lean)
+    released = []
+    monkeypatch.setattr(drv, "_release_for_optimizer", lambda tm, n: released.append(n) or True)
+    run = lambda: Relaxation(LJModel(), optimizer=LBFGS(), cell=ExpCell()).run(  # noqa: E731
+        argon(1), fmax=1e-4, steps=300)[0]
+    ref = run()
+    assert ref.converged and ref.steps > 7
+    real, calls = ExpCell.advance, []
+
+    def advance(self, *args, **kw):
+        calls.append(1)
+        if len(calls) in (3, 7):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(ExpCell, "advance", advance)
+    released.clear()
+    got = run()
+    assert len(released) >= 3  # the first step of the batch, then once per injected failure
+    assert got.steps == ref.steps and got.energy == ref.energy
+    assert np.array_equal(got.atoms.positions, ref.atoms.positions)
+    assert np.array_equal(got.atoms.cell.array, ref.atoms.cell.array)
