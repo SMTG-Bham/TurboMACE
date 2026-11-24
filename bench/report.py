@@ -46,7 +46,7 @@ CPU_NAMES = {"icelake-cpu-controlled-2026-11-15": "Xeon Platinum 8360Y (Ice Lake
              "emerald-rapids-cpu-controlled-2026-11-15": "Xeon Platinum 8570 (Emerald Rapids)"}
 CODES_GENERATED = os.path.join(ROOT, "docs", "_generated", "cpu_codes.md")
 DISP_GENERATED = os.path.join(ROOT, "docs", "_generated", "cpu_dispersion.md")
-DEFAULT_ADVICE_SET = os.path.join(BL, "icelake-cpu-advice-2026-11-15")
+DEFAULT_DISPERSION_SET = os.path.join(BL, "icelake-cpu-dispersion-2026-11-24")
 FIGURES = os.path.join(ROOT, "docs", "_static", "benchmarks")
 README = os.path.join(ROOT, "README.md")
 MARK = ("<!-- benchmarks:start -->", "<!-- benchmarks:end -->")
@@ -784,8 +784,8 @@ def main(argv=None):
                         "the Ice Lake, Sapphire Rapids and Emerald Rapids sets); 'none' leaves them out")
     p.add_argument("--codes-set", default=DEFAULT_CODES_SET,
                    help="archived CPU comparison with other codes (default: %(default)s); 'none' leaves it out")
-    p.add_argument("--advice-set", default=DEFAULT_ADVICE_SET,
-                   help="archived CPU settings measurements; its manifest names the dispersion rows (default: %(default)s)")
+    p.add_argument("--dispersion-set", default=DEFAULT_DISPERSION_SET,
+                   help="archived host dispersion timings; its manifest names the rows (default: %(default)s)")
     p.add_argument("--cpu-relax", default=DEFAULT_CPU_RELAX,
                    help="directory with the CPU relaxation JSONs that replace the CPU rows of --set "
                         "(default: %(default)s); 'none' keeps those of --set")
@@ -801,7 +801,7 @@ def main(argv=None):
         outputs.append((CPU_GENERATED, cpu_page))
     if args.codes_set != "none":
         outputs.append((CODES_GENERATED, generate_codes(args.codes_set)))
-    outputs.append((DISP_GENERATED, generate_dispersion(args.advice_set)))
+    outputs.append((DISP_GENERATED, generate_dispersion(args.dispersion_set)))
     readme = update_readme(open(README, encoding="utf-8").read(), readme_block(data, cpu))
     outputs.append((README, readme))
     if args.check:
