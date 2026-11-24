@@ -1,34 +1,27 @@
 """Path-integral stand-ins: a harmonic trap with no reference positions, and helpers to build states."""
 
-from types import SimpleNamespace
-
 import numpy as np
 import torch
 
+from support.stub_model import StubModel
 
-class HarmonicTrap:
+
+class HarmonicTrap(StubModel):
     """Every atom in an isotropic trap ``k[species]/2 |r - centre|^2`` (eV/A^2) about a fixed point.
 
     The energy depends on each atom's own position only, so any batching, ordering or bead replication gives the
     same per-atom values (unlike ``md_helpers.HarmonicModel``, whose references follow the input order). For
     isolated structures only: a periodic wrap would move atoms relative to the centre."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = 0.1  # no pairs
 
     def __init__(self, k, centre=(0.0, 0.0, 0.0)):
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.k = {int(z): float(v) for z, v in k.items()} if isinstance(k, dict) else None
         self.k0 = None if isinstance(k, dict) else float(k)
         self.centre = torch.as_tensor(centre, dtype=torch.float64)
         self.calls = 0
         self.batch_atoms = []
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
 
     def _k(self, species):
         if self.k is None:

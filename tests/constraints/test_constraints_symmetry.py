@@ -12,7 +12,9 @@ from ase import Atoms
 from ase.build import bulk
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
+from support.constraint_helpers import bond_errors
 from support.relax_helpers import LJModel
+from support.devices import skip_unless_cuda
 from turbomace.constraints import (
     BatchConstraints,
     Constraint,
@@ -321,14 +323,6 @@ def dimers(n_side=3, spacing=7.0, bond=3.3, seed=0):
     return at, pairs
 
 
-def bond_errors(pos, pairs, cell, bond):
-    p = np.asarray(pairs)
-    r = pos[p[:, 0]] - pos[p[:, 1]]
-    f = r @ np.linalg.inv(cell)
-    r = (f - np.round(f)) @ cell
-    return np.abs(np.linalg.norm(r, axis=1) - bond) / bond
-
-
 def test_npt_with_rigid_dimers_keeps_the_bonds():
     at, pairs = dimers(n_side=3)
     MaxwellBoltzmannDistribution(at, temperature_K=60.0, rng=np.random.default_rng(1))
@@ -514,12 +508,11 @@ def test_monte_carlo_barostat_rejects_constraints_before_evaluation():
 
 @pytest.mark.cuda
 def test_cuda_symmetric_md_repeats_and_logs_constrained_stress():
-    from turbomace import _core, load
+    from turbomace import load
     from turbomace.export.mace_export import export_model
     from support.helpers import make_model
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a GPU")
+    skip_unless_cuda("needs a CUDA build and a GPU")
     at = orthorhombic(temperature=0)
     at.set_atomic_numbers(np.full(len(at), 6))
     model = load(export_model(make_model()), device="cuda:0", precision="fp64")

@@ -37,8 +37,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       plan_key[6] == int64_t(h_offload) && plan_key[7] == int64_t(hk_plan))
     return arena_used;
   static const bool enabled = [] {  // TM_PLAN=0: every value in its own buffer (A/B and debugging)
-    const char* e = std::getenv("TM_PLAN");
-    return !(e && std::string(e) == "0");
+    return env_on("TM_PLAN");
   }();
   reorder_ops(tr > 0 && enabled);
   const int n_ops = int(ops.size()), n_val = int(values.size());
@@ -286,7 +285,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // Host offload (cuda_offload.cu): a tiled layer's conv input whose data nothing but that conv reads after the
   // forward pass (no other op's backward, no checkpoint replay, no other layer's tile replay) can go to pinned
   // host memory after its last forward reader instead of staying on the device (or being recomputed, below)
-  const bool h_on = h_offload && grads && enabled && tr && !halo.on;
+  const bool h_on = h_offload && grads && enabled && tr;  // (with a halo too: the copy waits for the ghost rows)
   auto h_candidate = [&](size_t ti) {
     const TSeg& ts = tsegs[ti];
     const int v = ops[size_t(ts.first)]->in[0];
@@ -399,6 +398,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       h.seg = int(ti);
       h.from = tseg_of[size_t(p)] >= 0 ? tsegs[size_t(tseg_of[size_t(p)])].last : p;
       h.after = after;
+      if (halo.on) {  // ghost rows from the layer's forward exchange: copy after it (h_store_value)
+        const auto hv = halo_values(ts.first);
+        h.late = std::find(hv.begin(), hv.end(), v) != hv.end();
+      }
       h.host_off = h_host_need / int64_t(sizeof(fp));
       h_host_need += (N * values[size_t(v)].width() + 63) / 64 * 64 * int64_t(sizeof(fp));
       h_seg[ti] = int(h_list.size());

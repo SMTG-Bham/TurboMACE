@@ -1,31 +1,17 @@
 """A target-temperature ramp (#127) over domains, also resumed from a checkpoint in the middle of the ramp: two gloo
 ranks (sharing the GPUs, one is enough) against the single-GPU run with counter-based noise. The domain driver installs
-the same schedule from the step number, so the trajectories agree to rounding and the logged targets are equal."""
+the same schedule from the step number, so the trajectories agree to rounding and the logged targets are equal. The
+checkpoint stores the schedule, and resuming it with another ramp raises (#519)."""
 
 import os
 
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
+from support.molecules import water_lattice
 
 pytestmark = pytest.mark.cuda
-
-
-def _water(n=5, spacing=3.1, seed=0):
-    from ase import Atoms
-    from ase.build import molecule
-
-    rng = np.random.default_rng(seed)
-    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
-    for ix in range(n):
-        for iy in range(n):
-            for iz in range(n):
-                w = molecule("H2O")
-                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
-                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
-                out += w
-    return out
 
 
 def _kw():
@@ -47,26 +33,33 @@ def _worker(rank, size, port, model_path, out_dir):
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
     cfg, run = _kw()
-    r = MD(tm, domains="auto", **cfg).run(_water(), **run)
+    r = MD(tm, domains="auto", **cfg).run(water_lattice(), **run)
     assert not r.failed and r.domain.grid.dims != (1, 1, 1)
     # checkpointed at step 15 (in the ramp) and resumed by the same call to 30 steps: the unbroken trajectory
     ck = os.path.join(out_dir, "ck")
-    MD(tm, domains="auto", **cfg).run(_water(), **dict(run, steps=15), checkpoint_dir=ck, checkpoint_interval=10)
-    rr = MD(tm, domains="auto", **cfg).run(_water(), **run, checkpoint_dir=ck, checkpoint_interval=10)
+    MD(tm, domains="auto", **cfg).run(water_lattice(), **dict(run, steps=15), checkpoint_dir=ck, checkpoint_interval=10)
+    rr = MD(tm, domains="auto", **cfg).run(water_lattice(), **run, checkpoint_dir=ck, checkpoint_interval=10)
+    # the checkpoint stores the schedule (#519): resuming it with another ramp is refused on every rank
+    from turbomace.md import Ramp
+
+    other = dict(run, temperature=Ramp(300.0, 900.0, steps=20, hold=5))
+    try:
+        MD(tm, domains="auto", **cfg).run(water_lattice(), **other, checkpoint_dir=ck)
+        refused = ""
+    except ValueError as exc:
+        refused = str(exc)
     if rank == 0:
         np.savez(os.path.join(out_dir, "ramp.npz"), x=r.atoms.positions, v=r.atoms.get_velocities(),
                  target=r.log["target_temperature"], step=r.log["step"], temp=r.log["temperature"],
                  rx=rr.atoms.positions, rv=rr.atoms.get_velocities(), rtarget=rr.log["target_temperature"],
-                 rstep=rr.log["step"])
+                 rstep=rr.log["step"], refused=refused)
     dist.destroy_process_group()
 
 
 def test_ramp_over_domains_matches_one_gpu(tmp_path):
-    import torch
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -79,7 +72,7 @@ def test_ramp_over_domains_matches_one_gpu(tmp_path):
     got = np.load(tmp_path / "ramp.npz")
     tm = load(path, device="cuda:0", precision="fp64")
     cfg, run = _kw()
-    ref = MD(tm, **cfg).run(_water(), **run)
+    ref = MD(tm, **cfg).run(water_lattice(), **run)
     assert list(got["step"]) == list(ref.log["step"])
     assert np.array_equal(got["target"], ref.log["target_temperature"])
     assert ref.log["target_temperature"][-1] == 600.0
@@ -91,3 +84,4 @@ def test_ramp_over_domains_matches_one_gpu(tmp_path):
     assert np.array_equal(got["rtarget"], ref.log["target_temperature"][ref.log["step"] >= 20])
     assert np.abs(got["rx"] - ref.atoms.positions).max() < 1e-8
     assert np.abs(got["rv"] - ref.atoms.get_velocities()).max() < 1e-8
+    assert "written with temperature Ramp(300.0, 600.0, steps=20, hold=5)" in str(got["refused"])

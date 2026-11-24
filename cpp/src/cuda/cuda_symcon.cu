@@ -227,10 +227,7 @@ struct CSymcon : COp {
   ~CSymcon() override { cuda_detail::NvrtcPrefetch::get().drop(this); }
   // depth-first walk of the union monomial forest (#23): NVRTC code generation and the generic walk kernels.
   // TM_SYMCON_DFS=0 restores the per-block kernels with every stored monomial live (A/B).
-  const bool dfs = [] {
-    const char* e = std::getenv("TM_SYMCON_DFS");
-    return !(e && std::string(e) == "0");
-  }();
+  const bool dfs = symcon_dfs_env();  // symcon_host.hpp
   bool walk_ok = false;  // the generic walk kernels can run this model
   // nodes per thread of the NVRTC depth-first kernels, forward (TM_SYMCON_ATOMS) and backward (TM_SYMCON_ATOMS_BWD); 1 = one
   // node per thread as before (A/B). Defaults 4, and 4 backward in fp32, 2 in fp64 (the 4-node fp64 backward spills: 8.1 -> 18.5 ms at 102k atoms)
@@ -241,10 +238,7 @@ struct CSymcon : COp {
   const int sym_r = env_atoms("TM_SYMCON_ATOMS", 4);
   const int sym_rb = env_atoms("TM_SYMCON_ATOMS_BWD", sizeof(fp) == 4 ? env_atoms("TM_SYMCON_ATOMS", 4) : 2);
   // graphs below this many nodes keep one node per thread (the multi-node grid would not fill the GPU; TM_SYMCON_ATOMS_N)
-  const long long sym_min_n = [] {
-    const char* e = std::getenv("TM_SYMCON_ATOMS_N");
-    return e && *e ? std::atoll(e) : 8192LL;
-  }();
+  const long long sym_min_n = env_int("TM_SYMCON_ATOMS_N", 8192);
   SymWalkDev wd{};
   DBuf<int32_t> w_walk, w_pairs, w_out_d, w_out_m;
   DBuf<int64_t> w_out_off;

@@ -36,7 +36,7 @@ from typing import Optional
 import numpy as np
 
 from .. import units
-from .statistics import mean_and_error
+from .statistics import _pooled, mean_and_error
 
 __all__ = ["RPMDRate", "rpmd_rate"]
 
@@ -255,9 +255,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     prof = constrained(nodes, int(replicas), int(seed), "profile")
     force, force_err = np.zeros(len(nodes)), np.zeros(len(nodes))
     for j in range(len(nodes)):
-        stats = [node_force(r) for r in prof[j * replicas:(j + 1) * replicas]]
-        force[j] = np.mean([m for m, _ in stats])
-        force_err[j] = np.sqrt(np.sum([e * e for _, e in stats])) / replicas
+        force[j], force_err[j] = _pooled([node_force(r) for r in prof[j * replicas:(j + 1) * replicas]])
     profile = None
     surface = constrained([x_barrier], int(shooting), stage_seed(seed, 1), "surface")
     if general is None:

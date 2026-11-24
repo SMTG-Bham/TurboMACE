@@ -9,7 +9,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import cuda_available, metal_available, skip_unless_cuda
 
 BAR = 1.6021765e6  # LAMMPS metal units: bar per eV/A^3
 _PLAIN = (os.environ.get("TM_LAMMPS_PLUGIN", ""), os.environ.get("TM_LAMMPS_RUN", ""))
@@ -29,10 +29,6 @@ VARIANTS = {
 ALL = [v for v in VARIANTS if v != "metal"]  # the variants that run every rank count and precision
 
 
-def has_metal():
-    return bool(getattr(_core, "has_metal", False) and _core.metal_devices())
-
-
 def lammps_variant(name):
     """(plugin, run command template, extra pair_style keywords) of a variant, or skip."""
     (plugin, run), extra, suffix, device, env = VARIANTS[name]
@@ -40,10 +36,8 @@ def lammps_variant(name):
         env = "TM_LAMMPS_KK_PLUGIN and TM_LAMMPS_KK_RUN" if name.startswith("kk") else "TM_LAMMPS_PLUGIN and TM_LAMMPS_RUN"
         pytest.skip(f"set {env} to run LAMMPS ({name})")
     if device == "cuda":
-        import torch
-        if not (_core.has_cuda and torch.cuda.is_available()):
-            pytest.skip("needs CUDA")
-    if device == "metal" and not has_metal():
+        skip_unless_cuda()
+    if device == "metal" and not metal_available():
         pytest.skip("needs a Metal device")
     if env:  # environment for the run: an `env` prefix keeps the template a plain command
         run = "env " + " ".join(f"{k}={v}" for k, v in env.items()) + " " + run
@@ -56,8 +50,7 @@ def reference_device(variant=None):
     visible."""
     if variant == "cpu":
         return "cpu"
-    import torch
-    return "cuda" if (_core.has_cuda and torch.cuda.is_available()) else "cpu"
+    return "cuda" if cuda_available() else "cpu"
 
 
 def model_exporter(tmp_path_factory):

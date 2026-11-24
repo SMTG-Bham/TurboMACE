@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from support.helpers import make_model, sample_structures
+from support.devices import requires_cuda
 from turbomace import load, next_graph_version
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -65,7 +66,7 @@ def test_cached_rows_follow_feature_values(program):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@requires_cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_embedding_rows_and_graph_replay_match_cpu(program, precision):
     """Small systems replay a CUDA graph with the staged node input; it must follow changed rows and layouts."""
@@ -84,7 +85,7 @@ def test_cuda_embedding_rows_and_graph_replay_match_cpu(program, precision):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@requires_cuda
 def test_cuda_per_system_rows_with_device_system_tensor(program):
     """compute_torch with the per-system rows reads no system array on the host."""
     gpu = load(program, device="cuda")
@@ -101,7 +102,7 @@ def test_cuda_per_system_rows_with_device_system_tensor(program):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@requires_cuda
 def test_cuda_graph_with_node_inputs_replays_without_recapture(program, monkeypatch, capfd):
     """The captured graph records what node inputs it reads (st_in_cap); repeated calls, and new feature values in
     the same layout, replay it; only a layout change recaptures (guards the merge with the graph-update path)."""

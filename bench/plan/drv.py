@@ -24,7 +24,7 @@ import time
 
 import numpy as np
 
-from bench.plan.common import (CACHE, KEYS, Unsupported, cuda_event_samples, fidelity, gpu_mem_mb, load_tm, make_structure, metric, provenance,
+from bench.plan.common import (CACHE, KEYS, Unsupported, cuda_event_samples, fidelity, gpu_mem_mb, is_oom, load_tm, make_structure, metric, provenance,
                                ref_path, resolve, stress_voigt_to_3x3)
 
 DEV = os.environ.get("G1_DEV", "cuda")
@@ -76,11 +76,6 @@ def gpu_peak_mb():
     if not torch.cuda.is_available():
         return None
     return gpu_mem_mb()
-
-
-def is_oom(msg):
-    m = msg.lower()
-    return "out of memory" in m or "outofmemory" in m or "cudamalloc" in m or "bad_alloc" in m or "failed to allocate" in m
 
 
 # ------------------------------------------------------------------ MD

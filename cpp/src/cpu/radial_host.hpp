@@ -120,8 +120,7 @@ struct RadialOp : Op, RadialFn {
   // read at every table build (not once per process), so a test can build a CPU reference with the double table of
   // the GPU backends beside packed engines in the same process
   static bool spline_pack_enabled() {
-    const char* v = std::getenv("TM_SPLINE_PACK");
-    return !(v && v[0] == '0');
+    return env_on_prefix("TM_SPLINE_PACK");
   }
   static int64_t packed_row_bytes(int64_t n_out) { return (24 * n_out + 63) / 64 * 64; }  // rows 64-byte aligned
   void build_packed() {
@@ -653,13 +652,11 @@ struct RadialOp : Op, RadialFn {
   // Build spline tables for the present elements (host). Returns via use_spline
   // whether tables are in use; err is max-accumulated.
   static int pair_segments() {
-    const char* v = std::getenv("TM_PAIR_SEGS");
-    const int n = v && *v ? std::atoi(v) : 128;
+    const int n = int(env_int("TM_PAIR_SEGS", 128));
     return std::min(std::max(n, 1), 4096);
   }
   static bool pair_grid_enabled() {
-    const char* v = std::getenv("TM_PAIR_GRID");
-    return !(v && std::string(v) == "0");
+    return env_on("TM_PAIR_GRID");
   }
 
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
@@ -882,7 +879,7 @@ struct RadialOp : Op, RadialFn {
   mutable bool rex_snd = false;   // sender_order
   void sender_order(bool on) const override { rex_snd = on; }
   static bool rex_blocked() {
-    static const bool on = [] { const char* v = std::getenv("TM_REX_BLOCK"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_REX_BLOCK");
     return on;
   }
   // Edges per block of the last layer: its matrix product has at most TM_REX_ROWS rows, one per edge, or two where
@@ -891,8 +888,7 @@ struct RadialOp : Op, RadialFn {
   // pack the weights again (16 edges per block were 5-20% slower per call than 64, job 61730771).
   static int64_t rex_rows_max(bool want_d) {
     static const int64_t n = [] {
-      const char* v = std::getenv("TM_REX_ROWS");
-      const long long x = v && *v ? std::atoll(v) : rex_kernel_on() ? 48 : 128;
+      const long long x = env_int("TM_REX_ROWS", rex_kernel_on() ? 48 : 128);
       return int64_t(x < 0 ? 0 : x);
     }();
     return want_d ? (n + 1) / 2 : n;
@@ -1207,7 +1203,7 @@ struct RadialOp : Op, RadialFn {
   void forward(Engine& eng, const Graph& g) override {
     rex_rows = -1;
     rex_hrows = -1;
-    static const bool on = [] { const char* v = std::getenv("TM_REX"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_REX");
     const int64_t E = g.E;
     if (use_spline || !on || E == 0 || groups.empty()) return;
     const bool need_d = eng.val(eng.r_id).needs_grad;

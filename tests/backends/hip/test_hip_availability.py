@@ -124,7 +124,7 @@ def test_validation_precedes_hip_availability(monkeypatch, frontend, options, me
         model.load(program, **options)
 
 
-def test_existing_backends_do_not_import_hip():
+def test_existing_backends_do_not_import_native_or_resident_hip():
     from support.process_helpers import run_python
 
     run_python(r'''

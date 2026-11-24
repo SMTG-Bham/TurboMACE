@@ -30,6 +30,7 @@ from .driver import _migrate, checkpoint
 from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _device, _grid, _model, _remove_com,
                         _require_dist, _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
 from .._evaluation import DistributedEvaluator
+from .._stress import voigt6
 
 
 def _refresh(dom, st, rule, balance):
@@ -56,7 +57,16 @@ def _refresh(dom, st, rule, balance):
 
 
 class CellRejected(ValueError):
-    """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo)."""
+    """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo; a cell that is not
+    finite, singular or collapsed, #493)."""
+
+
+def _cell_rejected(step, exc):
+    """The warning of a run that ends because the cell left what the domains allow."""
+    import warnings
+
+    warnings.warn(f"MD: the cell at step {step + 1} cannot be run over the domains ({exc}); the structure finishes "
+                  "as failed")
 
 
 class _DomainState(MDState):
@@ -180,29 +190,20 @@ class _DomainMDRun:
                 "domains= draws counter-based thermostat noise (noise='hash'); a per-batch torch "
                 "generator cannot be split over ranks"
             )
-        if not (math.isfinite(self.timestep) and self.timestep > 0):
-            raise ValueError("timestep must be positive and finite")
-        if not math.isfinite(self.steps) or int(self.steps) != self.steps or self.steps < 0:
-            raise ValueError("steps must be a nonnegative integer")
+        # timestep, steps, log_interval and trajectory_interval were checked by MD (the only caller)
         if not math.isfinite(self.skin) or self.skin <= 0:
             raise ValueError("domains= needs a positive skin (the domains' halo is cutoff + skin)")
         if (
-            not math.isfinite(self.log_interval)
-            or int(self.log_interval) != self.log_interval
-            or self.log_interval < 1
+            not math.isfinite(self.checkpoint_interval)
+            or int(self.checkpoint_interval) != self.checkpoint_interval
+            or self.checkpoint_interval < 0
         ):
-            raise ValueError("log_interval must be a positive integer")
-        for name, value in (
-            ("trajectory_interval", self.trajectory_interval),
-            ("checkpoint_interval", self.checkpoint_interval),
-        ):
-            if not math.isfinite(value) or int(value) != value or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
+            raise ValueError("checkpoint_interval must be a nonnegative integer")
         if self.max_atoms is not None or self.max_systems is not None:
             raise ValueError("max_atoms / max_systems are batch limits; domains= runs one structure")
         if self.balance is not None and not (math.isfinite(self.balance) and self.balance >= 1):
             raise ValueError("balance must be a threshold >= 1 (max / mean of the ranks' compute time)")
-        from ..md.schedule import is_schedule, resolve, warn_unfollowed
+        from ..md.schedule import checkpoint_record, is_schedule, resolve, warn_unfollowed
 
         temp = self.temperature
         if not is_schedule(temp) and np.ndim(temp) != 0:
@@ -213,6 +214,7 @@ class _DomainMDRun:
         # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
         (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
         warn_unfollowed(t1 != t0, self.ensemble)
+        self.schedule = checkpoint_record((t0, t1, hold, length))  # saved with checkpoints, checked on resume (#519)
         self.temperature = float(t0)
         self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
@@ -232,6 +234,10 @@ class _DomainMDRun:
             resume_dir=self.checkpoint_dir,
             constraints=self.constraints,
         )
+        # resumed: the saved ensemble.json, after checking that the run keeps the saved temperature schedule
+        saved = None
+        if step0 and self.checkpoint_dir is not None:
+            saved = _resumed_ensemble(self.checkpoint_dir, self.schedule)
         if at_in is not None:
             self.ensemble.check_structure(0, at_in.pbc)
         cat = constraint_structure(self.constraints, at_in, self.dom.atoms, n_total, self.comm)
@@ -244,17 +250,14 @@ class _DomainMDRun:
             )
         self.at = self.dom.atoms
         self.f64 = torch.float64
-        self.dof = max(3 * n_total - 3, 0) if self.fix_com else 3 * n_total
-        if constrained:
-            from ..md.driver import check_npt_constraints
+        from ..md.driver import check_npt_constraints, degrees_of_freedom
 
+        if constrained:
             check_npt_constraints(self.ensemble, [bound])
-            com = self.fix_com and not cons_mod.anchors(bound)
-            self.dof = 3 * n_total - cons_mod.removed_dof(bound, np.asarray(cat.get_masses(), dtype=np.float64))
-            if com and not cons_mod.fixes_com(bound):
-                self.dof -= cons_mod.free_translations(bound)
-            self.dof = max(self.dof, 0)
-            self.fix_com = com
+            masses = np.asarray(cat.get_masses(), dtype=np.float64)
+            self.dof, self.fix_com = degrees_of_freedom(n_total, bound, masses, self.fix_com)
+        else:
+            self.dof = degrees_of_freedom(n_total, [], None, self.fix_com)[0]
         self.stepper = MDStepper(self.ensemble)
         stats = MDStats(batches=1, max_atoms=n_total, batch_atoms=[n_total])
         self.log, frames, frame_steps = [], [], []
@@ -300,7 +303,6 @@ class _DomainMDRun:
             self.st.constraints.adjust_positions(self.st, self.st.pos.clone(), self.st.pos)
             self.st.constraints.project(self.st, self.st.vel, self.st.pos)
         if step0 and self.checkpoint_dir is not None:  # resumed: the saved ensemble and its per-system state
-            saved = read_checkpoint_ensemble(self.checkpoint_dir)
             if saved is not None:
                 if saved["ensemble"] != self.ensemble.to_dict():
                     warnings.warn(
@@ -340,7 +342,8 @@ class _DomainMDRun:
                 self.stepper.before_forces(
                     self.st
                 )  # an MTK, Melchionna or Langevin piston barostat moves the cell here
-            except CellRejected:  # a component moved the cell beyond what the domains allow
+            except CellRejected as exc:  # a component moved the cell beyond what the domains allow
+                _cell_rejected(step, exc)
                 failed = True
                 break
             try:
@@ -360,7 +363,8 @@ class _DomainMDRun:
                 break
             try:
                 self.stepper.after_forces(self.st)
-            except CellRejected:  # the barostat moved the cell beyond what the domains allow
+            except CellRejected as exc:  # the barostat moved the cell beyond what the domains allow
+                _cell_rejected(step, exc)
                 failed = True
                 break
             step = nxt
@@ -446,10 +450,10 @@ class _DomainMDRun:
 
     def record(self, step, out):
         k = self.kinetic()
-        temp = 2 * k / (self.dof * self.units.kB) if self.dof > 0 else 0.0
+        temp = integ.temperature(k, self.dof, self.units.kB)
         vol = self.volume()
         if "stress" in out:
-            pres = (2 * k - out["tr_w"]) / (3 * vol) / self.units.GPa
+            pres = integ.pressure(k, out["tr_w"], vol) / self.units.GPa
         else:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
@@ -458,7 +462,7 @@ class _DomainMDRun:
         row = (step, out["energy"], k, temp, pres, vol, conserved, target)
         if self.log_stress:
             if "w" in out:
-                stress = ((out["w"] - 2 * self.st.kinetic_tensor()[0]) / vol / self.units.GPa).cpu().numpy()
+                stress = (integ.stress(out["w"], self.st.kinetic_tensor()[0], vol) / self.units.GPa).cpu().numpy()
             else:
                 stress = np.full((3, 3), np.nan)
             row += (stress,)
@@ -496,7 +500,7 @@ class _DomainMDRun:
                 self.dom,
                 self.checkpoint_dir,
                 step,
-                files={ENSEMBLE_FILE: {"ensemble": self.ensemble.to_dict(), "state": sys_state}},
+                files={ENSEMBLE_FILE: _ensemble_file(self.ensemble, sys_state, self.schedule)},
             )
         finally:
             self.at.extra = {}
@@ -509,6 +513,24 @@ class _DomainMDRun:
             if k.isdigit() and name:
                 out[(int(k), name)] = v
         return out
+
+
+def _ensemble_file(ensemble, sys_state, schedule):
+    """The ``ensemble.json`` of a checkpoint: the ensemble, its per-system state and the run's temperature schedule
+    (:func:`turbomace.md.schedule.checkpoint_record`, #519)."""
+    return {"ensemble": ensemble.to_dict(), "state": sys_state, "temperature": schedule}
+
+
+def _resumed_ensemble(directory, schedule):
+    """The ``ensemble.json`` of the latest checkpoint in ``directory`` (or ``None``). Raises ``ValueError`` when the
+    resuming run's temperature ``schedule`` differs from the saved one and either moves
+    (:func:`turbomace.md.schedule.check_resumed`); checkpoints written before #519 hold none and are not checked."""
+    from ..md.schedule import check_resumed
+
+    saved = read_checkpoint_ensemble(directory)
+    if saved is not None:
+        check_resumed(saved.get("temperature"), schedule, directory)
+    return saved
 
 
 def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_steps, gathering, log_dtype,
@@ -538,7 +560,7 @@ def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_ste
                 props = {"energy": energy, "forces": gather_rows(at, n_total, comm, out["forces"]).cpu().numpy()}
                 if "stress" in out:
                     s = out["stress"].cpu().numpy()
-                    props["stress"] = np.array([s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]])
+                    props["stress"] = voigt6(s)
                 atoms.calc = SinglePointCalculator(atoms, **props)
     log_arr = np.array([tuple(r) for r in log], dtype=log_dtype)
     traj = np.stack(frames) if frames else None

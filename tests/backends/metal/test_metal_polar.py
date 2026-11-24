@@ -13,13 +13,14 @@ import pytest
 
 from support.polar_cases import (CONFIGS, check, check_multipoles_alone, check_multipoles_batch, graph_inputs, oracle,
                                  oracle_skip, structures, with_inputs)
-from turbomace import _core
+from support.devices import requires_metal
+from support.tolerances import FP32_CONTRACT
 
 torch = pytest.importorskip("torch")
 
 _SKIP = oracle_skip()
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(), reason="needs a Metal device"),
+              requires_metal,
               pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 KEYS = ("energy", "forces", "dE_dstrain", "charges", "dipoles", "dipole")
@@ -79,7 +80,7 @@ def test_metal_polar_against_cpu_and_mace(cases, name):
         for k in KEYS:
             assert np.array_equal(r_m[k], r_m2[k]), k
         if at is not None:
-            check(at, o, r_m, 2e-5, 2e-4, 2e-5, rel=True)
+            check(at, o, r_m, *FP32_CONTRACT, rel=True)
             check_multipoles_alone(met, g, kw, o, r_m, "fp32")
             single.append(r_m)
     check_multipoles_batch(r_m, single, ats, "fp32")

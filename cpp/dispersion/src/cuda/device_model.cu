@@ -1,37 +1,12 @@
 #include <cfloat>
-#include <cmath>
+#include <utility>
 
 #include "device_model.cuh"
+#include "pair_constants.cuh"
 
 namespace vanderfast::cuda {
 
-namespace {
-
-std::vector<PairConst> pair_constants(const ReferenceData& reference,
-                                      const std::vector<int>& species_z,
-                                      const D3Parameters& parameters) {
-  const std::size_t n = species_z.size();
-  std::vector<PairConst> pair(n * n);
-  for (std::size_t s = 0; s < n; ++s) {
-    for (std::size_t t = 0; t <= s; ++t) {
-      const int zi = species_z[s];
-      const int zj = species_z[t];
-      PairConst value{};
-      value.rc_cn = reference.rcov(zi) + reference.rcov(zj);
-      value.kappa = 3 * reference.r4r2(zi) * reference.r4r2(zj);
-      const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-      const double r0_2 = r0 * r0;
-      value.r0_6 = r0_2 * r0_2 * r0_2;
-      value.r0_8 = value.r0_6 * r0_2;
-      value.r0_atm = D3Parameters::kRs9 * reference.rvdw(zi, zj);
-      pair[s * n + t] = value;
-      pair[t * n + s] = value;
-    }
-  }
-  return pair;
-}
-
-}  // namespace
+static_assert(D3SpeciesTables::kPad == kRefPad, "the D3 tables use the device padding");
 
 DeviceModel::DeviceModel(const ReferenceData& reference, const std::vector<int>& species_z,
                          const D3Parameters& parameters, cudaMemPool_t pool, cudaStream_t stream,
@@ -41,37 +16,13 @@ DeviceModel::DeviceModel(const ReferenceData& reference, const std::vector<int>&
       maxmask_(pool, stream, counters),
       c6ref_(pool, stream, counters),
       pair_(pool, stream, counters) {
-  const std::size_t n = species_z.size();
   host_.species_z = species_z;
-  host_.nref.resize(n);
-  host_.cnref.assign(n * kRefPad, 0.0);
-  host_.maxmask.assign(n, 0u);
-  host_.c6ref.assign(n * n * kC6Block, 0.0);
-  host_.max_nref = 1;
-  for (std::size_t s = 0; s < n; ++s) {
-    const int z = species_z[s];
-    const int nref = reference.nref(z);
-    host_.nref[s] = nref;
-    host_.max_nref = std::max(host_.max_nref, nref);
-    double maximum = reference.reference_cn(z, 0);
-    for (int a = 0; a < nref; ++a) {
-      host_.cnref[s * kRefPad + static_cast<std::size_t>(a)] = reference.reference_cn(z, a);
-      maximum = std::max(maximum, reference.reference_cn(z, a));
-    }
-    for (int a = 0; a < nref; ++a) {
-      if (reference.reference_cn(z, a) == maximum) host_.maxmask[s] |= 1u << a;
-    }
-  }
-  for (std::size_t s = 0; s < n; ++s) {
-    for (std::size_t t = 0; t < n; ++t) {
-      double* block = host_.c6ref.data() + (s * n + t) * kC6Block;
-      for (int a = 0; a < host_.nref[s]; ++a) {
-        for (int b = 0; b < host_.nref[t]; ++b) {
-          block[a * kRefPad + b] = reference.c6(species_z[s], species_z[t], a, b);
-        }
-      }
-    }
-  }
+  D3SpeciesTables tables = make_d3_species(reference, species_z);
+  host_.nref = std::move(tables.nref);
+  host_.cnref = std::move(tables.cnref);
+  host_.maxmask = std::move(tables.maxmask);
+  host_.c6ref = std::move(tables.c6ref);
+  host_.max_nref = tables.max_nref;
   nref_.upload_async(host_.nref.data(), host_.nref.size());
   cnref_.upload_async(host_.cnref.data(), host_.cnref.size());
   maxmask_.upload_async(host_.maxmask.data(), host_.maxmask.size());
@@ -80,7 +31,7 @@ DeviceModel::DeviceModel(const ReferenceData& reference, const std::vector<int>&
 }
 
 void DeviceModel::update_parameters(const ReferenceData& reference, const D3Parameters& parameters) {
-  host_.pair = pair_constants(reference, host_.species_z, parameters);
+  host_.pair = device_pair_constants(make_d3_pair_constants(reference, host_.species_z, parameters));
   pair_.upload_async(host_.pair.data(), host_.pair.size());
 }
 

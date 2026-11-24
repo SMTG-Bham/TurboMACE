@@ -28,6 +28,9 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
   `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
   each rank wraps its atoms.
+- On newly allocated nodes the first `import torch` and `import turbomace` from a slow shared file system can take
+  minutes. `init_from_slurm` waits up to 30 minutes for every rank to start (`TM_DD_CONNECT_TIMEOUT`, in seconds, or
+  `init_from_slurm(connect_timeout_s=...)`); collectives later in the run keep torch.distributed's 10 minutes.
 
 ## MD over many GPUs with `MD(..., domains=...).run(...)`
 
@@ -178,6 +181,11 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, domains="auto
   domain.
 - The ensemble and its state (thermostat chains, barostat) are saved in `ensemble.json`;
   `turbomace.md.checkpoint_ensemble("ckpt")` returns it. Resuming with a different ensemble warns.
+- The temperature schedule is saved there too (a `Ramp`'s start, end, hold and resolved `steps`, or the constant
+  temperature). Resuming with another ramp, or a ramp where a constant was saved or the reverse, raises
+  `ValueError`; a constant temperature may change. A `Ramp(steps=None)` spans the total `steps`, so a run extended
+  past them needs the saved length given explicitly. Checkpoints written before the schedule was stored resume
+  unchecked.
 - A checkpoint directory is also a structure: `restart("ckpt", grid, rank, device)` returns
   `(DistributedAtoms, step)`.
 
@@ -223,8 +231,25 @@ log = run_md(system, steps=1000, timestep=2.0, ensemble=NVT(Langevin(friction=0.
 
 `scripts/cluster/dd_md.slurm` in the repository is a complete multi-node job built on this interface.
 
-## Scale
+## Speed and capacity
 
-Results agree with one GPU to rounding (checked on up to eight ranks). On two A100 80 GB GPUs with
-MACE-OMAT-0 medium in fp32, 10 million atoms of SrTiO3 take 17 s per step and the largest tested system,
-31 million atoms, 69 s.
+Results agree with one GPU to rounding (checked on up to eight ranks; on 1, 2, 3 and 9 GPUs the potential energy of
+345k atoms agrees to 2e-10). On two A100 80 GB GPUs with MACE-OMAT-0 medium in fp32, 10 million atoms of SrTiO3
+take 17 s per step and the largest tested system, 31 million atoms, 69 s.
+
+On Sulis (three A100 40 GB per node over PCIe, InfiniBand between nodes; {doc}`../performance` has the tables):
+
+- **Strong scaling** to 9 GPUs over 3 nodes: 97% at 6.66M atoms, 77% at 345k (38k atoms per GPU, where the halo
+  transfer between nodes is larger than the work that can hide it). Keep at least a few hundred thousand atoms per
+  GPU when the domains span nodes.
+- **Weak scaling** at 1M atoms per GPU: 91-96% to 9 GPUs.
+- **Capacity** per 40 GB GPU: 6.8M atoms tiled, 8.6M with host offload, 10.5M with host offload and the counts-only
+  graph; per GPU it stays within a few % of that up to 9 GPUs. The engine turns tiling, host offload and the
+  counts-only graph on by itself when a rank's atoms need them; host offload takes pinned host memory (about
+  2.5 KB per atom) shared between the ranks of a node (`TM_HOST_RANKS`).
+
+**Halo exchange.** Each layer's exchange runs beside the work on the atoms that have no ghost neighbour (on by
+default; `TM_HALO_OVERLAP=0`, or `DomainSystem(..., halo_overlap=False)` with the lower-level interface, exchanges
+first). It is off while host offload is in use. On nodes whose GPUs are joined by PCIe only, NCCL's copy-engine P2P
+(`NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1`) moved the halo about twice as fast as its default between three
+GPUs of a node.

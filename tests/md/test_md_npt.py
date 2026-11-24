@@ -7,16 +7,14 @@ import os
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
 
 pytestmark = pytest.mark.cuda
 
 
 @pytest.fixture(scope="module")
 def model():
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
     from turbomace.model import TurboMACE

@@ -3,23 +3,20 @@
 // optionally non-initialising (resize leaves the values uninitialised).
 //   TM_ALIGN=0      plain operator new (16-byte aligned with glibc), the previous behaviour (A/B)
 // Only addresses change, never values. (madvise(MADV_HUGEPAGE) on 2 MiB aligned blocks was measured and not kept:
-// see TODO.md.)
+// see #297 and bench/baselines/todo-records-2026-11-22/RECORDS.md.)
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <new>
 #include <utility>
 
+#include "turbomace/env.hpp"
+
 namespace turbomace {
 
 namespace detail {
-inline bool env_on(const char* name, bool dflt) {
-  const char* v = std::getenv(name);
-  if (!v || !*v) return dflt;
-  return !(v[0] == '0' && v[1] == 0);
-}
 inline bool align_enabled() {
-  static const bool on = env_on("TM_ALIGN", true);
+  static const bool on = env_on("TM_ALIGN");
   return on;
 }
 constexpr size_t kAlign = 64;

@@ -143,7 +143,7 @@ at 40 atoms on 16 threads and lowest at 10985 atoms (fp32 1.6-1.9x as fast as fp
    kernel uses 64-byte vectors in `v4`, and the symmetric contraction), `base` 1.6-1.8x slower. On Ice Lake `v4`
    is also the fastest except at 16 threads on small cells: `v3` is 6% faster at 40 atoms in fp64, 11% at 40 atoms
    and 3% at 320 atoms in fp32 (ranges apart), while `v4` wins by 1-8% everywhere else. The module is chosen per
-   CPU, not per call size, so the default stays `v4` (open item in `TODO.md`).
+   CPU, not per call size, so the default stays `v4` (open item: #505).
 2. **The packed linear kernel** (`TM_LIN_KERNEL`, on in `v4`) is faster than OpenBLAS on every type and case:
    switching it off costs 0.1-15% (most at 40 atoms on 16 threads). Default confirmed.
 3. **Symmetric-contraction chunk width** (16 channels in fp64, 32 in fp32): the other width (bit-identical either
@@ -171,7 +171,7 @@ No change to `_isa.py` or to the vector width:
   would have to come from another module than `_isa.cpu`, and `bench.suite` provenance would record two
   modules), or fp64 and fp32 translation units with different `TM_SIMD_BYTES` in one module, which first needs the
   shared inline SIMD helpers keyed on the width (an ODR hazard otherwise). Both are recorded as an open item in
-  `TODO.md` for a decision; the launcher in `scripts/w512cc.sh` reproduces the builds.
+  #506 for a decision; the launcher in `scripts/w512cc.sh` reproduces the builds.
 
 ## Reproduce
 

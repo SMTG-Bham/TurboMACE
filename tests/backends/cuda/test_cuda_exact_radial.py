@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from support.model_cases import engine_on_oracle_graph
+from support.tolerances import FP32_CONTRACT
 from turbomace import TurboMACEWarning, load
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
@@ -48,7 +49,8 @@ def test_cuda_exact_fp32_matches_mace(name, variant_cases):
         # stress of the periodic systems only, as check(): mace-torch 0.3.17 reports 0 for the open-boundary
         # molecule (0.3.16 reported dE/dstrain over its 40 A box)
         ds = np.abs(o["stress"][:2] - r["stress"][:2]).max() / max(1.0, np.abs(o["stress"][:2]).max())
-        assert de < 2e-5 and df < 2e-4 and ds < 2e-5, (de, df, ds)
+        tol_e, tol_f, tol_s = FP32_CONTRACT
+        assert de < tol_e and df < tol_f and ds < tol_s, (de, df, ds)
 
 
 @pytest.mark.parametrize("precision", ["fp32"])

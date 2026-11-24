@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from support.devices import skip_unless_cuda
+
 pytestmark = pytest.mark.slow
 
 PATH = os.environ.get("TM_MPA0_MODEL", "")
@@ -46,9 +48,7 @@ def test_mpa0_against_mace(mpa0, device, precision):
     from turbomace import load
 
     if device == "cuda":
-        import torch
-        if not torch.cuda.is_available():
-            pytest.skip("no CUDA device")
+        skip_unless_cuda()
     prog, atoms, (e0, f0, w0) = mpa0  # w0: stress, eV/A^3
     tm = load(prog, device=device, precision=precision)
     r = tm.compute(atoms)

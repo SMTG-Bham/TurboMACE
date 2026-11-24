@@ -310,7 +310,9 @@ class FIRE(Optimizer):
         mixed = (1 - lay.rows(st["a"])) * v + lay.rows(st["a"] * vn / fn) * f
         v = torch.where(lay.rows(up), mixed, v)
         v = torch.where(lay.rows(down), torch.zeros_like(v), v)
-        grow = up & (st["n"] + 1 > self.n_min)  # Algorithm 1, lines 9-11: N(P>0) includes this step
+        # Algorithm 1, lines 9-11: N(P>0) includes this step. PreconFIRE deliberately keeps ASE's timing (it grows
+        # one step later); the difference is pinned by test_precon_fire_grows_dt_one_step_after_fire.
+        grow = up & (st["n"] + 1 > self.n_min)
         st["dt"] = torch.where(grow, torch.clamp(st["dt"] * self.finc, max=self.dtmax), st["dt"])
         st["a"] = torch.where(grow, st["a"] * self.fa, st["a"])
         st["n"] = torch.where(up, st["n"] + 1, torch.where(down, torch.zeros_like(st["n"]), st["n"]))
@@ -523,6 +525,53 @@ def _lbfgs_core(lay, state, x, f, live, p):
     return hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr
 
 
+def _two_loop(lay, s, y, rho, valid, head, g, h0):
+    """``H g`` by the L-BFGS two-loop recursion (Nocedal and Wright, Algorithm 7.4) over per-system ring buffers:
+    ``s``, ``y`` ``[m, R, 3]`` and ``rho``, ``valid`` ``[m, S]`` hold the pairs of every system, its newest in slot
+    ``head - 1`` (mod ``m``); invalid slots are skipped. ``h0(q)`` applies the initial inverse Hessian.
+
+    Used by :class:`~turbomace.relax.LBFGSLineSearch` and :class:`~turbomace.relax.PreconLBFGS`; :func:`_lbfgs_core`
+    (shifted history, graph-captured) and GPMin keep their own recursions."""
+    m = s.shape[0]
+    rows = torch.arange(g.shape[0], device=g.device)
+    sysi = torch.arange(head.shape[0], device=g.device)
+    q = g.clone()
+    slots = []
+    for i in range(m):  # newest first
+        j = (head - 1 - i) % m
+        jr = j[lay.row_sys]
+        sj, yj = s[jr, rows], y[jr, rows]
+        vj, rj = valid[j, sysi], rho[j, sysi]
+        aj = torch.where(vj, rj * lay.sdot(sj, q), torch.zeros_like(rj))
+        q = q - lay.rows(aj) * yj
+        slots.append((sj, yj, vj, rj, aj))
+    r = h0(q)
+    for sj, yj, vj, rj, aj in reversed(slots):  # oldest first
+        b = torch.where(vj, rj * lay.sdot(yj, r), torch.zeros_like(rj))
+        r = r + lay.rows(aj - b) * sj
+    return r
+
+
+def _scaled_eye(scale, n_sys, max_rows, like):
+    """``scale * I`` ``[n_sys, 3 max_rows, 3 max_rows]``: the initial dense matrix of every system (the inverse
+    Hessian ``1/alpha I`` of :class:`BFGS`, the Hessian ``alpha I`` of :mod:`turbomace.relax.hessian`)."""
+    d = 3 * max_rows
+    return (torch.eye(d, dtype=like.dtype, device=like.device) * scale).expand(n_sys, d, d).clone()
+
+
+def _resize_dense(st, key, scale, max_rows):
+    """Pad or crop the dense matrices ``st[key]`` to ``max_rows`` rows; new rows and columns are those of
+    ``scale * I``."""
+    h = st[key]
+    d_new, d_old = 3 * max_rows, h.shape[-1]
+    if d_new == d_old:
+        return
+    out = _scaled_eye(scale, h.shape[0], max_rows, h)
+    d = min(d_new, d_old)
+    out[:, :d, :d] = h[:, :d, :d]
+    st[key] = out
+
+
 def _bfgs_update(h, s, y, sy, ok):
     """Dense inverse-Hessian update (Nocedal and Wright, eq. 6.17) for accepted pairs.
 
@@ -551,8 +600,7 @@ class BFGS(Optimizer):
         self.h0 = 1.0 / self.alpha
 
     def _eye(self, n_sys, max_rows, like):
-        d = 3 * max_rows
-        return (torch.eye(d, dtype=like.dtype, device=like.device) * self.h0).expand(n_sys, d, d).clone()
+        return _scaled_eye(self.h0, n_sys, max_rows, like)
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
@@ -561,14 +609,7 @@ class BFGS(Optimizer):
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def resize_dense(self, st, max_rows):
-        h = st["h"]
-        d_new, d_old = 3 * max_rows, h.shape[-1]
-        if d_new == d_old:
-            return
-        out = self._eye(h.shape[0], max_rows, h)
-        d = min(d_new, d_old)
-        out[:, :d, :d] = h[:, :d, :d]
-        st["h"] = out
+        _resize_dense(st, "h", self.h0, max_rows)
 
     @staticmethod
     def _dense(lay, v):

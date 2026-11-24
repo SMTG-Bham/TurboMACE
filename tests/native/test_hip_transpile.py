@@ -262,6 +262,82 @@ def test_exact_radial_gemm_anchor_change_fails_closed(translator):
         translator.adapt("cuda_radial.cu", changed)
 
 
+def test_opt_in_runtime_add_keeps_generic_backward_and_fallback(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    node = (tmp_path / "hip_node_ops.hip").read_text()
+    add = node[node.index("struct CAdd : COp {"):node.index("struct CAct : COp {")]
+    assert "!hip_detail::rtc::add_enabled()" in add
+    assert "std::make_shared<hip_detail::rtc::AddContext>(E.device)" in add
+    forward, backward = add.split("  void backward(")
+    assert "rtc_add->launch(E.gv.N" in forward and "k_add<<<" in forward
+    assert "rtc_add->launch" not in backward and "k_axpy<<<" in backward
+    assert "rtc_add_launches" in (tmp_path / "hip_engine.hip").read_text()
+
+
+def test_experimental_graph_uses_staged_io_and_conservative_lifetime_hooks(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    plan = (tmp_path / "hip_plan.hip").read_text()
+    assert "experimental_graph_enabled()" in engine
+    for restriction in ("!E.halo.on", "!E.atom_vir_out", "E.inputs.empty()", "!prof.on", "E.active_tile_rows == 0",
+                        "!E.geo_tiled", "!hip_detail::rtc::add_enabled()", "!E.rtc_add_context_tried"):
+        assert restriction in engine
+    assert "for (size_t i = 0; i < 9; ++i) hip_key[i] = uint64_t(raw_key[i]);" in engine
+    for pointer in ("st_pos", "st_shift", "st_cells", "st_en", "st_fo", "st_vi", "st_ne"):
+        assert f"uintptr_t(E.{pointer}.p)" in engine
+    assert "hip_key[16] = uint64_t(E.graph_epoch)" in engine
+    assert engine.index("E.hip_replay->run") < engine.index("hipMemcpyAsync((void*)energy, E.st_en.p")
+    assert "E.stream != user) E.hip_graph_invalidate(false)" in engine
+    assert "if (!dry) hip_graph_invalidate(false)" in plan
+    assert "void release_workspace() {\n    hip_graph_invalidate(false);\n    hip_graph_invalidate(true);" in impl
+    assert "hip_replay->callback_active()" in impl and "hip_graph_drop_deferred" in impl
+    assert "hipGraphExecUpdateResultInfo" not in engine
+
+
+def test_experimental_graph_drop_inside_callback_defers_helper_destruction(tmp_path, translator):
+    from hip_generic_ops import _function
+    translator.generate(ROOT, tmp_path / "generated")
+    impl = (tmp_path / "generated/hip_engine_impl.cuh").read_text()
+    invalidate = _function(impl, "  void hip_graph_invalidate(bool drop)")
+    engine = (tmp_path / "generated/hip_engine.hip").read_text()
+    drop = next(line for line in engine.splitlines() if "if (E.hip_graph_drop_deferred) {" in line)
+    source = tmp_path / "deferred.cpp"
+    source.write_text('#include <memory>\n#define main graph_native_test_main\n'
+                      f'#include "{ROOT / "tests/native/hip_graph_test.cpp"}"\n#undef main\n'
+                      'namespace hip_detail=turbomace::hip_detail;\n'
+                      'struct Engine { bool poisoned=false, hip_graph_drop_deferred=false;\n'
+                      'std::unique_ptr<GraphReplay> hip_replay;\n' + invalidate + '\n};\n'
+                      'int main() { hip_test::current_device=0; hipStream_t user=nullptr;\n'
+                      'assert(hipStreamCreateWithFlags(&user,hipStreamNonBlocking)==hipSuccess);\n'
+                      'Engine E; E.hip_replay=std::make_unique<GraphReplay>(0,true); GraphReplay::Key key{};\n'
+                      'int output=0; auto pipeline=[&](hipStream_t stream) {\n'
+                      'if(stream!=user) { E.hip_graph_invalidate(true); assert(E.hip_replay); }\n'
+                      'graph_test::enqueue(stream,[&]{ ++output; }); };\n'
+                      'assert(E.hip_replay->run(key,user,pipeline)==Result::EagerWarmup);\n'
+                      'assert(E.hip_replay->run(key,user,pipeline)==Result::EagerFallback);\n'
+                      'assert(output==2 && E.hip_graph_drop_deferred && E.hip_replay);\n' + drop + '\n'
+                      'assert(!E.hip_replay && !E.hip_graph_drop_deferred);\n'
+                      'assert(graph_test::graph_count==0 && graph_test::exec_count==0);\n'
+                      'E.hip_replay=std::make_unique<GraphReplay>(0,true);\n'
+                      'auto stable=[&](hipStream_t stream){graph_test::enqueue(stream,[&]{++output;});};\n'
+                      'assert(E.hip_replay->run(key,user,stable)==Result::EagerWarmup);\n'
+                      'assert(E.hip_replay->run(key,user,stable)==Result::Captured);\n'
+                      'hip_test::inject("hipStreamSynchronize"); bool failed=false;\n'
+                      'try { E.hip_graph_invalidate(true); } catch(const RuntimeError&) { failed=true; }\n'
+                      'assert(failed && E.poisoned && E.hip_replay && graph_test::exec_count==1);\n'
+                      'E.hip_replay.reset(); assert(graph_test::exec_count==0);\n'
+                      'assert(hipStreamDestroy(user)==hipSuccess); }\n')
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    assert compiler
+    binary = tmp_path / "deferred"
+    for command in ([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                     f"-I{ROOT / 'tests/native/hip_stub'}", f"-I{ROOT / 'cpp/src/hip'}",
+                     str(source), "-o", str(binary)], [str(binary)]):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_structural_source_changes_require_port_review(translator):
     original = (ROOT / "cpp/src/cuda/cuda_node_ops.cu").read_text()
     changed = original.replace("// ---------------------------------------------------------------- small-row linear",

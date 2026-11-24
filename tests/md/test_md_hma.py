@@ -12,6 +12,7 @@ import torch
 from ase import Atoms, units
 from ase.neighborlist import neighbor_list
 
+from support.stub_model import StubModel
 from turbomace.md import HMA, LOG_DTYPE, MD, NPT, NVE, NVT, CRescale, FixAtoms, Langevin, Ramp
 
 torch.set_default_dtype(torch.float64)
@@ -29,7 +30,7 @@ def crystal(n=3):
     return Atoms("Ar%d" % len(g), positions=g, cell=np.eye(3) * n * A, pbc=True)
 
 
-class HarmonicLattice:
+class HarmonicLattice(StubModel):
     """``U = U_lat(V) + sum_bonds k(V)/2 |u_i - u_j|^2`` with ``u = r - r_lat`` (nearest neighbours of the lattice).
 
     The volume enters through ``k(V)`` and ``U_lat(V)`` only, so at the fixed cell the virial is
@@ -37,16 +38,10 @@ class HarmonicLattice:
     with the cell at fixed scaled coordinates). The reference positions are those of ``structures`` in input order
     (one batch)."""
 
-    is_cuda = False
-    is_metal = False
-    device = "cpu"
-    precision = "fp64"
     r_max = 0.1  # no neighbour pairs needed
 
     def __init__(self, structures):
-        from types import SimpleNamespace
-
-        self.engine = SimpleNamespace(set_present_elements=lambda els: None)
+        super().__init__()
         self.ref = torch.as_tensor(np.concatenate([a.positions for a in structures]))
         bi, bj, off = [], [], 0
         for a in structures:
@@ -58,9 +53,6 @@ class HarmonicLattice:
         self.i = torch.as_tensor(np.concatenate(bi))
         self.j = torch.as_tensor(np.concatenate(bj))
         self.vol = torch.as_tensor([a.get_volume() for a in structures])
-
-    def species_of(self, numbers):
-        return np.asarray(numbers, dtype=np.int32)
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True):

@@ -34,9 +34,9 @@ install() {  # install <tree>: editable CUDA build of <tree> into the venv, with
   # configured afresh, so both trees record the same CMake cache (an older cache spells some toolkit paths
   # differently, e.g. CUDAToolkit_CUPTI_INCLUDE_DIR, and bench.suite compare then calls every case incomparable)
   rm -f "$1/build/cuda/CMakeCache.txt"
-  (cd "$1" && TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TASK:-8} pip install -q --no-build-isolation -e . \
-    -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=$ARCH -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so" \
-    -Cbuild-dir="$1/build/cuda" && python build_tools/record_build.py --build-dir "$1/build/cuda" >/dev/null)
+  # this checkout's build_tools/build.sh (the base may predate its options) installs <tree> and runs its record_build.py
+  TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TASK:-8} bash "$ROOT/build_tools/build.sh" --no-conda \
+    --source "$1" --build-dir "$1/build/cuda" --cuda-arch "$ARCH" --blas-libraries "$EBROOTOPENBLAS/lib/libopenblas.so" -- -q
 }
 tests() {  # tests <name> [env assignments] -- <pytest args>: one summary line, full log in $OUT
   local name=$1; shift; local envs=(); while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift

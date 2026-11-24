@@ -160,6 +160,10 @@ struct DGraph {
   std::vector<int64_t> elem_ptr_h;
   int64_t n_active = 0;  // rows before the ghosts in internal order (N without owned rows)
   int64_t owned_built = -1;  // the owned rows this graph was sorted for (-1: none)
+  // TM_HALO_OVERLAP (#120): owned rows sorted as (interior, boundary) before the ghosts, 3 * n_elements ranges;
+  // interior rows [0, n_interior) have no ghost sender, boundary rows [n_interior, n_active) at least one
+  bool split3 = false;
+  int64_t n_interior = -1;
   DBuf<int32_t> species, system, sender, receiver, send_edges32, edge_perm;
   DBuf<int64_t> row_ptr, send_ptr, node_perm, sys_node_ptr, sys_edge_ptr;
   DBuf<int32_t> sys_nodes, sys_edges;
@@ -240,6 +244,9 @@ struct COp {
   // of it. The planner sets overwrite[q] when this op is that gradient's first writer and then does not zero
   // it (#34); with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // Halo overlap (TM_HALO_OVERLAP, #120): the op can run the halo exchange of its input 0 itself, overlapping it with
+  // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
+  virtual bool halo_delegate() const { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
@@ -313,10 +320,7 @@ struct CudaEngineImpl {
   // keeping it for cudaGraphExecUpdate (#23, readout: a new neighbour-list version usually keeps the graph's
   // topology, so only kernel parameters and addresses change and the update skips the instantiation)
   static bool graph_update() {
-    static const bool on = [] {
-      const char* v = std::getenv("TM_GRAPH_UPDATE");
-      return !(v && std::string(v) == "0");
-    }();
+    static const bool on = env_on("TM_GRAPH_UPDATE");
     return on;
   }
   // inside compute (new graph, plan or buffers): the captured graph must not be replayed, but its executable
@@ -479,7 +483,64 @@ struct CudaEngineImpl {
     std::function<void(uintptr_t, int64_t)> allreduce;
     bool lr_first = true;
   } halo;
-  void halo_exchange(int v, bool reverse);
+  // `during` (first round only): run on this thread after the pack while the callback moves the rows on another
+  // (TM_HALO_OVERLAP); its work must not touch the exchanged rows, and is queued before the round's unpack
+  void halo_exchange(int v, bool reverse, const std::function<void()>& during = {});
+  // TM_HALO_OVERLAP (#120), read per call: 0 off; 1 interior/boundary node order and the conv overlapping its
+  // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
+  int hx = 0;
+  int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
+  bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
+  bool hx_done = false;  // backward: the op did the reverse exchange
+  cudaEvent_t hx_ev = nullptr;
+  DBuf<int32_t> hx_iota;
+  int64_t hx_calls[2] = {0, 0};  // overlapped forward / reverse exchanges (memory_report: halo_overlap_fwd/_bwd)
+  // Warm-up: mode 1 overlaps only once an earlier call of this engine ran in the overlap's node order (hx_ran, set
+  // when such a call reaches its forward pass; hx_warm, at the next call's start). The first call runs as mode 2 (the
+  // same order and tiles, so the same bits): it loads cuBLAS's kernels on first use and sets up its workspaces. With
+  // copy-engine P2P (NCCL_P2P_USE_CUDA_MEMCPY=1) that first-use work inside the overlapped interior tiles deadlocked
+  // against NCCL's proxy thread (Sulis jobs 2290052, 2290161); after it, 50 overlapped steps ran (job 2290216)
+  bool hx_ran = false, hx_warm = false;
+  // TM_HALO_TIME=1 (#120), read per call: per exchange round, the GPU's wait for the halo between two events on the
+  // stream: from the pack (or, overlapped, the end of `during`'s work) to the unpack, i.e. the exchange's exposed
+  // time; and the callback's wall time. Totals (fwd, bwd) in memory_report (halo_gap_*_us, halo_cb_us,
+  // halo_rounds); the pairs are read when complete (hxt_drain: at the next call's start and in memory_report)
+  bool hxt = false;
+  struct HxtPair {
+    cudaEvent_t a = nullptr, b = nullptr;
+    int dir = 0;
+  };
+  mutable std::vector<HxtPair> hxt_pool;
+  mutable size_t hxt_used = 0;
+  mutable double hxt_gap_ms[2] = {0, 0}, hxt_cb_ms = 0;
+  mutable int64_t hxt_rounds = 0;
+  void hxt_drain() const {
+    for (size_t k = 0; k < hxt_used; ++k) {
+      float ms = 0;
+      if (cudaEventSynchronize(hxt_pool[k].b) == cudaSuccess &&
+          cudaEventElapsedTime(&ms, hxt_pool[k].a, hxt_pool[k].b) == cudaSuccess)
+        hxt_gap_ms[hxt_pool[k].dir] += ms;
+    }
+    hxt_used = 0;
+  }
+  HxtPair& hxt_next(int dir) {
+    if (hxt_used == hxt_pool.size()) {
+      HxtPair p;
+      CK(cudaEventCreate(&p.a));
+      CK(cudaEventCreate(&p.b));
+      hxt_pool.push_back(p);
+    }
+    HxtPair& p = hxt_pool[hxt_used++];
+    p.dir = dir;
+    return p;
+  }
+  // whether op i may do its own exchange: overlap on, a 3-class graph, untiled op, its one exchanged value its input 0
+  bool hx_delegate(int i) const;
+  // tiled layer starting at op i (a domain's owned rows: tiles cut at n_interior, cuda_engine.cu): the interior tiles
+  // run beside its one exchange (forward), the boundary tiles first and the interior ones beside the return (backward);
+  // not with host offload or host keep, whose buffers follow the tile order (hx_order: the same tile order, mode 2)
+  bool hx_tiled(int i) const;
+  bool hx_order(int i) const;
   // node values exchanged at op: in a layer after the first, the values op reads at edges' senders (conv's
   // features, edge_mlp's sender term), at their first such reader; with a halo set, or regardless (`any`)
   std::vector<int> halo_values(int op, bool any = false) const;
@@ -514,10 +575,7 @@ struct CudaEngineImpl {
   bool regrow_tiles = true;
   // grow_tiles (W2, TM_TILE_GROW=0 off): grow tiles the 15% margin held under 32k rows within half the headroom above
   // 2 GiB, and once more from the free memory measured after the first call (the regrow), as near the limit
-  bool grow_tiles = [] {
-    const char* e = std::getenv("TM_TILE_GROW");
-    return !(e && std::string(e) == "0");
-  }();
+  bool grow_tiles = env_on("TM_TILE_GROW");
   bool lazy_lists = false;
   DBuf<int32_t> lz_keys, lz_vals, lz_flag, ts_snodes, ts_sedges;
   DBuf<int64_t> lz_idx, ts_sptr;
@@ -606,6 +664,7 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return (#32)
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  uintptr_t counts_ghost_in = 0;  // and, for a domain, each owned atom's ghost neighbours (boundary rows), else 0
   // positions (device float64 [N, 3], input order) for the spatial node order of the next device graph build (#109):
   // compute()'s positions, or set_order_positions before prepare_graph(_counts); cleared after each build
   const double* order_pos = nullptr;
@@ -833,6 +892,7 @@ struct CudaEngineImpl {
   struct HOff {
     int v = -1, seg = -1, from = -1, after = -1;  // value, tiled segment, op after which to copy / to join
     int64_t host_off = 0;                         // elements into h_host
+    bool late = false;  // domain halo: copied after its layer's forward exchange (h_store_value), not after `from`
   };
   std::vector<HOff> h_list;          // what the current plan offloads (host_offload_active: non-empty)
   std::vector<int> h_seg;            // per tiled segment: index into h_list, or -1
@@ -849,10 +909,7 @@ struct CudaEngineImpl {
   // Prefetch (TM_H_PREFETCH=0: off, A/B): tile t+1's sender lists (and regenerated edges) are built and its misses
   // assigned to slots before tile t computes, and their rows are copied on h_stream beside tile t; slots that tile t
   // reads are not given to tile t+1 (the cache holds both tiles' senders). Same values, so the same bits.
-  bool h_prefetch = [] {
-    const char* e = std::getenv("TM_H_PREFETCH");
-    return !(e && std::string(e) == "0");
-  }();
+  bool h_prefetch = env_on("TM_H_PREFETCH");
   cudaEvent_t h_pev[3] = {nullptr, nullptr, nullptr};  // copy of an even / odd tile done; assignment done
   int64_t h_last_nsnd = 0;                             // senders of the tile assigned last
   // tile t's senders into the row cache: assign its misses to slots (stream), copy their rows (on h_stream when
@@ -876,6 +933,8 @@ struct CudaEngineImpl {
   void h_release_pinned();  // frees h_host (no throw)
   void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
+  void h_store_value(int v);         // after v's forward halo exchange: start the copies of `late` entries of v
+  void h_copy(size_t k);             // start the copy of h_list[k] on h_stream (after the compute stream's work)
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache
   void h_tile(const Tile& t, int tid, int k);  // fetch this tile's sender rows, bind them for the conv
   void h_end(int k);                 // after that block (TM_DEBUG: rows fetched)
@@ -1012,6 +1071,11 @@ struct CudaEngineImpl {
     if (ev_in) cudaEventDestroy(ev_in);
     if (ev_out) cudaEventDestroy(ev_out);
     if (g.scr_ev) cudaEventDestroy(g.scr_ev);
+    if (hx_ev) cudaEventDestroy(hx_ev);
+    for (auto& p : hxt_pool) {
+      cudaEventDestroy(p.a);
+      cudaEventDestroy(p.b);
+    }
     if (gstream) cudaStreamDestroy(gstream);
     // Buffer members are destroyed next, while this device is still current.
   }
@@ -1102,7 +1166,7 @@ bool build_graph_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
                         const int32_t* system, const int32_t* sender, const int32_t* receiver,
                         const int32_t* shifts = nullptr);  // shifts: also record their width (g.shift_width, #118)
 bool build_graph_counts_device(TM_NS::CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
-                               const int32_t* system, const int64_t* counts);
+                               const int32_t* system, const int64_t* counts, const int64_t* ghost_counts = nullptr);
 void tile_receiver(TM_NS::CudaEngineImpl& E, const TM_NS::CudaEngineImpl::Tile& t);
 void ensure_receiver(TM_NS::CudaEngineImpl& E);
 void ensure_transpose(TM_NS::CudaEngineImpl& E);

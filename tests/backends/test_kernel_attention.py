@@ -11,6 +11,7 @@ from support.process_helpers import python_env, run_python
 
 from support.helpers import make_model, sample_structures
 from support.model_cases import VARIANTS
+from support.devices import skip_unless_cuda
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -112,10 +113,7 @@ def test_att_lean_mlp_matches_original_cpu(tmp_path, name, precision):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", ATT)
 def test_att_lean_mlp_matches_original_cuda(tmp_path, name, precision):
-    import torch
-    import turbomace._core as core
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     _lean_matches_original(tmp_path, name, "cuda", precision)
 
 
@@ -125,10 +123,7 @@ def test_att_lean_mlp_matches_original_cuda(tmp_path, name, precision):
 def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
     """The Att conv's receiver pass writes dE/dR instead of adding into a zeroed buffer (TM_ATT_OVW=0 zeroes and
     adds): bit-identical, on the NVRTC and the generic kernels."""
-    import torch
-    import turbomace._core as core
-    if not (core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     a = _run(tmp_path, "cuda", {"TM_JIT": jit, "TM_GRAPH": "0"})
     b = _run(tmp_path, "cuda", {"TM_ATT_OVW": "0", "TM_JIT": jit, "TM_GRAPH": "0"})
     _same_bits(a, b, precision)

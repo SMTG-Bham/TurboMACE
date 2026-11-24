@@ -652,7 +652,7 @@ struct CRadial : COp {
   // OMAT-0 medium, 1080 atoms of SrTiO3 on an A100: unchunked 14.1/20.0 ms (fp32/fp64), 1 GiB 14.3/20.4 ms,
   // 256 MiB 15.0/22.0 ms
   static int64_t chunk_edges(int64_t mw) {
-    static const int64_t env = [] { const char* v = std::getenv("TM_REX_CHUNK"); return v ? std::atoll(v) : 0; }();
+    static const int64_t env = env_int("TM_REX_CHUNK", 0);
     if (env > 0) return env;
     return std::max<int64_t>(1024, (int64_t(1) << 30) / (4 * std::max<int64_t>(mw, 1) * int64_t(sizeof(fp))));
   }
@@ -740,10 +740,7 @@ struct CRadial : COp {
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
       // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
-      static const bool planes_env = [] {
-        const char* v = std::getenv("TM_SPLINE_PLANES");
-        return !(v && std::string(v) == "0");
-      }();
+      static const bool planes_env = env_on("TM_SPLINE_PLANES");
       const bool planes = std::is_same_v<fp, double> && planes_env;
       auto dix = [no, planes](int64_t q, int64_t c, int k) -> size_t {
         return planes ? size_t(q * 4 * no + (k >> 1) * 2 * no + c * 2 + (k & 1)) : size_t((q * no + c) * 4 + k);
@@ -753,10 +750,7 @@ struct CRadial : COp {
       // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
       // DBuf::upload(vector). Default: one uninitialised device-typed buffer filled by the rows in parallel
       // (MACE-OMAT-0 medium, three elements: 871 MB in fp32, three serial passes before).
-      static const bool par = [] {
-        const char* v = std::getenv("TM_TABLE_PAR");
-        return !(v && std::string(v) == "0");
-      }();
+      static const bool par = env_on("TM_TABLE_PAR");
       if (par) {
         const size_t n = R.host.table.size();
         std::unique_ptr<fp[]> il(new fp[n]);
@@ -807,7 +801,7 @@ struct CRadial : COp {
   // [2 chunk, ncol] layer output in the scratch nor the k_rex_out pass over it remain, and the scratch only holds
   // the hidden widths (much larger chunks in the same 1 GiB).
   static bool direct_on() {
-    static const bool on = [] { const char* v = std::getenv("TM_REX_DIRECT"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_REX_DIRECT");
     return on;
   }
   static bool direct(const Group& G) {
@@ -900,7 +894,7 @@ struct CRadial : COp {
     if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(false, false, m, n, k, 1.0, A, k, B, n, 0.0, C, ldc);
   }
   static bool values_on() {
-    static const bool on = [] { const char* v = std::getenv("TM_REX_VALUES"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_REX_VALUES");
     return on;
   }
   // The MLP of groups [g0, g1) for global edges [ebase, ebase + Ne) of the view, written as Wm[(e - ebase) * ld + col -
@@ -1141,7 +1135,7 @@ struct CZbl : COp {
     z.p = int(p.i("p"));
     z.a_exp = p.f("a_exp");
     z.a_pref = p.f("a_prefactor");
-    { const char* v = std::getenv("TM_ZBL_SKIP"); z.skip = !(v && std::string(v) == "0"); }
+    z.skip = env_on("TM_ZBL_SKIP");
     radii.upload(p.reals("radii"));
     Z.upload(p.reals("Z"));
     z.radii = radii.p;
@@ -1232,7 +1226,7 @@ struct CEdgeMlp : COp {
   // lean path (#23 att): last layer linear and at least one hidden layer; TM_ATT_MLP=0 keeps the old path (A/B)
   DBuf<fp> Hb;  // the current hidden activation (masked for the last hidden layer)
   bool lean() const {
-    static const bool on = [] { const char* v = std::getenv("TM_ATT_MLP"); return !(v && std::string(v) == "0"); }();
+    static const bool on = env_on("TM_ATT_MLP");
     return on && W.size() >= 2 && act.back() < 0;
   }
   void forward_lean(CudaEngineImpl& E) {
@@ -1375,7 +1369,7 @@ int64_t rex_held(const CudaEngineImpl& E) {
 }
 
 bool rex_view_on() {
-  static const bool on = [] { const char* v = std::getenv("TM_REX_VIEW"); return !(v && std::string(v) == "0"); }();
+  static const bool on = env_on("TM_REX_VIEW");
   return on;
 }
 // Per provider, budget the widest consumer over its largest view; untiled consumers retain graph-sized weights.

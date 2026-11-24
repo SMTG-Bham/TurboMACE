@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 from .._segsum import index_add_
+from .._validation import count
 from .base import Constraint, _Packed, _cat, _check_range, _mic_image, _number
 from .bonds import FixBondLengths
 
@@ -136,9 +137,7 @@ class FixInternals(Constraint):
         if not (self.bonds or self.angles_deg or self.dihedrals_deg or self.bondcombos):
             raise ValueError("FixInternals needs at least one bond, angle, dihedral or bond combination")
         self.tolerance = _number("tolerance", tolerance, positive=True)
-        if isinstance(maxiter, bool) or not isinstance(maxiter, (int, np.integer)) or maxiter < 1:
-            raise ValueError(f"maxiter must be a positive integer, got {maxiter!r}")
-        self.maxiter = int(maxiter)
+        self.maxiter = count("maxiter", maxiter)
 
     @staticmethod
     def _simple(name, items, k):

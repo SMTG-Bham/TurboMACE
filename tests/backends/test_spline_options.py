@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from support.helpers import make_model, sample_structures
+from support.devices import skip_unless_cuda
 from turbomace import _core, load
 from turbomace.export.mace_export import export_model
 
@@ -19,10 +20,7 @@ def program():
 @pytest.fixture(params=["Engine", pytest.param("CudaEngine", marks=pytest.mark.cuda)])
 def native_engine(request):
     if request.param.startswith("Cuda"):
-        import torch
-
-        if not (_core.has_cuda and torch.cuda.is_available()):
-            pytest.skip("needs CUDA build and device")
+        skip_unless_cuda()
     return getattr(_core, request.param)(3, 1, 0, 4.5)
 
 
@@ -91,10 +89,7 @@ def test_cpu_option_changes_reprepare_and_reset_error(program):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_reprepare_resets_error(program, precision):
-    import torch
-
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     structures = sample_structures()
     tm = load(program, device="cuda", precision=precision, spline_tol=1e-4)
     tm.compute(structures)

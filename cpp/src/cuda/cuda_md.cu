@@ -8,6 +8,7 @@
 #include <string>
 
 #include "turbomace/cuda_md.hpp"
+#include "cuda_buffer.hpp"
 
 namespace turbomace {
 namespace {
@@ -157,10 +158,12 @@ __global__ void k_md_post(int64_t n3, double half, double* __restrict__ vel, con
   if (e == 0) *nstep += 1;
 }
 
+// A failed launch: cuda_detail::OutOfMemory for an allocation failure (so callers can back off), else
+// cuda_detail::RuntimeError; both are std::runtime_error with the same message as before.
 inline void check_launch(const char* what) {
   const cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess)
-    throw std::runtime_error(std::string("md step kernel (") + what + "): " + cudaGetErrorString(e));
+    cuda_detail::throw_cuda_error(e, std::string("md step kernel (") + what + "): " + cudaGetErrorString(e));
 }
 
 }  // namespace

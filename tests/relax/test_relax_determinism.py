@@ -13,9 +13,11 @@ import pytest
 import torch
 from ase.build import bulk
 
+from support.devices import requires_cuda
 from turbomace._segsum import Segments, index_add_, segment_sum
 
-needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+# torch's own CUDA kernels (segment sums), no engine: a CUDA device torch sees is enough
+needs_torch_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 
 
 def _case(seed, n_groups=300, max_rows=60, cols=()):
@@ -58,7 +60,7 @@ def test_cpu_keeps_index_add():
 
 
 @pytest.mark.cuda
-@needs_cuda
+@needs_torch_cuda
 def test_cuda_sums_are_fixed_order_and_accurate():
     """On CUDA: the same bits on every call and in a captured CUDA graph, within float64 rounding of the exact
     sums (error below n eps sum|v| per group), zero for empty groups, and the same with a sorted index and host
@@ -103,7 +105,7 @@ def test_cuda_sums_are_fixed_order_and_accurate():
 
 
 @pytest.mark.cuda
-@needs_cuda
+@needs_torch_cuda
 def test_cuda_layout_sums_do_not_depend_on_other_systems():
     """A system's sum depends only on its own rows: the same bits with other systems around it (batching,
     padding to bucket sizes) and with a variable cell's rows after all atom rows."""
@@ -155,7 +157,7 @@ def _structures(n=24, seed=0):
 
 
 @pytest.mark.cuda
-@needs_cuda
+@requires_cuda
 def test_cuda_relaxations_repeat_bit_for_bit(synthetic):
     """Two identical batched relaxations on CUDA (L-BFGS and FIRE with ExpCell, L-BFGS at a fixed cell) give the
     same energies, positions, cells and step counts bit for bit. ``refill="eager"``: ``"auto"`` times the steps, so
@@ -178,7 +180,7 @@ def test_cuda_relaxations_repeat_bit_for_bit(synthetic):
 
 
 @pytest.mark.cuda
-@needs_cuda
+@requires_cuda
 def test_cuda_fast_refill_equals_the_previous_path(synthetic, monkeypatch):
     """``TM_REFILL_FAST=0`` and the default give the same results bit for bit on CUDA (eager refills, a small
     budget: stashed harvests, packed index tensors, a cell stiffness scale only for the optimiser that reads it)."""

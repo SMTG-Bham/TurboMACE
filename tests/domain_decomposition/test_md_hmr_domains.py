@@ -7,31 +7,16 @@ import os
 import numpy as np
 import pytest
 
-from turbomace import _core
+from support.devices import skip_unless_cuda
+from support.molecules import water_lattice
 
 pytestmark = pytest.mark.cuda
-
-
-def _water(n=5, spacing=3.1, seed=0):
-    from ase import Atoms
-    from ase.build import molecule
-
-    rng = np.random.default_rng(seed)
-    out = Atoms(cell=np.eye(3) * n * spacing, pbc=True)
-    for ix in range(n):
-        for iy in range(n):
-            for iz in range(n):
-                w = molecule("H2O")
-                w.rotate(rng.uniform(0, 360), rng.normal(size=3), center="COP")
-                w.translate(np.array([ix, iy, iz]) * spacing + spacing / 2 - w.get_center_of_mass())
-                out += w
-    return out
 
 
 def _system():
     from turbomace.md import repartition_masses
 
-    return repartition_masses(_water())
+    return repartition_masses(water_lattice())
 
 
 def _kw():
@@ -63,11 +48,9 @@ def _worker(rank, size, port, model_path, out_dir):
 
 
 def test_hmr_and_rigid_bonds_over_domains_match_one_gpu(tmp_path):
-    import torch
     import torch.multiprocessing as mp
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs a CUDA build and a device")
+    skip_unless_cuda()
     from support.helpers import make_model
     from turbomace import load
     from turbomace.export.mace_export import export_model

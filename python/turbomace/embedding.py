@@ -15,6 +15,7 @@ ALIASES : dict of str to tuple of str
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Dict, Optional
 
 import numpy as np
@@ -205,12 +206,48 @@ def joint_embedding(program, system: np.ndarray, n_systems: int,
     return _embed_rows(program, spec, rows, len(system))
 
 
+_ABSENT = object()
+
+
+def system_value(store, keys, default=None, *, keep_none=False):
+    """The value of the first of ``keys`` found in ``store``, else ``default``: the one lookup of the per-system
+    inputs (total charge, spin multiplicity, external field, embedding features) of every front end.
+
+    Parameters
+    ----------
+    store : mapping or object
+        ``atoms.info`` or ``atoms.arrays`` (any mapping), or an object whose attributes are read (a torch-sim state).
+    keys : sequence of str
+        Names in lookup order, e.g. ``("total_charge", "charge")``.
+    default : optional
+        Returned when no key gives a value.
+    keep_none : bool, optional
+        How a key that is present with the value ``None`` counts. ``False`` (polar inputs, the joint embedding,
+        torch-sim): as absent, the lookup goes on to the next key. ``True`` (``Dispersion.charges_from_atoms``): the
+        ``None`` is returned (and then rejected by the caller's validation).
+    """
+    get = store.get if isinstance(store, Mapping) else (lambda key, d: getattr(store, key, d))
+    for key in keys:
+        v = get(key, _ABSENT)
+        if v is _ABSENT or (v is None and not keep_none):
+            continue
+        return v
+    return default
+
+
+def system_inputs_from_atoms(atoms_list, keys, defaults, *, keep_none=False):
+    """Per-system inputs of ASE structures from ``atoms.info``: ``{name: [value of each structure]}``.
+
+    ``keys`` maps each name to its lookup keys (name, then aliases), ``defaults`` gives each name's value for a
+    structure without one; ``keep_none`` as in :func:`system_value`.
+    """
+    return {name: [system_value(at.info, ks, defaults[name], keep_none=keep_none) for at in atoms_list]
+            for name, ks in keys.items()}
+
+
 def _atoms_value(store, name):
     """The value of feature ``name`` in ``store`` (``atoms.info`` or ``atoms.arrays``), by name then alias."""
-    v = store.get(name)
-    for alias in ALIASES.get(name, ()):
-        v = store.get(alias, v) if v is None else v
-    return v
+    return system_value(store, (name,) + ALIASES.get(name, ()))
 
 
 def _per_atom_parts(feature, atoms_list):

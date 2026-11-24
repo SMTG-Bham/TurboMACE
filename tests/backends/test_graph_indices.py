@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from support.helpers import make_model
-from turbomace import Graph, _core, load
+from support.devices import skip_unless_cuda
+from turbomace import Graph, load
 from turbomace.export.mace_export import export_model
 
 
@@ -22,10 +23,7 @@ def program():
 def models(request, program):
     device, precision = request.param
     if device == "cuda":
-        import torch
-
-        if not (_core.has_cuda and torch.cuda.is_available()):
-            pytest.skip("needs CUDA build and device")
+        skip_unless_cuda()
     kwargs = dict(device=device, precision=precision,
                   radial="exact" if device == "cpu" else "spline")
     return load(program, **kwargs), load(program, **kwargs)

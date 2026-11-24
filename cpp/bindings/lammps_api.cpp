@@ -33,8 +33,9 @@ namespace {
 enum Kind { kCuda64 = 0, kCuda32 = 1, kCpu64 = 2, kCpu32 = 3, kMetal = 4 };
 
 #ifdef TURBOMACE_CUDA
+// the engine's CUDA error classes (cuda_buffer.hpp): an allocation failure is cuda_detail::OutOfMemory
 void ck(cudaError_t e, const char* what) {
-  if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
+  if (e != cudaSuccess) turbomace::cuda_detail::throw_cuda_error(e, std::string(what) + ": " + cudaGetErrorString(e));
 }
 
 struct Buf : turbomace::cuda_detail::DeviceBuffer<char> {

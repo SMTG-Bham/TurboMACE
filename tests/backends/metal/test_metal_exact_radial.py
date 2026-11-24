@@ -14,16 +14,17 @@ import numpy as np
 import pytest
 
 from support.model_cases import VARIANTS, engine_on_oracle_graph
-from turbomace import Graph, TurboMACEWarning, _core, load
+from support.devices import requires_metal
+from support.tolerances import FP32_CONTRACT
+from turbomace import Graph, TurboMACEWarning, load
 
 torch = pytest.importorskip("torch")
 mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs torch MPS")
 
 pytestmark = [pytest.mark.metal,
-              pytest.mark.skipif(not _core.has_metal or not _core.metal_devices(),
-                                 reason="needs a Metal device")]
+              requires_metal]
 
-TOL = {"energy": 2e-5, "forces": 2e-4, "stress": 2e-5}  # as test_metal_matches_mace, relative above 1
+TOL = dict(zip(("energy", "forces", "stress"), FP32_CONTRACT))  # as test_metal_matches_mace, relative above 1
 
 
 def errors(ref, r, batch):

@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from support.process_helpers import run_native_test
+from support.devices import skip_unless_cuda
 
 
 def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
@@ -23,11 +24,8 @@ def test_cuda_engine_failure_recovery(tmp_path, precision, code):
     """An injected out-of-memory error (cudaErrorMemoryAllocation) leaves the engine usable: the same
     engine then evaluates both graphs correctly. Any other CUDA error (cudaErrorLaunchFailure here)
     fails closed and needs a reload."""
-    import torch
-    from turbomace import _core
 
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     compiler = shutil.which("cc")
     if sys.platform != "linux" or compiler is None:
         pytest.skip("fault injection uses Linux LD_PRELOAD and a C compiler")

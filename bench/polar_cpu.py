@@ -10,14 +10,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
 import sys
 import time
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bench.suite import _EnvironmentWatch, _source_metadata, timing_stats
+from bench.suite import _EnvironmentWatch, _peak_rss_bytes, _source_metadata, timing_stats
 
 
 def main():
@@ -64,7 +63,7 @@ def main():
         assert np.array_equal(result[key], expected[key]), key
     # Separate scopes: process high-water RSS, then retained operator buffers; profiles are
     # collected afterwards and never enter the timed samples or the RSS measurement.
-    peak_rss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_rss_kib = _peak_rss_bytes() // 1024
     workspace = tm.engine.memory_report()
     affinity = {tid: sorted(os.sched_getaffinity(int(tid))) for tid in os.listdir("/proc/self/task")}
     tm.engine.reset_profile()

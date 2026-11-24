@@ -5,17 +5,15 @@ the tool itself reported, final/initial volume, max force, max stress, step coun
 scan of the synthetic model, and ASE (BFGS + FrechetCellFilter, TurboMACE calculator) as a third
 opinion.
 """
-import sys
 import time
 
 import numpy as np
 import torch
 
-sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "tests"))
 from ase.build import bulk
 from ase.filters import FrechetCellFilter
 from ase.optimize import BFGS
-from support.helpers import make_model
+from turbomace._testing import make_model
 
 import torch_sim as ts
 from turbomace import load

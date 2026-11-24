@@ -13,18 +13,9 @@ import numpy as np
 import pytest
 
 from support.process_helpers import python_env, run_python
+from support.devices import requires_cuda
 
-import turbomace._core as core
-
-HAS_GPU = False
-try:
-    import torch
-
-    HAS_GPU = bool(core.has_cuda and torch.cuda.is_available())
-except ImportError:  # pragma: no cover
-    pass
-
-pytestmark = [pytest.mark.cuda, pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")]
+pytestmark = [pytest.mark.cuda, requires_cuda]
 
 _CHILD = """
 import sys, dataclasses, numpy as np

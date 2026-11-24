@@ -55,11 +55,14 @@ def _is_device_oom(kind, exc: BaseException) -> bool:
     return _is_cuda_oom(kind, exc)
 
 
-def _release_device_workspace(kind, model):
-    """Release retryable workspace using the owning backend's allocator."""
+def _release_device_workspace(kind, model, workspace=True):
+    """Release retryable workspace using the owning backend's allocator.
+
+    ``workspace=False`` keeps the engine's workspace and returns only the allocator caches (``TurboMACE.compute`` on
+    CUDA backs off this way)."""
     engine = getattr(model, "engine", None)
     release = getattr(engine, "release_workspace", None)
-    if callable(release):
+    if workspace and callable(release):
         release()
     if kind == "hip" and hasattr(model, "_hx_cache"):
         model._hx_cache = None
@@ -84,9 +87,9 @@ def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
     if getattr(tm, "dispersion", None) is not None:
         kw = dict(cells=cell, pbc=pbc, total_charges=None if charges is None else charges[idx])
     if polar is not None:
-        q = polar["total_charge"][idx]
-        if kw.get("total_charges") is not None and not np.array_equal(np.asarray(kw["total_charges"]), q):
-            raise ValueError("the D4 total charge and the polar model's total charge differ")
+        from .polar import reconcile_charges
+
+        q = reconcile_charges(kw.get("total_charges"), polar["total_charge"][idx])
         kw.update(cells=cell, pbc=pbc, total_charges=q, total_spins=polar["total_spin"][idx],
                   external_fields=polar["external_field"][idx])
     return kw

@@ -3,7 +3,7 @@
 # (each release extracts its own; black box: the package's own CLI). Run inside scripts/cluster/envs/sx012.sh:
 #   bash scripts/cluster/envs/sx012.sh bash bench/plan/sx_extract.sh
 set -o pipefail
-ROOT=/rds/projects/s/scanlodo-sse-workflows/TurboMACE
+ROOT=${TM_PROJECT:?run inside scripts/cluster/envs/sx012.sh (it exports TM_PROJECT, the project root)}
 OUT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cache/sxjson012
 mkdir -p "$OUT"
 extract() {  # name, model path, atomic numbers...

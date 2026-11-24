@@ -13,21 +13,13 @@ import pytest
 
 from support.process_helpers import python_env, run_python
 
-import turbomace._core as core
 from support.helpers import (assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy,
                      make_model, mace_oracle, sample_structures)
 from support.model_cases import VARIANTS, engine_on_oracle_graph
+from support.devices import requires_cuda
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
-HAS_GPU = False
-try:
-    import torch
-
-    HAS_GPU = bool(core.has_cuda and torch.cuda.is_available())
-except ImportError:  # pragma: no cover
-    pass
-needs_gpu = pytest.mark.skipif(not HAS_GPU, reason="needs a CUDA build and device")
 
 
 def _errors(o, r):
@@ -117,7 +109,7 @@ def test_cpu_is_bitwise_deterministic(qual):
     qual.note("1 determinism", "cpu repeat is bitwise identical", 0.0)
 
 
-@needs_gpu
+@requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
@@ -144,7 +136,7 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
         qual.check("1 cuda fp32 vs mace", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
 
 
-@needs_gpu
+@requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_is_bitwise_deterministic(precision, qual):
@@ -190,7 +182,7 @@ def _run_child(precision, **env_overrides):
     return _CHILD_RUNS[key]
 
 
-@needs_gpu
+@requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_jit_against_generic_kernels(precision, qual):
@@ -202,7 +194,7 @@ def test_jit_against_generic_kernels(precision, qual):
         qual.check("1 jit vs generic", f"{precision} {k} (relative)", rel, tol)
 
 
-@needs_gpu
+@requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_graph_replay_matches_eager_bitwise(precision, qual):

@@ -149,6 +149,15 @@ void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int
                       int64_t S, const int32_t* species, const int32_t* system,
                       const int32_t* sender, const int32_t* receiver);
 
+// build_graph_host with the nodes sorted by (class, species) instead of species alone, as the halo contract needs
+// (#40: owned rows first, ghosts last). key[i] = species[i] + n_elements * class(i) for n_classes classes; the caller
+// chooses the classes. elem_ptr then has n_classes * n_elements + 1 entries (class-major) and the graph's species
+// and n_el are the plain species again. With one class this is build_graph_host.
+void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
+                            std::vector<int64_t>& edge_perm, int n_elements, int n_classes, int64_t N, int64_t E,
+                            int64_t S, const int32_t* key, const int32_t* system, const int32_t* sender,
+                            const int32_t* receiver);
+
 TM_PREC_BEGIN
 struct Op {
   std::vector<int> in;

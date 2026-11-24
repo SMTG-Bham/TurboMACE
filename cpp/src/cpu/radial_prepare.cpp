@@ -76,10 +76,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     // The MLP sees the pair only through the transform, which depends on radii[s] + radii[t]: pairs
     // with the same sum (e.g. Zr and Hf, both 1.75 A) get bit-identical tables, so they share one
     // (TM_PAIR_DEDUP=0: one table per unordered pair, for A/B).
-    const bool dedup = [] {
-      const char* v = std::getenv("TM_PAIR_DEDUP");
-      return !(v && std::string(v) == "0");
-    }();
+    const bool dedup = env_on("TM_PAIR_DEDUP");
     dedup_used = dedup;
     std::vector<double> sums;
     for (size_t i = 0; i < pres.size(); ++i)
@@ -103,10 +100,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   }
   const int64_t P = int64_t(pairs.size());
   per_pair = pair_grid && P > 1;
-  const bool fine_steps = per_pair && [] {
-    const char* v = std::getenv("TM_GRID_STEPS");
-    return !(v && std::string(v) == "0");
-  }();
+  const bool fine_steps = per_pair && env_on("TM_GRID_STEPS");
   const int64_t NG = per_pair ? P : 1;  // grids: one per table, or one shared
   // TM_PROFILE: phase times of the table build on stderr (model load / first call setup cost)
   const bool prof = turbomace::env_flag("TM_PROFILE");
@@ -127,10 +121,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   const double rmin = eng.opt.spline_rmin;
   // The table build evaluates the MLP in batches (exact_rows, GEMMs per layer; #23 follow-up) instead of one
   // distance at a time. TM_TABLE_BATCH=0 keeps the per-distance evaluation (A/B).
-  static const bool batched = [] {
-    const char* v = std::getenv("TM_TABLE_BATCH");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool batched = env_on("TM_TABLE_BATCH");
   // value and d/dr of n distances for pair (s, t): rows of Y/D [n, n_out]
   auto eval_rows = [&](int64_t n, const double* rr, int s, int t, double* Y, double* D, RexBuf<double>& buf) {
     if (batched) {
@@ -148,10 +139,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // Reuse of the earlier build (#295, TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
   // their grids and rows when everything the search reads is the same. A pair's grid depends only on its own MLP
   // values and on the column scale colmax, so a larger element set changes it only through colmax.
-  static const bool incr_env = [] {
-    const char* v = std::getenv("TM_TABLE_INCR");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool incr_env = env_on("TM_TABLE_INCR");
   const bool want_incr = incremental && incr_env && per_pair;
   std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
@@ -312,10 +300,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // TM_TABLE_LEVEL=0 (A/B): one task per (grid, segment) walks its powers of two over its pairs in order.
   // Default: level-synchronous, one task per (active grid-segment, pair) at each power, a segment stops once
   // all its pairs meet the tolerance. Same evaluations and the same maxima, so the same tables.
-  static const bool by_level = [] {
-    const char* v = std::getenv("TM_TABLE_LEVEL");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool by_level = env_on("TM_TABLE_LEVEL");
   blas_serial();
   if (by_level) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
@@ -480,10 +465,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     return;
   }
   const auto t_fill0 = clk::now();
-  static const bool par_alloc = [] {
-    const char* v = std::getenv("TM_TABLE_PAR");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool par_alloc = env_on("TM_TABLE_PAR");
   table_cache.valid = false;  // the table is replaced below; the entries stay readable until the new cache is stored
   decltype(table) old_table;
   if (n_reused > 0) old_table.swap(table);
@@ -529,10 +511,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   double t_mlp = 0;
   // TM_TABLE_SIMD=0 (A/B): the stored-table error measured column by column through scaled_error. Default: one
   // vectorised pass per sample point when every column scale is positive and finite (same values).
-  static const bool simd_env = [] {
-    const char* v = std::getenv("TM_TABLE_SIMD");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool simd_env = env_on("TM_TABLE_SIMD");
   const bool simd_measure = simd_env && std::all_of(colmax.begin(), colmax.end(), [](double v) {
     return v > 0 && v <= std::numeric_limits<double>::max();
   });

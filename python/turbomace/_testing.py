@@ -33,7 +33,12 @@ def make_model(
     radial_type="bessel",
     embedding=False,
     mlp="8x0e",
+    num_bessel=6,
+    avg_num_neighbors=7.3,
+    radial_MLP=(16, 16),
 ):
+    """A seeded synthetic mace-torch ``ScaleShiftMACE`` (``MACE`` with ``scale_shift=False``), every parameter
+    randomised. ``mlp`` is the readout ``MLP_irreps``; ``radial_MLP`` the hidden widths of the radial network."""
     import numpy as np
     import torch
     from e3nn import o3
@@ -47,7 +52,7 @@ def make_model(
     e0 = np.random.default_rng(seed).normal(size=(n_heads, len(zs)) if heads else len(zs))
     kw = dict(
         r_max=r_max,
-        num_bessel=6,
+        num_bessel=num_bessel,
         num_polynomial_cutoff=5,
         max_ell=max_ell,
         interaction_cls=cls,
@@ -57,7 +62,7 @@ def make_model(
         hidden_irreps=o3.Irreps(hidden),
         MLP_irreps=o3.Irreps(mlp),
         atomic_energies=e0,
-        avg_num_neighbors=7.3,
+        avg_num_neighbors=avg_num_neighbors,
         atomic_numbers=list(zs),
         correlation=correlation,
         gate=torch.nn.functional.silu,
@@ -66,7 +71,7 @@ def make_model(
         apply_cutoff=apply_cutoff,
         use_reduced_cg=False,
         use_agnostic_product=agnostic,
-        radial_MLP=[16, 16],
+        radial_MLP=list(radial_MLP),
         heads=heads,
         readout_cls=getattr(blocks, readout),
         radial_type=radial_type,

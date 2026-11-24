@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from support.lowering_cases import Recorder as _Recorder
+from support.devices import skip_unless_cuda, skip_unless_metal
 from turbomace import _core
 
 NL = ["nonlinear", "nonlinear_mixed"]
@@ -94,9 +95,7 @@ def test_cpu_fused_matches_unfused(name, precision, monkeypatch):
 @pytest.mark.parametrize("name", NL)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_fused_matches_unfused(name, precision, monkeypatch):
-    import torch
-    if not (_core.has_cuda and torch.cuda.is_available()):
-        pytest.skip("needs CUDA build and device")
+    skip_unless_cuda()
     _check(_both(name, "cuda", precision, monkeypatch, tile_rows=(7, 40)),
            1e-12 if precision == "fp64" else 2e-6)
 
@@ -104,15 +103,13 @@ def test_cuda_fused_matches_unfused(name, precision, monkeypatch):
 @pytest.mark.metal
 @pytest.mark.parametrize("name", NL)
 def test_metal_fused_matches_unfused(name, monkeypatch):
-    if not _core.has_metal:
-        pytest.skip("needs a Metal build")
+    skip_unless_metal()
     _check(_both(name, "metal", "fp32", monkeypatch), 2e-6)
 
 
 @pytest.mark.metal
 def test_metal_lowers_nl_gate(monkeypatch):
-    if not _core.has_metal:
-        pytest.skip("needs a Metal build")
+    skip_unless_metal()
     from turbomace import lowering
 
     calls = []

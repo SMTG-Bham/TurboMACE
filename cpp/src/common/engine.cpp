@@ -41,8 +41,7 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
 // engine only (the CUDA, HIP and Metal engines build their ops elsewhere and are unchanged).
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   const double tiny = double(std::numeric_limits<real>::min());
-  const char* flush_env = std::getenv("TM_FLUSH_SUBNORMAL");
-  const bool flush = !(flush_env && flush_env[0] == '0');
+  const bool flush = env_on_prefix("TM_FLUSH_SUBNORMAL");
   bool below = false;
   int64_t nsub = 0;
   for (const auto& kv : p.F)
@@ -151,10 +150,8 @@ void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_
 }
 
 int64_t Engine::halo_width() const {
-  int64_t w = 0;
-  for (size_t i = 0; i < ops.size(); ++i)
-    for (int v : halo_values(i, true)) w = std::max(w, values[size_t(v)].width());
-  return w;
+  return detail::halo_width(
+      ops.size(), [&](size_t i) { return halo_values(i, true); }, [&](int v) { return values[size_t(v)].width(); });
 }
 
 std::vector<int> Engine::halo_values(size_t op, bool any) const {
@@ -200,23 +197,10 @@ void Engine::halo_map() {
 }
 
 namespace {
-// TM_HALO_PAR=0 (#312): the serial halo exchange (reverse pack, zeroing and owner sums in one thread, the element
-// address searched per element). Default: every pass parallel, the owner sums per distinct owned row in the same
-// slot order, so the results are the same bytes.
-bool halo_par() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_HALO_PAR");
-    return !(v && std::string(v) == "0");
-  }();
-  return on;
-}
 // TM_HALO_OVW=0 (#312): no first-writer overwrite at all while a halo is set (every gradient zeroed), as before.
 // Default: overwrite where no one reads the ghost rows the first writer leaves unwritten (Engine::plan).
 bool halo_ovw() {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_HALO_OVW");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool on = env_on("TM_HALO_OVW");
   return on;
 }
 }  // namespace
@@ -244,7 +228,7 @@ void Engine::halo_exchange(int v, bool reverse) {
   if (halo.sendbuf.size() < cap) halo.sendbuf.resize(cap);
   if (halo.recvbuf.size() < cap) halo.recvbuf.resize(cap);
   real* src = reverse ? d.grad.data() : d.data.data();
-  if (halo_par()) {  // #312: every pass in parallel; each element written by one task, sums in the serial order
+  if (detail::halo_par()) {  // #312: every pass in parallel; each element written by one task, sums in the serial order
     std::vector<int64_t> cb(static_cast<size_t>(chunk)), cd(static_cast<size_t>(chunk));  // column base, row stride
     const int64_t nu = int64_t(halo.recv_uniq.size()), no = int64_t(halo.own_row.size());
     for (int64_t q0 = 0; q0 < width; q0 += chunk) {
@@ -328,10 +312,7 @@ void Engine::halo_exchange(int v, bool reverse) {
 // With a halo, the ghosts (its receive rows) sort after the owned rows, by (ghost, species): the row-local ops
 // after the first interaction layer then process only the owned rows (#40, as the CUDA engine's tiles do).
 bool Engine::skip_ghosts() const {
-  static const bool on = [] {
-    const char* v = std::getenv("TM_SKIP_GHOSTS");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool on = env_on("TM_SKIP_GHOSTS");
   return on && halo.on && !halo.recv_user.empty();
 }
 
@@ -346,12 +327,11 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
     build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
     return;
   }
-  std::vector<int32_t> key(species, species + N);
+  std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
   for (int32_t r : halo.recv_user)
     if (key[size_t(r)] < n_elements) key[size_t(r)] += n_elements;
-  build_graph_host(g, node_perm, node_inv, edge_perm, 2 * n_elements, N, E, S, key.data(), system, sender, receiver);
-  for (auto& v : g.species) v %= n_elements;
-  g.n_el = n_elements;
+  build_graph_host_split(g, node_perm, node_inv, edge_perm, n_elements, 2, N, E, S, key.data(), system, sender,
+                         receiver);
   owned_rows = g.elem_ptr[size_t(n_elements)];
 }
 
@@ -398,10 +378,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
 // Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
-  static const bool enabled = [] {
-    const char* v = std::getenv("TM_PLAN");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
     if (v.provider) return 0;
     return v.kind == Kind::Edge ? E * v.cols : N * v.width();
@@ -468,10 +445,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   // first writers that overwrite (#23, O7): the gradient is then not zeroed. With a halo only where it is safe
   // (below; TM_HALO_OVW=0: never, as before #312). Never for dE/dr, dE/dY (several writers per element) or the
   // seeded energy.
-  static const bool overwrite_on = [] {
-    const char* v = std::getenv("TM_OVERWRITE");
-    return !(v && std::string(v) == "0");
-  }();
+  static const bool overwrite_on = env_on("TM_OVERWRITE");
   std::vector<char> no_zero(nv, 0);
   for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
   // With a halo (#312, TM_HALO_OVW): when the ghosts are skipped after the first conv (owned_rows >= 0), a

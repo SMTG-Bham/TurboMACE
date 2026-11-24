@@ -37,11 +37,13 @@ from typing import Optional, Sequence
 import numpy as np
 import torch
 
+from .._hashrng import KEY_MUL, OFFSET, STEP_MUL, STREAM_MUL, rounds, unit
+from .._validation import count
 from .component import Component, Stage
 
 __all__ = ["ReplicaExchange"]
 
-_STEP_MUL = 1_000_003
+_STEP_MUL = STEP_MUL
 _STREAM_BASE = 1 << 23  # the exchange draws (far from the thermostats', barostats' and Monte-Carlo streams)
 
 
@@ -51,12 +53,8 @@ def exchange_stream(seed: int) -> int:
 
 def hash_uniform(keys, step: int, stream: int):
     """Uniforms in ``(0, 1)`` from a counter-based hash of ``(keys, step, stream)`` (int64 ``keys``)."""
-    x = (keys.to(torch.int64) * _STEP_MUL + int(step)) * 0x2545F491 + int(stream) * 0x632BE5AB + 0x9E3779B9
-    for _ in range(3):  # xorshift-multiply rounds on 63 bits
-        x = x ^ (x >> 29)
-        x = (x * 0x5851F42D4C957F2D) & 0x7FFFFFFFFFFFFFFF
-        x = x ^ (x >> 31)
-    return ((x >> 11).to(torch.float64) + 0.5) / float(1 << 52)
+    x = (keys.to(torch.int64) * _STEP_MUL + int(step)) * KEY_MUL + int(stream) * STREAM_MUL + OFFSET
+    return unit(rounds(x), torch.float64)
 
 
 class ReplicaExchange:
@@ -79,9 +77,7 @@ class ReplicaExchange:
     """
 
     def __init__(self, interval: int = 100, groups: Optional[Sequence[Sequence[int]]] = None):
-        if isinstance(interval, bool) or not isinstance(interval, (int, np.integer)) or interval < 1:
-            raise ValueError(f"interval must be a positive integer, got {interval!r}")
-        self.interval = int(interval)
+        self.interval = count("interval", interval, types=(int, np.integer))
         if groups is not None:
             out, seen = [], set()
             for g in groups:

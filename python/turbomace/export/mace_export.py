@@ -18,6 +18,7 @@ import numpy as np
 import torch
 
 from .._warn import TurboMACEWarning
+from ..embedding import _act as _np_act  # as the joint embedding evaluates them; KeyError if unknown
 from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
@@ -953,21 +954,6 @@ def _np_gate(x: np.ndarray, a: Dict) -> np.ndarray:
         g = gates[:, goff: goff + mul]
         y[:, oo[bo]: oo[bo] + mul * d] = (blk * g[:, :, None]).reshape(-1, mul * d)
     return y
-
-
-def _np_act(x: np.ndarray, act: Dict) -> np.ndarray:
-    f = act["fn"]
-    if f == "silu":
-        y = x / (1.0 + np.exp(-x))
-    elif f == "tanh":
-        y = np.tanh(x)
-    elif f == "abs":
-        y = np.abs(x)
-    elif f == "sigmoid":
-        y = 1.0 / (1.0 + np.exp(-x))
-    else:
-        y = x
-    return act["cst"] * y
 
 
 def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None) -> Program:

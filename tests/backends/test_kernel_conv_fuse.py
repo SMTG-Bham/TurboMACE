@@ -15,6 +15,7 @@ import subprocess
 import numpy as np
 import pytest
 
+from support.devices import skip_unless_cuda
 from support.process_helpers import ROOT, python_env, run_python
 
 from support.model_cases import VARIANTS
@@ -600,10 +601,7 @@ def test_cpu_sph_parity_native(tmp_path, isa):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_fused_sender_matches(tmp_path, precision):
     pytest.importorskip("torch")
-    import torch
-
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+    skip_unless_cuda()
     # TM_CONV_GHBUF=0 in both runs: the fused kernel is chosen before the device-side symmetry check, so on the
     # asymmetric list it falls back to the sender kernels, whereas TM_CONV_FUSE=0 by default sums per-edge dE/dH
     # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels

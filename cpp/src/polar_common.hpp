@@ -194,5 +194,65 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
   return out;
 }
 
+// ------------------------------------------------------------------------- parameters of lr_feat / lr_energy
+// Host only. Both backends parse the op parameters here (P: the engine's Params); the CPU keeps them, CUDA packs
+// them into its by-value kernel constants (LrK). The width limit is the backend's: the CPU's arrays take kMaxW
+// widths, CUDA's per-thread arrays 4; too_many is the backend's error message.
+
+// GTO basis <pre>_sigma2 [nw], <pre>_pref [nw, 2]
+template <class P>
+GtoBasis read_gto_basis(const P& p, const std::string& pre, int lmax, int max_widths, const char* too_many) {
+  GtoBasis B;
+  B.lmax = lmax;
+  const auto& s2 = p.reals(pre + "_sigma2");
+  const auto& pf = p.reals(pre + "_pref");  // [nw, 2]
+  if (s2.size() > size_t(max_widths)) throw std::runtime_error(too_many);
+  B.nw = int(s2.size());
+  for (int w = 0; w < B.nw; ++w) {
+    B.sigma2[w] = s2[size_t(w)];
+    B.pref[w][0] = pf[size_t(2 * w)];
+    B.pref[w][1] = pf[size_t(2 * w + 1)];
+  }
+  return B;
+}
+
+struct LrParams {
+  int ld = 0, lf = 0, mode = 0;  // multipole and field l_max; pbc_handling (Handling)
+  double kc = 0, C = 0, sigma_d = 0;
+  GtoBasis dens, feat;
+  bool field_si = false, energy_si = true;
+  std::vector<double> si_feat, si_energy;  // [l][w], [l]
+  double rs_off_f = 0.1, rs_off_e = 0.02;
+  std::vector<double> rs_l0, rs_l1, rs_tau;  // [w]
+  std::vector<double> ext;    // [F, 4] (columns V, E_z, E_x, E_y as graph_longrange orders them)
+  std::vector<double> norms;  // [F]
+};
+
+// every parameter, read in this order (a missing one throws Params' error)
+template <class P>
+LrParams read_lr_params(const P& p, int max_widths, const char* too_many) {
+  LrParams q;
+  q.ld = int(p.i("multipoles_l"));
+  q.lf = int(p.i("field_l"));
+  q.mode = int(p.i("mode"));
+  q.kc = p.f("kspace_cutoff");
+  q.C = p.f("field_constant");
+  q.sigma_d = p.f("density_width");
+  q.dens = read_gto_basis(p, "dens", q.ld, max_widths, too_many);
+  q.feat = read_gto_basis(p, "feat", q.lf, max_widths, too_many);
+  q.field_si = p.i("field_si") != 0;
+  q.energy_si = p.i("energy_si") != 0;
+  q.si_feat = p.reals("si_feat");
+  q.si_energy = p.reals("si_energy");
+  q.rs_off_f = p.f("rs_feat_offset");
+  q.rs_off_e = p.f("rs_energy_offset");
+  q.rs_l0 = p.reals("rs_l0");
+  q.rs_l1 = p.reals("rs_l1");
+  q.rs_tau = p.reals("rs_tau");
+  q.ext = p.reals("ext_matrix");
+  q.norms = p.reals("norms");
+  return q;
+}
+
 }  // namespace polar
 }  // namespace turbomace
